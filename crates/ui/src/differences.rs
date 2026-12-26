@@ -160,6 +160,7 @@ impl Differences {
         base.set_offset(point(offset.x, (offset.y - ROW * moved).min(px(0.0))));
         self.chosen = find_again(&old.rows, self.chosen, &self.content.rows);
         self.marked = None; // Other text may be in its place now.
+        self.end_drag();
         self.scroll_sideways(0.0, cx); // The lines may be shorter now.
     }
 
@@ -202,6 +203,7 @@ impl Differences {
     /// Chooses a row, and marks all rows from where the marks began to there.
     fn mark_rows_to(&mut self, index: usize, cx: &mut Context<Self>) {
         let anchor = self.marked.map_or((self.chosen, 0), |marked| marked.anchor);
+        self.end_drag();
         self.choose(index, cx);
         self.mark(anchor, (self.chosen, 0), true, cx);
     }
@@ -209,6 +211,7 @@ impl Differences {
     /// Marks all that is shown of one version: the old one if the chosen row is an old line.
     fn mark_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         let (head, old) = ((self.content.rows.len().saturating_sub(1), 0), self.is_old(self.chosen));
+        self.end_drag();
         self.marked = Some(Marked { anchor: (0, 0), head, whole_rows: true, old });
         cx.notify();
     }
@@ -223,7 +226,7 @@ impl Differences {
         Some((drawn.index, drawn.line.nearest(mouse.x.max(drawn.area.left()) - drawn.start)))
     }
 
-    /// The left mouse button went down on the lines. With Shift, the marks reach from where they began to there.
+    /// The left mouse button went down on a line. With Shift, the marks reach from where they began to there.
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The lines that were drawn can be gone by now. Then the place means nothing in those that took their place.
         let Some(place) = self.place_at(event.position).filter(|_| self.is_as_pressed()) else { return };
@@ -246,7 +249,7 @@ impl Differences {
 
     fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !event.dragging() {
-            self.drag = None; // The button may have been released where this window could not see it.
+            self.end_drag(); // The button may have been released where this window could not see it.
         }
         self.drag_to(event.position, cx);
     }
@@ -254,31 +257,40 @@ impl Differences {
     fn mouse_released(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         if event.button == MouseButton::Left {
             self.drag_to(event.position, cx); // The lines can have scrolled since the mouse moved.
-            self.drag = None;
+            self.end_drag();
         }
+    }
+
+    /// From now on the mouse marks nothing, and nothing scrolls under it. This is for whatever takes the marks or the lines away
+    /// from the mouse: its button, other content, marks from the keyboard, and another tab, behind which the mouse is not heard.
+    pub(crate) fn end_drag(&mut self) {
+        self.drag = None;
     }
 
     /// Makes the marks reach to the mouse, if its button went down here.
     fn drag_to(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        // The drag is over if the content was replaced, because nothing is marked then.
-        let (Some(drag), Some(marked), Some(place)) = (self.drag.take(), self.marked, self.place_at(pointer)) else {
-            return;
-        };
-        self.drag = Some(Drag { pointer, ..drag });
-        self.chosen = place.0;
-        self.mark(marked.anchor, place, false, cx);
+        // Without a drag, nobody asks which letter the mouse is on. And a key can have taken the marks away.
+        if let (Some(drag), Some(marked)) = (self.drag.take(), self.marked)
+            && let Some(place) = self.place_at(pointer)
+        {
+            self.drag = Some(Drag { pointer, ..drag });
+            self.chosen = place.0;
+            self.mark(marked.anchor, place, false, cx);
+        }
     }
 
     /// Scrolls faster the further the mouse is beyond the edge, as a text does.
     fn scroll_while_dragging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(drag), Some(drawn)) = (&self.drag, self.drawn.first()) else { return };
+        let Some(drag) = &self.drag else { return };
         let base = self.scroll.0.borrow().base_handle.clone();
-        let (pointer, list) = (drag.pointer, base.bounds());
-        let beyond = beyond(pointer, Bounds::from_corners(point(drawn.area.left(), list.top()), list.bottom_right()));
+        // The numbers of the lines are inside. A press on one of them is no drag beyond an edge.
+        let (pointer, beyond) = (drag.pointer, beyond(drag.pointer, base.bounds()));
+        if beyond.x != px(0.0) {
+            self.scroll_sideways(beyond.x / column_width(window), cx); // This measures every line.
+        }
         if beyond != Point::default() {
             // The list does not go past its end, but it would go past its start.
             base.set_offset(point(base.offset().x, (base.offset().y - beyond.y).min(px(0.0))));
-            self.scroll_sideways(beyond.x / column_width(window), cx);
             self.drag_to(pointer, cx);
         }
     }
@@ -469,7 +481,6 @@ impl Render for Differences {
             .font(code_font())
             .line_height(ROW)
             .on_scroll(cx.listener(Self::scrolled))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .child(uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll))
             .child(follow_mouse(cx.entity()));
         self.listen(view.child(list), cx)
@@ -578,7 +589,9 @@ impl Differences {
             })
             .when(row.kind != RowKind::Title, |line| {
                 let marked = self.marked.and_then(|marked| self.marked_in(&marked, index));
-                line.child(lines(cx.entity(), content.clone(), index, self.left, marked))
+                let code = lines(cx.entity(), content.clone(), index, self.left, marked);
+                // Not on the whole list: a press on a title, on its button or below the last row begins no drag.
+                line.on_mouse_down(MouseButton::Left, cx.listener(Self::press)).child(code)
             })
             // Not a border of the row itself, because that would take room from the colours behind the code.
             .when(has_keyboard, |row| {

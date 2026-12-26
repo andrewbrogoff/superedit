@@ -1069,12 +1069,116 @@ fn a_drag_past_the_edge_reaches_the_last_line_in_view_and_scrolls_on() {
     let columns = scrolled(&mut window);
     assert!((2..=21).contains(&columns), "{columns} columns in 300 ms");
     assert!(window.copy().unwrap().len() > columns, "the marks reach to what has come into view");
-    // The numbers are not code. Over them, the mouse is beyond the edge too.
-    let position = point(zero.x - column * 9.0, one.y);
+    // And back, left of the window.
+    let position = point(px(-70.0), one.y);
     window.send(MouseMoveEvent { position, pressed_button: Some(button), modifiers });
     window.settle();
     assert_eq!(scrolled(&mut window), 0);
     assert_eq!(window.copy().as_deref(), Some("0 "), "from the first letter to where the button went down");
+}
+
+/// The nearest line is right while a drag goes on, but a press beside the lines is not a press on one of them.
+#[test]
+fn a_press_beside_the_lines_marks_and_chooses_nothing() {
+    use gpui::{point, px};
+    let (fake, mut screen) = open(two_hunks());
+    let below = screen.place("row:line 43: z").unwrap() + point(px(0.0), px(66.0));
+    screen.cx.simulate_click(below, Modifiers::none());
+    screen.press("space");
+    fake.settle(&mut screen);
+    assert_eq!(moves(&fake), [(Side::Unstaged, vec![0])], "the first change is still the chosen one");
+
+    let (_, mut screen) = open(two_hunks());
+    screen.click("row:Change 2 of 2, line 43").press("shift-down");
+    sees(&mut screen, &["keyboard:line 42: x"]);
+    assert_eq!(copied(&mut screen), "x\n", "nothing of the change above the title");
+
+    // The button of a change is about that change, and leaves the choice alone, also after Git has answered.
+    let three = [two_hunks(), vec![hunk(80, 81, " p\n-q\n r")]].concat();
+    let (fake, mut screen) = open(three);
+    let title = screen.place("row:Change 3 of 3, line 83").unwrap();
+    let button = screen.place("button:Stage").unwrap();
+    screen.cx.simulate_click(point(button.x, title.y), Modifiers::none());
+    sees(&mut screen, &["keyboard:Change 1 of 3, line 2"]);
+    fake.settle(&mut screen);
+    sees(&mut screen, &["keyboard:Change 1 of 2, line 2"]);
+    screen.press("space");
+    fake.settle(&mut screen);
+    assert_eq!(moves(&fake), [(Side::Unstaged, vec![2]), (Side::Unstaged, vec![0])]);
+}
+
+/// They are left of the code, but not beyond an edge of the view.
+#[test]
+fn holding_the_button_on_the_numbers_or_on_a_title_scrolls_and_marks_nothing() {
+    let long: String = (0..400).map(|number| format!("{number} ")).collect();
+    let mut window = open_picture("", vec![hunk(0, 0, &format!("+{long}"))]);
+    window.press("right");
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    let shown =
+        |window: &mut Window| -> String { painted(window)[0].1.iter().map(|glyph| glyph.character).take(8).collect() };
+    let places = [painted(&mut window)[0].0.place, ends_of(&mut window, "Change 1 of 1")[0]];
+    for (position, copied) in places.into_iter().zip([Some(format!("{long}\n")), None]) {
+        window.send(MouseDownEvent { position, button, modifiers, click_count: 1, first_mouse: false });
+        window.settle();
+        window.send(MouseUpEvent { position, button, modifiers, click_count: 1 });
+        assert_eq!(shown(&mut window), "4 5 6 7 ");
+        assert_eq!(window.copy(), copied, "only the chosen row, if it is a line");
+    }
+}
+
+/// The window hears the mouse only for a view that it draws, so the button can be let go without the view knowing. And whatever
+/// else marks or takes the lines away must not be undone by the mouse.
+#[test]
+fn a_drag_ends_when_the_keyboard_marks_when_the_content_goes_and_when_another_tab_comes() {
+    use gpui::{point, px};
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    let press = |window: &mut Window, position| {
+        window.send(MouseDownEvent { position, button, modifiers, click_count: 1, first_mouse: false });
+    };
+    let mut window = open_picture("", vec![hunk(0, 0, CODE)]);
+    let [first, away] = ["first", "away"].map(|word| ends_of(&mut window, word)[0]);
+    press(&mut window, first);
+    window.send(MouseMoveEvent { position: away, pressed_button: Some(button), modifiers });
+    window.press("ctrl-a");
+    window.send(MouseUpEvent { position: away, button, modifiers, click_count: 1 });
+    assert_eq!(window.copy().as_deref(), Some("fn first() {\n\tlet 😀 = old;\n\taway();\n} // last line\n"));
+    press(&mut window, first);
+    window.send(MouseMoveEvent { position: away, pressed_button: Some(button), modifiers });
+    window.press("shift-down");
+    window.send(MouseUpEvent { position: away, button, modifiers, click_count: 1 });
+    assert_eq!(window.copy().as_deref(), Some("fn first() {\n\tlet 😀 = new;\n"));
+
+    // Below the window, the view scrolls for as long as the drag goes on.
+    let below = point(px(1_190.0), px(2_000.0));
+    let lines: Vec<String> = (0..200).map(|number| format!("+line{number};")).collect();
+    let hunks = vec![hunk(0, 0, &lines.join("\n"))];
+    let mut window = open_picture("", hunks.clone());
+    let start = ends_of(&mut window, "line0")[0];
+    let in_view = painted(&mut window).len();
+    press(&mut window, start);
+    window.send(MouseMoveEvent { position: below, pressed_button: Some(button), modifiers });
+    for hunks in [vec![], hunks.clone()] {
+        *window.fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged) = hunks;
+        window.fake.send(Event::GitChanged);
+        window.settle();
+    }
+    let top: String = painted(&mut window)[0].1.iter().map(|glyph| glyph.character).collect();
+    assert_eq!(top, "line0;", "the lines that came back are not scrolled");
+
+    // The keyboard is in the list of changes, so the view hears nothing of the key that brings the other tab.
+    let mut window = open_picture("", hunks);
+    window.press("enter");
+    window.settle();
+    window.press("ctrl-tab alt-0");
+    press(&mut window, start);
+    window.send(MouseMoveEvent { position: below, pressed_button: Some(button), modifiers });
+    window.press("ctrl-tab");
+    window.send(MouseUpEvent { position: below, button, modifiers, click_count: 1 });
+    window.settle();
+    window.press("ctrl-tab");
+    window.settle();
+    let reached = window.copy().unwrap().lines().count();
+    assert!((in_view..=in_view + 1).contains(&reached), "{reached} lines are marked, and {in_view} were in view");
 }
 
 /// As in a text, where the column behind a line stands for its ending.
