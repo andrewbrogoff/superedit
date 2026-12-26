@@ -253,6 +253,24 @@ fn links_are_followed_before_a_rename_is_trusted() {
     }
 }
 
+/// The window reads the file through the backend, which makes the stamp of a file behind a link of its place too. The stamp of
+/// a rename must be that one, or the window takes the file for changed.
+#[cfg(unix)]
+#[test]
+fn a_rename_names_a_file_behind_a_link_with_the_stamp_of_that_file() {
+    let folder = Folder::with(&[("a.py", "old"), ("b.py", "old")]);
+    let (path, link) = (folder.path("a.py"), folder.path("link.py"));
+    std::os::unix::fs::symlink(folder.path("b.py"), &link).unwrap();
+    let mut fake = Fake::start("ty", &folder);
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), rename());
+    let question = fake.expect("textDocument/rename");
+    fake.reply(&question, json!({ "changes": { folder.address("link.py"): [edit(0, 0, 3)] } }));
+    let place = protocol::RealPlace::of(std::path::Path::new(&link)).unwrap();
+    assert_ne!(Stamp::of_file(&place, b"old"), Stamp::of(b"old"));
+    assert_eq!(renamed(fake.answer_to(1)), [(link, Base::Disk(Stamp::of_file(&place, b"old")))]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_change_to_a_file_is_also_a_change_to_every_link_that_leads_to_it() {

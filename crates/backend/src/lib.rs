@@ -7,8 +7,10 @@
 //! other threads, and each is free to be slow:
 //!
 //! - one reads files and folders (`files.rs`);
-//! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
+//! - one saves files (`save.rs`), and says which file is at a path, because each save makes it another one. On Linux it also moves things to
+//!   the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so there each move has a thread of its own;
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
+//! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
 //!   (`debug.rs`);
@@ -17,6 +19,7 @@
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
 //! - one writes all answers and news to the interface.
 
+mod agent;
 pub mod cargo_tests;
 mod debug;
 mod environment;
@@ -32,9 +35,11 @@ pub mod terminal;
 mod test_report;
 mod test_run;
 mod tools;
+mod trash;
 mod walk;
 mod watch;
 
+pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, toolchain};
 pub use tools::find_tool;
 
@@ -117,6 +122,7 @@ struct Dispatcher {
     questions: Option<Worker>,
     files: Worker,
     saves: Worker,
+    rules: Worker,
     git: Worker,
     /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
     stop_commit: Arc<AtomicBool>,
@@ -125,7 +131,9 @@ struct Dispatcher {
     /// Stops what `environments` does for a folder that is no longer open or trusted.
     stop_search: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
-    debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
+    debug: Sender<debug::Work>,
+    /// Stop and a change of folder must reach a version check while the debugger thread is busy.
+    tests_wanted: Arc<()>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -135,6 +143,7 @@ struct Dispatcher {
     search: Option<search::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    agent: Option<Arc<agent::Copy>>,
     /// Names in the tree are confined to this folder even without trust.
     folder: Option<PathBuf>,
     /// Ends the recording of the open folder when dropped. `None` if it is not recorded.
@@ -154,17 +163,20 @@ impl Dispatcher {
             questions: None,
             files: Worker::start(send.clone()),
             saves: Worker::start(send.clone()),
+            rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             stop_commit: Arc::default(),
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
+            tests_wanted: Arc::default(),
             language: Arc::new(Language::start(&send, &chosen)),
             chosen,
             watch: None,
             walk: None,
             search: None,
             trusted_folder: None,
+            agent: None,
             folder: None,
             history: None,
             send: Arc::new(send),
@@ -187,21 +199,41 @@ impl Dispatcher {
                 let worker = self.questions.get_or_insert_with(|| Worker::start(SyncSender::clone(&self.send)));
                 worker.run(id, self.terminals.running(terminals));
             }
-            Request::OpenFolder { path, trusted, chosen, history } => {
-                *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
-                self.open_folder(id, path, trusted, history);
+            Request::OpenAgentFolder { path, chosen } => {
+                self.agent = Some(Arc::default());
+                self.open_folder(id, path, true, chosen, None);
             }
-            Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
+            Request::ReadSource { path } => {
+                let copy = self.agent.clone().zip(self.trusted_folder.clone());
+                self.files.run(id, move || {
+                    let (copy, folder) = copy.ok_or(Failure::Untrusted)?;
+                    copy.read(&folder, &path)
+                });
+            }
+            Request::OpenFolder { path, trusted, chosen, history } => {
+                self.agent = None;
+                self.open_folder(id, path, trusted, chosen, history);
+            }
+            Request::Create { .. } | Request::Move { .. } | Request::Trash { .. } | Request::Identity { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
-                self.files.run(id, move || {
+                let worker = match body {
+                    Request::Trash { .. } if cfg!(any(windows, target_os = "macos")) => &Worker::start(send.clone()),
+                    Request::Trash { .. } | Request::Identity { .. } => &self.saves,
+                    _ => &self.files,
+                };
+                worker.run(id, move || {
                     names::change(folder.as_deref(), body, |identity| {
                         let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
                     })
                 });
             }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
-            Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
+            Request::Ignored { root, path } => self.rules.run(id, move || walk::ignored(&root, &path)),
+            Request::ReadFile { path } => {
+                let folder = self.trusted_folder.clone();
+                self.files.run(id, move || files::read_file(&path, folder.as_deref()));
+            }
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
             Request::Search { path, query, only, unsaved } => {
                 self.search = Some(search::start(id, path, query, only, unsaved, SyncSender::clone(&self.send)));
@@ -230,15 +262,24 @@ impl Dispatcher {
         }
     }
 
-    fn open_folder(&mut self, id: u64, path: String, trusted: bool, history: Option<String>) {
+    fn open_folder(
+        &mut self,
+        id: u64,
+        path: String,
+        trusted: bool,
+        chosen: Vec<(String, String)>,
+        history: Option<String>,
+    ) {
+        *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
         let folder = PathBuf::from(path);
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
         mem::take(&mut self.stop_search).store(true, Relaxed);
+        self.tests_wanted = Arc::default();
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
-        self.language.open_folder(&folder, trusted);
+        self.language.open_folder(&folder, trusted, self.agent.is_some());
         let state = history.filter(|_| trusted).map(PathBuf::from);
         let start = |state| history::start(state, folder.clone(), Arc::downgrade(&self.send));
         self.history = state.clone().map(start);
@@ -275,7 +316,13 @@ impl Dispatcher {
                     self.files.run(id, || Err(failure));
                 }
             }
-            Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
+            Request::Debug(request) => {
+                if matches!(request, DebugRequest::Stop) {
+                    self.tests_wanted = Arc::default();
+                }
+                let work = (id, folder, request, Arc::downgrade(&self.tests_wanted));
+                self.debug.send(Some(work)).expect(WORKER_CRASHED);
+            }
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
                     self.files.run(id, || Err(failure));

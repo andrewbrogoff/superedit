@@ -3,9 +3,9 @@
 //! When a folder is deleted, moved away or replaced, the system names only the folder. Servers do not work out what was in it,
 //! and would go on to find names in files that are gone.
 //!
-//! Before a rename, [`KnownFiles::look`] finds what the watcher has not reported yet.
+//! Before a rename or a check for an agent, [`KnownFiles::look`] finds what the watcher has not reported yet.
 
-use crate::files::read_start;
+use crate::files::read_with_stamp;
 use crate::watch::is_ignored;
 use protocol::Stamp;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,14 +44,15 @@ impl Known {
     /// look finds a difference.
     fn read(path: &Path) -> Option<Self> {
         let state = state_of(path)?;
-        let whole = read_start(path).ok().filter(|bytes| bytes.len() <= MAX_BYTES);
-        Some(Self { state, stamp: whole.map(|bytes| Stamp::of(&bytes)) })
+        let whole = read_with_stamp(path).ok().filter(|(bytes, _)| bytes.len() <= MAX_BYTES);
+        Some(Self { state, stamp: whole.map(|(_, stamp)| stamp) })
     }
 }
 
 impl KnownFiles {
     /// Lists everything in the open folder, except what the watcher says nothing about either. Links to folders are not followed.
-    pub fn list(open_folder: &Path) -> Self {
+    pub fn list(open_folder: &Path, agent: bool) -> Result<Self, String> {
+        let mut bytes = 0;
         let mut files = BTreeMap::new();
         let mut folders = vec![open_folder.to_owned()];
         while let Some(folder) = folders.pop() {
@@ -63,20 +64,23 @@ impl KnownFiles {
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     folders.push(path);
                 } else if let Some(state) = state_of(&path) {
+                    bytes += path.as_os_str().len();
+                    if agent && (files.len() == crate::walk::MOST_FILES || bytes > crate::walk::MOST_BYTES) {
+                        return Err("Too many files. Ask the user to open a smaller folder.".into());
+                    }
                     files.insert(path, Known { state, stamp: None });
                 }
             }
         }
-        Self(files)
+        Ok(Self(files))
     }
 
     /// Looks through the open folder again. Returns each file that is new, changed or gone.
-    pub fn look(&mut self, open_folder: &Path) -> Vec<String> {
-        let now = Self::list(open_folder).0;
-        let is_other =
-            |path: &&PathBuf| self.0.get(*path).map(|known| known.state) != now.get(*path).map(|file| file.state);
-        let changed: BTreeSet<_> = self.0.keys().chain(now.keys()).filter(is_other).cloned().collect();
-        changed.into_iter().filter(|path| self.was_written(path)).filter_map(to_text).collect()
+    pub fn look(&self, open_folder: &Path, agent: bool) -> Result<BTreeSet<PathBuf>, String> {
+        let now = Self::list(open_folder, agent)?.0;
+        let changed = self.0.iter().filter(|(path, known)| now.get(*path).is_none_or(|new| new.state != known.state));
+        let added = now.keys().filter(|path| !self.0.contains_key(*path));
+        Ok(changed.map(|(path, _)| path).chain(added).cloned().collect())
     }
 
     /// Takes in what the watcher or a save reported. Returns each file that is new, changed or gone, but no folders. A file that

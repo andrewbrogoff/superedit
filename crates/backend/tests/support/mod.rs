@@ -1,7 +1,7 @@
 //! Talks to a backend the way the interface does. Used by all the tests of this crate.
 #![allow(dead_code, reason = "each test file uses its own part of this")]
 
-use protocol::{Event, Failure, Request, Response, Snapshot, Stamp, ToBackend, ToUi, frame};
+use protocol::{Event, Failure, RealPlace, Request, Response, Snapshot, Stamp, ToBackend, ToUi, frame};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -187,6 +187,11 @@ pub fn saved(text: &str) -> Result<Response, Failure> {
 
 pub fn stamp(text: &str) -> Stamp {
     Stamp::of(text.as_bytes())
+}
+
+/// The stamp of a file that holds `text`, as things are on the disk now: with the place where it really is if a link leads there.
+pub fn stamp_at(path: &Path, text: &str) -> Stamp {
+    Stamp::of_file(&RealPlace::of(path).unwrap(), text.as_bytes())
 }
 
 /// The path as the backend writes it. On Windows this turns `/` into `\\`.

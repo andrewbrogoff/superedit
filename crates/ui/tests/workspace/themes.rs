@@ -234,6 +234,15 @@ impl Window {
         self.studio.cx.update(change)
     }
 
+    /// Does what only the system can do.
+    pub fn with_workspace(
+        &mut self,
+        change: impl FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>),
+    ) {
+        let workspace = self.handle.downcast::<Workspace>().unwrap();
+        workspace.update(&mut self.studio.cx, change).unwrap();
+    }
+
     /// Draws the window as it is now.
     pub fn picture(&mut self) -> Picture {
         self.studio.take_picture(self.handle)
@@ -794,6 +803,7 @@ fn a_line_number_looks_like_what_its_line_is() {
             glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y > px(BAR + 36.0));
             let text = glyphs.iter().find(|glyph| glyph.character == 'd').unwrap().place;
             glyphs.retain(|glyph| glyph.place.x < text.x && glyph.place.y >= text.y);
+            assert!(text.x - glyphs[0].place.x > px(20.0), "there is room for the marks of changed lines");
             glyphs
         };
         // The debugger has no code for the first one. The program is paused at the second, and the caret is in the first.
@@ -865,6 +875,7 @@ fn icons_are_painted_on_their_buttons() {
     let buttons = [
         "button:Files",
         "button:Changes",
+        "button:History",
         "button:Search",
         "button:Tests",
         "button:Debug panel",
@@ -1003,5 +1014,33 @@ fn places_of(sign: &str, window: &mut Window) -> impl FnMut(&mut Window) -> Vec<
     move |window| {
         let glyphs = window.picture().glyphs;
         glyphs.iter().filter(|glyph| glyph.character == sign).map(|glyph| glyph.place).collect()
+    }
+}
+
+/// Also what is in such a folder, and the row that is chosen.
+#[test]
+fn what_git_ignores_is_faint_in_the_tree_but_easy_to_read() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.press("escape down right down");
+        window.settle();
+        let mut colours = |ignored: &[&str]| {
+            window.fake.state().ignored = ignored.iter().map(|name| name.to_string()).collect();
+            window.fake.send(Event::FileChanged { path: path(".gitignore"), stamp: None });
+            window.settle();
+            let mut glyphs = window.picture().glyphs;
+            glyphs.retain(|glyph| (44.0..220.0).contains(&glyph.place.x.as_f32()));
+            ["src", "lib.rs", "a.rs"].map(|name| {
+                let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(name.chars());
+                let glyph = &glyphs.windows(name.len()).find(is_here).unwrap()[0];
+                assert!(contrast(glyph.colour.unwrap(), glyph.behind) >= 4.5, "{glyph:?}");
+                glyph.colour
+            })
+        };
+        let [normal, inside, other] = colours(&[]);
+        assert!(normal == inside && normal == other);
+        let [folder, inside, other] = colours(&["src"]);
+        assert!(folder != normal && folder == inside && other == normal);
+        assert_eq!(colours(&["lib.rs"]), [normal, folder, normal]);
     }
 }

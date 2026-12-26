@@ -36,6 +36,14 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
         assert_eq!(read.len(), forwards.count());
         assert!(read.iter().all(|problem| problem.code.as_deref() != Some("")));
     }
+    for range in ranges.clone().take(1) {
+        check(
+            &text,
+            caret,
+            json!([{"kind":"cargo","location":{"targetUri":uri,"targetSelectionRange":range},
+            "args":{"cargoArgs":["test","--package","one","--lib"],"executableArgs":[text,"--exact"]}}]),
+        );
+    }
     let edits: Vec<Value> = ranges.clone().map(|range| json!({ "range": range, "newText": text })).collect();
     let locations: Vec<Value> = ranges.map(|range| json!({ "uri": uri, "range": range })).collect();
     check(&text, caret, json!([{ "label": "a" }, { "label": "b", "additionalTextEdits": edits }]));
@@ -46,10 +54,15 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
 
 fn check(text: &str, caret: Point, answer: Value) {
     let at = Place { path: FILE.into(), version: 1, point: caret };
-    let find = |path: &str| Ok(Source { path: path.into(), text: text.into(), base: Base::Version(1), number: Some(1) });
+    let find =
+        |path: &str| Ok(Source { path: path.into(), text: text.into(), base: Base::Version(1), number: Some(1) });
     let (rename, format) = (LanguageAsk::Rename { name: "new".into() }, LanguageAsk::Format { tab: 4, spaces: true });
-    for ask in [LanguageAsk::Complete, LanguageAsk::Definition, rename, format] {
+    for ask in [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::RustTests, rename, format] {
         let edits = match read(&ask, &at, answer.clone(), &find) {
+            Ok(Response::RustTests(tests)) => {
+                assert!(tests.iter().all(|test| exists(text, test.at)));
+                continue;
+            }
             Ok(Response::Locations(found)) => {
                 assert!(found.iter().all(|place| exists(text, place.start) && exists(text, place.end)));
                 continue;

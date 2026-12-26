@@ -22,6 +22,7 @@ use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
+use crate::history::History;
 use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
@@ -78,6 +79,7 @@ pub struct Workspace {
     pub(crate) problems: Problems,
     pub(crate) git: Git,
     pub(crate) changes: Changes,
+    pub(crate) history: History,
     pub(crate) commit: Commit,
     /// Shown instead of the problems, as long as it is there.
     pub(crate) output: Option<Output>,
@@ -206,6 +208,7 @@ impl Workspace {
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
+            history: History::new(cx),
             commit: Commit::new("", cx),
             output: None,
             closed_breakpoints: BTreeMap::new(),
@@ -366,7 +369,7 @@ impl Workspace {
     /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
         if self.reserved(&path) || self.is_moving(&path) && self.position(&path, cx).is_none() {
-            return self.tell("Wait for the rename to finish.".into(), cx);
+            return self.tell(self.wait_for_move(), cx);
         }
         self.place.stop_waiting_for(&path);
         self.wanted = Some((path.clone(), place));
@@ -391,7 +394,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (text, stamp, is_whole) = match result {
-            Ok(Response::File { text, stamp }) => (text, stamp, true),
+            Ok(Response::File { text, stamp, .. }) => (text, stamp, true),
             Ok(Response::Start { text, stamp }) => (text, stamp, false),
             Err(failure) => {
                 self.forget_recent(&path);
@@ -403,6 +406,15 @@ impl Workspace {
         if self.position(&path, cx).is_none() {
             self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
             self.sync_now(cx);
+            if path.ends_with(".rs")
+                && self
+                    .debugger
+                    .tests
+                    .as_ref()
+                    .is_some_and(|run| run.command.is_some() && run.runner == protocol::TestRunner::Cargo)
+            {
+                self.match_rust_tests(Some(&path), cx);
+            }
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
             self.open_file(path, place, window, cx);
@@ -787,7 +799,7 @@ impl Workspace {
                     Some(path) if editor.read(cx).document.path() == Some(&path) => workspace.save(&editor, window, cx),
                     Some(path) if workspace.reserved(&path) || workspace.is_moving(&path) => {
                         workspace.stop_closing();
-                        workspace.tell("Wait for the rename to finish.".into(), cx);
+                        workspace.tell(workspace.wait_for_move(), cx);
                     }
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
@@ -972,7 +984,7 @@ impl Workspace {
     ///
     /// This can happen long after the user has asked for it, when a save has ended. So the keyboard moves only if it was in the tab.
     /// Then it moves at once, because the next key can come before the next drawing.
-    fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.leave_file(editor, window, cx);
         self.editors.remove(index);
@@ -1131,6 +1143,7 @@ fn what_is_lost(is_saving: bool) -> &'static str {
 impl Workspace {
     /// Shows a question above everything else. `then` gets the position of the chosen answer, or a position that no answer has if the
     /// user chose none. If another question takes its place, `then` is never called, because the user has not decided anything.
+    /// What stands after an empty line in `detail` is shown letter by letter, such as commands.
     pub(crate) fn ask_user(
         &mut self,
         question: &str,

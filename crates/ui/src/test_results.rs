@@ -3,12 +3,12 @@
 //! There can be very many tests, and more come while the list is on the screen. So each is only added at the end of a list, and its
 //! [`Row`] stays the same from then on.
 
-use protocol::{TestNews, TestOutcome, TestResult};
+use protocol::{RustTest, TestNews, TestOutcome, TestResult};
 use std::collections::HashMap;
 use std::iter;
 
 /// How the tests can end, in the order in which they are counted for the user.
-const OUTCOMES: [TestOutcome; 8] = [
+const OUTCOMES: [TestOutcome; 9] = [
     TestOutcome::Failed,
     TestOutcome::SetupFailed,
     TestOutcome::CleanupFailed,
@@ -17,6 +17,7 @@ const OUTCOMES: [TestOutcome; 8] = [
     TestOutcome::Skipped,
     TestOutcome::ExpectedFailure,
     TestOutcome::NotCounted,
+    TestOutcome::NoTests,
 ];
 
 pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
@@ -29,6 +30,7 @@ pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
         TestOutcome::Skipped => "skipped",
         TestOutcome::ExpectedFailure => "failed as expected",
         TestOutcome::NotCounted => "not counted",
+        TestOutcome::NoTests => "no tests reported",
     }
 }
 
@@ -42,9 +44,16 @@ type Counts = [usize; OUTCOMES.len()];
 
 /// Such as "2 failed, 17 passed". It is empty if no test is over.
 fn sum(counts: &Counts) -> String {
-    let counts = OUTCOMES.map(|outcome| (counts[outcome as usize], in_words(outcome)));
-    let counts = counts.iter().filter(|(count, _)| *count > 0).map(|(count, words)| format!("{count} {words}"));
-    counts.collect::<Vec<_>>().join(", ")
+    let part = |outcome| {
+        let count = counts[outcome as usize];
+        let words = match outcome {
+            TestOutcome::NoTests if count == 1 => "file without tests",
+            TestOutcome::NoTests => "files without tests",
+            _ => in_words(outcome),
+        };
+        (count > 0).then(|| format!("{count} {words}"))
+    };
+    OUTCOMES.into_iter().filter_map(part).collect::<Vec<_>>().join(", ")
 }
 
 #[derive(Default)]
@@ -70,11 +79,43 @@ pub(crate) struct Group {
     pub name: String,
     pub failed: Vec<TestResult>,
     pub others: Vec<TestResult>,
+    /// The same tests by their names in the code: all cases of a test together, and all tests of a class.
+    by_name: HashMap<String, Named>,
+}
+
+#[derive(Default)]
+struct Named {
+    counts: Counts,
+    /// In Rust, `parse` and `parse::fails` can be separate tests in the same target.
+    exact: Option<TestOutcome>,
+    /// The line of the first of them, if that is in this file.
+    line: Option<u32>,
 }
 
 impl Group {
     pub fn sum(&self) -> String {
+        if self.counts[TestOutcome::NoTests as usize] == 1 && self.failed.len() + self.others.len() == 1 {
+            return in_words(TestOutcome::NoTests).into();
+        }
         sum(&self.counts)
+    }
+
+    /// Takes in a result for each name in the code that it belongs to, such as `TestA::test_b` and `TestA` for `TestA::test_b[1]`.
+    fn add_by_name(&mut self, result: &TestResult) {
+        let line = result.place.as_ref().filter(|(path, _)| *path == self.name).map(|(_, line)| *line);
+        let mut names = result.name.split('[').next();
+        while let Some(name) = names.filter(|name| !name.is_empty()) {
+            if !self.by_name.contains_key(name) {
+                self.by_name.insert(name.into(), Named::default());
+            }
+            let named = self.by_name.get_mut(name).expect("it was just added");
+            named.counts[result.outcome as usize] += 1;
+            if name == result.name {
+                named.exact = Some(result.outcome);
+            }
+            named.line = named.line.or(line);
+            names = name.rsplit_once("::").map(|(class, _)| class);
+        }
     }
 }
 
@@ -100,9 +141,14 @@ impl TestResults {
                 let next = self.groups.len();
                 let index = *self.places.entry(result.group.clone()).or_insert(next);
                 if index == next {
+                    let group = protocol::cargo_group(&result.group);
+                    if group != result.group {
+                        self.places.insert(group.into(), index);
+                    }
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
+                self.groups[index].add_by_name(&result);
                 let Group { counts, failed, others, .. } = &mut self.groups[index];
                 counts[result.outcome as usize] += 1;
                 if !is_failure(result.outcome) {
@@ -164,6 +210,38 @@ impl TestResults {
         iter::once(Row::All).chain(self.bad.iter().copied().chain(good).flat_map(of_group))
     }
 
+    /// What became of all that has this name in the code of a file, and the same in words. `None` as long as that is not known. A failure
+    /// counts at once. But other cases can still fail after a good one, or were not run. `had_all_to_run` says whether they were asked for.
+    /// `is_here` says whether what ran in a line can be the one that is meant.
+    pub fn became(
+        &self,
+        file: &str,
+        name: &str,
+        is_here: impl Fn(u32) -> bool,
+        had_all_to_run: bool,
+    ) -> Option<(TestOutcome, String)> {
+        let named = self.groups[*self.places.get(file)?].by_name.get(name)?;
+        if !named.line.is_none_or(is_here) {
+            return None;
+        }
+        outcome(&named.counts, named.exact.is_some() || had_all_to_run && self.is_whole())
+    }
+
+    /// A function can have several exact names, for example with `#[rstest]`.
+    pub fn rust_function<'a>(&self, cases: impl Iterator<Item = &'a RustTest>) -> Option<(TestOutcome, String)> {
+        let mut counts = Counts::default();
+        let mut complete = true;
+        for case in cases {
+            let group = &self.groups[*self.places.get(&case.group)?];
+            if let Some(result) = group.by_name.get(&case.name).and_then(|named| named.exact) {
+                counts[result as usize] += 1;
+            } else {
+                complete = false;
+            }
+        }
+        outcome(&counts, complete)
+    }
+
     pub fn row_count(&self) -> usize {
         1 + self.groups.len() + self.count()
     }
@@ -180,4 +258,10 @@ impl TestResults {
             Row::Other(group, test) => Some(&self.groups[group].others[test]),
         }
     }
+}
+
+fn outcome(counts: &Counts, complete: bool) -> Option<(TestOutcome, String)> {
+    let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
+    let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
+    (is_failure(worst) || complete).then_some((worst, words))
 }

@@ -4,7 +4,7 @@ use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::OperatingSystem;
-use protocol::{DebugRequest, Event, Failure, Offer, Request, Response, TestRunner, ToBackend};
+use protocol::{DebugRequest, Event, Failure, Offer, Request, Response, TestRunner, TestScope, ToBackend};
 use std::fs;
 use std::path::Path;
 
@@ -242,7 +242,32 @@ fn nothing_starts_with_a_chosen_python_that_cannot_be_used() {
     }
     screen.press("shift-f10");
     fake.work(&mut screen);
-    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Pytest)], "nothing is known about it yet");
+    assert_eq!(
+        fake.debugging(),
+        [DebugRequest::RunTests(TestRunner::Pytest, TestScope::All)],
+        "nothing is known about it yet"
+    );
+}
+
+/// What starts now counts, and not the tests that ran before.
+#[test]
+fn a_program_without_python_starts_after_tests_that_needed_it() {
+    let fake = Fake::with_files(&[("a.py", ""), ("b.js", "")]);
+    let mut screen = fake.open(&empty_folder("environments-other-program"));
+    show("a.py", &fake, &mut screen);
+    answer_newest(".venv", &fake, &mut screen);
+    screen.press("ctrl-alt-s down down enter shift-f10");
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Pytest, TestScope::All)]);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "pytest".into() }), &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    let (id, _) = *asked(&fake).last().unwrap();
+    respond(&fake, id, Ok(Response::Environment { used: Err("it is gone".into()), offers: offers() }), &mut screen);
+    show("b.js", &fake, &mut screen);
+    screen.press("shift-f9");
+    fake.work(&mut screen);
+    assert!(matches!(&fake.debugging()[..], [DebugRequest::Launch(launch)] if launch.program.ends_with("b.js")));
 }
 
 #[test]

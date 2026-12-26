@@ -15,14 +15,19 @@ use crate::keys::{
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    ClickEvent, Context, FocusHandle, MouseButton, Pixels, Role, ScrollStrategy, Stateful, UniformListScrollHandle,
-    Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
+    ClickEvent, Context, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Role, ScrollStrategy,
+    Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{Entry, Failure, Request, Response};
-use std::{collections::BTreeMap, path::Path};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// How much further to the right the content of a folder is.
 const INDENT: f32 = 14.0;
+
+/// Letters that come faster than this one after another are of the same name.
+const SAME_NAME: Duration = Duration::from_secs(1);
 
 pub(crate) struct Tree {
     /// The path of the open folder. Empty until there is one.
@@ -33,10 +38,16 @@ pub(crate) struct Tree {
     pub width: Pixels,
     /// The entries of each folder that is opened in the tree, or `None` until they have arrived.
     pub open: BTreeMap<String, Option<Vec<Entry>>>,
+    /// The names that Git ignores in each folder. They come later than the entries.
+    ignored: BTreeMap<String, BTreeSet<String>>,
     /// The visible lines, from top to bottom. They follow from `open`.
     rows: Vec<Row>,
     /// The path of the line that the keyboard works on.
     pub chosen: Option<String>,
+    /// The file in front that was chosen last because it came there.
+    followed: Option<String>,
+    /// The letters that were just typed, and when the last one was.
+    typed: (String, Instant),
     pub menu: Option<(gpui::Point<Pixels>, String)>,
     pub input: Option<Input>,
     pub moving: Option<Moving>,
@@ -50,6 +61,8 @@ struct Row {
     is_dir: bool,
     /// How many folders below the open one it is.
     depth: usize,
+    /// Whether Git ignores it or a folder around it.
+    is_ignored: bool,
 }
 
 impl Tree {
@@ -59,8 +72,11 @@ impl Tree {
             is_shown: false,
             width,
             open: BTreeMap::new(),
+            ignored: BTreeMap::new(),
             rows: Vec::new(),
             chosen: None,
+            followed: None,
+            typed: (String::new(), cx.background_executor().now()),
             menu: None,
             input: None,
             moving: None,
@@ -81,20 +97,19 @@ impl Tree {
     }
 
     fn arrange(&mut self) {
+        self.ignored.retain(|folder, _| self.open.contains_key(folder)); // They can be many.
         self.rows.clear();
-        self.add_rows(&self.root.clone(), 0);
-        if self.rows.is_empty() {
-            self.chosen = None;
-        }
+        self.add_rows(&self.root.clone(), 0, false);
     }
 
-    fn add_rows(&mut self, folder: &str, depth: usize) {
+    fn add_rows(&mut self, folder: &str, depth: usize, is_ignored: bool) {
         let Some(Some(entries)) = self.open.get(folder) else { return };
         for Entry { name, is_dir } in entries.clone() {
+            let is_ignored = is_ignored || self.ignored.get(folder).is_some_and(|names| names.contains(&name));
             let path = Path::new(folder).join(name).to_string_lossy().into_owned();
-            self.rows.push(Row { path: path.clone(), is_dir, depth });
+            self.rows.push(Row { path: path.clone(), is_dir, depth, is_ignored });
             if is_dir {
-                self.add_rows(&path, depth + 1);
+                self.add_rows(&path, depth + 1, is_ignored);
             }
         }
     }
@@ -110,6 +125,16 @@ impl Tree {
     pub fn selected(&self) -> Option<(&str, bool)> {
         let row = &self.rows[self.chosen_index()?];
         Some((&row.path, row.is_dir))
+    }
+
+    /// Leaves a row that goes away, for the next one in its folder. After the last one, it is the one before, or the folder.
+    pub fn choose_beside(&mut self, path: &str) {
+        let Some(index) = self.index_of(path) else { return };
+        let depth = self.rows[index].depth;
+        let (above, below) = (&self.rows[..index], &self.rows[index + 1..]);
+        let next = below.iter().position(|row| row.depth <= depth).filter(|next| below[*next].depth == depth);
+        let before = || above.iter().rposition(|row| row.depth <= depth);
+        self.choose(next.map(|next| index + 1 + next).or_else(before).unwrap_or(index));
     }
 
     fn choose(&mut self, index: usize) {
@@ -133,7 +158,33 @@ impl Workspace {
     /// Lists a folder again if it is opened in the tree.
     pub(crate) fn folder_changed(&mut self, path: String, cx: &mut Context<Self>) {
         if self.tree.open.contains_key(&path) {
-            self.ask(Request::ReadDir { path: path.clone() }, Asked::List { path }, cx);
+            self.ask(Request::ReadDir { path: path.clone() }, Asked::List { path: path.clone() }, cx);
+            self.look_for_ignored(path, cx);
+        }
+    }
+
+    fn look_for_ignored(&mut self, path: String, cx: &mut Context<Self>) {
+        let root = self.tree.root.clone();
+        self.ask(Request::Ignored { root, path: path.clone() }, Asked::Ignored { path }, cx);
+    }
+
+    /// A `.gitignore` counts for all folders below it.
+    pub(crate) fn look_at_rules(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(around) = path.strip_suffix(".gitignore").map(Path::new) else { return };
+        let below = self.tree.open.keys().filter(|folder| Path::new(folder).starts_with(around));
+        for path in below.cloned().collect::<Vec<_>>() {
+            self.look_for_ignored(path, cx);
+        }
+    }
+
+    pub(crate) fn rules_were_read(&mut self, path: String, result: Result<Response, Failure>, cx: &mut Context<Self>) {
+        // If the folder is gone, the list says so.
+        if let Ok(Response::Ignored(names)) = result
+            && self.tree.ignored.get(&path) != Some(&names)
+        {
+            self.tree.ignored.insert(path, names);
+            self.tree.arrange();
+            cx.notify();
         }
     }
 
@@ -158,7 +209,9 @@ impl Workspace {
                 // A folder that could be listed before is gone. The news about the folder around it says so too.
                 let is_new = known.is_none();
                 self.tree.open.remove(&path);
-                if is_new {
+                // Nobody opened it by hand if it was for the file in front, whose tab already says that it is gone.
+                let chosen = self.tree.chosen.as_ref().and_then(|chosen| Path::new(chosen).parent());
+                if is_new && !chosen.is_some_and(|around| around.starts_with(&path)) {
                     self.tell(format!("{path} cannot be listed: {}", explain(failure)), cx);
                 }
             }
@@ -166,6 +219,9 @@ impl Workspace {
         }
         let was_missing = self.tree.chosen_index().is_none();
         self.tree.arrange();
+        if self.tree.rows.is_empty() && path == self.tree.root {
+            self.tree.chosen = None;
+        }
         if let Some(input) = &self.tree.input
             && input.from.as_ref().is_some_and(|path| self.tree.index_of(path).is_none())
         {
@@ -181,11 +237,45 @@ impl Workspace {
     }
 }
 
+/// The file in front.
+impl Workspace {
+    /// Chooses the file that has come to the front. While the user goes through the tree, this waits until they leave it. This is called
+    /// before each drawing.
+    pub(crate) fn follow_front(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // A question can be about the chosen row.
+        let is_used = self.tree.focus.is_focused(window) || self.tree.input.is_some() || window.has_active_prompt();
+        let front = self.front_path(cx);
+        if is_used || front == self.tree.followed {
+            return;
+        }
+        self.tree.followed.clone_from(&front);
+        if let Some(path) = front.filter(|path| Path::new(path).starts_with(&self.tree.root)) {
+            self.reveal(&path, cx);
+        }
+    }
+
+    /// Chooses this path in the open folder, and opens the folders around it.
+    pub(crate) fn reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+        let root = Path::new(&self.tree.root).to_owned();
+        for around in Path::new(path).ancestors().skip(1).take_while(|around| *around != root) {
+            let around = around.to_str().unwrap().to_owned();
+            if !self.tree.open.contains_key(&around) {
+                self.tree.open.insert(around.clone(), None);
+                self.folder_changed(around, cx);
+            }
+        }
+        self.tree.chosen = Some(path.into());
+        if let Some(index) = self.tree.chosen_index() {
+            self.tree.choose(index);
+        }
+    }
+}
+
 /// Showing and hiding it.
 impl Workspace {
     /// Shows the tree and gives it the keyboard.
     pub(crate) fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.changes.is_shown = false;
+        (self.changes.is_shown, self.history.is_shown) = (false, false);
         self.tree.is_shown = true;
         window.focus(&self.tree.focus, cx);
         cx.notify();
@@ -227,6 +317,29 @@ impl Workspace {
     fn select_below(&mut self, _: &SelectBelow, _: &mut Window, cx: &mut Context<Self>) {
         self.tree.choose(self.tree.chosen_index().map_or(0, |index| index + 1));
         cx.notify();
+    }
+
+    /// Goes to the next name that begins with what was just typed. If there is none, the letter is the first one of another name.
+    fn type_letter(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Keystroke { modifiers, key_char: Some(letter), .. } = &event.keystroke else { return };
+        // The field for a name is inside the tree, and what is typed there comes by here too.
+        if !modifiers.is_subset_of(&Modifiers::shift()) || !self.tree.focus.is_focused(window) {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let (before, since) = &self.tree.typed;
+        let before = if now.duration_since(*since) < SAME_NAME { before.as_str() } else { "" };
+        let rows = &self.tree.rows;
+        for (typed, step) in [(format!("{before}{letter}"), usize::from(before.is_empty())), (letter.clone(), 1)] {
+            let first = self.tree.chosen_index().map_or(0, |index| index + step);
+            let begins = |row: &Row| name_of(Some(&row.path)).to_lowercase().starts_with(&typed.to_lowercase());
+            let mut around = (first..first + rows.len()).map(|index| index % rows.len());
+            if let Some(index) = around.find(|index| begins(&rows[*index])) {
+                self.tree.typed = (typed, now);
+                self.tree.choose(index);
+                return cx.notify();
+            }
+        }
     }
 
     fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,6 +403,7 @@ impl Workspace {
             .track_focus(&self.tree.focus)
             .on_action(cx.listener(|workspace, _: &keys::NewFile, window, cx| workspace.new_entry(window, cx)))
             .on_action(cx.listener(|workspace, _: &keys::Rename, window, cx| workspace.rename_entry(window, cx)))
+            .on_action(cx.listener(|workspace, _: &keys::MoveToTrash, window, cx| workspace.ask_to_trash(window, cx)))
             .on_action(cx.listener(Self::hide_tree))
             .on_action(cx.listener(Self::leave_tree))
             .on_action(cx.listener(Self::select_above))
@@ -297,6 +411,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::open_folder_row))
             .on_action(cx.listener(Self::close_folder_row))
+            .on_key_down(cx.listener(Self::type_letter))
             .flex_1()
             .min_h_0()
             .px_2()
@@ -315,7 +430,7 @@ impl Workspace {
 
     fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let theme = theme(cx);
-        let Row { path, is_dir, depth } = &self.tree.rows[index];
+        let Row { path, is_dir, depth, is_ignored } = &self.tree.rows[index];
         let menu = path.clone();
         let name = name_of(Some(path)).to_owned();
         let is_open = self.tree.open.contains_key(path);
@@ -357,6 +472,7 @@ impl Workspace {
                 div()
                     .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))
                     .truncate()
+                    .when(*is_ignored, |name| name.text_color(rgb(theme.faint_text)))
                     .child(with_keycaps(name.clone())),
             )
             .on_mouse_down(

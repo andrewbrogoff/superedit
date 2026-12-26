@@ -18,9 +18,9 @@ const MAX_GROUP: usize = 256;
 const MAX_TESTS: usize = 50_000;
 /// The same for all that is read to count them.
 const MAX_BYTES: usize = 16 << 20;
-pub(super) const BATCH: usize = 500;
+pub(super) const BATCH: usize = 400;
 // JSON can escape each byte as six. Leave room for the ellipsis, field names and envelope too.
-const _: () = assert!(BATCH * (6 * (MAX_GROUP + MAX_NAME + MAX_MESSAGE + 3) + 256) <= protocol::MAX_MESSAGE_BYTES);
+const _: () = assert!(BATCH * (6 * (MAX_GROUP + 2 * MAX_NAME + MAX_MESSAGE + 3) + 256) <= protocol::MAX_MESSAGE_BYTES);
 
 /// The part that could be checked, even if another target used a different harness.
 #[derive(Debug, Default)]
@@ -48,6 +48,8 @@ impl Report {
 #[derive(Default)]
 pub struct CargoTests {
     report: Report,
+    folder: Option<PathBuf>,
+    manifests: HashMap<String, PathBuf>,
     built: Option<bool>,
     programs: BTreeMap<String, (PathBuf, String)>,
     docs: HashMap<String, Option<String>>,
@@ -55,25 +57,40 @@ pub struct CargoTests {
     current: Option<Target>,
     bytes: usize,
     cut: bool,
+    filtered: bool,
 }
 
 struct Target {
     group: String,
     documentation: bool,
+    filtered: bool,
     failed: bool,
     in_failure: bool,
     text: String,
 }
 
+/// With an open folder, also looks for the source of each panic inside it.
 /// Shows ordinary output and rendered compiler messages as they arrive. Keeps at most one target's raw report.
 /// Build records need whole lines, but once tests run even a partial line can name a hanging test.
 /// Each target stands on its own. Only [`CargoTests::finish`] can confirm the whole run.
 pub fn read(
+    folder: Option<&Path>,
+    input: impl BufRead,
+    show: impl FnMut(&str),
+    completed: impl FnMut(&[TestResult]),
+) -> CargoTests {
+    read_with_filter(folder, false, input, show, completed)
+}
+
+/// Only a selection is allowed to leave some tests out of a target.
+pub fn read_with_filter(
+    folder: Option<&Path>,
+    filtered: bool,
     mut input: impl BufRead,
     mut show: impl FnMut(&str),
     mut completed: impl FnMut(&[TestResult]),
 ) -> CargoTests {
-    let mut tests = CargoTests::default();
+    let mut tests = CargoTests { filtered, folder: folder.map(Path::to_owned), ..Default::default() };
     while tests.built.is_none() {
         let bytes = match read_line(&mut input, MAX_LINE) {
             Ok(Some(Line::Whole(bytes))) => bytes,
@@ -89,9 +106,6 @@ pub fn read(
             }
         };
         let text = String::from_utf8_lossy(&bytes);
-        if !text.ends_with('\n') || matches!(text, std::borrow::Cow::Owned(_)) {
-            tests.cut = true;
-        }
         if text.starts_with('{')
             && let Ok(value) = serde_json::from_str::<Value>(&text)
         {
@@ -115,13 +129,12 @@ pub fn read(
     let read = crate::test_run::pieces(input, |bytes| {
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
             let counting = tests.built == Some(true) && tests.reserve(part.len());
-            if counting && line.len() <= MAX_LINE {
+            if line.len() <= MAX_LINE {
                 line.extend_from_slice(part);
             }
             let whole = part.ends_with(b"\n");
             // Only a possible rustdoc diagnostic has to wait for the rest of the line.
-            if counting
-                && line.starts_with(b"{")
+            if line.starts_with(b"{")
                 && line.len() <= MAX_LINE
                 && tests.current.as_ref().is_some_and(|target| target.documentation)
             {
@@ -180,12 +193,8 @@ impl CargoTests {
         let target = &value["target"];
         let name = target["name"].as_str()?;
         let kind = target["kind"][0].as_str()?;
-        let kind = if kind.ends_with("lib") { "lib" } else { kind };
-        let (path, version) = value["package_id"].as_str()?.rsplit_once('#')?;
-        let package = match version.split_once('@') {
-            Some((name, _)) => name,
-            None => path.rsplit('/').next()?,
-        };
+        let kind = if kind.ends_with("lib") || kind == "proc-macro" { "lib" } else { kind };
+        let package = protocol::cargo_package(value["package_id"].as_str()?)?;
         if target["doctest"] == true {
             if value["profile"]["test"] == true {
                 self.expected_docs.insert(name.into());
@@ -201,7 +210,11 @@ impl CargoTests {
             && let Some(path) = value["executable"].as_str()
         {
             let file = Path::new(path).file_name()?.to_str()?;
-            let program = (path.into(), format!("{package} · {kind} {name}"));
+            let group = format!("{package} · {kind} {name}");
+            if let Some(file) = value["manifest_path"].as_str() {
+                self.manifests.insert(group.clone(), file.into());
+            }
+            let program = (path.into(), group);
             if self.programs.insert(file.into(), program).is_some() {
                 return None;
             }
@@ -249,6 +262,7 @@ impl CargoTests {
             self.current = Some(Target {
                 group,
                 documentation: doc.is_some(),
+                filtered: self.filtered,
                 failed: false,
                 in_failure: false,
                 text: String::new(),
@@ -261,9 +275,16 @@ impl CargoTests {
     fn end_target(&mut self, completed: &mut impl FnMut(&[TestResult])) {
         let Some(target) = self.current.take() else { return };
         let start = self.report.results.len();
-        if target.parse(&mut self.report.results).is_some() {
+        if target.parse(&mut self.report).is_some() {
             let results = &mut self.report.results[start..];
             for result in results.iter_mut() {
+                if result.outcome == TestOutcome::Failed {
+                    result.place = panic_place(
+                        &result.message,
+                        self.folder.as_deref(),
+                        self.manifests.get(&target.group).map(PathBuf::as_path),
+                    );
+                }
                 let message = &mut result.message;
                 if message.len() > MAX_MESSAGE {
                     // Libtest puts the panic after the test's own output.
@@ -275,10 +296,25 @@ impl CargoTests {
             completed(results);
             self.report.complete = true;
         } else {
-            self.report.lacks_room |= self.report.results.len() == MAX_TESTS;
             self.report.results.truncate(start);
             self.report.unchecked.push(target.group);
         }
+    }
+
+    /// A target filter excludes doc tests. Check the exit against the whole workspace before counting the selection.
+    pub(super) fn selected(mut self, exit: Option<i32>, group: &str, names: Option<&[String]>) -> Report {
+        self.expected_docs.clear();
+        let mut report = self.finish(exit);
+        let mut wanted: HashSet<_> = names.unwrap_or_default().iter().map(String::as_str).collect();
+        report.results.retain(|result| {
+            if protocol::cargo_group(&result.group) != group {
+                return false;
+            }
+            let requested = names.is_none() || wanted.remove(result.name.as_str());
+            report.complete &= requested;
+            requested
+        });
+        report
     }
 
     /// Even if another target aborted, keep each target that gave a complete report.
@@ -297,7 +333,7 @@ impl CargoTests {
 }
 
 impl Target {
-    fn parse(&self, results: &mut Vec<TestResult>) -> Option<()> {
+    fn parse(&self, report: &mut Report) -> Option<()> {
         let mut lines = self.text.lines();
         let mut names = HashSet::new();
         let mut line = if self.documentation {
@@ -306,7 +342,7 @@ impl Target {
             lines.find(|line| !line.is_empty())?
         };
         loop {
-            self.batch(line, &mut lines, results, &mut names)?;
+            self.batch(line, &mut lines, report, &mut names)?;
             let Some(next) = lines.find(|line| !line.is_empty()) else { return Some(()) };
             if self.documentation && next.starts_with("running ") {
                 line = next;
@@ -329,9 +365,10 @@ impl Target {
         &self,
         line: &str,
         lines: &mut Lines<'a>,
-        results: &mut Vec<TestResult>,
+        report: &mut Report,
         names: &mut HashSet<&'a str>,
     ) -> Option<()> {
+        let results = &mut report.results;
         let count = match line {
             "running 1 test" => 1,
             _ => line.strip_prefix("running ")?.strip_suffix(" tests")?.parse::<usize>().ok()?,
@@ -352,12 +389,7 @@ impl Target {
                 Some((name, "should panic" | "compile" | "compile fail")) => name,
                 _ => name,
             };
-            if name.is_empty()
-                || name.len() > MAX_NAME
-                || !names.insert(name)
-                || results.len() == MAX_TESTS
-                || self.group.len() > MAX_GROUP
-            {
+            if name.is_empty() || name.len() > MAX_NAME || !names.insert(name) || self.group.len() > MAX_GROUP {
                 return None;
             }
             let outcome = match state {
@@ -375,6 +407,10 @@ impl Target {
                 }
                 _ => return None,
             };
+            if results.len() == MAX_TESTS {
+                report.lacks_room = true;
+                return None;
+            }
             results.push(TestResult {
                 group: self.group.clone(),
                 name: name.into(),
@@ -391,10 +427,14 @@ impl Target {
             failure_messages(lines, results, failures)?;
             "FAILED"
         };
-        let summary = format!(
-            "test result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in "
-        );
-        let duration = lines.find(|line| !line.is_empty())?.strip_prefix(&summary)?.strip_suffix('s')?;
+        let summary =
+            format!("test result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; ");
+        let rest = lines.find(|line| !line.is_empty())?.strip_prefix(&summary)?;
+        let (left_out, time) = rest.split_once(" filtered out; finished in ")?;
+        if !self.filtered && left_out != "0" || !left_out.bytes().all(|b| b.is_ascii_digit()) || left_out.is_empty() {
+            return None;
+        }
+        let duration = time.strip_suffix('s')?;
         let (seconds, fraction) = duration.split_once('.')?;
         seconds.parse::<u64>().ok()?;
         fraction.parse::<u32>().ok()?;
@@ -436,4 +476,43 @@ fn failure_messages<'a>(
         message.truncate(message.trim_end().len());
     }
     Some(())
+}
+
+/// Rust has printed paths relative to both the package and the workspace. A test can print a path of its own, too.
+fn panic_place(message: &str, folder: Option<&Path>, manifest: Option<&Path>) -> Option<(String, u32)> {
+    let mut panics = message.lines().filter_map(|line| line.strip_prefix("thread '")?.split_once(" panicked at "));
+    let (_, location) = panics.next()?;
+    if panics.next().is_some() {
+        return None;
+    }
+    let location = location.rsplit_once("', ").map_or(location, |(_, location)| location);
+    let (path, column) = location.trim_end_matches(':').rsplit_once(':')?;
+    column.parse::<u32>().ok()?;
+    let (path, line) = path.rsplit_once(':')?;
+    let line = line.parse::<u32>().ok()?.checked_sub(1)?;
+    let path = Path::new(path);
+    if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let folder = folder?;
+    let root = folder.canonicalize().ok()?;
+    let package = manifest?.parent()?.canonicalize().ok()?;
+    if !package.starts_with(&root) {
+        return None;
+    }
+    let mut found = None;
+    for base in package.ancestors() {
+        let candidate = base.join(path);
+        if !candidate.starts_with(&root) {
+            continue;
+        }
+        let Ok(file) = candidate.canonicalize() else { continue };
+        file.strip_prefix(&root).ok()?;
+        if !file.is_file() || found.as_ref().is_some_and(|other| other != &file) {
+            return None;
+        }
+        found = Some(file);
+    }
+    let path = folder.join(found?.strip_prefix(root).ok()?).into_os_string().into_string().ok()?;
+    (path.len() <= MAX_NAME).then_some((path, line))
 }

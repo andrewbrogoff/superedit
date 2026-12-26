@@ -416,6 +416,10 @@ fn a_long_name_is_cut_and_shown_under_the_mouse() {
     let row = screen.cx.debug_bounds(row.leak()).unwrap();
     let button = screen.cx.debug_bounds(format!("button:Stage {}", "name".repeat(20)).leak()).unwrap();
     assert!(button.right() <= row.right(), "{button:?} in {row:?}");
+    // No useful part of the folder fits behind such a name, so none of it is drawn: its place is below the line, which is cut off.
+    let part = |part: &str| format!("{part} of:{}", name.replace('/', MAIN_SEPARATOR_STR)).leak();
+    let (line, folder) = (screen.cx.debug_bounds(part("name")).unwrap(), screen.cx.debug_bounds(part("folder")));
+    assert!(folder.is_none_or(|folder| folder.top() >= line.bottom()), "{folder:?} is not in {line:?}");
     screen.cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     screen.wait(600);
     assert!(screen.sees(&format!("tooltip:{}", name.replace('/', MAIN_SEPARATOR_STR))));

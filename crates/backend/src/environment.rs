@@ -128,7 +128,8 @@ fn with_way_out(failure: Failure) -> Failure {
 /// folder.
 fn chosen_path(choice: &str, folder: &Path) -> PathBuf {
     let in_home = choice.strip_prefix("~/").and_then(|rest| Some(env::home_dir()?.join(rest)));
-    in_home.unwrap_or_else(|| folder.join(choice))
+    // On Windows, a typed `/` becomes `\`, as in all other paths. Some tools compare them as text.
+    in_home.unwrap_or_else(|| folder.join(choice)).components().collect()
 }
 
 fn name_of(path: &Path) -> String {
@@ -253,8 +254,32 @@ impl Check<'_> {
     }
 }
 
+/// Keep Node's usual output next to ours only on versions with the needed result fields and counts.
+pub fn node_reporter(
+    folder: &Path,
+    node: &ToolCommand,
+    cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(Event),
+) -> Option<&'static str> {
+    // Node needs one destination per reporter, including any from a config file.
+    let custom = |options: &str| {
+        let flags = options.replace('_', "-");
+        flags.contains("--test-reporter") || flags.contains("-config-file") || flags.contains("--env-file")
+    };
+    if node.args.iter().any(|arg| custom(arg)) || custom(&env::var("NODE_OPTIONS").unwrap_or_default()) {
+        return None;
+    }
+    let check = Check { folder, cancelled, tell, toolchain: None };
+    let version = semver::Version::parse(&check.version(node, "--version", "v").ok()?).ok()?;
+    match (version.major, version.minor) {
+        (22, 15..) => Some("tap"),
+        (23, 9..) | (24.., _) => Some("spec"),
+        _ => None,
+    }
+}
+
 /// The Python for those who may ask it. A file that the user chose has to say that it is a Python, or `activate` beside it would do
-/// as well. The debugger and the tests do not ask, because a slow answer would hold up Stop. There such a file fails when it starts.
+/// as well. Debugging and pytest use the chosen Python directly and report any error at startup.
 fn asked_python(check: &Check<'_>, chosen: &Chosen) -> Result<Environment, Failure> {
     let environment = python(check.folder, chosen)?;
     let named =

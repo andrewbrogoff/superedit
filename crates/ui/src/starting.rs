@@ -208,9 +208,12 @@ impl Workspace {
             return;
         }
         let program = self.debugger.last.clone().unwrap_or_default();
+        if self.check_rust_tests(window, cx) {
+            return;
+        }
         let is_built = !self.debugger.is_testing && !is_script(&program);
         let source = self.front_path(cx).filter(|path| is_built && is_source_of_built(path));
-        let Some(source) = source else { return self.launch(window, cx) };
+        let Some(source) = source else { return self.launch(window, cx, None) };
         let paths = (program.clone(), source.clone());
         let is_older = cx.background_spawn(async move {
             let time = |path: &str| fs::metadata(path).and_then(|file| file.modified()).ok();
@@ -220,7 +223,7 @@ impl Workspace {
         self.debugger.state = State::Checking(cx.spawn_in(window, async move |workspace, cx| {
             let is_older = is_older.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                if is_older { workspace.ask_about_old(&source, window, cx) } else { workspace.launch(window, cx) }
+                if is_older { workspace.ask_about_old(&source, window, cx) } else { workspace.launch(window, cx, None) }
             });
         }));
     }
@@ -236,14 +239,14 @@ impl Workspace {
             // The dialog of the system or a shortcut may have started another one in the meantime.
             if answer == 1 && !workspace.debugger.is_active() {
                 workspace.debugger.last = Some(program);
-                workspace.launch(window, cx);
+                workspace.launch(window, cx, None);
             }
         });
     }
 
     /// Asks the backend to start the program or the tests.
-    fn launch(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let needs_python = match &self.debugger.tests {
+    pub(crate) fn launch(&mut self, window: &Window, cx: &mut Context<Self>, selection: Option<protocol::TestScope>) {
+        let needs_python = match self.debugger.current_tests() {
             Some(tests) => tests.runner == TestRunner::Pytest,
             None => self.debugger.last.as_ref().is_some_and(|program| program.ends_with(".py")),
         };
@@ -270,7 +273,8 @@ impl Workspace {
         let started = Started { files, at: SystemTime::now() };
         let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
             tests.files = started;
-            DebugRequest::RunTests(tests.runner)
+            tests.changed.clear();
+            DebugRequest::RunTests(tests.runner, selection.unwrap_or_else(|| tests.scope.clone()))
         } else {
             self.debugger.started = started;
             DebugRequest::Launch(Launch {

@@ -7,7 +7,8 @@ use crate::CellColour;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::{Config, Term, TermMode, cell::Flags, test::TermSize};
+pub use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::{Config, Term, cell::Flags, test::TermSize};
 pub use alacritty_terminal::vte::ansi::CursorShape;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, Color, CursorStyle, Handler, LineClearMode, Mode, PrivateMode, Processor, Rgb,
@@ -48,8 +49,8 @@ pub struct Picture {
     pub columns: usize,
     /// From top to bottom. Empty cells at the end of a row are left out.
     pub rows: Vec<Vec<Run>>,
-    /// `None` if the program hides it.
-    pub cursor: Option<Cursor>,
+    /// It has a place even if the program hides it.
+    pub cursor: Cursor,
     /// What the program calls itself. Empty if it says nothing.
     pub title: String,
 }
@@ -85,7 +86,7 @@ pub struct Style {
 }
 
 /// Where the next character goes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cursor {
     /// Counted from the top.
     pub row: usize,
@@ -103,6 +104,7 @@ pub struct Screen {
     unfinished: Vec<u8>,
     held: Held,
     has_changed: bool,
+    has_focus: bool,
     update_ends: Option<Instant>,
 }
 
@@ -176,6 +178,7 @@ impl Screen {
             unfinished: Vec::new(),
             held: Held::Nothing,
             has_changed: true,
+            has_focus: false,
             update_ends: None,
         }
     }
@@ -233,6 +236,19 @@ impl Screen {
         self.grid.colours = colours;
     }
 
+    /// Whether the keys go to the program. If it wants to know, it is told each change.
+    pub fn set_focus(&mut self, has_focus: bool) {
+        if self.has_focus != has_focus && self.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.grid.said.answer(if has_focus { "\x1b[I" } else { "\x1b[O" });
+        }
+        self.has_focus = has_focus;
+    }
+
+    /// What the program has asked for, such as other bytes for the arrow keys.
+    pub fn mode(&self) -> TermMode {
+        *self.grid.term.mode()
+    }
+
     /// What the programs want to know, such as where the cursor is. They read it like something that the user types.
     pub fn take_answers(&mut self) -> Vec<u8> {
         take(&mut self.grid.said.0.borrow_mut().answers)
@@ -254,11 +270,12 @@ impl Screen {
         // `renderable_content` would do this too, but it crashes if half a wide character is left in the first column.
         let Point { line, column: Column(column) } = term.grid().cursor.point;
         let column = if self.grid.is_second_half(line, column) { column - 1 } else { column };
-        let cursor = Cursor { row: line.0 as usize, column, shape: term.cursor_style().shape };
+        let is_shown = self.mode().contains(TermMode::SHOW_CURSOR);
+        let shape = if is_shown { term.cursor_style().shape } else { CursorShape::Hidden };
         Picture {
             columns: self.grid.size.columns.into(),
             rows: (0..i32::from(self.grid.size.rows)).map(|row| self.grid.row(Line(row))).collect(),
-            cursor: term.mode().contains(TermMode::SHOW_CURSOR).then_some(cursor),
+            cursor: Cursor { row: line.0 as usize, column, shape },
             title: self.grid.said.0.borrow().title.clone(),
         }
     }

@@ -86,7 +86,7 @@ impl Search {
         let wanted = self.wanted.clone();
         let goes_on = || wanted.strong_count() > 0 && !is_over.load(Relaxed);
         let unread = AtomicU32::new(0);
-        let files = walker(folder.into()).take_while(|_| goes_on()).filter_map(|entry| {
+        let files = walker(Path::new(folder), None, |_| true).take_while(|_| goes_on()).filter_map(|entry| {
             // An error that names no folder counts, like a folder that holds everything.
             let count = |unread_folder: PathBuf| {
                 let inside = unread_folder.strip_prefix(folder).unwrap_or(Path::new(""));

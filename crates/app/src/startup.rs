@@ -18,7 +18,11 @@ pub fn folder_to_open(argument: &Path) -> Result<PathBuf, String> {
 /// Finds the folder for what must survive a crash, above all unsaved text, and creates it if needed. A new one can be read only by this user.
 pub fn state_folder() -> Result<PathBuf, String> {
     // A relative path would lead into whatever folder we were started in, perhaps the user's project.
-    let place = usual_place().filter(|place| place.is_absolute());
+    private_state(usual_place())
+}
+
+pub(crate) fn private_state(place: Option<PathBuf>) -> Result<PathBuf, String> {
+    let place = place.filter(|place| place.is_absolute());
     let folder = place.ok_or("there is no home folder to keep unsaved text in")?.join("superedit");
     let mut builder = DirBuilder::new();
     // On Windows, the user's own folders are private already, and so is everything in them.

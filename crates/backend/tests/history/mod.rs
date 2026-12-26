@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const TESTS: [(&str, fn()); 5] = [
+pub const TESTS: [(&str, fn()); 6] = [
+    ("a_deleted_file_comes_back_for_the_user_alone_and_never_over_something_or_through_a_link", put_back),
     ("a_trusted_folder_is_recorded_when_it_is_opened_saved_or_changed", every_occasion),
     ("changes_without_a_pause_are_recorded_once_a_minute", no_pause),
     ("nothing_is_recorded_without_trust_or_without_a_place", nothing_recorded),
@@ -20,7 +21,8 @@ pub const TESTS: [(&str, fn()); 5] = [
 ];
 
 #[cfg(unix)]
-pub const WITH_A_BROKEN_GIT: [(&str, fn()); 5] = [
+pub const ONLY_ON_UNIX: [(&str, fn()); 6] = [
+    ("a_put_back_that_stops_in_the_middle_leaves_the_file_to_be_put_back_again", put_back_that_stops),
     ("a_recording_is_not_tried_again_without_trust", trust_taken_back),
     ("a_question_right_after_a_save_waits_for_its_recording", question_after_a_save),
     ("a_recording_is_tried_twice", tried_twice),
@@ -55,16 +57,16 @@ fn next_state(interface: &mut Interface) -> ToolState {
 
 fn versions_of(interface: &mut Interface, request: HistoryRequest) -> Vec<Version> {
     match interface.ask(Request::History(request)) {
-        Ok(Response::Versions(versions)) => versions,
+        Ok(Response::Versions { versions, .. }) => versions,
         other => panic!("{other:?}"),
     }
 }
 
 /// The texts of a file over time, the newest first.
 fn texts(interface: &mut Interface, file: &Path) -> Vec<String> {
-    let versions = versions_of(interface, HistoryRequest::Versions { path: text_of(file) });
+    let versions = versions_of(interface, HistoryRequest::Versions { path: text_of(file), text: None });
     let read = |Version { at, path, .. }| match interface.ask(Request::History(HistoryRequest::Read { at, path })) {
-        Ok(Response::File { text, stamp: its_stamp }) => {
+        Ok(Response::File { text, stamp: its_stamp, .. }) => {
             assert_eq!(its_stamp, stamp(&text));
             text
         }
@@ -73,11 +75,29 @@ fn texts(interface: &mut Interface, file: &Path) -> Vec<String> {
     versions.into_iter().map(read).collect()
 }
 
+/// The files that are gone, once a recording has noticed one.
+fn gone(interface: &mut Interface) -> Vec<Version> {
+    loop {
+        let gone = versions_of(interface, HistoryRequest::Deleted);
+        if !gone.is_empty() {
+            return gone;
+        }
+        assert_eq!(next_state(interface), ToolState::Ready);
+    }
+}
+
+#[cfg(unix)]
+fn rights(file: &Path) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&fs::metadata(file).unwrap().permissions()) & 0o777
+}
+
 fn every_occasion() {
     let home = Home::new("history-occasions", "");
     let project = home.repository("project");
     let (file, picture) = (project.join("file"), project.join("picture"));
     fs::write(&picture, "\0").unwrap();
+    fs::write(project.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(project.join("ignored.log"), "").unwrap();
     let (child, mut interface) = home.backend();
     open(&mut interface, &project, true, &state(&home));
     assert_eq!(next_state(&mut interface), ToolState::Ready);
@@ -87,6 +107,20 @@ fn every_occasion() {
     assert_eq!(interface.save(&file, "saved", Some(stamp("a\nb\nc\n"))), saved("saved"));
     assert_eq!(texts(&mut interface, &file), ["saved", "a\nb\nc\n"]);
 
+    // What the window shows is no version to go back to, and a file without versions has none for a reason.
+    let mut ask = |name: &str, text: Option<&str>| {
+        let path = text_of(&project.join(name));
+        interface.ask(Request::History(HistoryRequest::Versions { path, text: text.map(String::from) }))
+    };
+    let answer = ask("file", Some("saved"));
+    assert!(matches!(&answer, Ok(Response::Versions { versions, bytes }) if versions.len() == 1 && *bytes > 0));
+    let beside = text_of(&project.with_file_name("beside"));
+    for (name, reason) in [("ignored.log", "rule `*.log` in .gitignore, line 1"), (&*beside, "not in the open folder")]
+    {
+        let answer = ask(name, Some(""));
+        assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains(reason)), "{answer:?}");
+    }
+
     fs::write(&file, "by another program").unwrap();
     while texts(&mut interface, &file).len() < 3 {
         assert_eq!(next_state(&mut interface), ToolState::Ready);
@@ -94,16 +128,35 @@ fn every_occasion() {
     assert_eq!(texts(&mut interface, &file), ["by another program", "saved", "a\nb\nc\n"]);
 
     fs::remove_file(&picture).unwrap();
-    let mut deleted = Vec::new();
-    while deleted.is_empty() {
-        assert_eq!(next_state(&mut interface), ToolState::Ready);
-        deleted = versions_of(&mut interface, HistoryRequest::Deleted);
-    }
+    let deleted = gone(&mut interface);
     let [Version { at, path, .. }] = &deleted[..] else { panic!("{deleted:?}") };
     assert_eq!(*path, text_of(&picture));
     let request = HistoryRequest::Read { at: at.clone(), path: path.clone() };
     let answer = interface.ask(Request::History(request));
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("picture")), "{answer:?}");
+    // It is no text, and comes back all the same, but only once.
+    let mut put_back =
+        || interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }));
+    assert_eq!((put_back(), fs::read(&picture).unwrap()), (Ok(Response::Done), b"\0".to_vec()));
+    assert!(matches!(put_back(), Err(Failure::Unsupported(why)) if why.contains("has its name")));
+    #[cfg(unix)]
+    assert_eq!(rights(&picture), 0o600);
+
+    // What was recorded before a rule left the file out is still listed.
+    fs::write(project.join(".gitignore"), "picture\n").unwrap();
+    let request = HistoryRequest::Versions { path: text_of(&picture), text: None };
+    assert!(!versions_of(&mut interface, request).is_empty());
+
+    // A window may still show the list from before a file became a link. Nothing of it is read any more.
+    #[cfg(unix)]
+    {
+        let listed = versions_of(&mut interface, HistoryRequest::Versions { path: text_of(&file), text: None });
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("picture", &file).unwrap();
+        let Version { at, path, .. } = listed[0].clone();
+        let answer = interface.ask(Request::History(HistoryRequest::Read { at, path }));
+        assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("a link leads")), "{answer:?}");
+    }
     end(child, interface);
 }
 
@@ -263,10 +316,10 @@ fn trust_taken_back() {
     wait_until_stuck(&home);
     let file = project.join("file");
     // This is answered after the last try.
-    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
     open(&mut interface, &project, false, &state);
     fs::write(home.0.join("go"), "").unwrap();
-    assert_eq!(interface.answer(question), Ok(Response::Versions(vec![])));
+    assert!(matches!(interface.answer(question), Ok(Response::Versions { versions, .. }) if versions.is_empty()));
     assert!(home.0.join("failed").exists());
     end(child, interface);
 }
@@ -281,10 +334,10 @@ fn question_after_a_save() {
     // The save and the question both come before the first recording ends.
     let file = project.join("file");
     assert_eq!(interface.save(&file, "saved", Some(stamp("a\nb\nc\n"))), saved("saved"));
-    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
     fs::write(home.0.join("go"), "").unwrap();
     let answer = interface.answer(question);
-    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 2), "{answer:?}");
+    assert!(matches!(&answer, Ok(Response::Versions { versions, .. }) if versions.len() == 2), "{answer:?}");
     end(child, interface);
 }
 
@@ -302,7 +355,7 @@ fn other_folder() {
         interface.save(&file, "after the first recording", Some(stamp("a\nb\nc\n"))),
         saved("after the first recording")
     );
-    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
 
     open(&mut interface, &other, true, &state);
     assert_eq!(next_state(&mut interface), ToolState::Ready);
@@ -314,7 +367,7 @@ fn other_folder() {
     interface.news.clear();
     fs::write(home.0.join("go"), "").unwrap();
     let answer = interface.answer(question);
-    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 1), "{answer:?}");
+    assert!(matches!(&answer, Ok(Response::Versions { versions, .. }) if versions.len() == 1), "{answer:?}");
     assert!(!interface.news.iter().any(is_about_history), "nobody wants to hear of that folder now");
     end(child, interface);
 }
@@ -337,4 +390,121 @@ fn end_of_the_backend() {
         time < Duration::from_secs(2)
     });
     assert!(was_quick);
+}
+
+/// Git keeps only the right to run a file. Nobody knows any more who else could read it, and where a link on the way leads by now.
+fn put_back() {
+    let home = Home::new("history-put-back", "");
+    let project = home.repository("project");
+    let (script, folder) = (project.join("deep/in/script"), project.join("deep/in"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&script, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    fs::remove_dir_all(project.join("deep")).unwrap();
+    let [Version { at, path, .. }] = &gone(&mut interface)[..] else { panic!() };
+    let mut put_back =
+        || interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }));
+    assert_eq!((put_back(), fs::read(&script).unwrap()), (Ok(Response::Done), b"#!/bin/sh\n".to_vec()));
+    #[cfg(unix)]
+    assert_eq!(rights(&script), 0o700);
+
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(&folder, "a file where its folder was\n").unwrap();
+    let answer = put_back();
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("the name of its folder")), "{answer:?}");
+    #[cfg(unix)]
+    {
+        fs::remove_file(&folder).unwrap();
+        std::os::unix::fs::symlink(&home.0, &folder).unwrap();
+        let answer = put_back();
+        assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("the folder in is a link")), "{answer:?}");
+        // Its last text can still be seen: there is no file behind the link that a save could write into.
+        let answer = interface.ask(Request::History(HistoryRequest::Read { at: at.clone(), path: path.clone() }));
+        assert!(matches!(&answer, Ok(Response::File { text, .. }) if text == "#!/bin/sh\n"), "{answer:?}");
+        assert_eq!(crate::support::names_in(&home.0).iter().filter(|name| name.contains("script")).count(), 0);
+    }
+    end(child, interface);
+}
+
+/// For the local history, a file that went to the trash is a file that is gone: it is listed, shown and put back like any other.
+#[cfg(target_os = "linux")]
+pub fn trashed() {
+    use crate::trash::{at_home, trash};
+    let home = Home::new("history-trash", "");
+    let project = home.repository("project");
+    let file = project.join("file");
+    let (child, mut interface) = start(&mut at_home(&home));
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert_eq!(trash(&mut interface, &file), Ok(Response::Done));
+    let [Version { at, path, .. }] = &gone(&mut interface)[..] else { panic!() };
+    assert_eq!(*path, text_of(&file));
+    let read = interface.ask(Request::History(HistoryRequest::Read { at: at.clone(), path: path.clone() }));
+    assert!(matches!(&read, Ok(Response::File { text, .. }) if text == "a\nb\nc\n"), "{read:?}");
+
+    // Its name can be taken again meanwhile. What has it now stays, until that goes to the trash too.
+    let put_back = |interface: &mut Interface| {
+        interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }))
+    };
+    fs::write(&file, "newer\n").unwrap();
+    let refused = put_back(&mut interface);
+    assert!(matches!(&refused, Err(Failure::Unsupported(why)) if why.contains("has its name")), "{refused:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "newer\n");
+    assert_eq!(trash(&mut interface, &file), Ok(Response::Done));
+    assert_eq!(
+        (put_back(&mut interface), fs::read_to_string(&file).unwrap()),
+        (Ok(Response::Done), "a\nb\nc\n".into())
+    );
+    assert_eq!(crate::support::names_in(&home.0.join("data/Trash/files")), ["file", "file.2"]);
+    end(child, interface);
+}
+
+/// Half a file under its name would look like the file. It would be gone from the list, and stand in the way of the next try.
+#[cfg(unix)]
+fn put_back_that_stops() {
+    let home = Home::new("history-put-back-stops", "");
+    let project = home.repository("project");
+    let (large, state) = (project.join("large"), state(&home));
+    fs::write(&large, "a".repeat(1 << 20)).unwrap();
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    fs::remove_file(&large).unwrap();
+    gone(&mut interface);
+    end(child, interface);
+    let put_back = |interface: &mut Interface| {
+        let [Version { at, path, .. }] = &versions_of(interface, HistoryRequest::Deleted)[..] else { panic!() };
+        interface.request(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }))
+    };
+    // The system lets these two write no file of more than 64 KiB. It tells the first one so, as when the disk is full, and
+    // ends the second one in the middle of the file.
+    for (on_a_large_file, is_told) in [("trap '' XFSZ; ", true), ("", false)] {
+        let shell = format!("{on_a_large_file}ulimit -f 64; exec \"$0\" --backend");
+        let (mut child, mut interface) = start(
+            home.isolate(std::process::Command::new("sh").arg("-c").arg(shell).arg(std::env::current_exe().unwrap())),
+        );
+        open(&mut interface, &project, true, &state);
+        let answer = put_back(&mut interface);
+        if is_told {
+            let answer = interface.answer(answer);
+            assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("too large")), "{answer:?}");
+            end(child, interface);
+        } else {
+            assert!(!child.wait().unwrap().success());
+        }
+        assert_eq!(
+            crate::support::names_in(&project).iter().filter(|name| name.contains("large")).count(),
+            usize::from(!is_told)
+        );
+        assert!(!large.exists());
+    }
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    let answer = put_back(&mut interface);
+    assert_eq!((interface.answer(answer), fs::read(&large).unwrap().len()), (Ok(Response::Done), 1 << 20));
+    end(child, interface);
 }

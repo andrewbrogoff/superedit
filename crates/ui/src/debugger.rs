@@ -137,12 +137,10 @@ impl Debugger {
 
     /// What the program does, or the tests if they were started last, in a few words.
     pub fn doing(&self) -> String {
-        if !self.is_testing {
-            return self.doing_now().into();
-        }
+        let Some(tests) = self.current_tests() else { return self.doing_now().into() };
         // There is little room, so this must not be at the end.
-        let is_outdated = self.tests.as_ref().is_some_and(TestRun::is_outdated);
-        format!("Tests{}: {}", if is_outdated { ", out of date" } else { "" }, self.tests_doing())
+        let is_outdated = if tests.is_outdated() { ", out of date" } else { "" };
+        format!("Tests{is_outdated}: {}{}", self.tests_doing(), tests.of_what())
     }
 
     fn doing_now(&self) -> &str {
@@ -159,6 +157,7 @@ impl Debugger {
     pub fn tests_doing(&self) -> String {
         let Some(tests) = &self.tests else { return String::new() };
         match &self.state {
+            State::Checking(_) if self.is_testing => "Waiting for rust-analyzer…".into(),
             State::Running if self.is_testing => tests.progress("Running"),
             _ if self.is_testing => self.doing_now().into(),
             _ => tests.how.clone(),
@@ -297,6 +296,7 @@ impl Workspace {
                     _ => exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}")),
                 };
                 self.program_is_over(&how, cx);
+                self.match_rust_tests(None, cx);
             }
             _ => {}
         }

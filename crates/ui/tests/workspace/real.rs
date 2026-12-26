@@ -5,6 +5,7 @@ use futures::{SinkExt, channel::mpsc, executor::block_on};
 use gpui::{ScrollDelta, ScrollEvent, point, px};
 use protocol::{Outbox, frame};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
@@ -215,6 +216,45 @@ fn a_file_saved_through_a_link_is_the_one_in_the_tree() {
     story.shows("theirs").screen.double_click("tree:new.txt");
     story.screen.wait(100);
     assert_eq!(story.screen.texts(), ["theirs"]);
+    story.end();
+}
+
+/// Another program puts a link where the file was, to a file with the same text. The file behind it is one that the user never saw.
+#[cfg(unix)]
+#[test]
+fn a_file_that_became_a_link_is_changed_only_if_the_user_says_so() {
+    let mut story = Story::begin();
+    let file = story.folder.join("main.rs");
+    let lead_to = |target: &str, text: &str| {
+        fs::write(file.with_file_name(target), text).unwrap();
+        std::os::unix::fs::symlink(target, file.with_file_name("new link")).unwrap();
+        fs::rename(file.with_file_name("new link"), &file).unwrap();
+    };
+    let save = |story: &mut Story| {
+        story.screen.press("ctrl-s"); // Maybe before the news is here. Then the backend notices.
+        if !story.screen.sees("button:Save mine") {
+            story.sees("button:Choose").screen.click("button:Choose");
+        }
+    };
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE).screen.type_text("mine ");
+    lead_to("other.rs", CODE);
+    save(&mut story);
+    assert_eq!(story.read("other.rs"), CODE);
+    story.screen.click("button:Save mine");
+    story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
+    assert_eq!(story.read("other.rs"), format!("mine {CODE}"));
+
+    story.screen.type_text("more ");
+    lead_to("third.rs", &format!("mine {CODE}"));
+    save(&mut story);
+    story.screen.click("button:Use theirs");
+    // From now on the tab is about the third file, so the next save goes there without a question.
+    story.shows(&format!("mine {CODE}")).screen.press("ctrl-home").type_text("again ").press("ctrl-s");
+    story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
+    let texts = ["other.rs", "third.rs"].map(|name| story.read(name));
+    assert_eq!(texts, [format!("mine {CODE}"), format!("again mine {CODE}")]);
+    assert!(file.is_symlink());
     story.end();
 }
 
@@ -452,6 +492,33 @@ fn check_link_after_move(config: &str) {
     story.end();
 }
 
+/// One test from its sign, then another one with all its cases, and from the list only the case that has failed.
+#[test]
+fn a_part_of_the_tests_runs_with_pytest() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    if !Command::new(python).args(["-c", "import pytest"]).output().unwrap().status.success() {
+        return; // Not everybody has it.
+    }
+    let folder = empty_folder("python");
+    let code = "import pytest\n\n@pytest.mark.parametrize('count', ['a b', 'c'])\ndef test_total(count):\n    \
+        assert ' ' in count\n\ndef test_other():\n    pass\n";
+    fs::write(folder.join("test_prices.py"), code).unwrap();
+    let mut story = Story::open(folder, empty_folder("state"), "Trust");
+    story.sees("tree:test_prices.py").screen.double_click("tree:test_prices.py");
+    story.sees("button:Run test_other").screen.click("button:Run test_other");
+    story.sees("button:test_other: passed. Run again").sees("tick before all");
+    assert!(story.screen.sees("chosen test:test_other") && story.screen.sees("button:Run test_total"));
+
+    story.screen.press("down down down down ctrl-shift-f10");
+    story.sees("button:test_total: 1 failed, 1 passed. Run again");
+    story.until("the end", |screen| !screen.sees("why:Running, 2 of 2: 1 failed, 1 passed · test_total"));
+    // The failed one comes first in its file.
+    story.screen.press("alt-4 down down ctrl-shift-f10");
+    story.sees("chosen test:test_total[c]").sees("button:test_total: failed. Run again");
+    assert!(story.screen.sees("button:Run test_other"), "only what ran has a result");
+    story.end();
+}
+
 /// Two packages of Rust, and what Cargo itself says about them.
 #[test]
 fn the_tests_of_cargo_are_listed() {
@@ -469,8 +536,11 @@ fn the_tests_of_cargo_are_listed() {
     let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
     story.sees("tree:Cargo.toml").screen.press("shift-f10");
     // The cross is there while the others still run.
-    let running = ["why:Running: 1 failed, 1 passed", "why:Running: 1 failed, 2 passed"];
-    story.until("the end", |screen| screen.sees("cross before all") && !running.iter().any(|how| screen.sees(how)));
+    // News of the files above can come so late that it counts as a change during the run.
+    let running = ["1 failed", "1 failed, 1 passed", "1 failed, 2 passed"]
+        .map(|sum| [format!("why:Running: {sum}"), format!("why:Running: {sum}, out of date")]);
+    let is_running = |screen: &mut Screen| running.iter().flatten().any(|how| screen.sees(how));
+    story.until("the end", |screen| screen.sees("cross before all") && !is_running(screen));
     for row in [
         "test:first · lib first: 1 failed, 1 passed",
         "test:wrong: failed",

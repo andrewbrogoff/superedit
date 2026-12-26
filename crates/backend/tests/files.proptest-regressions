@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 77395be6073aba45f67084ddecc5b191bf2715a0017ba1ad8383617b9f12ac30 # shrinks to steps = [Save { text: "é\n", expected: WhatIsThere }, RepeatLastSave, Save { text: "é\n", expected: Nothing }, Save { text: "a", expected: SomethingElse }, OtherProgramDeletes, Save { text: "a", expected: Nothing }, RepeatLastSave, Save { text: "a", expected: SomethingElse }, Save { text: "b\r\n", expected: WhatIsThere }]

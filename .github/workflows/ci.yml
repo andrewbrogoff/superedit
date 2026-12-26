@@ -47,6 +47,10 @@ jobs:
       - name: Install Linux packages
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - name: Let the tests of the trash mount a disk that only they see
+        if: runner.os == 'Linux'
+        # For the whole machine, because it lives for only one run. A profile for the one test program would be more to look after.
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Rust
         run: rustup toolchain install
       - name: Install debuggers
@@ -126,6 +130,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 # As for the tests above.
       - run: rustup toolchain install
       - run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"

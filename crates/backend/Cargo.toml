@@ -29,11 +29,18 @@ text.workspace = true
 nix.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+trash = "=5.4.2"
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+jiff = { version = "0.2", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
+
 [target.'cfg(windows)'.dependencies]
 flume = { version = "0.12", default-features = false, features = ["select"] }
 polling = "3"
 serde.workspace = true
 win32job = "2.1"
+winapi-util = "0.1"
 winsafe = { version = "0.0.29", features = ["kernel"] }
 
 [dev-dependencies]
