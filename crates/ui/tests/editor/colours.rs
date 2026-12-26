@@ -276,20 +276,21 @@ impl Screen {
     }
 }
 
-/// In broken code, reading only the changed parts can lead to another tree: here `return` had no colour. That is so until a rest.
+/// In broken code, tree-sitter can come to another tree if it reads only what changed: after this one key, `return` had no colour.
+/// That is so until a rest.
 #[test]
 fn broken_code_has_its_colours_after_a_rest() {
-    let mut screen = open(CPP, Language::Cpp);
-    for action in ["`", "wait", "\"", "up", "*", "up", "wait", "<", "rest"] {
-        screen.act(action);
-    }
-    assert_eq!(screen.syntax(), open(&screen.text(), Language::Cpp).syntax(), "{}", screen.text());
+    let mut screen = open("a>ape { public: int area() { return 42; } };\n", Language::Cpp);
+    screen.act("delete");
+    screen.act("rest");
+    assert_eq!(screen.syntax_of("return"), Syntax::Keyword);
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(50))]
 
-    /// Reading only what changed must find the same colours as reading everything. In broken code that is so only after a rest.
+    /// Reading only what changed finds the same colours as reading everything if the code has no mistake, however broken it was before.
+    /// In broken code that is so only after a rest.
     #[test]
     fn after_random_edits_the_colours_are_those_of_a_fresh_editor(
         sample in 0..SAMPLES.len(),

@@ -355,7 +355,8 @@ small window lists them. Each edit moves the places on the way back along with t
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 5. Five seconds after the last change, a new `Reader` reads the document afresh. The old one takes the old trees apart and ends. Only then does the
-   system get their memory back, which can be more than 100 MB.
+   system get their memory back, which can be more than 100 MB. Broken code also gets its final colours then: tree-sitter can come to another tree
+   for it if it reads only what changed. In code without a mistake, the colours are the final ones at once.
 
 ## Choosing a theme, dark or light
 

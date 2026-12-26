@@ -289,7 +289,8 @@ impl Editor {
     /// Reads the document for its colours on another thread, unless that is done or already going on.
     ///
     /// The new tree shares pieces with the old one, which saves time. But they lie all over the old one's memory, and the system does not
-    /// get that back. So a while after the last change, the document is read `afresh`: by a new thread, and without the old tree.
+    /// get that back. And in broken code, it can be another tree than without the old one, with other colours. So a while after the last change,
+    /// the document is read `afresh`: by a new thread, and without the old tree.
     fn parse(&mut self, afresh: bool, cx: &mut Context<Self>) {
         let Some(highlighter) = &mut self.highlighter else { return };
         if self.parsing || (highlighter.is_read() && !afresh) {
