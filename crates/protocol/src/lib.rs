@@ -91,3 +91,19 @@ pub fn source_path(relative: &std::path::Path) -> bool {
             windows_name(&name) && name != ".git" && name != ".env" && !name.starts_with(".env.")
         })
 }
+
+/// Splits off a command-line place, such as `:12:5`. Unlike a compiler message, it must end at the last digit.
+pub fn file_place(argument: &str) -> (&str, Option<text::Point>) {
+    fn last(name: &str) -> Option<(&str, u32)> {
+        let (path, digits) = name.rsplit_once(':')?;
+        if path.is_empty() || digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        Some((path, digits.parse().unwrap_or(u32::MAX).saturating_sub(1)))
+    }
+    let Some((path, number)) = last(argument) else { return (argument, None) };
+    match last(path) {
+        Some((path, line)) => (path, Some(text::Point { line, utf16: number })),
+        None => (path, Some(text::Point { line: number, utf16: 0 })),
+    }
+}

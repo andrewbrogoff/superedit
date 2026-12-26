@@ -301,6 +301,7 @@ pub fn window_options(monitors: &[Monitor], state_dir: &Path) -> WindowOptions {
     };
     let window_bounds = if is_maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
     WindowOptions {
+        app_id: Some("superedit".into()),
         window_bounds: Some(window_bounds),
         window_min_size: Some(LEAST_SIZE),
         display_id: monitor.map(|monitor| monitor.id), // Windows wants to hear it for any screen but the main one.
@@ -328,6 +329,15 @@ fn moved_into(visible: Bounds<Pixels>, place: Bounds<Pixels>) -> Bounds<Pixels> 
 
 fn folders(state_dir: &Path) -> Vec<Folder> {
     state_file::read(state_dir, FOLDERS).unwrap_or_default()
+}
+
+/// The deepest recent folder containing an absolute file, then its nearest working copy, then its parent.
+pub fn folder_for_file(state_dir: &Path, file: &Path) -> std::path::PathBuf {
+    let recent = folders(state_dir);
+    let mut parents = file.ancestors().skip(1);
+    let known = parents.clone().find(|parent| recent.iter().any(|folder| parent == &Path::new(&folder.path)));
+    let project = || parents.find(|parent| parent.join(".git").exists());
+    known.or_else(project).unwrap_or_else(|| file.parent().unwrap_or(file)).to_owned()
 }
 
 /// Coming back.

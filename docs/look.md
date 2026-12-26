@@ -106,7 +106,13 @@ From top to bottom:
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
-- `superedit` without a folder opens the one that was opened last. If it is gone, a line says so, and the window asks for one.
+- `superedit` with no argument opens the last folder. If it is gone, a line says so, and the window asks for one.
+- `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
+  A name that exists wins over the numbers at its end. Use `superedit -- -notes` for a name starting with a dash.
+  A new file gets an empty tab and stays off disk until you save it.
+- If a window already has the folder open, it takes the file. A folder argument alone brings that window forward.
+  The command prints “opened in the running window”. Some desktops only mark the window in the taskbar.
+  A file waits for any question on the screen so your answer still goes to the question.
 - Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
   are open. If no file was in front, it is the first one. Unsaved texts come first. A file that is gone, or that cannot be read as text any more, is left out, and nothing is said. If the backend
   ends meanwhile, the next one reads the tabs that are missing.

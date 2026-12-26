@@ -1,9 +1,10 @@
 //! What must be known before the window opens: the folder to work on, and where to keep what must survive a crash.
 //! On Linux, also a setting for the window's memory.
 
-use std::env;
 use std::fs::DirBuilder;
 use std::path::{Path, PathBuf, absolute};
+use std::{env, io};
+use ui::running::{self, OpenFile};
 
 /// Turns the folder from the command line into an absolute path, or says why it cannot be opened.
 pub fn folder_to_open(argument: &Path) -> Result<PathBuf, String> {
@@ -13,6 +14,43 @@ pub fn folder_to_open(argument: &Path) -> Result<PathBuf, String> {
         return Err(format!("{} is not a folder", folder.display()));
     }
     Ok(folder)
+}
+
+/// Resolves an explicit argument in the caller's working directory. A running window may take it instead.
+pub fn window_to_open(argument: &Path, state_dir: PathBuf) -> Result<Option<ui::Options>, String> {
+    let explain = |error: std::io::Error| format!("{} cannot be opened: {error}", argument.display());
+    let name = argument.to_str().ok_or_else(|| format!("{} is not a Unicode name", argument.display()))?;
+    let (name, point) = if argument.exists() { (name, None) } else { protocol::file_place(name) };
+    let path = absolute(name).map_err(explain)?;
+    let (folder, file) = if path.is_dir() {
+        if point.is_some() {
+            return Err(format!("{} is a folder. Give a file to open at that line.", path.display()));
+        }
+        (Some(ui::real_folder(&path)), None)
+    } else {
+        let path = file_path(&path).map_err(explain)?;
+        (None, Some(OpenFile { path, point }))
+    };
+    if running::send(&state_dir, folder.as_deref(), file.as_ref()).map_err(explain)? {
+        return Ok(None);
+    }
+    let folder = folder.or_else(|| file.as_ref().map(|file| ui::folder_for_file(&state_dir, Path::new(&file.path))));
+    Ok(Some(ui::Options { folder, file, state_dir, smoke: false }))
+}
+
+/// Follow links before choosing a window. For a new file only the parent has to exist.
+fn file_path(path: &Path) -> io::Result<String> {
+    let path = match path.symlink_metadata() {
+        Ok(_) if path.metadata()?.is_file() => ui::real_folder(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().filter(|parent| parent.is_dir()).ok_or(error)?;
+            protocol::tree_path(parent, path)?;
+            ui::real_folder(parent).join(path.file_name().unwrap())
+        }
+        Err(error) => return Err(error),
+        _ => return Err(io::Error::other("choose a regular file")),
+    };
+    path.into_os_string().into_string().map_err(|_| io::Error::other("the name is not Unicode"))
 }
 
 /// Finds the folder for what must survive a crash, above all unsaved text, and creates it if needed. A new one can be read only by this user.

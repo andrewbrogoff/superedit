@@ -126,6 +126,7 @@ pub struct Workspace {
     pub(crate) tools: Tools,
     /// Sends the newest texts to the backend after a short pause.
     sync: Task<()>,
+    listening: Task<()>,
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
@@ -235,6 +236,7 @@ impl Workspace {
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
+            listening: Task::ready(()),
             closing: Vec::new(),
             quitting: false,
         }
@@ -261,6 +263,16 @@ impl Workspace {
 
     /// Opens a folder, given by its absolute path, as an earlier window left it, also with the text that was not saved there.
     pub fn open_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at(folder, None, window, cx);
+    }
+
+    pub(crate) fn open_at(
+        &mut self,
+        folder: &Path,
+        file: Option<crate::running::OpenFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_folder(folder, window, cx);
         if self.store.is_none() {
             return;
@@ -269,6 +281,7 @@ impl Workspace {
         if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
+        self.listening = self.listen(file, window, cx);
     }
 
     /// Opens a folder with nothing but unsaved text, and without asking whether the user trusts it.
@@ -447,7 +460,7 @@ impl Workspace {
     }
 
     /// Adds a tab, and leaves the front and the keyboard as they are. Only the first tab is in front at once.
-    fn add_behind(
+    pub(crate) fn add_behind(
         &mut self,
         document: Document,
         language: Option<Language>,

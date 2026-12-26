@@ -92,3 +92,61 @@ fn unsaved_text_is_kept_in_the_usual_place_of_the_system() {
         assert_eq!(both(relative), Ok(usual));
     }
 }
+
+#[test]
+fn a_place_must_be_at_the_end_and_counts_from_one() {
+    let point = |line, utf16| Some(text::Point { line, utf16 });
+    for (name, path, at) in [
+        (r"C:\a.rs:12", r"C:\a.rs", point(11, 0)),
+        ("a:2:5", "a", point(1, 4)),
+        ("a:1:0", "a", point(0, 0)),
+        ("a:99999999999999", "a", point(u32::MAX - 1, 0)),
+        ("a:12:b:3", "a:12:b", point(2, 0)),
+        ("a:3:4 tail", "a:3:4 tail", None),
+        ("a:", "a:", None),
+        ("a:2:", "a:2:", None),
+        (":3", ":3", None),
+    ] {
+        assert_eq!(protocol::file_place(name), (path, at));
+    }
+}
+
+#[test]
+fn opening_a_file_finds_its_working_copy_then_prefers_a_more_specific_recent_folder() {
+    let home = ui::real_folder(&empty_folder("open-file"));
+    let project = home.join("project");
+    let inner = project.join("src");
+    let parent = inner.join("child");
+    fs::create_dir_all(&parent).unwrap();
+    fs::write(project.join(".git"), "worktree").unwrap();
+    let path = parent.join("name");
+    let open = |file: &Path| superedit::window_to_open(file, home.clone()).unwrap().unwrap();
+    let options = open(&path.with_file_name("name:4:7"));
+    assert_eq!(options.folder.as_ref(), Some(&project));
+    let file = options.file.unwrap();
+    assert_eq!(Path::new(&file.path), path);
+    assert_eq!(file.point, Some(text::Point { line: 3, utf16: 6 }));
+    assert!(!path.exists());
+    fs::create_dir(inner.join(".git")).unwrap();
+    assert_eq!(open(&path).folder.as_ref(), Some(&inner));
+    let recent = serde_json::json!([{"path":home},{"path":parent},{"path":inner}]);
+    fs::write(home.join("folders.json"), recent.to_string()).unwrap();
+    assert_eq!(open(&path).folder.as_ref(), Some(&parent));
+    assert!(superedit::window_to_open(&parent.with_file_name("child:1"), home.clone()).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = parent.join(std::ffi::OsStr::from_bytes(b"\xff"));
+        assert!(superedit::window_to_open(&bad, home.clone()).is_err());
+        let file = parent.join("name:4:7");
+        fs::write(&file, "").unwrap();
+        let chosen = open(&file).file.unwrap();
+        assert_eq!(Path::new(&chosen.path), file);
+        assert_eq!(chosen.point, None);
+        let folder = parent.join("notes:3");
+        fs::create_dir(&folder).unwrap();
+        let options = open(&folder);
+        assert_eq!(options.folder, Some(folder));
+        assert!(options.file.is_none());
+    }
+}

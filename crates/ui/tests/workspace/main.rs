@@ -43,6 +43,7 @@ mod read_only;
 mod real;
 mod recovery;
 mod rename;
+mod running;
 mod saving;
 mod screen;
 mod speed;

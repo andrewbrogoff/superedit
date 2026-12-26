@@ -5,21 +5,22 @@ use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use superedit::{connect, finish_cleanup, folder_to_open, run_backend, serve_agent, state_folder};
+use superedit::{connect, finish_cleanup, folder_to_open, run_backend, serve_agent, state_folder, window_to_open};
 use ui::tell_without_window;
 
-const USAGE: &str = "usage: superedit [folder]
+const USAGE: &str = "usage: superedit [--] [folder | file[:line[:column]]]
        superedit mcp [folder]
        superedit --smoke
 
-  Without a folder, the one that was open last opens again.
+  With no argument, the last folder opens again. Lines and columns start at 1.
+  Use -- before a name that starts with a dash.
 
   mcp      answer an AI agent that works in this folder; the program that runs the agent starts this
   --smoke  show some code until the standard input ends (for automated tests)";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
-    let (folder, smoke) = match arguments.as_slice() {
+    let (path, smoke) = match arguments.as_slice() {
         [] => (None, false),
         [only] if only == "--smoke" => (None, true),
         #[cfg(unix)]
@@ -32,18 +33,28 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [first, folder @ ..] if first == "mcp" && folder.len() < 2 => return serve(folder.first()),
-        [folder] if !folder.as_encoded_bytes().starts_with(b"-") => (Some(folder), false),
+        [end, path] if end == "--" => (Some(path), false),
+        [path] if !path.as_encoded_bytes().starts_with(b"-") => (Some(path), false),
         _ => {
             tell_without_window(USAGE);
             return ExitCode::from(2);
         }
     };
-    match options(folder, smoke) {
-        Ok(options) => {
+    // Restart before posting anything, or a slow window would get the same request twice.
+    #[cfg(target_os = "linux")]
+    superedit::restart_with_memory_setting();
+    let options = state_folder().and_then(|state_dir| match path {
+        Some(path) => window_to_open(Path::new(path), state_dir),
+        None => Ok(Some(ui::Options { folder: None, file: None, state_dir, smoke })),
+    });
+    match options {
+        Ok(None) => {
+            println!("opened in the running window");
+            ExitCode::SUCCESS
+        }
+        Ok(Some(options)) => {
             #[cfg(windows)]
             show_first_panic();
-            #[cfg(target_os = "linux")]
-            superedit::restart_with_memory_setting();
             ui::run(connect, options);
             finish_cleanup();
             ExitCode::SUCCESS
@@ -83,9 +94,4 @@ fn show_first_panic() {
         print(panic);
         first.call_once(|| ui::show_if_there_is_no_terminal(&panic.to_string()));
     }));
-}
-
-fn options(folder: Option<&OsString>, smoke: bool) -> Result<ui::Options, String> {
-    let folder = folder.map(|folder| folder_to_open(Path::new(folder))).transpose()?;
-    Ok(ui::Options { folder, state_dir: state_folder()?, smoke })
 }

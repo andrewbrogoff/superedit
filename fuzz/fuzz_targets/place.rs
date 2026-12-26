@@ -8,6 +8,14 @@ use text::{place, split_place};
 
 fuzz_target!(|input: (&str, usize, usize)| {
     let (text, line, column) = input;
+    let (file, point) = protocol::file_place(text);
+    assert!(text.starts_with(file));
+    if point.is_some() {
+        assert!(text[file.len()..].starts_with(':'));
+        assert!(text.ends_with(|c: char| c.is_ascii_digit()));
+    } else {
+        assert_eq!(file, text);
+    }
     let (before, found) = split_place(text);
     match found {
         Some(_) => {

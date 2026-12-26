@@ -1,0 +1,112 @@
+//! Race the command's fallback against a window accepting files and then disappearing.
+//! Each command must know which side took its request, even while other senders clean up.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+use ui::running::{self, OpenFile};
+
+fn listening(name: &str) -> (PathBuf, PathBuf, File) {
+    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&state);
+    let inbox = state.join("windows/1234567890abcdef");
+    fs::create_dir_all(&inbox).unwrap();
+    let lock = File::create_new(inbox.join("lock")).unwrap();
+    lock.lock().unwrap();
+    fs::write(inbox.join("folder"), state.to_str().unwrap()).unwrap();
+    (state, inbox, lock)
+}
+
+#[test]
+fn a_stuck_window_does_not_get_a_file_that_the_caller_has_taken_back() {
+    let (state, inbox, lock) = listening("running-stuck");
+    let now = Instant::now();
+    assert!(!running::send(&state, Some(&state), None).unwrap());
+    assert!(now.elapsed() >= Duration::from_millis(1500));
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 2);
+    drop(lock);
+    fs::write(inbox.join("orphan.request"), "broken").unwrap();
+    assert!(!running::send(&state, Some(&state), None).unwrap());
+    assert!(!inbox.exists());
+}
+
+#[test]
+fn a_sweep_after_a_crash_cannot_take_a_request_away_from_its_sender() {
+    let (state, inbox, lock) = listening("running-cleanup");
+    let outside = state.with_file_name("outside");
+    let file = OpenFile { path: outside.display().to_string(), point: None };
+    assert!(!running::send(&state, Some(&state), Some(&file)).unwrap());
+    // Another window has the parent open. The file belongs to the deeper one.
+    let parent = inbox.with_file_name("0123456789abcdef");
+    fs::create_dir(&parent).unwrap();
+    let parent_lock = File::create_new(parent.join("lock")).unwrap();
+    parent_lock.lock().unwrap();
+    fs::write(parent.join("folder"), state.parent().unwrap().to_str().unwrap()).unwrap();
+    let inside = OpenFile { path: state.join("file").display().to_string(), point: None };
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| running::send(&state, None, Some(&inside)).unwrap());
+        let start = Instant::now();
+        while !fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "request"))
+        {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(lock);
+        assert!(!running::send(&state, Some(&state), None).unwrap());
+        assert!(!sender.join().unwrap());
+    });
+    assert!(!running::send(&state, Some(&state), None).unwrap());
+    assert!(!inbox.exists());
+}
+
+#[test]
+fn a_thousand_requests_while_a_window_exits() {
+    let (state, inbox, lock) = listening("running-race");
+    let (done, answers) = mpsc::channel();
+    let mut accepted = [false; 1000];
+    thread::scope(|scope| {
+        for number in 0..10 {
+            let state = &state;
+            let done = done.clone();
+            scope.spawn(move || {
+                for id in (number..1000).step_by(10) {
+                    let path = state.join(id.to_string()).to_str().unwrap().into();
+                    let file = OpenFile { path, point: None };
+                    let took = running::send(state, Some(state), Some(&file)).unwrap();
+                    done.send((id, took)).unwrap();
+                }
+            });
+        }
+        let start = Instant::now();
+        let mut count = 0;
+        while count < 500 {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            for item in fs::read_dir(&inbox).unwrap() {
+                let path = item.unwrap().path();
+                if path.extension().is_none_or(|extension| extension != "request") {
+                    continue;
+                }
+                let file: OpenFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                let id = Path::new(&file.path).file_name().unwrap().to_str().unwrap().parse::<usize>().unwrap();
+                if fs::remove_file(path).is_ok() {
+                    assert!(!std::mem::replace(&mut accepted[id], true));
+                    count += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(lock);
+    });
+    drop(done);
+    let mut total = 0;
+    for (id, took) in answers {
+        assert_eq!(took, accepted[id], "request {id}");
+        total += 1;
+    }
+    assert_eq!(total, 1000);
+}
