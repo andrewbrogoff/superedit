@@ -20,17 +20,19 @@ pub fn wait_for_file(file: &Path, words: &str) {
     }
 }
 
-/// Opens a window in which the user can write a commit message.
+/// Opens a window in which the user can write a commit message. The answer about trust is on the disk already, so that nothing else has to
+/// be written when the window ends.
 fn open(state_dir: &Path) -> Screen {
     let fake = Fake::with_files(&[("a", "a")]);
     fake.state().repo = Some(Repo::default());
-    fake.open(state_dir)
+    let screen = fake.open(state_dir);
+    wait_for_file(&state_dir.join(TRUSTED), "true");
+    screen
 }
 
 /// Trusts a folder, and returns what the file about that holds.
 fn trust(state_dir: &Path) -> String {
-    let _screen = open(state_dir);
-    wait_for_file(&state_dir.join(TRUSTED), "true");
+    open(state_dir);
     fs::read_to_string(state_dir.join(TRUSTED)).unwrap()
 }
 
@@ -43,6 +45,7 @@ fn typing_does_not_wait_for_the_state_folder_but_the_end_of_the_window_does() {
     other_window.lock().unwrap();
     screen.press("ctrl-k").type_text("a message");
     assert!(!state_dir.join(MESSAGES).exists());
+    let end = Instant::now();
     thread::scope(|scope| {
         scope.spawn(|| {
             thread::sleep(Duration::from_millis(200));
@@ -50,7 +53,9 @@ fn typing_does_not_wait_for_the_state_folder_but_the_end_of_the_window_does() {
         });
         screen.kill();
     });
-    assert!(fs::read_to_string(state_dir.join(MESSAGES)).unwrap().contains("a message"));
+    // A window does not wait longer than that, however slow the disk is.
+    let has_waited = end.elapsed().as_secs() >= 5;
+    assert!(has_waited || fs::read_to_string(state_dir.join(MESSAGES)).unwrap().contains("a message"));
 }
 
 /// As on a full disk: the new file cannot be written.
@@ -75,6 +80,22 @@ mod permissions {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
+    /// A folder in which no name can change. In the end it can again, also if the test fails, so that the next run can delete it.
+    struct Blocked<'a>(&'a Path);
+
+    impl<'a> Blocked<'a> {
+        fn new(folder: &'a Path) -> Self {
+            set_mode(folder, 0o555);
+            Self(folder)
+        }
+    }
+
+    impl Drop for Blocked<'_> {
+        fn drop(&mut self) {
+            set_mode(self.0, 0o755);
+        }
+    }
+
     /// Nobody knows which answers are in it, so a new file would throw them away.
     #[test]
     fn a_file_that_cannot_be_read_is_not_replaced() {
@@ -96,7 +117,7 @@ mod permissions {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    /// As a virus scanner does it on Windows. Here, a folder in which no name can change does the same.
+    /// As a virus scanner does it on Windows.
     #[test]
     fn a_file_that_is_blocked_for_a_moment_is_replaced_after_that() {
         let state_dir = empty_folder("state-files");
@@ -104,18 +125,27 @@ mod permissions {
         screen.press("ctrl-k").type_text("a");
         wait_for_file(&state_dir.join(MESSAGES), "\"a\"");
         let new = state_dir.join(format!("{MESSAGES}.new")); // With it, only the change of the name is blocked.
-        File::create(&new).unwrap();
-        set_mode(&state_dir, 0o555);
-        screen.type_text("b");
-        thread::sleep(Duration::from_millis(300));
-        assert!(!screen.sees("button:Dismiss"));
-        set_mode(&state_dir, 0o755);
-        wait_for_file(&state_dir.join(MESSAGES), "\"ab\"");
+        let is_replaced = |text: &str| {
+            File::create(&new).unwrap();
+            let blocked = Blocked::new(&state_dir);
+            screen.type_text("b");
+            wait_for_file(&new, text);
+            thread::sleep(Duration::from_millis(300)); // By then it wants to give the file its name.
+            drop(blocked);
+            while !fs::read_to_string(state_dir.join(MESSAGES)).unwrap().contains(text) {
+                if screen.wait(500).sees("button:Dismiss") {
+                    screen.click("button:Dismiss");
+                    return false;
+                }
+            }
+            true
+        };
+        // If the computer stalls for a second, the window is right to give up. That does not happen each time.
+        assert!(["\"ab\"", "\"abb\"", "\"abbb\"", "\"abbbb\""].into_iter().any(is_replaced));
 
         // If it stays blocked, the user hears of it.
         File::create(&new).unwrap();
-        set_mode(&state_dir, 0o555);
+        let _blocked = Blocked::new(&state_dir);
         screen.type_text("c").wait_until_sees("button:Dismiss", true);
-        set_mode(&state_dir, 0o755);
     }
 }

@@ -143,6 +143,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     let state_dir = empty_folder("state");
     let mut story = Story::open(link.join("sub/.."), state_dir.clone(), "Do not trust");
     story.screen.press("alt-insert").type_text("unsaved");
+    crate::state_files::wait_for_file(&state_dir.join("trusted-folders.json"), "false");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
     let mut screen = Screen::open(connect(Last::default()), &state_dir, &format!("{}/", real.display()));

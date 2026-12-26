@@ -127,6 +127,7 @@ fn a_long_message_from_last_time_can_be_read_after_the_next_frame() {
     let words = "Words that go on in the next row. ".repeat(6);
     let mut screen = fake.open(&state_dir);
     screen.press("ctrl-k").type_text(&words);
+    wait_for_file(&state_dir.join("commit-messages.json"), &words);
     screen.kill();
     let mut screen = fake.open(&state_dir);
     screen.press("alt-0");
