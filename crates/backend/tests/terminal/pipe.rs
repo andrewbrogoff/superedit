@@ -33,11 +33,13 @@ const SHELL: &str = "#!/bin/sh\n: > ran\nstty -echo\nprintf R\nread -r line\neva
 
 #[cfg(unix)]
 pub fn run() {
-    let tests: [(&str, fn()); 21] = [
+    let tests: [(&str, fn()); 23] = [
         ("flow", flow),
         ("cancelled_after_registration", cancelled_after_registration),
         ("numbers", numbers),
         ("running_programs", running_programs),
+        ("answer_before_the_first_key", answer_before_the_first_key),
+        ("resized_while_it_starts", resized_while_it_starts),
         ("slow_window", slow_window),
         ("late_window", late_window),
         ("full_in_both_directions", full_in_both_directions),
@@ -349,6 +351,48 @@ fn running_programs() {
     window.close();
 }
 
+/// Many prompts ask where the cursor is, and only then start their helpers. The answer is not a key of the user.
+#[cfg(unix)]
+fn answer_before_the_first_key() {
+    let mut window = Window::open("answer-first");
+    let (id, _) = window.begin();
+    window.tell(id, TerminalAction::Registered);
+    window.read_until(id, "R");
+    window.tell(id, TerminalAction::Answer(vec![b'x'; MOST_TERMINAL_INPUT + 1]));
+    window.tell(
+        id,
+        TerminalAction::Answer(b"/bin/sleep 100 & printf H; read -r line; printf \"$line\"; read -r line\n".to_vec()),
+    );
+    window.read_until(id, "H");
+    window.tell(id, TerminalAction::Input(b"key".to_vec()));
+    window.tell(id, TerminalAction::Answer(b"-answer\n".to_vec()));
+    window.read_until(id, "Hkey-answer");
+    assert_eq!(
+        window.interface.ask(Request::Running { terminals: vec![id] }),
+        Ok(Response::Running { programs: vec![] })
+    );
+    assert!(!window.interface.news.contains(&Event::InputRefused { id }));
+    window.tell(id, TerminalAction::Stop);
+    assert_eq!(window.finish(id), ended(None));
+    window.close();
+}
+
+/// The user can drag the edge of the panel before the shell is there.
+#[cfg(unix)]
+fn resized_while_it_starts() {
+    let mut window = Window::open("resized-start");
+    let (id, _) = window.begin();
+    for columns in [70, 60] {
+        window.tell(id, TerminalAction::Resize(TerminalSize { columns, rows: 18, ..SIZE }));
+    }
+    window.tell(id, TerminalAction::Registered);
+    window.read_until(id, "R");
+    window.tell(id, TerminalAction::Input(b"stty size; exit 0\n".to_vec()));
+    assert_eq!(window.finish(id), ended(0));
+    assert!(window.shells[&id].output.ends_with(b"R18 60\r\n"));
+    window.close();
+}
+
 #[cfg(unix)]
 fn slow_window() {
     let mut window = Window::open("slow-window");
@@ -466,7 +510,7 @@ fn job_after_the_shell() {
 fn never_registered() {
     let mut window = Window::open("never-registered");
     let (id, _) = window.begin();
-    // A resize must not wake the Unix starter in place of registration.
+    // Only Registered lets the shell start.
     window.tell(id, TerminalAction::Resize(SIZE));
     let start = Instant::now();
     // The ten seconds must not begin again each time, or they would never end.

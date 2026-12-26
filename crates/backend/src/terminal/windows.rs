@@ -336,6 +336,15 @@ impl Terminal {
         write_frame(self.pipe.as_mut().ok_or(io::ErrorKind::BrokenPipe)?, &request)
     }
 
+    /// As on Unix: what runs by the first key of the user belongs to the prompt.
+    pub fn before_a_key(&mut self) {
+        if self.prompt.is_none() {
+            // A failed look must never hide programs started by this key or a later one.
+            let ids = self.members().unwrap_or_default();
+            self.prompt = Some(ids.into_iter().filter_map(|id| Some((id, creation(id)?))).collect());
+        }
+    }
+
     fn send_input(&mut self, input: &[u8], reading: bool) -> io::Result<()> {
         let writing = !input.is_empty() && !self.writing;
         if (reading || writing)
@@ -344,11 +353,6 @@ impl Terminal {
             self.request(Request::Resize(size))?;
         }
         if writing {
-            if self.prompt.is_none() {
-                // A failed look must never hide programs started by this key or a later one.
-                let ids = self.members().unwrap_or_default();
-                self.prompt = Some(ids.into_iter().filter_map(|id| Some((id, creation(id)?))).collect());
-            }
             self.request(Request::Write(input[..input.len().min(MOST_IN_PIECE)].to_vec()))?;
             self.writing = true;
         }

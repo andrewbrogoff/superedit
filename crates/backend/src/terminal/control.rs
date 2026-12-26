@@ -145,12 +145,16 @@ impl Terminals {
                 }
             }
             action => {
-                if let Some(worker) = self.0.get_mut(&id)
-                    && (worker.shared.registered.load(Relaxed)
-                        || cfg!(windows) && matches!(action, TerminalAction::Resize(_)))
-                    && (worker.shared.takes_input.load(Relaxed) || !matches!(action, TerminalAction::Input(_)))
-                    && worker.actions.send(action).is_ok()
-                {
+                let Some(worker) = self.0.get_mut(&id) else { return };
+                let registered = worker.shared.registered.load(Relaxed);
+                let is_wanted = match action {
+                    // The window says each size once, also while the shell starts. It then waits in the queue.
+                    TerminalAction::Resize(_) => true,
+                    TerminalAction::Input(_) | TerminalAction::Answer(_) => worker.shared.takes_input.load(Relaxed),
+                    _ => registered,
+                };
+                // Any byte in the socket before that of Registered would count as it.
+                if is_wanted && worker.actions.send(action).is_ok() && registered {
                     worker.wake();
                 }
             }
@@ -323,11 +327,21 @@ impl Control {
             return Err(Error::other(""));
         }
         for action in self.actions.try_iter() {
+            let is_from_the_user = matches!(action, TerminalAction::Input(_));
             match action {
-                TerminalAction::Input(bytes) if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT => {
-                    let _ = self.send.send(ToUi::Event(Event::InputRefused { id: self.id }));
+                TerminalAction::Input(bytes) | TerminalAction::Answer(bytes)
+                    if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT =>
+                {
+                    if is_from_the_user {
+                        let _ = self.send.send(ToUi::Event(Event::InputRefused { id: self.id }));
+                    }
                 }
-                TerminalAction::Input(bytes) => self.input.extend(bytes),
+                TerminalAction::Input(bytes) | TerminalAction::Answer(bytes) => {
+                    if is_from_the_user {
+                        terminal.before_a_key();
+                    }
+                    self.input.extend(bytes);
+                }
                 TerminalAction::Resize(size) => terminal.resize(cells(size))?,
                 TerminalAction::Parsed { through } if !self.flow.confirm(through) => {
                     return Err(Error::other("the window confirmed output that it did not get"));
