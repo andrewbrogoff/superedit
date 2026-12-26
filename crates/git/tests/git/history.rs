@@ -358,9 +358,12 @@ fn nothing_is_recorded_while_a_link_to_an_ignore_file_goes_in_circles() {
     isolated("", &[], |sandbox| {
         sandbox.write("local.txt", "a secret\n");
         let history = sandbox.history();
-        for (name, setting) in
-            [("../.gitignore", "~/.gitignore"), ("../.gitignore", "../.gitignore"), (".git/info/exclude", "~/none")]
-        {
+        for (name, setting) in [
+            ("../.gitignore", "~/.gitignore"),
+            ("../.gitignore", "../.gitignore"),
+            (".gitignore", ".gitignore"),
+            (".git/info/exclude", "~/none"),
+        ] {
             sandbox.git(&["config", "core.excludesFile", setting]);
             let place = sandbox.root.join(name);
             sandbox.write(name, "local.txt\n");

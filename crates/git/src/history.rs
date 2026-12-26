@@ -15,7 +15,7 @@ use crate::{LITERAL, Repo, entries, failed, first_line, git, is_gone, output, ou
 use protocol::{Failure, Stamp};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
-use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::Command;
 use std::{env, str};
 use text::MAX_BYTES;
@@ -174,7 +174,8 @@ impl History {
     /// The names of the files that Git does not ignore.
     fn listed(&self) -> Result<HashSet<String>, Failure> {
         let mut command = git(&self.real.root);
-        if Repo::find(&self.real.root)?.is_none() {
+        let repo = Repo::find(&self.real.root)?;
+        if repo.is_none() {
             // Then our repository lists them, by the user's own rules. It must not list what it knows already, because that can be
             // ignored by now, so it gets an index that does not exist.
             self.lead(&mut command).env("GIT_INDEX_FILE", self.store.join("none"));
@@ -188,7 +189,8 @@ impl History {
         // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
         // that is gone or half written for a moment.
         let warnings = String::from_utf8_lossy(&warnings);
-        let is_unread = |line: &&str| line.contains("unable to access") && !is_skipped_link(line);
+        let root = repo.map_or(self.real.root.clone(), |repo| repo.root);
+        let is_unread = |line: &&str| line.contains("unable to access") && !is_skipped_link(line, &root);
         if let Some(warning) = warnings.lines().find(is_unread) {
             let reason = warning.trim_start_matches("warning: ");
             return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
@@ -311,13 +313,13 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
     Ok(real)
 }
 
-/// Whether a warning is about a `.gitignore` of the project that is a link. Git never uses one, so nothing is missing without it.
-/// It does follow a link to `.git/info/exclude` and to the ignore file of the user, which is outside the project.
-fn is_skipped_link(warning: &str) -> bool {
+/// Whether a warning is about a `.gitignore` of the project that is a link. Git never follows one, so nothing is missing without it.
+/// It does follow a link to `.git/info/exclude` and to the ignore file of the user, and then the same reason means that nobody can,
+/// because the link goes in circles.
+fn is_skipped_link(warning: &str, root: &Path) -> bool {
     let name = warning.strip_prefix("warning: unable to access '");
-    let name = name.and_then(|rest| rest.strip_suffix("': Too many levels of symbolic links")).map(Path::new);
-    let is_inside = |name: &Path| name.components().all(|part| matches!(part, Component::Normal(_)));
-    name.is_some_and(|name| is_inside(name) && name.ends_with(".gitignore"))
+    let name = name.and_then(|rest| rest.strip_suffix("': Too many levels of symbolic links"));
+    name.is_some_and(|name| root.join(name).try_exists().is_ok())
 }
 
 /// The names in a listing of Git, without those that are not Unicode.
