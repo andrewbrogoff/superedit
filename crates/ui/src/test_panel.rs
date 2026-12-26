@@ -20,7 +20,7 @@ use gpui::{
     ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Pixels, Role, ScrollStrategy,
     Stateful, Window, div, point, prelude::*, px, relative, rgb,
 };
-use protocol::{TestNews, TestOutcome, TestResult, TestRunner};
+use protocol::{TestNews, TestOutcome, TestResult};
 use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
@@ -97,10 +97,8 @@ fn render_sign((name, lines, colour): Sign, before: &str) -> Div {
 }
 
 fn results_of(debugger: &Debugger) -> Option<&TestResults> {
-    // Node tells nothing yet. If the others are over without a word, such as after a failed build, the output needs the room.
-    let can_tell = |tests: &&TestRun| tests.how.is_empty() || tests.results.are_told();
-    let tests = debugger.tests.as_ref().filter(|tests| tests.runner != TestRunner::Node);
-    tests.filter(can_tell).map(|tests| &tests.results)
+    // Without a report, such as after a failed build, the output needs the room.
+    debugger.tests.as_ref().filter(|tests| tests.how.is_empty() || tests.results.are_told()).map(|tests| &tests.results)
 }
 
 /// Showing it, and going through it with the keyboard.
@@ -203,7 +201,7 @@ impl Workspace {
         self.choose_test_beside(|place| place + 1, cx);
     }
 
-    /// Goes to the chosen test in its file, or opens the chosen file. Cargo tells neither.
+    /// Goes to the chosen test in its file, or opens the chosen file.
     fn open_test(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         let Some(results) = results_of(&self.debugger) else { return };
         let place = match self.test_panel.chosen {

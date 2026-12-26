@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::iter;
 
 /// How the tests can end, in the order in which they are counted for the user.
-const OUTCOMES: [TestOutcome; 8] = [
+const OUTCOMES: [TestOutcome; 9] = [
     TestOutcome::Failed,
     TestOutcome::SetupFailed,
     TestOutcome::CleanupFailed,
@@ -17,6 +17,7 @@ const OUTCOMES: [TestOutcome; 8] = [
     TestOutcome::Skipped,
     TestOutcome::ExpectedFailure,
     TestOutcome::NotCounted,
+    TestOutcome::NoTests,
 ];
 
 pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
@@ -29,6 +30,7 @@ pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
         TestOutcome::Skipped => "skipped",
         TestOutcome::ExpectedFailure => "failed as expected",
         TestOutcome::NotCounted => "not counted",
+        TestOutcome::NoTests => "no tests reported",
     }
 }
 
@@ -42,9 +44,16 @@ type Counts = [usize; OUTCOMES.len()];
 
 /// Such as "2 failed, 17 passed". It is empty if no test is over.
 fn sum(counts: &Counts) -> String {
-    let counts = OUTCOMES.map(|outcome| (counts[outcome as usize], in_words(outcome)));
-    let counts = counts.iter().filter(|(count, _)| *count > 0).map(|(count, words)| format!("{count} {words}"));
-    counts.collect::<Vec<_>>().join(", ")
+    let part = |outcome| {
+        let count = counts[outcome as usize];
+        let words = match outcome {
+            TestOutcome::NoTests if count == 1 => "file without tests",
+            TestOutcome::NoTests => "files without tests",
+            _ => in_words(outcome),
+        };
+        (count > 0).then(|| format!("{count} {words}"))
+    };
+    OUTCOMES.into_iter().filter_map(part).collect::<Vec<_>>().join(", ")
 }
 
 #[derive(Default)]
@@ -74,6 +83,9 @@ pub(crate) struct Group {
 
 impl Group {
     pub fn sum(&self) -> String {
+        if self.counts[TestOutcome::NoTests as usize] == 1 && self.failed.len() + self.others.len() == 1 {
+            return in_words(TestOutcome::NoTests).into();
+        }
         sum(&self.counts)
     }
 }

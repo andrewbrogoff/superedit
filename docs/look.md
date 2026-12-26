@@ -65,19 +65,21 @@ From top to bottom:
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
-  Beside them is how many tests failed, passed or were skipped, and the time. While they run, and after Stop, it also says how many there are.
-  With pytest and Cargo, a list shows each test with its state, and with pytest its time from 1 ms. Files with a failure come first, and in each
+  Beside them is how many tests failed, passed or were skipped, and the time. With pytest it also says how many there are while they run and after Stop.
+  A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
-  number of tests to come, no time, and no way to the test in its file: Enter says that its place is not known. A program that does not report as Rust's own tests
+  number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
-  If the tests end without a word, such as when pytest is missing or a build has failed, there is only the output. For Node there is no list yet, only the output and the
-  exit code, and the panel says that nothing was counted.
-  A tick means that all is well: it was told exactly once what became of every test, at least one has passed, none has failed, everything
-  was counted, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  Node lists each test under its file, with the names of its parents. Suites do not count. If Node passes a file without reporting any tests,
+  the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
+  Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
+  A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
+  If a tool gives no report, such as when pytest is missing or a build has failed, there is only the output and exit code.
+  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
@@ -197,10 +199,13 @@ Rules for all of it:
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
-  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, and from the output of `cargo test`. With pytest, there is room for more than
+  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
+  Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and Node options from a config or env file
+  keep their output without counts. Without process isolation, only the final summary confirms the counts.
+  With pytest and Node there is room for more than
   100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.
-  If there are more tests, the panel says that there are too many. We never change how the tests of pytest run: if something goes wrong while we listen, such as a full
-  disk, the panel says that these are not all results.
+  If there are more tests, the panel says that there are too many. If a full disk interrupts the report from Node or pytest, the tests still run and the panel
+  cannot give a tick.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.

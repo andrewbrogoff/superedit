@@ -552,12 +552,18 @@ The tests take the place of a debugged program, in the window and in the backend
    there were too many.
 5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
-   summary, they are sent as `Event::Tests`, with a `Found` for just these. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
+   summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
-6. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
+6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
+   checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
+   [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
+   the parents' names before each test. The final summary also counts files passed without tests. These get their own rows.
+   A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
+   uses workers, the file summaries too, before the reporter writes `End`.
+7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
-7. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
+8. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
    changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.
