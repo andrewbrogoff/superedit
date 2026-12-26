@@ -418,8 +418,8 @@ impl Compared {
         };
         // Otherwise it was changed itself, as when a formatter makes several lines of it, or it is gone.
         let kept = kept.map(|line| (line - self.first_line) as usize);
-        let changed_itself = || kept.into_iter().chain([same_place]).find(|line| step.new_range().contains(line));
-        Some(self.first_line + found.or_else(changed_itself)? as u32)
+        let same_place = Some(same_place).filter(|line| step.new_range().contains(line));
+        Some(self.first_line + found.or(kept).or(same_place)? as u32)
     }
 }
 

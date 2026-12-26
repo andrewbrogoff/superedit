@@ -11,7 +11,7 @@
 
 use crate::buffer::check_size;
 use crate::motion::{BLANK, column, destination, end_of_blanks, is_whole_word, line_end, word};
-use crate::selection::{follow, normalize};
+use crate::selection::normalize;
 use crate::{Buffer, Change, Edit, EditError, Group, Motion, Selection};
 use std::{collections::BTreeMap, ops::Range};
 
@@ -186,8 +186,7 @@ impl Buffer {
             return self.edit(Vec::new(), Group::New);
         }
         // The sign at the end belongs to the line that is selected.
-        let selections = follow(&selections, &edits, true);
-        self.edit_and_select(edits, selections, Group::New)
+        Ok(self.commit(edits, selections, Group::New, true))
     }
 
     /// The carets, each one line further down. In the last line they stay.

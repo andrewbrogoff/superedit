@@ -177,6 +177,22 @@ fn what_comes_behind_selected_text_is_not_selected() {
     screen.press("ctrl-z ctrl-z").shows("x=1").press("ctrl-shift-z").shows("x = 1").type_text("z").shows("z = 1");
 }
 
+/// The same goes if another program writes it, and Redo selects the same again.
+#[test]
+fn what_another_program_adds_behind_selected_text_is_not_selected() {
+    for keys in ["", "ctrl-z ctrl-shift-z"] {
+        let (fake, mut screen) = open("x = 1\n");
+        screen.press("shift-right");
+        fake.write("a.py", Some("x_long = 1\n"));
+        fake.work(&mut screen);
+        screen.shows("x_long = 1\n");
+        if !keys.is_empty() {
+            screen.press(keys);
+        }
+        screen.type_text("z").shows("z_long = 1\n");
+    }
+}
+
 /// As from Ruff, which makes three lines of each. No old line is left to be found again.
 #[test]
 fn a_breakpoint_goes_along_with_a_line_that_is_split() {
@@ -190,6 +206,18 @@ fn a_breakpoint_goes_along_with_a_line_that_is_split() {
     assert_eq!(screen.shows(new).breakpoints(), [4, 8]);
     assert_eq!(screen.press("ctrl-z").shows(old).breakpoints(), [1, 2]);
     assert_eq!(screen.press("ctrl-shift-z").shows(new).breakpoints(), [4, 8]);
+}
+
+/// The new empty line at the end is the same as an old one further up, but that does not matter here.
+#[test]
+fn a_breakpoint_in_the_last_line_stays_there() {
+    let (old, new) = ("x=1\n\n\n\ny=2", "x = 1\n\n\ny = 2\n");
+    let (fake, mut screen) = open(old);
+    click_number(&mut screen, 4);
+    screen.press("ctrl-alt-l");
+    fake.answer(whole(old, new), &mut screen);
+    assert_eq!(screen.shows(new).breakpoints(), [3]);
+    assert_eq!(screen.press("ctrl-z ctrl-shift-z").shows(new).breakpoints(), [3]);
 }
 
 /// Here the first letter of a line is another one too.
