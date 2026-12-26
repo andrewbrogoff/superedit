@@ -37,7 +37,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use sync::Written;
-use text::{Change, Edit};
+use text::{Change, Edit, MAX_BYTES};
 use writer::{Files, FirstLine, Order, Status, Task, Waiting};
 
 /// How many bytes may wait for the disk. What would exceed this is left out.
@@ -152,12 +152,13 @@ impl Journal {
     /// If it cannot be written, [`Journal::error`] says so, and recovery gives back the text as it was before this change. Later
     /// changes are then ignored until [`Journal::replace`] succeeds: replaying them without this one would produce a wrong text.
     ///
-    /// Returns false if this change or an earlier one was left out, because too much is waiting for the disk. Then the journal needs
-    /// the whole text, as soon as there is room for it.
+    /// Returns false if this change or an earlier one was left out, because it is larger than any whole text, or too much is waiting for
+    /// the disk. Then the journal needs the whole text, as soon as there is room for it.
     pub fn append(&mut self, change: &Change) -> bool {
         let inserted = change.edits.iter().map(|edit| size_of::<Edit>() + edit.insert.len());
         let removed = change.removed.iter().map(|text| size_of::<String>() + text.len());
         let bytes = inserted.chain(removed).sum();
+        self.has_gap |= bytes > MAX_BYTES; // No whole text is so large, so starting again takes less room and time.
         if !self.has_gap && self.has_room(bytes) {
             self.order_text(bytes, Task::Append(change.clone()));
         }
