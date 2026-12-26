@@ -150,7 +150,7 @@ impl Workspace {
 impl Workspace {
     pub(crate) fn choose_tools(&mut self, _: &ChooseTools, window: &mut Window, cx: &mut Context<Self>) {
         let Some(language) = self.tools_language(cx) else { return };
-        let hint = "A part of a name, or a whole path".into();
+        let hint = "A part of a name, or a path".into();
         self.open_picker(Purpose::Tools(language), "Choose the tools", hint, window, cx);
         self.ask_environment(language, cx);
         self.show_offers(window, cx);
@@ -182,7 +182,8 @@ impl Workspace {
         let mut offers: Vec<Offer> = known.iter().filter(fits).cloned().collect();
         offers.sort_by_key(|offer| offer.name != typed); // The exact name before those that only have it in them.
         if found.is_some() && !typed.is_empty() && !known.iter().any(|offer| offer.choice.as_ref() == Some(&typed)) {
-            let about = "Enter takes what you typed. Give a whole path, or a name that the tools of the language know.";
+            let about = "Enter takes what you typed: a path, also one from the open folder or with ~, or a name \
+                         that the tools of the language know.";
             offers.push(Offer {
                 choice: Some(typed.clone()),
                 name: typed,

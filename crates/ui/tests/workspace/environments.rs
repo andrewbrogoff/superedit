@@ -278,7 +278,7 @@ fn a_file_that_cannot_be_used_is_said() {
 
     #[cfg(unix)]
     {
-        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
         let error = fs::read(&file).unwrap_err().to_string();
         let (fake, mut screen) = open(&state_dir);
         assert!(screen.sees(&said(&error)), "this is not the same as no choice");
