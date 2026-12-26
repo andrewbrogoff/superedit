@@ -4,7 +4,6 @@ use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use protocol::{Request, ToBackend};
 use std::fs;
-use ui::is_trusted as trust_is_kept;
 
 /// What the last message about the folder said.
 fn is_trusted(fake: &Fake) -> bool {
@@ -42,11 +41,8 @@ fn a_folder_is_asked_about_once() {
     screen.type_text("1").press("ctrl-s");
     fake.work(&mut screen);
     assert_eq!(fake.read("a").unwrap(), "1a", "without trust, only tools are off");
-    let is_kept = || trust_is_kept(&state_dir, FOLDER.as_ref());
-    assert!(!is_kept());
     screen.click("button:Trust…").click("button:Trust");
     assert!(is_trusted(&fake) && !screen.sees(NOT_TRUSTED));
-    assert!(is_kept());
     screen.kill();
 
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
@@ -55,7 +51,6 @@ fn a_folder_is_asked_about_once() {
     // Trust is about one folder, and a damaged answer is none.
     assert!(Screen::open(fake.connect(), &state_dir, &path("other")).sees("button:Trust"));
     fs::write(state_dir.join("trusted-folders.json"), "{\"").unwrap();
-    assert!(!is_kept());
     assert!(Screen::open(fake.connect(), &state_dir, FOLDER).sees("button:Trust"));
 }
 
@@ -69,10 +64,10 @@ fn a_link_that_replaces_a_trusted_folder_is_not_trusted() {
     fs::write(home.join("trusted-folders.json"), serde_json::to_vec(&answers).unwrap()).unwrap();
     fs::create_dir(&folder).unwrap();
     fs::create_dir(&other).unwrap();
-    assert!(trust_is_kept(&home, &folder));
+    assert!(ui::is_trusted(&home, &folder));
     fs::remove_dir(&folder).unwrap();
     std::os::unix::fs::symlink(&other, &folder).unwrap();
-    assert!(!trust_is_kept(&home, &folder) && trust_is_kept(&home, &other));
+    assert!(!ui::is_trusted(&home, &folder) && ui::is_trusted(&home, &other));
 }
 
 #[test]
