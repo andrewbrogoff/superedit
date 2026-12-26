@@ -15,6 +15,7 @@
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
 //! - one writes all answers and news to the interface.
 
+pub mod cargo_tests;
 mod debug;
 mod environment;
 mod files;
@@ -23,7 +24,7 @@ mod history;
 mod language;
 mod names;
 mod save;
-#[cfg(unix)]
+#[cfg_attr(windows, path = "terminal/windows.rs")]
 pub mod terminal;
 mod test_run;
 mod tools;
@@ -57,19 +58,14 @@ const STOP_LIMIT: Duration = Duration::from_secs(3);
 ///
 /// Every message for the interface goes to `output`, which writes it to the pipe. The caller can thus see what passes.
 pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()> {
-    run_with_terminals(
-        input,
-        output,
-        #[cfg(unix)]
-        terminal::Terminals::default(),
-    )
+    run_with_terminals(input, output, terminal::Terminals::default())
 }
 
 /// Like [`run`], with terminal workers already waiting for registration.
 pub fn run_with_terminals(
     mut input: impl Read,
     output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static,
-    #[cfg(unix)] terminals: terminal::Terminals,
+    terminals: terminal::Terminals,
 ) -> io::Result<()> {
     let (send, messages) = mpsc::sync_channel(WAITING_MESSAGES);
     let (writer_is_alive, writer_ended) = mpsc::channel::<()>();
@@ -78,11 +74,7 @@ pub fn run_with_terminals(
         drop(writer_is_alive);
     });
 
-    let mut dispatcher = Dispatcher::new(
-        send,
-        #[cfg(unix)]
-        terminals,
-    );
+    let mut dispatcher = Dispatcher::new(send, terminals);
     let result = loop {
         match frame::read_frame(&mut input) {
             Ok(Some(message)) => dispatcher.handle(message),
@@ -117,9 +109,7 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 
 /// Gives each message to the thread that does the work. It never waits for one of them.
 struct Dispatcher {
-    #[cfg(unix)]
     terminals: terminal::Terminals,
-    #[cfg(unix)]
     questions: Option<Worker>,
     files: Worker,
     saves: Worker,
@@ -144,14 +134,12 @@ struct Dispatcher {
 }
 
 impl Dispatcher {
-    fn new(send: SyncSender<ToUi>, #[cfg(unix)] terminals: terminal::Terminals) -> Self {
+    fn new(send: SyncSender<ToUi>, terminals: terminal::Terminals) -> Self {
         let (debug, debug_requests) = mpsc::channel();
         let debug_send = send.clone();
         thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
-            #[cfg(unix)]
             terminals,
-            #[cfg(unix)]
             questions: None,
             files: Worker::start(send.clone()),
             saves: Worker::start(send.clone()),
@@ -174,22 +162,16 @@ impl Dispatcher {
             ToBackend::Sync(snapshot) => self.language.sync(&snapshot),
             ToBackend::Close { path } => self.language.close(&path),
             ToBackend::Request { id, body } => self.request(id, body),
-            #[cfg(unix)]
             ToBackend::Terminal { id, action } => self.terminals.tell(id, action),
-            #[cfg(windows)]
-            ToBackend::Terminal { .. } => {}
         }
     }
 
     fn request(&mut self, id: u64, body: Request) {
         match body {
-            #[cfg(unix)]
             Request::Running { terminals } => {
                 let worker = self.questions.get_or_insert_with(|| Worker::start(SyncSender::clone(&self.send)));
                 worker.run(id, self.terminals.running(terminals));
             }
-            #[cfg(windows)]
-            Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
             Request::OpenFolder { path, trusted, history } => self.open_folder(id, path, trusted, history),
             Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
                 let folder = self.folder.clone();
@@ -233,7 +215,6 @@ impl Dispatcher {
         self.trusted_folder = trusted.then(|| folder.clone());
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
-        #[cfg(unix)]
         drop(std::mem::take(&mut self.terminals));
         self.language.open_folder(&folder, trusted);
         let state = history.filter(|_| trusted).map(PathBuf::from);
@@ -265,12 +246,8 @@ impl Dispatcher {
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 self.git.run(id, move || git::run(&folder, request, &stop, &tell));
             }
-            #[cfg_attr(windows, expect(unused_variables, reason = "there is no terminal yet"))]
             Request::StartTerminal { size } => {
-                #[cfg(unix)]
                 let started = self.terminals.start(id, folder, size, SyncSender::clone(&self.send));
-                #[cfg(windows)]
-                let started: Result<(), _> = Err(Failure::Unsupported("There is no terminal on Windows yet.".into()));
                 if let Err(failure) = started {
                     self.files.run(id, || Err(failure));
                 }

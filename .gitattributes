@@ -1,2 +1,4 @@
 # Every checkout gets the same bytes, so tests and formatting behave alike on Windows.
 * text=auto eol=lf
+# What programs sent to a terminal. Each byte counts.
+/crates/ui/tests/recorded/* -text

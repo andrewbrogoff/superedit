@@ -175,6 +175,9 @@ impl Session {
 
     fn advance(&mut self, capacity: usize, input: &mut &[u8]) -> Activity {
         let mut bytes = [0; 8192];
+        if !input.is_empty() {
+            self.terminal.before_a_key();
+        }
         let activity = self.terminal.wait(Some(&self.control), &mut bytes[..capacity], input, None).unwrap();
         *input = &input[activity.written..];
         if let Some(count) = activity.read {
@@ -495,6 +498,7 @@ fn no_list_at_the_first_key(root: &Path) {
         session.advance(1, &mut &[][..]);
     }
     let (files, limit) = use_up_descriptors();
+    session.terminal.before_a_key();
     let key = session.terminal.wait(Some(&session.control), &mut [], b"\n", None);
     drop(files);
     setrlimit(Resource::Nofile, limit).unwrap();

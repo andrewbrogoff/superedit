@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
 dap.workspace = true
 git.workspace = true
 ignore = "0.4"
@@ -26,10 +27,13 @@ text.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
-alacritty_terminal = { version = "=0.26.0", default-features = false }
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
+flume = { version = "0.12", default-features = false, features = ["select"] }
+polling = "3"
+serde.workspace = true
+win32job = "2.1"
 winsafe = { version = "0.0.29", features = ["kernel"] }
 
 [dev-dependencies]

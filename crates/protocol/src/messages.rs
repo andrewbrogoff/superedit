@@ -36,13 +36,16 @@ pub enum ToBackend {
 /// A command that needs no answer of its own. One that makes no sense, such as a size of zero, ends its terminal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalAction {
-    /// The interface can now clean up if the backend dies. Until then only `Stop` counts.
+    /// The interface can now clean up if the backend dies. Until then only `Stop` and `Resize` count.
     Registered,
-    /// One key, one paste or one answer to a question of the program. The program gets all input in the order in which it was sent.
+    /// One key or one paste. The program gets this and each `Answer` in the order in which they were sent.
     /// Nobody takes any before `TerminalStarted` or after the end of the shell.
     /// At most [`MOST_TERMINAL_INPUT`] bytes, or it may not even fit into a message.
     Input(Vec<u8>),
-    /// The window shows this many cells now.
+    /// What the terminal itself says when a program asks, such as where the cursor is. The user did nothing, so this is not their first
+    /// key, and nobody hears about it if it does not fit.
+    Answer(Vec<u8>),
+    /// The window shows this many cells now. The shell gets the newest size even if it was still starting.
     Resize(TerminalSize),
     /// The interface has worked through its output up to here. Without this, the output soon pauses, and with it the program.
     Parsed {
@@ -283,7 +286,7 @@ pub enum Response {
     Versions(Vec<Version>),
     /// The tests are running.
     TestsStarted {
-        /// The whole command, for the user to read.
+        /// The command, for the user to read. What superedit adds to it to hear of each test is left out, because that works only here.
         command: String,
     },
 }
@@ -419,6 +422,8 @@ pub enum Event {
         /// What it printed.
         text: String,
     },
+    /// What became of some tests, in the order in which they ended.
+    Tests(Vec<TestNews>),
     /// The debugged program or the tests ended.
     ///
     /// This and other news of an old program can still come after the answer to `OpenFolder` or `Stop`, but all of it comes before
@@ -791,6 +796,55 @@ pub enum TestRunner {
     Pytest,
     /// `node --test`, for JavaScript.
     Node,
+}
+
+/// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestNews {
+    /// So many tests will run. If this comes several times, the numbers add up.
+    Found(u32),
+    /// One of them is over.
+    Result(TestResult),
+    /// The tool has told everything. Without this, the report was cut off, and the run is no success.
+    End,
+}
+
+/// What became of one test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestResult {
+    /// What it belongs to: the path of a file, or a package and its target.
+    pub group: String,
+    /// Its name in there. It is empty if this is about the whole group.
+    pub name: String,
+    /// How it ended.
+    pub outcome: TestOutcome,
+    /// How long it took.
+    pub microseconds: u64,
+    /// What went wrong, together with what the test has printed, or why it was skipped. Mostly empty.
+    pub message: String,
+    /// The path and the line of the test, if they are known.
+    pub place: Option<(String, u32)>,
+}
+
+/// How a test ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestOutcome {
+    /// It is right.
+    Passed,
+    /// It did not run.
+    Skipped,
+    /// It went wrong, and its author knows that.
+    ExpectedFailure,
+    /// It is wrong.
+    Failed,
+    /// What it needs could not be prepared, so it did not run.
+    SetupFailed,
+    /// It is right, but cleaning up after it went wrong.
+    CleanupFailed,
+    /// The tool cannot read the file, so nobody knows which tests are in it.
+    Unreadable,
+    /// It ran, but its output does not say which tests there were.
+    NotCounted,
 }
 
 /// The program to debug.

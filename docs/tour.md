@@ -533,6 +533,11 @@ The tests take the place of a debugged program, in the window and in the backend
    at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and
    `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.
 
+For Cargo, `read_cargo` uses [`cargo_tests`](../crates/backend/src/cargo_tests.rs) on the one pipe for both streams.
+Cargo prints the diagnostics itself and gives the names of the programs in JSON. `read` matches them to the headings above their tests.
+When a target's tests agree with its summary, the reader passes them on as `Event::Tests`. A target without a reliable count gets one row of its own.
+Only when every target was counted and the exit code agrees does the backend send `TestNews::End`.
+
 ## Inside the backend
 
 1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind
@@ -544,10 +549,9 @@ The tests take the place of a debugged program, in the window and in the backend
 4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them. Then `run_backend`
    ends what is left.
 
-## Starting a Unix terminal
+## Starting a terminal
 
-The window does not offer a terminal yet, and Windows has none. The tests run the backend's [starter](../crates/backend/src/terminal.rs)
-the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child`.
+The window does not offer a terminal yet. The tests talk to the backend over the same pipe that the window uses.
 
 `StartTerminal` asks for the user's shell in the open folder. `Dispatcher::tool_request` refuses it without trust. Otherwise
 [`Terminals::start`](../crates/backend/src/terminal/control.rs) gives it a worker, a thread of its own, and the number of the request names the terminal from then on.
@@ -557,6 +561,10 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 the start of `PATH`. A broken Python environment is left out here, though a language server would refuse it,
 because the user may need this very shell to repair it. The user's own settings, such as `.bashrc`, are read after this and can put another Python first.
 The Rust of the project is left to rustup, which looks at its pin at each call. A choice in `RUSTUP_TOOLCHAIN` would also count after a change of the pin.
+
+### On Unix
+
+[superedit](../crates/app/src/main.rs) is also the [starter](../crates/backend/src/terminal.rs), with `--terminal-child`.
 
 1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
    file number, turns off echo and says it is ready. The worker gives the session number to `register`.
@@ -571,7 +579,7 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
    Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
    The system keeps the process number reserved until the worker lets go of the terminal. `Running` compares the
    leader's name with the shell that was requested and with other shells, so it notices another program there even
-   before the first key. The first key records the numbers and start times of the prompt's helpers. Later helpers and
+   before the first key. The user's first key records the numbers and start times of the prompt's helpers. Later helpers and
    direct launches count as work.
 5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
    even those in other groups. It sends HUP and CONT so a suspended editor can save. After a second it kills what
@@ -579,24 +587,66 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
    If either process dies first, the other does this for all recorded sessions together. A program that starts a
    session of its own with `setsid` stays alive.
 
+### On Windows
+
+1. [`start`](../crates/backend/src/terminal/windows.rs) starts [superedit](../crates/app/src/main.rs) as
+   `--terminal-host` in the installation folder. The host waits on a private pipe. The backend puts it in a new
+   Windows job inside its own job. The interface need not register a session. Stop can cancel the start before the launch
+   message goes out and while the backend waits for the answer.
+2. The backend holds the approved folder and any separate working folder open through launch. If a link redirects either
+   path, the message names the real folder to open. A mounted disk keeps its folder and a mapped drive keeps its letter.
+   The host starts Windows PowerShell from the system directory or runs the requested program directly.
+   Only that program gets the project settings. Alacritty quotes its arguments.
+3. `Terminal::wait` can request one read and one write at a time. A thread wakes the host for these requests and
+   for changes of size. During startup the last resize takes effect when the shell is ready. Early keys are ignored.
+   The host sleeps between requests, console activity and exit. A zero read can mean more is coming,
+   so after exit the host waits for 250 ms of quiet. Time with reads paused does not count.
+4. `programs` checks only this job. The first input records the prompt's helpers by number and start time.
+   A program that has already ended can lose its name during the check and is left out.
+5. On Stop the host leaves first, so console programs get up to a second to save before the backend closes
+   the job. If the backend dies, Windows closes the job immediately. If the interface dies, Windows ends the outer job too.
+6. When the shell exits, `Running` still answers while the worker reads the last output. After each second of
+   reading, excluding pauses for the window, it checks for programs in the job. If any remain, it names them and
+   stops as above. Closing the console to let them save also ends reading, so the message warns of possible lost output.
+
 ## Typing into a terminal and reading from it
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
-then wait for the next thing. The dispatcher only puts orders into a queue and wakes the worker through the socket.
+then wait for the next thing. The dispatcher queues commands and wakes the worker through a Unix socket or a Windows channel.
+One wakeup is enough for all waiting commands. Closing the connection cancels the start or wakes a running terminal.
 
-1. `Input` holds the bytes of a key or a paste. They go to the end of one queue, and the program gets them in that order. If it does not read, at most 1 MiB waits.
-   What does not fit is refused as a whole, and `InputRefused` says so. Stop goes before all input that still waits.
+1. `Input` holds the bytes of a key or a paste, and `Answer` what the terminal itself tells a program that asks. They go to the end of one queue, and the program gets them in that order. If it does not read, at most 1 MiB waits.
+   What does not fit is refused as a whole, and for `Input`, `InputRefused` says so. Stop goes before all input that still waits.
 2. `TerminalOutput` holds what the program printed, up to 32 KiB. The bytes cross the pipe as a list of numbers in the JSON. A second thread sends them, so the worker
    never waits for a slow window.
 3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
-4. When the shell has exited, or after Stop, `Terminal::stop` ends the other jobs. The worker goes on reading meanwhile, because an editor that saves its work at
-   the end can only do so if somebody takes what it prints. After Stop that is thrown away. What still waits in the backend when it sees the end of the shell is never written.
+4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads until quiet unless it has to stop a program as above.
+   On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
-5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a session of its own still holds the terminal open, the output ends once it
+5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
    Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
 6. A size or a position that cannot be right ends its own terminal and no other.
+
+## From the output of a program to a picture of it
+
+This part is in the window's process. No panel shows it yet, so only tests use it.
+
+1. Each [`Terminal`](../crates/ui/src/terminal.rs) has a thread. `Terminal::print` hands it the bytes of a `TerminalOutput` and returns at once, so the window
+   never waits, however much is printed. The thread confirms each piece with `Parsed` when it is done with it, also if nobody looks at the terminal.
+2. [`Screen`](../crates/ui/src/terminal/screen.rs) turns the bytes into rows. `decode` keeps the start of an unfinished character for the next piece, and puts a sign
+   in place of each invalid part. `without_long_strings` leaves out titles and the like above 4 KiB. The rest goes to alacritty_terminal, which knows the control sequences.
+3. `Limited` stands between its parser and its rows. A character gets at most eight signs such as accents, and links and the clipboard are left out. Both screens and
+   the history have at most a million cells together. How many rows of history that leaves is worked out again for each size.
+4. If a program asks something, such as where the cursor is or which colour the background has, the thread sends an `Answer` before it confirms the output.
+5. After each piece, `Worker::show` makes a `Picture` of the visible rows, but only if something has changed and the window has taken the last one with
+   `Terminal::picture`. So there is at most one for each time that the window draws, and none while the terminal is hidden. After that, the window first gets
+   an old picture, and a signal once the new one is there. If a program says that it is in the middle of an update, the rows stay as they were, for at most 150 ms.
+6. `Terminal::resize` only notes the size. The thread takes the newest one before it goes on, changes the rows and sends it to the backend.
+   It says each size only once, so the backend keeps one that comes while the shell still starts, in the queue of the worker. `Screen::resize` halves the width at most, again and
+   again, because alacritty_terminal splits all rows before it drops the oldest.
+7. `Terminal::finish` notes whether the shell has exited or the backend is gone. The last picture stays, and it still follows the size and the theme.
 
 ## Saving a file
 
