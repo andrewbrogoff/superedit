@@ -708,7 +708,11 @@ fn a_relative_link_can_change_its_name_but_not_its_folder() {
     assert_eq!(fs::read_to_string(name("sub/absolute")).unwrap(), "one");
 
     let move_folder = |file| Request::Move { from: name("sub"), to: name("moved"), open: vec![name(file)] };
-    assert!(is_failure_about(&backend.ask(move_folder("sub/absolute")), "points outside"));
+    std::os::unix::fs::symlink(".", name("sub/back")).unwrap();
+    for file in ["sub/back/target", "sub/absolute"] {
+        assert!(is_failure_about(&backend.ask(move_folder(file)), "reached through a link"), "{file}");
+    }
+    assert!(is_failure_about(&backend.ask(move_folder("sub/gone")), "cannot be checked"));
     assert_eq!(backend.ask(move_folder("sub/target")), Ok(Response::Done));
 }
 

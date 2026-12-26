@@ -271,7 +271,7 @@ impl Workspace {
         let tabs = self.editors.iter().filter_map(|editor| editor.read(cx).document.path());
         let open = tabs
             .chain(self.backend.opening_paths())
-            .filter(|path| *path != pending.from && Path::new(path).starts_with(&pending.from))
+            .filter(|path| Path::new(path).parent().is_some_and(|parent| parent.starts_with(&pending.from)))
             .map(str::to_owned)
             .collect();
         let request = Request::Move { from: pending.from.clone(), to: pending.to.clone(), open };

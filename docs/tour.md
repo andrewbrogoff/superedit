@@ -54,9 +54,10 @@ They talk through two pipes, one for each direction. The interface does everythi
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
    Both processes check that the path stays in the project. On Windows they also check for reserved names. The file worker in
    [`names`](../crates/backend/src/names.rs) refuses to go through a link. It can rename the link itself.
-   A relative link must stay in its folder. Before moving a folder, the worker resolves the paths of its open and opening tabs.
-   If a path leads outside that folder or cannot be checked, the move stops so a later save cannot go to another file.
-   Unopened links move with their folder. Neither command needs trust.
+   A relative link must stay in its folder. Before moving a folder, the worker checks each part of the path below it for every
+   open file and every file still opening. A link can lead out and back through the old folder name, so even one that ends inside
+   stops the move. If any part cannot be checked, the move also stops. Closing the tab lets the link move with the folder.
+   Neither command needs trust.
 2. `try_move` waits for earlier saves under the old name, even if their tabs have closed. Further saves and reads wait for the answer. On success `moved` gives
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.

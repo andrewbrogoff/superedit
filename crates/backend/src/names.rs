@@ -23,13 +23,19 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
                     "{from} is a relative link. Moving it to another folder could make it point to another file."
                 )));
             }
-            if !open.is_empty() {
-                let folder = Path::new(&from).canonicalize().map_err(|error| failed(&from, error))?;
-                for path in open {
-                    let real = Path::new(&path).canonicalize().map_err(|error| failed(&path, error))?;
-                    if !real.starts_with(&folder) {
+            // Even a link that ends inside can leave the folder and come back through its old name.
+            for path in open {
+                let mut entry = Path::new(&from).to_owned();
+                for part in protocol::tree_path(&entry, Path::new(&path)).map_err(|error| failed(&path, error))? {
+                    entry.push(part);
+                    let info = entry.symlink_metadata().map_err(|error| {
+                        Failure::Failed(format!(
+                            "{path} cannot be checked: {error}. Close its tab before moving the folder."
+                        ))
+                    })?;
+                    if info.is_symlink() {
                         return Err(Failure::Failed(format!(
-                            "{path} points outside {from}. Close its tab before moving the folder."
+                            "{path} is reached through a link. Close its tab before moving the folder."
                         )));
                     }
                 }

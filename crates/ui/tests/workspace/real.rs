@@ -396,14 +396,23 @@ fn naming_a_folder_moves_open_folders_recent_files_the_way_back_and_closed_break
 #[cfg(unix)]
 #[test]
 fn moving_a_folder_cannot_redirect_a_save_through_an_open_link() {
+    // The second link comes back into src, but only while src still has that name.
+    check_link_after_move("config");
+    check_link_after_move("src/config");
+}
+
+#[cfg(unix)]
+fn check_link_after_move(config: &str) {
     let folder = empty_folder("move an open link").canonicalize().unwrap();
     fs::create_dir(folder.join("src")).unwrap();
-    fs::create_dir(folder.join("other")).unwrap();
-    for path in ["config", "other/config"] {
-        fs::write(folder.join(path), "same").unwrap();
-    }
-    std::os::unix::fs::symlink("../config", folder.join("src/link")).unwrap();
-    let mut story = Story::open(folder.clone(), empty_folder("link state"), "Do not trust");
+    fs::create_dir_all(folder.join("other/src")).unwrap();
+    let redirected = format!("other/{config}");
+    fs::write(folder.join(config), "same").unwrap();
+    fs::write(folder.join(&redirected), "same").unwrap();
+    std::os::unix::fs::symlink(format!("../{config}"), folder.join("src/link")).unwrap();
+    let project = empty_folder("project links").join("project");
+    std::os::unix::fs::symlink(&folder, &project).unwrap();
+    let mut story = Story::open(project, empty_folder("link state"), "Do not trust");
     story.sees("tree:src").screen.double_click("tree:src");
     story.sees("tree:link").screen.double_click("tree:link");
     story
@@ -417,8 +426,8 @@ fn moving_a_folder_cannot_redirect_a_save_through_an_open_link() {
     story.until("the move was answered", |screen| screen.sees("tree:moved") || screen.sees("naming:Rename src"));
     story.screen.click("tab:link").press("ctrl-s");
     story.until("saved", |screen| !screen.has_unsaved_text());
-    assert_eq!(story.read("other/config"), "same");
-    assert_eq!(story.read("config"), "my same");
+    assert_eq!(story.read(&redirected), "same", "{config}");
+    assert_eq!(story.read(config), "my same");
     story.screen.press("ctrl-f4").click("tree:src").press("shift-f6").type_text("other/moved").press("enter");
     story.sees("tree:moved");
     assert_eq!(story.read("other/moved/link"), "same");
