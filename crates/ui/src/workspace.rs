@@ -363,7 +363,7 @@ impl Workspace {
     /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
         if self.reserved(&path) || self.is_moving(&path) && self.position(&path, cx).is_none() {
-            return self.tell("Wait for the rename to finish.".into(), cx);
+            return self.tell(self.wait_for_move(), cx);
         }
         self.place.stop_waiting_for(&path);
         self.wanted = Some((path.clone(), place));
@@ -783,7 +783,7 @@ impl Workspace {
                     Some(path) if editor.read(cx).document.path() == Some(&path) => workspace.save(&editor, window, cx),
                     Some(path) if workspace.reserved(&path) || workspace.is_moving(&path) => {
                         workspace.stop_closing();
-                        workspace.tell("Wait for the rename to finish.".into(), cx);
+                        workspace.tell(workspace.wait_for_move(), cx);
                     }
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
@@ -967,7 +967,7 @@ impl Workspace {
     ///
     /// This can happen long after the user has asked for it, when a save has ended. So the keyboard moves only if it was in the tab.
     /// Then it moves at once, because the next key can come before the next drawing.
-    fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.leave_file(editor, window, cx);
         self.editors.remove(index);

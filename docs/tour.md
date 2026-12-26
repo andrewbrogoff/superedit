@@ -57,6 +57,17 @@ They talk through two pipes, one for each direction. The interface does everythi
    this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
    When the file is small enough again, its text can be changed again. Undo does not go back past that, see `Buffer::forget_history`.
 
+## Finding a file in the tree
+
+1. `follow_front` in [`tree`](../crates/ui/src/tree.rs) runs before each drawing, as `note_front` does. If another file has come to the front,
+   `reveal` chooses it and lists the closed folders around it. Nothing else calls for that, so a folder that the user closes stays closed.
+   While the tree or its field for a name has the keyboard, it waits until the user leaves.
+2. `type_letter` goes to the next row whose name begins with the letters that came quickly one after another.
+3. With each list of a folder, `folder_changed` also asks which names Git ignores. `ignored` in [`walk`](../crates/backend/src/walk.rs) says so. It is
+   the walk of "go to file" from the open folder on, but only as far as this folder, so both always agree. It has a thread of its own, so
+   neither the list nor a save waits for it. `add_rows` passes the colour on to what is inside such a folder. A change of a `.gitignore` asks again for the folders below it. Changes of Git's other files with rules show when
+   the window gets the keyboard back. Git itself is not asked, so a file that it tracks against the rules is faint too.
+
 ## Creating and renaming files
 
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
@@ -79,6 +90,19 @@ They talk through two pipes, one for each direction. The interface does everythi
    If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
    The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
    between that check and the call. A writer that can bypass the permissions and open the reservation can lose writes through that handle.
+5. The trash is a move without a new name: it waits, and others wait for it, as for a rename. `ask_to_trash` first asks the backend what is at
+   the path, and only then the user, unless they have gone on. If something else is there after the answer, it stays. A save changes what is
+   there, so the backend looks on the thread that saves. `trashed` closes the tabs without unsaved text. The others notice that
+   their file is gone, as when another program deletes it. After a disconnect, `check_move` only asks what is at the path now. Tabs close
+   if there is nothing, and stay if that cannot be told.
+6. [`trash`](../crates/backend/src/trash.rs) never copies or deletes. On Linux it renames into the trash of the same disk: the user's own, or
+   else one at the top of that disk. The top is where the disk is mounted, because desktops look for a trash only there. So a project that is
+   mounted itself gets a `.Trash-1000`, with the number of the user. A folder in which something is mounted stays, because emptying the trash
+   would delete that too. That also counts if it is only seen at another path of the same disk. Before the rename, it writes the note that
+   says where the file was, which also takes the name. If that disk has no trash that the user can write to, a line says why
+   and the file stays. If the rename fails, the note goes away again. Windows and macOS do it themselves, and refuse too.
+7. A name that is not Unicode is shown with replacement marks, and another file can really have that name. So `exact` in
+   [`files`](../crates/backend/src/files.rs) refuses to open, rename or move anything by such a name.
 
 ## Starting the backend
 

@@ -10,11 +10,12 @@ use text::MAX_BYTES;
 
 /// Lists a folder: folders first, then files, each by name.
 pub fn read_dir(path: &str) -> Result<Response, Failure> {
+    let folder = exact(path)?;
     let list = || -> io::Result<Vec<Entry>> {
-        fs::read_dir(path)?
+        fs::read_dir(folder)?
             .map(|item| {
                 let item = item?;
-                // A name that is not Unicode is shown with replacement marks. `failed` explains it if the user opens the file.
+                // A name that is not Unicode is shown with replacement marks. `exact` explains it if the user opens the file.
                 let name = item.file_name().to_string_lossy().into_owned();
                 // This follows links, so a link to a folder can be opened like a folder.
                 Ok(Entry { name, is_dir: item.path().is_dir() })
@@ -28,7 +29,7 @@ pub fn read_dir(path: &str) -> Result<Response, Failure> {
 
 /// Reads a text file, or the start of a large one.
 pub fn read_file(path: &str) -> Result<Response, Failure> {
-    let input = open_regular(Path::new(path), OpenOptions::new().read(true)).map_err(|error| failed(path, error))?;
+    let input = open_regular(exact(path)?, OpenOptions::new().read(true)).map_err(|error| failed(path, error))?;
     read_text(path, input)
 }
 
@@ -83,10 +84,18 @@ pub fn open_regular(path: &Path, options: &OpenOptions) -> io::Result<File> {
     options.open(path)
 }
 
+/// The file or folder that the user chose, which every request from the tree has to pass.
+///
+/// A name that is not Unicode arrives with replacement marks. Another file can really have the name with the marks, and it would be the
+/// wrong one. Both look the same, so neither can be used.
+pub fn exact(path: &str) -> Result<&Path, Failure> {
+    if path.contains(char::REPLACEMENT_CHARACTER) {
+        return Err(Failure::Unsupported(format!("{path}: a name that is not valid Unicode cannot be used")));
+    }
+    Ok(Path::new(path))
+}
+
 /// Explains to the user why working with `path` failed.
 pub fn failed(path: &str, error: io::Error) -> Failure {
-    if path.contains(char::REPLACEMENT_CHARACTER) {
-        return Failure::Unsupported(format!("{path}: a name that is not valid Unicode cannot be used"));
-    }
     Failure::Failed(format!("{path}: {error}"))
 }

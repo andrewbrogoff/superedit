@@ -57,4 +57,5 @@ mod test_signs;
 mod themes;
 mod title_bar;
 mod tools;
+mod trash;
 mod tree;

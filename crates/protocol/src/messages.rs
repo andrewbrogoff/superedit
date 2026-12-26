@@ -5,6 +5,7 @@
 
 use crate::Stamp;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use text::Point;
 
 /// A message from the interface to the backend.
@@ -141,14 +142,28 @@ pub enum Request {
         /// Files open or opening below the source, whose links must not redirect a later save.
         open: Vec<String>,
     },
-    /// Identify a file or folder after an interrupted rename.
+    /// Move a file or folder to the trash of the system. Never delete it, and never repeat this after a disconnect.
+    Trash {
+        /// The path of what goes. Of a link, it is only the link.
+        path: String,
+        /// What was there when the user was asked. If it is something else by now, it stays.
+        identity: String,
+    },
+    /// Ask what is at a path: before a question about it, and after an interrupted rename or move to the trash. Earlier saves come first.
     Identity {
-        /// The proposed new path.
+        /// The path of a file or folder. Of a link, it is the link itself.
         path: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
         /// The folder's path.
+        path: String,
+    },
+    /// Ask which names in one folder `ListFiles` leaves out. Answered with `Ignored`, which can take longer than the list.
+    Ignored {
+        /// The path of the open folder, where `ListFiles` begins.
+        root: String,
+        /// The path of that folder or of one below it.
         path: String,
     },
     /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
@@ -217,10 +232,13 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
-    /// The volume and file number, independent of the name and contents.
-    Identity(String),
+    /// The volume, the file number and, except on Windows, the time it was made. Name and contents play no part. `None` if its folder is there and has
+    /// nothing of this name.
+    Identity(Option<String>),
     /// What a folder contains.
     Entries(Vec<Entry>),
+    /// The names that Git ignores there, and what tools keep for themselves, such as `.git`. It does not say whether the folder itself is ignored.
+    Ignored(BTreeSet<String>),
     /// All paths were sent.
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.
