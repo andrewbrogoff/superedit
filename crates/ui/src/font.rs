@@ -1,7 +1,8 @@
 //! The fonts that are part of the program.
 //!
-//! Code is shown in Geist Mono by Vercel, so it looks the same on every system. The file comes unchanged from
-//! <https://github.com/vercel/geist-font>. Characters that it lacks, such as most of Greek, come from a font of the system.
+//! Code is shown in Geist Mono by Vercel, so it looks the same on every system. Its bold face is for the terminal, which comes next. Both
+//! files are unchanged from the tag <https://github.com/vercel/geist-font/tree/v1.10.0>; the archive of that release has others. Characters
+//! that they lack, such as most of Greek, come from a font of the system.
 //!
 //! On Linux, emoji and signs such as `⚠` do not. There GPUI takes them from the system's font for coloured emoji, and on some systems, such
 //! as Fedora, it cannot draw that one and leaves a gap. So they come from `signs.ttf`, a copy of Noto Emoji, in one colour. `signs.py` makes it.
@@ -31,6 +32,7 @@ impl Global for Drawable {}
 pub fn load_fonts(fonts: Arc<dyn PlatformTextSystem>, cx: &mut App) {
     let files = [
         include_bytes!("../fonts/GeistMono-Regular.ttf").as_slice(),
+        include_bytes!("../fonts/GeistMono-Bold.ttf"),
         #[cfg(target_os = "linux")]
         include_bytes!("../fonts/signs.ttf"),
     ];
@@ -68,7 +70,8 @@ pub(crate) fn window_font(cx: &App) -> Font {
     with_signs(font(found.family))
 }
 
-pub(crate) fn code_font() -> Font {
+/// The font for code and the terminal. Add [`Font::bold`] for bold letters, which are just as wide.
+pub fn code_font() -> Font {
     let mut font = font("Geist Mono");
     // A ligature draws several characters as one sign, and then the caret has no place between them. This font has them under `liga`,
     // which GPUI's own `disable_ligatures` leaves on.
