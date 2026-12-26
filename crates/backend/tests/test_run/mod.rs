@@ -136,6 +136,7 @@ fn node_options() {
     );
     for (settings, options) in [
         (json!({}), "--require ./prepare.cjs --test-reporter=dot"),
+        (json!({}), "--require ./prepare.cjs --test_reporter=dot"),
         (json!({"node":["node", "--test-reporter=dot"]}), "--require ./prepare.cjs"),
         (json!({}), "--require ./prepare.cjs"),
     ] {
@@ -152,6 +153,40 @@ fn node_options() {
         }
         assert_eq!(fs::read_to_string(project.join("starts")).unwrap(), "x");
         fs::remove_file(project.join("starts")).unwrap();
+        end(child, interface);
+    }
+
+    #[cfg(unix)]
+    {
+        home.set_tools(&json!({"node": ["env", "TZ=UTC", "node"]}));
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", "--require ./prepare.cjs"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, exit) = result(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        assert!(output.contains("one"));
+        end(child, interface);
+    }
+
+    write(&project, &[("a.test.cjs", "require('node:test')('one', () => {});")]);
+    let help = Command::new("node").arg("--help").output().unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for flag in ["--experimental-default-config-file", "--test-isolation=none"] {
+        if !help.contains(flag.split('=').next().unwrap()) {
+            continue;
+        }
+        write(&project, &[("node.config.json", r#"{"nodeOptions":{"test-reporter":["dot"]}}"#)]);
+        home.set_tools(&json!({"node": ["node", flag]}));
+        let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        if flag.contains("config") {
+            assert!(news.is_empty() && output.lines().any(|line| line.trim() == "."), "{news:?} {output}");
+        } else {
+            assert!(output.contains("one") && !news.contains(&TestNews::End), "{news:?} {output}");
+        }
         end(child, interface);
     }
 }

@@ -178,12 +178,13 @@ Rules for all of it:
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
   Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
-  Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions and a reporter of the user's own in `NODE_OPTIONS` or `tools.json`
-  keep their output without counts. Without process isolation, Node gives no file summaries, so the counts cannot be confirmed.
+  Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and a Node configuration file
+  keep their output without counts. Without process isolation, Node gives no file summaries,
+  so the counts cannot be confirmed.
   With pytest and Node there is room for more than
   100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.
-  If there are more tests, the panel says that there are too many. We never change how the tests of pytest run: if something goes wrong while we listen, such as a full
-  disk, the panel says that these are not all results.
+  If there are more tests, the panel says that there are too many. If a full disk interrupts the report from Node or pytest, the tests still run and the panel
+  cannot give a tick.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.

@@ -41,10 +41,17 @@ impl TestRun {
         let (ToolCommand { program, args }, variables) = find_runner(folder, runner, chosen)?;
         let shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
-        // Node pairs reporters and destinations in order. Leave the user's own pairing alone.
+        // A config file can supply its own reporter destinations.
+        let compatible = |options: &str| {
+            let flags = options.replace('_', "-");
+            !flags.contains("--test-reporter") && !flags.contains("-config-file")
+        };
         let node = runner == TestRunner::Node
-            && !args.iter().any(|arg| arg.contains("--test-reporter"))
-            && !env::var("NODE_OPTIONS").unwrap_or_default().contains("--test-reporter");
+            && args.iter().all(|arg| compatible(arg))
+            && compatible(&env::var("NODE_OPTIONS").unwrap_or_default());
+        // Keep the configured command (for example, env TZ=UTC node) before the starter.
+        let (prefix, args) = args.split_at(if node { args.len() - 1 } else { 0 });
+        command.args(prefix);
         let report = (runner == TestRunner::Pytest || node).then(|| TestReport::new(runner, &mut command)).transpose();
         let report = report.map_err(|error| {
             Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))

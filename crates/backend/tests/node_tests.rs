@@ -15,6 +15,12 @@ fn start(interface: &mut Interface) {
 }
 
 fn run(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String) {
+    let (results, output, complete) = collect(interface, exit);
+    assert!(complete, "{results:?}\n{output}");
+    (results, output)
+}
+
+fn collect(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String, bool) {
     start(interface);
     let mut results = Vec::new();
     let mut output = String::new();
@@ -36,9 +42,8 @@ fn run(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String) {
             }
             Event::DebugEnded { exit: code } => {
                 assert_eq!(code, Some(exit), "{output}");
-                assert!(complete, "{results:?}\n{output}");
                 assert_eq!(found as usize, results.len());
-                return (results, output);
+                return (results, output, complete);
             }
             _ => {}
         }
@@ -217,4 +222,154 @@ fn typescript_as_far_as_node_can_run_it() {
         assert!(results.is_empty());
     }
     interface.end(end);
+}
+
+#[test]
+fn an_early_exit_is_not_an_empty_file() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-early");
+    fs::write(folder.join("good.test.cjs"), "require('node:test')('good', () => {});").unwrap();
+    let file = folder.join("other.test.cjs");
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    fs::write(&file, "console.log('empty');").unwrap();
+    assert_eq!(run(&mut interface, 0).0.len(), 1);
+    for code in [
+        "t('exit', () => process.exit(0)); t('bad', () => { throw Error(); });",
+        "t('bad', () => { throw Error(); }); t.after(() => process.exit(0));",
+    ] {
+        fs::write(&file, format!("const t = require('node:test'); {code}")).unwrap();
+        let (results, _, complete) = collect(&mut interface, 0);
+        assert!(results.iter().any(|case| case.name == "good"));
+        assert!(!complete);
+    }
+    interface.end(end);
+}
+
+#[test]
+fn failed_suite_hooks_explain_the_exit_code() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-hooks");
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    for (hook, expected) in [("before", SetupFailed), ("after", CleanupFailed)] {
+        let code = r#"const t = require('node:test');
+t.describe('suite', () => {
+    t.HOOK(() => { throw Error('broken hook'); });
+    t.it('case', () => {});
+});
+"#;
+        fs::write(folder.join("hooks.test.cjs"), code.replace("HOOK", hook)).unwrap();
+        // Some earlier Nodes exit successfully even when the suite's cleanup failed.
+        let plain = Command::new("node").current_dir(&folder).arg("--test").output().unwrap();
+        let (results, _) = run(&mut interface, plain.status.code().unwrap());
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[1].outcome, expected);
+        assert!(results[1].message.contains("broken hook"));
+    }
+    interface.end(end);
+}
+
+#[test]
+fn arbitrary_messages_and_todos_do_not_stop_reporting() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-values");
+    fs::write(
+        folder.join("a.test.cjs"),
+        r#"
+const t = require('node:test');
+t('note', context => context.diagnostic(123));
+t('skip', context => context.skip(404));
+t.todo('no body');
+t.todo('passes', () => {});
+t('object', () => { throw {stack: 5}; });
+t('cause', () => { throw new Error('outer', {cause: new Error('inner')}); });
+t('later', () => {});
+"#,
+    )
+    .unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let (results, _) = run(&mut interface, 1);
+    assert_eq!(
+        results.iter().map(|case| case.outcome).collect::<Vec<_>>(),
+        [Passed, Skipped, Skipped, Skipped, Failed, Failed, Passed]
+    );
+    assert_eq!(results[1].message, "404");
+    assert!(results[4].message.contains('5'));
+    assert!(results[5].message.contains("outer") && results[5].message.contains("inner"));
+    interface.end(end);
+}
+
+#[test]
+fn a_root_hook_belongs_to_the_file_and_a_failed_suite_has_its_own_message() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-root-hook");
+    let file = folder.join("a.test.cjs");
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    fs::write(
+        &file,
+        "const t = require('node:test'); t('last', () => {}); t.after(() => { throw Error('root failure'); });",
+    )
+    .unwrap();
+    let (results, _) = run(&mut interface, 1);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[1].name, "");
+    assert!(results[1].message.contains("root failure"));
+    fs::write(&file, "const t = require('node:test'); t.describe.skip('absent', () => { throw Error(); }); t.describe('suite', () => { throw Error('broken'); });").unwrap();
+    let plain = Command::new("node").current_dir(&folder).arg("--test").output().unwrap();
+    let (results, _) = run(&mut interface, plain.status.code().unwrap());
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].name, "suite");
+    assert_eq!(results[0].outcome, SetupFailed);
+    interface.end(end);
+}
+
+#[test]
+fn the_reporter_checks_both_summaries_and_drains_even_if_it_cannot_write() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-summaries");
+    fs::write(folder.join("report.cjs"), include_bytes!("../src/node_tests.cjs")).unwrap();
+    let script = r#"
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const report = require('./report.cjs');
+async function check(cases, tests, complete, blocked) {
+    let drained = false;
+    async function* events() {
+        const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
+        yield {type:'test:start', data};
+        yield {type:'test:pass', data};
+        yield {type:'test:summary', data: {file:'one.js', counts:{tests:cases}}};
+        yield {type:'test:summary', data: {success:true, counts:{tests, passed:1, failed:0, cancelled:0, skipped:0, todo:0}}};
+        drained = true;
+    }
+    if (blocked) fs.mkdirSync('results');
+    for await (const _ of report(events())) {}
+    assert.ok(drained);
+    if (!blocked) {
+        assert.equal(fs.readFileSync('results', 'utf8').includes('"End"'), complete);
+        fs.unlinkSync('results');
+    }
+}
+(async () => {
+    await check(1, 1, true);
+    await check(2, 2, false);
+    await check(1, 2, false);
+    await check(1, 1, false, true);
+})();
+"#;
+    let output = Command::new("node").current_dir(&folder).args(["-e", script]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }

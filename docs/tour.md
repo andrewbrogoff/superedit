@@ -550,7 +550,8 @@ The tests take the place of a debugged program, in the window and in the backend
 6. Node shares the private folder, results file, limits and reader of pytest. [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) runs
    `node --test` with the usual reporter and a second one for that file, if Node can tell suites from cases and the user has chosen no reporter.
    It follows the starts and results in declaration order to put the parents' names before each test. File summaries count real cases, while the
-   final summary also counts a file that ran without tests. Only when both counts agree with the results does the reporter write `End`.
+   final summary also counts a file that ran without tests. Node reports the same for a file that exits early. So each worker marks its
+   natural exit in the private folder at `beforeExit`. Only when the counts agree with the results and the marks does the reporter write `End`.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
