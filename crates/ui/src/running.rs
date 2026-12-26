@@ -79,49 +79,47 @@ impl Inbox {
         let starting = File::options().read(true).append(true).create(true).open(state.join("windows.lock"))?;
         starting.lock()?;
         for entry in fs::read_dir(&windows)?.flatten() {
-            let path = entry.path();
-            if entry.file_name().to_str().and_then(|name| name.strip_suffix(".new")).is_some_and(window_name)
-                && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            {
-                let _ = fs::remove_file(path.join("lock"));
-                let _ = fs::remove_file(path.join("folder"));
-                let _ = fs::remove_dir(path);
-            } else {
-                Self::find(entry);
-            }
+            Self::find(entry, true);
         }
         let directory = windows.join(random_name());
-        let staging = directory.with_extension("new");
-        fs::create_dir(&staging)?;
-        let lock = File::create_new(staging.join("lock"))?;
+        fs::create_dir(&directory)?;
+        let lock = File::create_new(directory.join("lock"))?;
         lock.try_lock()?;
-        File::create_new(staging.join("folder"))?.write_all(folder.as_os_str().as_encoded_bytes())?;
-        fs::rename(staging, &directory)?;
+        // Windows can refuse to rename a directory containing an open file. Publish only the closed address.
+        let writing = directory.join("folder.new");
+        File::create_new(&writing)?.write_all(folder.as_os_str().as_encoded_bytes())?;
+        fs::rename(writing, directory.join("folder"))?;
         Ok(Self { directory, folder, _lock: lock })
     }
 
-    fn find(entry: fs::DirEntry) -> Option<Self> {
+    fn find(entry: fs::DirEntry, registering: bool) -> Option<Self> {
         if !window_name(entry.file_name().to_str()?) || !entry.file_type().ok()?.is_dir() {
             return None;
         }
         let directory = entry.path();
         let open =
             |path: PathBuf| regular(&path).then(|| File::options().read(true).write(true).open(path).ok()).flatten();
-        let lock = open(directory.join("lock"))?;
-        let guard = open(directory.join("folder"))?;
+        let address = directory.join("folder");
+        let guard = if registering && !address.try_exists().ok()? { None } else { Some(open(address)?) };
+        let owner = directory.join("lock");
+        if registering && !owner.try_exists().ok()? {
+            Self::sweep(directory, None, guard);
+            return None;
+        }
+        let lock = open(owner)?;
         match lock.try_lock_shared() {
             Ok(()) => {
-                Self::sweep(directory, lock, guard);
+                Self::sweep(directory, Some(lock), guard);
                 None
             }
-            Err(TryLockError::WouldBlock) => Self::living(directory, guard),
+            Err(TryLockError::WouldBlock) => Self::living(directory, guard?),
             Err(_) => None,
         }
     }
 
     // A free "lock" means the window is gone. A free "folder" means no caller still waits for a deletion.
-    fn sweep(directory: PathBuf, lock: File, guard: File) {
-        if guard.try_lock().is_err() {
+    fn sweep(directory: PathBuf, lock: Option<File>, guard: Option<File>) {
+        if guard.as_ref().is_some_and(|guard| guard.try_lock().is_err()) {
             return;
         }
         for file in fs::read_dir(&directory).into_iter().flatten().flatten() {
@@ -233,7 +231,8 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
         Some(file) if Path::new(&file.path).is_absolute() => {
             let path = Path::new(&file.path);
             let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Ok(false) };
-            Some((real(parent)?, name, file.point))
+            let resolved = if path.is_symlink() { real(path)? } else { real(parent)?.join(name) };
+            Some((resolved, path, file.point))
         }
         Some(_) => return Ok(false),
         None => None,
@@ -241,14 +240,20 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
     // Compare real folders, then use the spelling of the window's tree, including a Windows junction.
     let best = fs::read_dir(windows)?
         .flatten()
-        .filter_map(Inbox::find)
+        .filter_map(|entry| Inbox::find(entry, false))
         .filter_map(|window| {
             let root = real(&window.folder).ok()?;
-            if exact.as_ref().map_or(target.is_none(), |wanted| wanted != &root) {
+            let fits = match &exact {
+                Some(wanted) => wanted == &root,
+                None => target.is_some(),
+            };
+            if !fits {
                 return None;
             }
-            let file = if let Some((parent, name, point)) = &target {
-                let path = window.folder.join(parent.strip_prefix(&root).ok()?).join(name);
+            let file = if let Some((resolved, requested, point)) = &target {
+                let relative = resolved.strip_prefix(&root).ok()?;
+                // A link has its own row in the tree, and that spelling identifies its unsaved tab.
+                let path = window.folder.join(protocol::tree_path(&window.folder, requested).unwrap_or(relative));
                 Some(OpenFile { path: path.into_os_string().into_string().ok()?, point: *point })
             } else {
                 None
@@ -277,8 +282,11 @@ fn check(folder: &Path, file: &OpenFile) -> io::Result<bool> {
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     let real = if missing { path.parent().unwrap() } else { path };
-    if !folder.is_dir() || !real.canonicalize()?.starts_with(folder.canonicalize()?) {
-        return Err(io::ErrorKind::InvalidInput.into());
+    if !folder.is_dir() {
+        return Err(io::Error::other("the open folder is gone"));
+    }
+    if !real.canonicalize()?.starts_with(folder.canonicalize()?) {
+        return Err(io::Error::other("it leads out of the open folder"));
     }
     Ok(missing)
 }
@@ -312,9 +320,6 @@ impl Workspace {
                 inbox = returned;
                 pending = Vec::new();
                 let result = workspace.update_in(cx, |workspace, window, cx| {
-                    if activate {
-                        window.activate_window();
-                    }
                     // A prompt owns the keyboard. Recheck the paths after it goes away.
                     if window.has_active_prompt() {
                         pending.extend(files.into_iter().map(|(file, _)| file));
@@ -325,6 +330,10 @@ impl Workspace {
                                 Err(error) => workspace.tell(format!("{} cannot be opened: {error}", file.path), cx),
                             }
                         }
+                    }
+                    // A command from another window ends the typing pause. Check that before bringing this one forward.
+                    if activate {
+                        window.activate_window();
                     }
                 });
                 if result.is_err() {
@@ -347,7 +356,10 @@ impl Workspace {
     ) {
         let path = file.path;
         let position = self.position(&path, cx);
-        let typing = self.is_typing(window, cx);
+        // A debugger stop can give a panel its focus back. Opening a file from outside takes it away.
+        let typing = self.is_typing(window, cx, window.is_window_active())
+            || self.commit.message.read(cx).focus.is_focused(window)
+            || self.find.focus.contains_focused(window, cx);
         let waiting = self.acts == acts && !self.quitting && !typing;
         if typing {
             if position == Some(self.active) {

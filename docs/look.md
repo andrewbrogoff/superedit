@@ -113,7 +113,8 @@ What the next start finds again:
 - If a window already has the folder open, it takes the file. A folder argument alone brings that window forward.
   The command prints “opened in the running window” and ends at once. Some desktops only mark the window in the taskbar.
   If two commands start before either window is ready, each may open its own window.
-  A file waits for any question on the screen so your answer still goes to the question. If you are typing, the tab opens in the background.
+  A file waits for any question on the screen so your answer still goes to the question. If you are typing in a document,
+  field or terminal, the tab opens in the background. Enter in the terminal lets the command bring its file to the front.
 - Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
   are open. If no file was in front, it is the first one. Unsaved texts come first. A file that is gone, or that cannot be read as text any more, is left out, and nothing is said. If the backend
   ends meanwhile, the next one reads the tabs that are missing.

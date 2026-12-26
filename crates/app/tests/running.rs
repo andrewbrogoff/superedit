@@ -127,3 +127,61 @@ fn a_thousand_requests_while_a_window_exits() {
     }
     assert_eq!(total, 1000);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_command_uses_the_same_directory_link_as_the_tree() {
+    let (state, inbox, _lock) = listening("directory-link");
+    let project = ui::real_folder(&state);
+    fs::create_dir(project.join("src")).unwrap();
+    fs::write(project.join("src/file"), "original").unwrap();
+    std::os::unix::fs::symlink("src", project.join("link")).unwrap();
+    let file = project.join("link/file");
+    fs::write(inbox.join("folder"), project.to_str().unwrap()).unwrap();
+    assert_eq!(requested_path(&state, &inbox, &file), file);
+}
+
+#[cfg(unix)]
+fn requested_path(state: &Path, inbox: &Path, file: &Path) -> PathBuf {
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| superedit::window_to_open(file, state.to_owned()).unwrap().is_none());
+        let sent = loop {
+            if let Some(path) = requests(inbox).next() {
+                let file: OpenFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                fs::remove_file(path).unwrap();
+                break file;
+            }
+            assert!(!sender.is_finished());
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert!(sender.join().unwrap());
+        PathBuf::from(sent.path)
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_project_opens_with_its_target() {
+    let (state, inbox, lock) = listening("file-link");
+    let home = ui::real_folder(&state);
+    let source = home.join("cfg/git");
+    let target = home.join("dotfiles/git/config");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::create_dir(home.join("dotfiles/.git")).unwrap();
+    fs::write(&target, "one\ntwo").unwrap();
+    std::os::unix::fs::symlink("../../dotfiles/git/config", source.join("config")).unwrap();
+    fs::write(inbox.join("folder"), source.to_str().unwrap()).unwrap();
+    let open = || {
+        let options = superedit::window_to_open(&source.join("config:2"), state.clone()).unwrap().unwrap();
+        assert_eq!(options.folder, Some(home.join("dotfiles")));
+        let file = options.file.unwrap();
+        assert_eq!(Path::new(&file.path), target);
+        assert_eq!(file.point.unwrap().line, 1);
+    };
+    open();
+    fs::write(inbox.join("folder"), home.join("dotfiles").to_str().unwrap()).unwrap();
+    assert_eq!(requested_path(&state, &inbox, &source.join("config:2")), target);
+    drop(lock);
+    open();
+}

@@ -22,7 +22,7 @@ pub fn window_to_open(argument: &Path, state_dir: PathBuf) -> Result<Option<ui::
     let name = argument.to_str().ok_or_else(|| format!("{} is not a Unicode name", argument.display()))?;
     let (name, point) = protocol::file_place(name, |name| Path::new(name).exists());
     let path = absolute(name).map_err(explain)?;
-    let (folder, file) = if path.is_dir() {
+    let (folder, mut file) = if path.is_dir() {
         if point.is_some() {
             return Err(format!("{} is a folder. Give a file to open at that line.", path.display()));
         }
@@ -34,21 +34,42 @@ pub fn window_to_open(argument: &Path, state_dir: PathBuf) -> Result<Option<ui::
     if running::send(&state_dir, folder.as_deref(), file.as_ref()).map_err(explain)? {
         return Ok(None);
     }
-    let folder = folder.or_else(|| file.as_ref().map(|file| ui::folder_for_file(&state_dir, Path::new(&file.path))));
+    // Only a new window needs a real parent. An existing one may know the file through a directory link.
+    let folder = if let Some(file) = &mut file {
+        let name = Path::new(&file.path);
+        file.path = for_new_window(name).map_err(explain)?;
+        Some(ui::folder_for_file(&state_dir, Path::new(&file.path)))
+    } else {
+        folder
+    };
     Ok(Some(ui::Options { folder, file, state_dir, smoke: false }))
 }
 
-/// Resolve the folder, but keep a link's own name so the command finds the same tab as a click in the tree.
+/// Check an existing file or the parent of a new one without losing the path the user typed.
 fn file_path(path: &Path) -> io::Result<String> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let name = protocol::tree_path(parent, path)?;
+    protocol::tree_path(parent, path)?;
     match path.symlink_metadata() {
         Ok(_) if path.metadata()?.is_file() => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound && parent.is_dir() => {}
         Err(error) => return Err(error),
         _ => return Err(io::Error::other("choose a regular file")),
     }
-    let path = ui::disk_spelling(&ui::real_folder(parent).join(name));
+    unicode(ui::disk_spelling(path))
+}
+
+fn for_new_window(path: &Path) -> io::Result<String> {
+    let parent = path.parent().unwrap();
+    if path.is_symlink() {
+        let target = path.canonicalize()?;
+        if !target.starts_with(parent.canonicalize()?) {
+            return unicode(ui::disk_spelling(&target));
+        }
+    }
+    unicode(ui::real_folder(parent).join(path.file_name().unwrap()))
+}
+
+fn unicode(path: PathBuf) -> io::Result<String> {
     path.into_os_string().into_string().map_err(|_| io::Error::other("the name is not Unicode"))
 }
 

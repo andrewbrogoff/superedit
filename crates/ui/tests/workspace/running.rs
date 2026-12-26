@@ -86,21 +86,36 @@ fn a_question_keeps_the_keyboard_then_typing_wins_over_a_read() {
 }
 
 #[test]
-fn a_request_cannot_escape_the_folder_or_create_a_file_on_disk() {
-    let state = empty_folder("guard");
+fn starting_a_window_clears_only_abandoned_registrations() {
+    let state = empty_folder("registrations");
     let dead = state.join("windows/0123456789abcdef");
-    let unfinished = dead.with_extension("new");
+    let unfinished = dead.with_file_name("0123456789abcdea");
+    let starting = dead.with_file_name("0123456789abcdeb");
+    let interrupted = dead.with_file_name("0123456789abcdec");
+    fs::create_dir_all(&interrupted).unwrap();
+    fs::write(interrupted.join("folder.new"), "partial").unwrap();
+    fs::create_dir_all(&starting).unwrap();
+    let lock = fs::File::create_new(starting.join("lock")).unwrap();
+    lock.lock().unwrap();
     fs::create_dir_all(&unfinished).unwrap();
     fs::write(unfinished.join("lock"), "").unwrap();
     fs::create_dir_all(&dead).unwrap();
     fs::write(dead.join("lock"), "").unwrap();
     fs::write(dead.join("folder"), "").unwrap();
+    let screen = Screen::open(Fake::default().connect(), &state, state.to_str().unwrap());
+    assert!(!dead.exists() && !unfinished.exists() && !interrupted.exists());
+    assert!(starting.join("lock").is_file());
+    screen.kill();
+}
+
+#[test]
+fn a_request_cannot_escape_the_folder_or_create_a_file_on_disk() {
+    let state = empty_folder("guard");
     let root = real_folder(&empty_folder("root"));
     let outside = state.join("outside");
     fs::write(&outside, "elsewhere").unwrap();
     let fake = Fake::default();
     let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
-    assert!(!dead.exists() && !unfinished.exists());
     screen.click("button:Do not trust");
     let bad = [outside.clone(), root.join("../other"), "relative".into(), root.clone()];
     #[cfg(unix)]
@@ -198,5 +213,82 @@ fn a_rename_is_reported_to_the_caller_or_to_the_window_that_took_the_request() {
     screen.click("button:Do not trust").wait(500);
     let error = parent.canonicalize().unwrap_err();
     assert!(screen.sees(&format!("notice:{} cannot be opened: {error}", file.path)));
+    screen.kill();
+}
+
+fn editing() -> (std::path::PathBuf, Fake, Screen, String) {
+    let state = empty_folder("editing");
+    let root = real_folder(&empty_folder("files"));
+    let fake = Fake::default();
+    fake.state().repo = Some(crate::fake::Repo::default());
+    for name in ["here", "other"] {
+        let file = root.join(name);
+        fs::write(&file, name).unwrap();
+        fake.state().disk.insert(file.display().to_string(), name.to_owned());
+    }
+    let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
+    screen.cx.update(|window, _| window.activate_window());
+    screen.click("button:Trust");
+    fake.settle(&mut screen);
+    screen.double_click("tree:here");
+    fake.work(&mut screen);
+    screen.shows("here");
+    (state, fake, screen, json!({"path":root.join("other")}).to_string())
+}
+
+#[test]
+fn a_terminal_keeps_a_command_until_enter() {
+    for compose in [false, true] {
+        let (state, fake, mut screen, other) = editing();
+        screen.press("alt-7");
+        let id = fake.terminals()[0];
+        fake.respond(id, crate::terminals::started());
+        screen.cx.run_until_parked();
+        if compose {
+            screen.cx.update(|window, cx| {
+                screen
+                    .workspace
+                    .update(cx, |workspace, cx| workspace.replace_and_mark_text_in_range(None, "l", None, window, cx))
+            });
+            screen.wait(3000);
+        } else {
+            screen.type_text("l");
+        }
+        post(&state, other.as_bytes(), &mut screen);
+        fake.work(&mut screen);
+        screen.type_text("s");
+        assert!(fake.told(id).contains(&protocol::TerminalAction::Input("s".into())));
+        screen.press("enter");
+        post(&state, other.as_bytes(), &mut screen);
+        screen.shows("other");
+        screen.kill();
+    }
+}
+
+#[test]
+fn unfinished_fields_keep_the_keyboard_during_a_pause() {
+    for key in ["alt-insert", "shift-f6", "ctrl-k", "ctrl-f"] {
+        let (state, fake, mut screen, other) = editing();
+        if matches!(key, "alt-insert" | "shift-f6") {
+            screen.click("tree:here");
+        }
+        screen.press(key).type_text("partial").wait(3000);
+        assert!(screen.fields().iter().any(|[_, _, value]| value == "partial"), "{key}: {:?}", screen.fields());
+        post(&state, other.as_bytes(), &mut screen);
+        fake.work(&mut screen);
+        screen.type_text("x");
+        assert!(screen.fields().iter().any(|[_, _, value]| value == "partialx"), "{key}: {:?}", screen.fields());
+        screen.kill();
+    }
+}
+
+#[test]
+fn leaving_for_an_external_command_ends_the_typing_pause() {
+    let (state, fake, mut screen, other) = editing();
+    screen.type_text("x").shows("xhere");
+    screen.cx.deactivate_window();
+    post(&state, other.as_bytes(), &mut screen);
+    fake.work(&mut screen);
+    screen.shows("other");
     screen.kill();
 }
