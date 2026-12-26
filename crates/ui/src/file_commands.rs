@@ -229,7 +229,7 @@ impl Workspace {
             }
             let input = self.tree.input.take().unwrap();
             if let Some(from) = input.from.clone() {
-                self.start_move(from, Some((path, input)), cx);
+                self.start_move(from, Some((path, input)), None, cx);
             } else {
                 let folder = input.folder || text.ends_with(std::path::is_separator);
                 let asked = Asked::Create { path: path.clone(), folder, acts: self.acts, input };
@@ -258,34 +258,43 @@ impl Workspace {
         if let Some(reason) = self.why_not_move() {
             return self.tell(reason, cx);
         }
-        let question = format!("Move {} to the trash?", name_of(Some(&path)));
-        let detail = path.clone();
-        // Something else can be there by the time the user answers.
+        // The question comes after the answer to this. Otherwise it could stand there for one thing, and the answer be about another.
         let identity = self.request(Request::Identity { path: path.clone() }, cx);
-        self.ask_user(&question, &detail, &["Move to trash", "Cancel"], window, cx, |workspace, answer, window, cx| {
+        let acts = self.acts;
+        cx.spawn_in(window, async move |workspace, cx| {
+            let identity = identity.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                // The next key of a user who has gone on could be the one that says yes.
+                if workspace.acts == acts {
+                    workspace.ask_about_trash(path, identity, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ask_about_trash(
+        &mut self,
+        path: String,
+        identity: Result<Response, Failure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name_of(Some(&path));
+        let identity = match identity {
+            Ok(Response::Identity(Some(identity))) => identity,
+            Ok(_) => return self.tell(format!("{name} is not there any more"), cx),
+            Err(failure) => return self.tell(format!("{name} cannot go to the trash: {}", explain(failure)), cx),
+        };
+        let question = format!("Move {name} to the trash?");
+        let detail = path.clone();
+        self.ask_user(&question, &detail, &["Move to trash", "Cancel"], window, cx, |workspace, answer, _, cx| {
             if answer == 0 {
                 workspace.tree.choose_beside(&path);
-                workspace.start_move(path, None, cx);
-                cx.spawn_in(window, async move |workspace, cx| {
-                    let identity = identity.await;
-                    let _ = workspace.update_in(cx, |workspace, window, cx| workspace.trash(identity, window, cx));
-                })
-                .detach();
+                workspace.start_move(path, None, Some(identity), cx);
                 cx.notify();
             }
         });
-    }
-
-    /// Goes on with the move to the trash, now that it is known what the user was asked about.
-    fn trash(&mut self, identity: Result<Response, Failure>, window: &mut Window, cx: &mut Context<Self>) {
-        match identity {
-            Ok(Response::Identity(Some(identity))) => {
-                self.tree.moving.as_mut().unwrap().identity = Some(identity);
-                self.try_move(cx);
-            }
-            Ok(_) => self.moved(Err(Failure::Failed("it is not there any more".into())), false, window, cx),
-            failed => self.moved(failed, false, window, cx),
-        }
     }
 
     /// The name of what has been on its way to the trash for long.
@@ -361,9 +370,15 @@ impl Workspace {
         }
     }
 
-    fn start_move(&mut self, from: String, to: Option<(String, Input)>, cx: &mut Context<Self>) {
+    fn start_move(
+        &mut self,
+        from: String,
+        to: Option<(String, Input)>,
+        identity: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let since = cx.background_executor().now();
-        self.tree.moving = Some(Moving { from, to, acts: self.acts, since, request: None, identity: None });
+        self.tree.moving = Some(Moving { from, to, acts: self.acts, since, request: None, identity });
         self.try_move(cx);
         cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(LONG_SAVE).await;
@@ -410,9 +425,7 @@ impl Workspace {
                 .collect();
             Request::Move { from, to: to.clone(), open }
         } else {
-            // Until it is known what the user was asked about, `trash` still has to come.
-            let Some(identity) = pending.identity.clone() else { return };
-            Request::Trash { path: from, identity }
+            Request::Trash { path: from, identity: pending.identity.clone().unwrap() }
         };
         let id = self.ask(request, Asked::Move, cx);
         self.tree.moving.as_mut().unwrap().request = id;

@@ -20,11 +20,19 @@ fn window(files: &[(&str, &str)], rows: &[&str]) -> (Fake, Screen) {
     (fake, screen)
 }
 
-/// Lets the backend say what is at the chosen row, which it is asked with the question.
-fn identify(fake: &Fake, screen: &mut Screen) {
+/// Lets the backend do one thing with files, and says so.
+fn step(fake: &Fake, screen: &mut Screen) {
     fake.take_messages();
     assert!(fake.do_file_work() && fake.tell(true));
     screen.cx.run_until_parked();
+}
+
+/// Asks for the chosen row to go to the trash. The question comes once the backend has said what is there.
+fn ask(fake: &Fake, screen: &mut Screen) {
+    screen.press(TRASH);
+    assert!(!screen.sees("button:Move to trash"));
+    step(fake, screen);
+    assert!(screen.sees("button:Move to trash"));
 }
 
 /// What the backend was asked to move to the trash.
@@ -41,7 +49,8 @@ fn sent(fake: &Fake) -> Vec<String> {
 fn a_folder_takes_its_tabs_along_but_not_unsaved_text() {
     let files = [("src/a", "a"), ("src/parts/b", "b"), ("src/parts/c", "c"), ("srcs", "other")];
     let (fake, mut screen) = window(&files, &["src", "a", "parts", "b", "srcs", "c"]);
-    screen.type_text("mine ").click("tree:src").press(TRASH);
+    screen.type_text("mine ").click("tree:src");
+    ask(&fake, &mut screen);
     assert!(screen.sees("question:Move src to the trash?") && screen.sees(&format!("detail:{}", path("src"))));
     assert!(sent(&fake).is_empty());
     screen.press_button();
@@ -64,25 +73,33 @@ fn a_folder_takes_its_tabs_along_but_not_unsaved_text() {
 #[test]
 fn only_a_yes_moves_the_chosen_row() {
     let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &["b"]);
-    screen.click("tree:a").press(TRASH).press("escape").press(TRASH).click("button:Cancel");
+    screen.click("tree:a");
+    ask(&fake, &mut screen);
+    screen.press("escape");
+    ask(&fake, &mut screen);
+    screen.click("button:Cancel");
     fake.work(&mut screen);
     assert!(sent(&fake).is_empty() && screen.sees("keyboard:a"));
 
     let place = screen.place("tree:b").unwrap();
     screen.cx.simulate_mouse_down(place, MouseButton::Right, Modifiers::none());
     screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
-    screen.click("command:Move to trash").click("button:Move to trash");
+    screen.click("command:Move to trash");
+    step(&fake, &mut screen);
+    screen.click("button:Move to trash");
     fake.work(&mut screen);
     assert_eq!(sent(&fake), [path("b")]);
     assert!(screen.texts().is_empty() && !screen.sees("tree:b"));
 
-    screen.press(TRASH).press_button();
+    ask(&fake, &mut screen);
+    screen.press_button();
     // The tree does not wait for the news about the folder, which some disks never give.
     while fake.take_messages() || fake.do_file_work() || fake.tell(true) {
         screen.cx.run_until_parked();
     }
     assert!(screen.sees("empty folder"));
     screen.press(TRASH);
+    fake.work(&mut screen);
     assert!(!screen.sees("button:Move to trash"), "the open folder itself cannot go");
 }
 
@@ -91,7 +108,9 @@ fn the_row_beside_it_is_chosen_at_once() {
     let files = [("src/parts/a", ""), ("src/b", ""), ("src/c", ""), ("x", ""), ("y", "")];
     let (fake, mut screen) = window(&files, &["src", "parts"]);
     for (gone, next) in [("b", "c"), ("c", "parts"), ("y", "x"), ("x", "src"), ("a", "parts")] {
-        screen.click(&format!("tree:{gone}")).press(TRASH).press_button();
+        screen.click(&format!("tree:{gone}"));
+        ask(&fake, &mut screen);
+        screen.press_button();
         assert!(screen.sees(&format!("keyboard:{next}")), "{gone}");
         fake.work(&mut screen);
         assert!(!screen.sees(&format!("tree:{gone}")));
@@ -105,7 +124,9 @@ fn the_way_back_leads_past_what_is_gone() {
         screen.press("ctrl-e").type_text(name).press("enter");
         fake.work(&mut screen);
     }
-    screen.click("tree:b").press(TRASH).press_button();
+    screen.click("tree:b");
+    ask(&fake, &mut screen);
+    screen.press_button();
     fake.work(&mut screen);
     screen.press("ctrl-alt-left");
     fake.work(&mut screen);
@@ -117,7 +138,9 @@ fn a_refusal_gives_the_reason_and_leaves_everything_as_it_was() {
     for goes_on in [false, true] {
         let (fake, mut screen) = window(&[("a", "a"), ("b", "b"), ("c", "c")], &["a"]);
         fake.state().trash_failure = Some(Failure::Failed("this disk has none".into()));
-        screen.click("tree:a").press(TRASH).press_button();
+        screen.click("tree:a");
+        ask(&fake, &mut screen);
+        screen.press_button();
         if goes_on {
             screen.press("down");
         }
@@ -133,11 +156,11 @@ fn it_waits_for_earlier_saves_and_later_ones_wait_for_it() {
     for works in [true, false] {
         let (fake, mut screen) = window(&[("a", "a")], &["a"]);
         fake.state().trash_failure = (!works).then(|| Failure::Failed("no".into()));
-        screen.press("1 ctrl-s 2 alt-1").press(TRASH).press_button();
-        assert!(sent(&fake).is_empty() && fake.do_file_work() && fake.tell(true));
-        screen.cx.run_until_parked();
-        assert!(sent(&fake).is_empty());
-        identify(&fake, &mut screen);
+        screen.press("1 ctrl-s 2 alt-1").press(TRASH);
+        step(&fake, &mut screen);
+        assert_eq!((fake.read("a").as_deref(), screen.sees("button:Move to trash")), (Some("1a"), false));
+        step(&fake, &mut screen);
+        screen.press_button();
         assert_eq!(sent(&fake), [path("a")]);
 
         screen.press("escape ctrl-s");
@@ -152,7 +175,9 @@ fn it_waits_for_earlier_saves_and_later_ones_wait_for_it() {
 #[test]
 fn what_takes_long_is_in_the_status_bar_and_nothing_else_moves_meanwhile() {
     let (fake, mut screen) = window(&[("a", ""), ("b", "")], &[]);
-    screen.click("tree:a").press(TRASH).press_button().wait(900);
+    screen.click("tree:a");
+    ask(&fake, &mut screen);
+    screen.press_button().wait(900);
     assert!(!screen.sees("work:Moving a to the trash…"));
     screen.wait(100);
     assert!(screen.sees("work:Moving a to the trash…"));
@@ -172,8 +197,8 @@ fn what_takes_long_is_in_the_status_bar_and_nothing_else_moves_meanwhile() {
 #[test]
 fn only_what_the_question_was_about_goes() {
     let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &[]);
-    screen.click("tree:a").press(TRASH);
-    identify(&fake, &mut screen);
+    screen.click("tree:a");
+    ask(&fake, &mut screen);
     fake.write("a", None);
     fake.write("a/theirs", Some("not mine"));
     screen.press_button();
@@ -183,30 +208,25 @@ fn only_what_the_question_was_about_goes() {
 }
 
 #[test]
-fn the_answer_can_come_before_it_is_known_what_is_there() {
-    let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &["a"]);
-    screen.click("tree:a").press(TRASH).press_button();
-    assert!(sent(&fake).is_empty());
-    identify(&fake, &mut screen);
-    assert_eq!(sent(&fake), [path("a")]);
-    fake.work(&mut screen);
-    assert!(screen.texts().is_empty());
-
-    screen.click("tree:b").press(TRASH).press_button();
-    fake.write("b", None);
-    fake.work(&mut screen);
-    assert!(screen.sees("notice:b was not moved to the trash: it is not there any more"));
-
-    fake.write("c", Some("c"));
-    fake.work(&mut screen);
-    screen.click("tree:c").press(TRASH).press_button();
-    fake.end(&mut screen);
-    fake.work(&mut screen);
-    assert!(screen.sees("notice:c was not moved to the trash: the backend ended"));
-    assert_eq!(sent(&fake), [path("a")]);
-    screen.click("tree:c").press(TRASH).press_button();
-    fake.work(&mut screen);
-    assert_eq!(sent(&fake), [path("a"), path("c")], "nothing waits any more");
+fn there_is_no_question_about_what_nobody_knows_or_for_who_has_gone_on() {
+    let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &["b"]);
+    let mut press = |before: &dyn Fn(&mut Screen), notice: &str| {
+        screen.click("tree:a").press(TRASH);
+        before(&mut screen);
+        fake.work(&mut screen);
+        assert!(!screen.sees("button:Move to trash") && screen.sees(notice), "{notice}");
+        assert!(sent(&fake).is_empty());
+    };
+    // The next key could be an Enter that is meant for something else.
+    let go_on = |screen: &mut Screen| {
+        screen.press("down");
+    };
+    press(&go_on, "keyboard:b");
+    press(&|screen| fake.end(screen), "notice:a cannot go to the trash: the backend ended");
+    fake.state().identity_failure = Some(Failure::Failed("permission denied".into()));
+    press(&|_| (), "notice:a cannot go to the trash: permission denied");
+    fake.state().identity_failure = None;
+    press(&|_| fake.write("a", None), "notice:a is not there any more");
 }
 
 #[test]
@@ -216,8 +236,9 @@ fn after_the_backend_ended_it_looks_and_never_asks_again() {
     for (is_gone, is_known, notice) in [(true, true, None), (false, true, Some(&*there)), (true, false, Some(unknown))]
     {
         let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &["a"]);
-        screen.click("tree:a").press(TRASH).press_button();
-        identify(&fake, &mut screen);
+        screen.click("tree:a");
+        ask(&fake, &mut screen);
+        screen.press_button();
         assert_eq!(sent(&fake), [path("a")]);
         if is_gone {
             fake.write("a", None);

@@ -565,7 +565,6 @@ fn a_file_whose_name_is_not_unicode_is_shown_and_opening_it_explains_why_not() {
             Request::ReadFile { path: path.clone() },
             Request::ReadDir { path: path.clone() },
             Request::Identity { path: path.clone() },
-            Request::Trash { path: path.clone(), identity: String::new() },
             Request::Move { from: path.clone(), to: text_of(&folder.join("new")), open: vec![] },
         ] {
             let answer = interface.ask(request);

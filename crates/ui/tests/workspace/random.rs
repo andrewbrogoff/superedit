@@ -141,6 +141,13 @@ impl World {
             Step::Open(row) if self.screen.sees(row) => drop(self.screen.double_click(row)),
             Step::Trash(row) if self.screen.sees(row) => {
                 self.screen.click(row).press(TRASH);
+                // The question comes after what the backend has to do before it.
+                while !self.screen.sees("button:Move to trash")
+                    && (self.fake.take_messages() | self.fake.do_file_work() | self.fake.tell(true))
+                {
+                    self.screen.cx.run_until_parked();
+                }
+                self.check_texts(&before);
                 self.click("button:Move to trash");
             }
             Step::Open(_) | Step::Trash(_) => {}

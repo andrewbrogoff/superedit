@@ -89,13 +89,15 @@ They talk through two pipes, one for each direction. The interface does everythi
    If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
    The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
    between that check and the call. A writer that can bypass the permissions and open the reservation can lose writes through that handle.
-5. The trash is a move without a new name: `ask_to_trash` starts it, and it waits, and others wait for it, as for a rename. With the question
-   it asks the backend what is at the path. If that is something else when the user has answered, it stays. A save changes what is
-   there, so the backend does both on the thread that saves. `trashed` closes the tabs without unsaved text. The others notice that
+5. The trash is a move without a new name: it waits, and others wait for it, as for a rename. `ask_to_trash` first asks the backend what is at
+   the path, and only then the user, unless they have gone on. If something else is there after the answer, it stays. A save changes what is
+   there, so the backend looks on the thread that saves. `trashed` closes the tabs without unsaved text. The others notice that
    their file is gone, as when another program deletes it. After a disconnect, `check_move` only asks what is at the path now. Tabs close
    if there is nothing, and stay if that cannot be told.
 6. [`trash`](../crates/backend/src/trash.rs) never copies or deletes. On Linux it renames into the trash of the same disk: the user's own, or
-   else one at the top of that disk. First it writes the note that says where the file was, which also takes the name. If that
+   else one at the top of that disk. The top is where the disk is mounted, because desktops look for a trash only there. So a project that is
+   mounted itself gets a `.Trash-1000`, with the number of the user. A folder in which something is mounted stays, because emptying the trash
+   would delete that too. Before the rename, it writes the note that says where the file was, which also takes the name. If that
    disk has no trash that the user can write to, a line says why and the file stays. If the rename fails, the note goes away again.
    Windows and macOS do it themselves, and refuse too.
 7. A name that is not Unicode is shown with replacement marks, and another file can really have that name. So `exact` in

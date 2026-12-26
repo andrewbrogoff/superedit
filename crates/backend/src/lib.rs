@@ -7,8 +7,8 @@
 //! other threads, and each is free to be slow:
 //!
 //! - one reads files and folders (`files.rs`);
-//! - one saves files (`save.rs`) and moves things to the trash (`trash.rs`), each after the ones before it. To the trash, a file that
-//!   was just saved is another one. Neither takes long: a save waits for nothing else, and nothing is copied to a trash;
+//! - one saves files (`save.rs`), and says which file is at a path, because each save makes it another one. On Linux it also moves things to
+//!   the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so there each move has a thread of its own;
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
@@ -194,8 +194,11 @@ impl Dispatcher {
             Request::Create { .. } | Request::Move { .. } | Request::Trash { .. } | Request::Identity { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
-                let in_line = matches!(body, Request::Trash { .. } | Request::Identity { .. });
-                let worker = if in_line { &self.saves } else { &self.files };
+                let worker = match body {
+                    Request::Trash { .. } if cfg!(any(windows, target_os = "macos")) => &Worker::start(send.clone()),
+                    Request::Trash { .. } | Request::Identity { .. } => &self.saves,
+                    _ => &self.files,
+                };
                 worker.run(id, move || {
                     names::change(folder.as_deref(), body, |identity| {
                         let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));

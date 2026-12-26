@@ -745,7 +745,9 @@ fn the_tree_does_not_jump_while_somebody_uses_it() {
     screen.double_click("tree:b.txt").click("tree:src");
     fake.work(&mut screen);
     assert!(screen.sees("front:b.txt") && screen.sees("keyboard:src"));
-    screen.press(TRASH).press("escape");
+    screen.press(TRASH);
+    fake.work(&mut screen);
+    screen.press("escape");
     assert!(screen.sees("keyboard:src"), "a question does not end that");
     screen.press("escape alt-1");
     assert!(screen.sees("keyboard:b.txt"), "they had left it");

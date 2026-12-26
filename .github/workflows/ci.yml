@@ -49,6 +49,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Let the tests of the trash mount a disk that only they see
         if: runner.os == 'Linux'
+        # For the whole machine, because it lives for only one run. A profile for the one test program would be more to look after.
         run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Rust
         run: rustup toolchain install

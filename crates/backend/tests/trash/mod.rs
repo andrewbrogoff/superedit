@@ -1,5 +1,6 @@
-//! Moving files to the trash, tried with a real one. The backend runs in a process of its own, because only that can be given a trash
-//! that is not the user's, and a disk that only it can see. Windows and macOS have no way to do so, so nothing is tried there.
+//! Moving files to the trash, tried with a real one, but never with the user's. Each backend here runs in a process of its own, with a home of
+//! its own and on a disk that only it can see. So even a broken one cannot reach the trash at the top of a real disk. If the system does
+//! not let a test mount something, the backend does not start and the test fails. Windows and macOS have no way to do so, so nothing is tried there.
 
 use crate::git::Home;
 use crate::support::{Interface, names_in, save_request, saved, stamp, text_of};
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 7] = [
+pub const TESTS: [(&str, fn()); 10] = [
     ("what_goes_to_the_trash_can_be_found_there", whole),
     ("a_folder_goes_whole_or_not_at_all", all_or_nothing),
     ("without_a_trash_nothing_is_gone", no_trash),
@@ -18,6 +19,9 @@ pub const TESTS: [(&str, fn()); 7] = [
     ("the_trash_waits_for_earlier_saves", after_saves),
     ("each_disk_has_its_own_trash", own_trash),
     ("nothing_is_copied_to_the_trash_of_another_disk", no_copy),
+    ("what_is_mounted_in_a_folder_keeps_it_out_of_the_trash", mounted),
+    ("what_cannot_be_renamed_into_the_trash_is_explained", explained),
+    ("a_part_of_a_disk_gets_no_trash_that_nobody_finds", subvolume),
 ];
 
 fn identity(interface: &mut Interface, path: &Path) -> Result<String, Failure> {
@@ -47,7 +51,11 @@ fn whole() {
     names.iter().for_each(|name| fs::write(folder.join(name), name).unwrap());
     symlink(&outside, folder.join("link")).unwrap();
     symlink("nowhere", folder.join("broken")).unwrap();
-    let (child, mut interface) = start(home.command().env("XDG_DATA_HOME", &data));
+    // A place without a summer time, so that the clock never goes back.
+    let zone = ("TZ", "HERE-5:30");
+    let now = || Command::new("date").env(zone.0, zone.1).arg("+%Y-%m-%dT%H:%M:%S").output().unwrap().stdout;
+    let begin = now();
+    let (child, mut interface) = start(at_home(&home).env(zone.0, zone.1));
     let ask = Request::Trash { path: text_of(&folder.join("stays")), identity: String::new() };
     assert_refused(&interface.ask(ask), "Open a folder first");
     interface.open(&folder, false);
@@ -55,6 +63,8 @@ fn whole() {
         let answer = interface.ask(Request::Trash { path: text_of(&path), identity: String::new() });
         assert!(matches!(answer, Err(Failure::Failed(_))), "{}: {answer:?}", path.display());
     }
+    let ask = Request::Trash { path: text_of(&folder.join("caf\u{fffd}")), identity: String::new() };
+    assert!(matches!(interface.ask(ask), Err(Failure::Unsupported(_))), "another file can look like it");
     // The second `src` must not replace the first one.
     for name in ["src", names[1], "again/src", "link", "broken"] {
         assert_eq!(trash(&mut interface, &folder.join(name)), Ok(Response::Done), "{name:?}");
@@ -75,12 +85,10 @@ fn whole() {
     }
     assert_eq!(fs::read_link(files.join("link")).unwrap(), outside);
     let info = |name: &str| fs::read_to_string(data.join(format!("Trash/info/{name}.trashinfo"))).unwrap();
-    let date = Command::new("date").arg("+%Y-%m-%dT%H").output().unwrap().stdout;
-    let start = format!("[Trash Info]\nPath={}\nDeletionDate=", folder.join("again/src").display());
-    // The minutes are of no use here: they can have changed since.
     let written = info("src.2");
-    assert!(written.starts_with(&start) && written.ends_with('\n') && written.len() == start.len() + 20, "{written}");
-    assert!(written.contains(str::from_utf8(&date).unwrap().trim()), "{written}");
+    let start = format!("[Trash Info]\nPath={}\nDeletionDate=", folder.join("again/src").display());
+    let date = written.strip_prefix(&start).expect(&written).as_bytes();
+    assert!(date.len() == begin.len() && *begin <= *date && *date <= *now(), "{written}");
     assert!(info(names[1]).contains("/project/50%25%20%C3%BC%0A.txt\n"));
     assert_eq!(fs::metadata(data.join("Trash")).unwrap().mode() & 0o777, 0o700);
 }
@@ -98,7 +106,7 @@ fn all_or_nothing() {
         set_mode(&folder.join(name).join("inner"), 0o555);
     }
     set_mode(&folder.join("closed"), 0o555);
-    let (child, mut interface) = start(home.command().env("XDG_DATA_HOME", home.0.join("data")));
+    let (child, mut interface) = start(&mut at_home(&home));
     interface.open(&folder, false);
     for (name, new) in [("fine", "fine"), (&long, &long[..234])] {
         assert_eq!(trash(&mut interface, &folder.join(name)), Ok(Response::Done));
@@ -119,7 +127,7 @@ fn no_trash() {
     fs::create_dir(file.parent().unwrap()).unwrap();
     fs::write(&file, "text").unwrap();
     // The settings are a file, so no folder can be made in there.
-    let (child, mut interface) = start(home.command().env("XDG_DATA_HOME", home.0.join("settings")));
+    let (child, mut interface) = start(at_home(&home).env("XDG_DATA_HOME", home.0.join("settings")));
     interface.open(file.parent().unwrap(), false);
     assert_refused(&trash(&mut interface, &file), "Not a directory");
     end(child, interface);
@@ -130,7 +138,7 @@ fn replaced() {
     let home = Home::new("trash-replaced", "");
     let (folder, data) = (home.0.join("project"), home.0.join("data"));
     fs::create_dir(&folder).unwrap();
-    let (child, mut interface) = start(home.command().env("XDG_DATA_HOME", &data));
+    let (child, mut interface) = start(&mut at_home(&home));
     interface.open(&folder, false);
     let path = folder.join("a");
     // Some disks give the new file the number of the old one.
@@ -156,7 +164,7 @@ fn after_saves() {
     let home = Home::new("trash-saves", "");
     let file = home.0.join("project/file");
     fs::create_dir(file.parent().unwrap()).unwrap();
-    let (child, mut interface) = start(home.command().env("XDG_DATA_HOME", home.0.join("data")));
+    let (child, mut interface) = start(&mut at_home(&home));
     interface.open(file.parent().unwrap(), false);
     let mut old = String::new();
     fs::write(&file, &old).unwrap();
@@ -171,22 +179,36 @@ fn after_saves() {
     end(child, interface);
 }
 
-/// A backend with a disk of its own, which is gone when it ends. `prepare` is a script that begins at the top of the disk, where there
-/// is only `project/a`. Afterwards, the backend has no more rights than any program of a user. Returns the disk too, as others see it.
-fn with_disk(home: &Home, prepare: &str) -> (Child, Interface, PathBuf) {
-    let disk = home.0.join("disk");
-    fs::create_dir(&disk).unwrap();
+/// A backend that sees `place` as a disk of its own, made by the script `mount`. Another script, `prepare`, begins at the top of it.
+/// Afterwards, the backend has no more rights than any program of a user.
+fn with_mount(home: &Home, place: &Path, mount: &str, prepare: &str) -> Command {
     let script = format!(
-        "mount -t tmpfs none \"$1\" && cd \"$1\" && mkdir project && echo mine > project/a && {prepare} && \
-         exec setpriv --bounding-set=-all --inh-caps=-all \"$0\" --backend"
+        "{mount} && cd \"$1\" && {prepare} && exec setpriv --bounding-set=-all --inh-caps=-all \"$0\" --backend"
     );
     let mut command = Command::new("unshare");
     command.args(["--user", "--map-root-user", "--mount", "sh", "-c", &script]);
-    command.arg(env::current_exe().unwrap()).arg(&disk);
-    let (child, mut interface) = start(command.env("HOME", &home.0).env_remove("XDG_DATA_HOME"));
+    command.arg(env::current_exe().unwrap()).arg(place);
+    command.env("HOME", &home.0).env_remove("XDG_DATA_HOME");
+    command
+}
+
+/// The home itself becomes the disk, with a trash in `data`.
+fn at_home(home: &Home) -> Command {
+    let mut command = with_mount(home, &home.0, "mount --bind \"$1\" \"$1\"", "true");
+    command.env("XDG_DATA_HOME", home.0.join("data"));
+    command
+}
+
+/// Another disk than that of the home, which is gone when the backend ends. At first there is only `project/a`. Returns it too, as others
+/// see it.
+fn with_disk(home: &Home, prepare: &str) -> (Child, Interface, PathBuf) {
+    let disk = home.0.join("disk");
+    fs::create_dir(&disk).unwrap();
+    let prepare = format!("mkdir project && echo mine > project/a && {prepare}");
+    let (child, mut interface) = start(&mut with_mount(home, &disk, "mount -t tmpfs -o size=1m none \"$1\"", &prepare));
     interface.open(&disk.join("project"), false);
     let seen = PathBuf::from(format!("/proc/{}/root{}", child.id(), disk.display()));
-    assert!(seen.join("project/a").exists(), "this system does not let a test mount a disk");
+    assert!(seen.join("project/a").exists());
     (child, interface, seen)
 }
 
@@ -217,6 +239,8 @@ fn no_copy() {
     for (name, prepare, reason) in [
         ("closed", "chmod 555 .", "Permission denied"),
         ("other-link", "mkdir -m 700 other && ln -s other .Trash-0", "Not a directory"),
+        ("files-link", "mkdir -m 700 other .Trash-0 && ln -s ../other .Trash-0/files", "files there: Not a directory"),
+        ("info-link", "mkdir -m 700 other .Trash-0 && ln -s ../other .Trash-0/info", "info there: Not a directory"),
         ("theirs", "mkdir .Trash-0 && mount --bind /usr .Trash-0", "belongs to someone else"),
     ] {
         let home = Home::new(&format!("trash-{name}"), "");
@@ -229,4 +253,70 @@ fn no_copy() {
         assert!(!home.0.join(".local").exists());
         end(child, interface);
     }
+}
+
+/// Whoever empties the trash deletes all that is in there, also what belongs to another disk.
+fn mounted() {
+    let home = Home::new("trash-mounted", "");
+    // The system writes some of these signs in another way in its list. The file `a` is only the beginning of it.
+    let name = "a \\\t\n\u{e4}";
+    let prepare = "f=\"project/$(printf 'a \\\\\\t\\n\\303\\244')\" && mkdir -p other \"$f/in/x\" && echo theirs > other/file && \
+                   mount --bind other \"$f/in/x\"";
+    let (child, mut interface, disk) = with_disk(&home, prepare);
+    let mut go = |name: &str| trash(&mut interface, &home.0.join("disk/project").join(name));
+    for name in [name.to_owned(), format!("{name}/in"), format!("{name}/in/x")] {
+        assert_refused(&go(&name), "something else is mounted in it");
+    }
+    assert_eq!(go("a"), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(disk.join("project").join(name).join("in/x/file")).unwrap(), "theirs\n");
+    end(child, interface);
+}
+
+fn explained() {
+    for (name, prepare, folder, reason) in [
+        // As in a container, whose files are changed in a layer above them.
+        (
+            "layers",
+            "mkdir project/b up work && mount -t overlay none -o lowerdir=project,upperdir=up,workdir=work project",
+            "b",
+            "its file system would have to copy it to the trash",
+        ),
+        (
+            "inside",
+            "export XDG_DATA_HOME=\"$1/project/data\" && mkdir project/data",
+            "data",
+            "the trash itself is in it",
+        ),
+        (
+            "full",
+            "mkdir project/b && ! cat /dev/zero > rest",
+            "b",
+            "the note about it cannot be written in the trash: No space left",
+        ),
+    ] {
+        let home = Home::new(&format!("trash-{name}"), "");
+        let (child, mut interface, disk) = with_disk(&home, prepare);
+        assert_refused(&trash(&mut interface, &home.0.join("disk/project").join(folder)), reason);
+        assert!(disk.join("project").join(folder).is_dir());
+        for trash in [".Trash-0", "project/.Trash-0", "project/data/Trash"].map(|trash| disk.join(trash)) {
+            assert!(!trash.exists() || names_in(&trash.join("files")).len() + names_in(&trash.join("info")).len() == 0);
+        }
+        end(child, interface);
+    }
+}
+
+/// Btrfs has parts that look like other disks and are not mounted. Where the tests are on another file system, there is nothing to try.
+fn subvolume() {
+    let home = Home::new("trash-subvolume", "");
+    let folder = home.0.join("project");
+    let made = Command::new("btrfs").args(["subvolume", "create"]).arg(&folder).output();
+    if !made.is_ok_and(|made| made.status.success()) {
+        return;
+    }
+    fs::write(folder.join("a"), "mine").unwrap();
+    let (child, mut interface) = start(&mut at_home(&home));
+    interface.open(&folder, false);
+    assert_refused(&trash(&mut interface, &folder.join("a")), "a part of the disk that has no trash of its own");
+    end(child, interface);
+    assert_eq!(names_in(&folder), ["a"]);
 }

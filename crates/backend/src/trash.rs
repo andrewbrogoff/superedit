@@ -42,10 +42,9 @@ mod on_the_same_disk {
     use rustix::io::Errno;
     use rustix::process::getuid;
     use std::env;
-    use std::fmt::Write as _;
     use std::fs::{DirBuilder, File};
     use std::io::{self, ErrorKind, Write as _};
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
     use std::path::{Path, PathBuf};
 
@@ -59,18 +58,30 @@ mod on_the_same_disk {
     pub fn move_to_trash(place: &Place, path: &Path, identity: &str) -> io::Result<()> {
         // Without links, all folders above it that are on the same disk really lead there.
         let folder = path.parent().unwrap().canonicalize()?;
+        let from = folder.join(&place.name);
+        if has_mount(&from)? {
+            let reason = "something else is mounted in it, and whoever empties the trash would delete that too";
+            return Err(io::Error::other(reason));
+        }
         let here = disk(&folder)?;
         let (trash, top) = if let Some(trash) = home_trash(here)? {
             (trash, Path::new(""))
         } else {
-            let top = folder.ancestors().take_while(|above| disk(above) == Ok(here)).last().unwrap_or(&folder);
+            let is_mounted_here = |above: &&Path| disk(above).is_ok_and(|above| above.mount == here.mount);
+            let top = folder.ancestors().take_while(is_mounted_here).last().unwrap_or(&folder);
+            // Such as a subvolume of Btrfs. No desktop looks for a trash in there, and nothing can be renamed out of it.
+            if disk(top)? != here {
+                return Err(io::Error::other("it is in a part of the disk that has no trash of its own"));
+            }
             (disk_trash(top)?, top)
         };
         let files = private_folder(&trash, "files")?;
         let notes = private_folder(&trash, "info")?;
+        if std::fs::read_link(format!("/proc/self/fd/{}", files.as_raw_fd()))?.starts_with(&from) {
+            return Err(io::Error::other("the trash itself is in it"));
+        }
 
         // In the trash of a disk, the path begins at its top, because it can be somewhere else tomorrow.
-        let from = folder.join(&place.name);
         let from = encoded(from.strip_prefix(top).unwrap_or(&from));
         let date = jiff::Zoned::now().strftime("%Y-%m-%dT%H:%M:%S");
         let note = format!("[Trash Info]\nPath={from}\nDeletionDate={date}\n");
@@ -93,25 +104,59 @@ mod on_the_same_disk {
         let mut name = target.name.clone();
         name.push(".trashinfo");
         let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
-        let file = fs::openat(notes, &name, flags, Mode::from_raw_mode(0o600))?;
+        let no_note = |error: io::Error| {
+            io::Error::new(error.kind(), format!("the note about it cannot be written in the trash: {error}"))
+        };
+        let file =
+            fs::openat(notes, &name, flags, Mode::from_raw_mode(0o600)).map_err(|error| no_note(error.into()))?;
         let moved = File::from(file)
             .write_all(note.as_bytes())
+            .map_err(no_note)
             .and_then(|()| check(place, identity))
-            .and_then(|()| place.rename(target));
+            .and_then(|()| place.rename(target))
+            .map_err(|error| match error.kind() {
+                // Such as a folder in the lower layer of a container.
+                ErrorKind::CrossesDevices => io::Error::other("its file system would have to copy it to the trash"),
+                _ => error,
+            });
         if moved.is_err() {
             let _ = fs::unlinkat(notes, &name, AtFlags::empty());
         }
         moved
     }
 
-    /// A disk, and where it is mounted. Only between folders with the same of both can a file be renamed.
-    fn disk(folder: &Path) -> rustix::io::Result<(u32, u32, u64)> {
+    /// Only between folders where both are the same can a file be renamed.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Disk {
+        device: (u32, u32),
+        mount: u64,
+    }
+
+    fn disk(folder: &Path) -> io::Result<Disk> {
         let info = fs::statx(fs::CWD, folder, AtFlags::empty(), StatxFlags::MNT_ID)?;
-        Ok((info.stx_dev_major, info.stx_dev_minor, info.stx_mnt_id))
+        Ok(Disk { device: (info.stx_dev_major, info.stx_dev_minor), mount: info.stx_mnt_id })
+    }
+
+    /// Whether something is mounted at this path or below it. The system has a list, in which some signs are written as `\040`.
+    fn has_mount(path: &Path) -> io::Result<bool> {
+        let mut written = Vec::new();
+        for byte in path.as_os_str().as_bytes() {
+            if b" \t\n\\".contains(byte) {
+                write!(written, "\\{byte:03o}")?;
+            } else {
+                written.push(*byte);
+            }
+        }
+        let list = std::fs::read("/proc/self/mountinfo")?;
+        let mut mounts = list.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4));
+        let is_in_there = |mount: &[u8]| {
+            mount.strip_prefix(&written[..]).is_some_and(|rest| matches!(rest.first(), None | Some(b'/')))
+        };
+        Ok(mounts.any(is_in_there))
     }
 
     /// The trash of the user, if it is on this disk.
-    fn home_trash(here: (u32, u32, u64)) -> io::Result<Option<OwnedFd>> {
+    fn home_trash(here: Disk) -> io::Result<Option<OwnedFd>> {
         let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|data| data.is_absolute());
         let Some(data) = data.or_else(|| Some(env::home_dir()?.join(".local/share"))) else { return Ok(None) };
         let trash = data.join("Trash");
@@ -160,7 +205,7 @@ mod on_the_same_disk {
             if byte.is_ascii_alphanumeric() || b"/-._~".contains(byte) {
                 encoded.push(char::from(*byte));
             } else {
-                let _ = write!(encoded, "%{byte:02X}"); // Writing to a string always works.
+                encoded.push_str(&format!("%{byte:02X}"));
             }
         }
         encoded

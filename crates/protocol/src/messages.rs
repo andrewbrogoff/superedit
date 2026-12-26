@@ -220,7 +220,7 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
-    /// The volume, the file number and the time it was made, independent of the name and contents. `None` if its folder is there and has
+    /// The volume, the file number and, except on Windows, the time it was made. Name and contents play no part. `None` if its folder is there and has
     /// nothing of this name.
     Identity(Option<String>),
     /// What a folder contains.
