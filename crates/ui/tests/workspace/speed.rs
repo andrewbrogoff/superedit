@@ -13,7 +13,10 @@
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::real::{PATIENCE, Story};
 use crate::screen::{Screen, empty_folder, on_this_system};
-use gpui::{AnyWindowHandle, HeadlessAppContext, Keystroke, px, size};
+use crate::state_files::wait_for_file;
+use gpui::{
+    AnyWindowHandle, HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, point, px, size,
+};
 use protocol::{ChangeKind, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, ToBackend};
 use std::path::Path;
 use std::sync::Arc;
@@ -30,7 +33,9 @@ const LONGEST: Duration = Duration::from_millis(100);
 /// Opens a large window with real letters and a trusted folder.
 fn open(fake: &Fake, state_dir: &Path) -> (HeadlessAppContext, AnyWindowHandle) {
     // Trusts the folder. A release build has no names to click on.
-    Screen::open(fake.connect(), state_dir, FOLDER).press("tab").press_button();
+    let mut screen = Screen::open(fake.connect(), state_dir, FOLDER);
+    screen.press("tab").press_button();
+    wait_for_file(&state_dir.join("trusted-folders.json"), "true"); // Otherwise the next window asks too, and that takes every key.
     let fonts = gpui_platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
@@ -115,6 +120,34 @@ fn a_hundred_thousand_lines_are_typed_and_saved_in_time() {
     assert!(is_in_time("100,000 lines", false));
 }
 
+/// The time from a key in the box to the list that it leads to. All paths fit all these keys, and that is the most work.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_hundred_thousand_files_are_searched_in_time() {
+    let name =
+        |number| format!("packages/module-{}/source/components/é/IntersectionObserver{number}.test.tsx", number / 40);
+    let paths: Vec<_> = (0..100_000).map(name).collect();
+    let fake = Fake::with_files(&[("a", "")]);
+    fake.state().disk.extend(paths.iter().map(|name| (path(name), String::new())));
+    let mut opened = open(&fake, &empty_folder("speed"));
+    time_of(&["ctrl-e"], &fake, &mut opened);
+    let mut slowest = Duration::ZERO;
+    for key in ["s", "\\", "c", "o", "m", "p", "é", "o", "b", "s", "e", "r", "v", "e", "r"] {
+        let (cx, window) = &mut opened;
+        let start = Instant::now();
+        cx.update_window(*window, |_, window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(*window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        println!("{key}: {:?}", start.elapsed());
+        slowest = slowest.max(start.elapsed());
+    }
+    time_of(&["enter"], &fake, &mut opened);
+    let is_right = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::ReadFile { path: read, .. }, .. } if *read == path(&paths[0]));
+    assert!(fake.state().received.iter().any(is_right), "the keys have not gone to the box");
+    assert!(slowest < LONGEST, "{slowest:?}");
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
@@ -128,6 +161,37 @@ fn the_largest_document_stays_usable() {
     let line = "let a = \"b\";\n";
     let (most, _) = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()), false);
     assert!(most < 3 * FRAME, "{most:?}");
+}
+
+/// While the bar is open, each letter in the text or in the field starts a search in all of it.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn finding_text_holds_up_no_key_in_the_largest_document() {
+    let line = "let a = \"b\";\n";
+    let text = line.repeat((8 * 1024 * 1024 - 1000) / line.len());
+    let fake = Fake::with_files(&[("big.txt", &text)]);
+    let mut opened = open(&fake, &empty_folder("speed"));
+    for key in ["down", "enter", "ctrl-f", "alt-x"] {
+        time_of(&[key], &fake, &mut opened);
+    }
+    let mut check = |place: &str, keys: &[&str], is_edited: bool| {
+        let mut times: Vec<_> = (0..10).flat_map(|_| keys).map(|key| time_of(&[key], &fake, &mut opened)).collect();
+        times.sort();
+        let (most, slowest) = (times[times.len() * 95 / 100], times[times.len() - 1]);
+        println!("finding in 8 MiB, keys in the {place}: 95% within {most:?}, slowest {slowest:?}");
+        assert!(most < FRAME && slowest < LONGEST);
+        let (cx, window) = &mut opened;
+        let workspace = window.downcast::<Workspace>().unwrap();
+        let now = cx.update(|cx| workspace.read(cx).unwrap().editor().unwrap().read(cx).buffer().text());
+        assert_eq!(now != text, is_edited, "the keys have gone elsewhere");
+        // Then a click into the text.
+        let (position, button, modifiers, click_count) =
+            (point(px(1000.0), px(600.0)), MouseButton::Left, Modifiers::none(), 1);
+        let click = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+        cx.update_window(*window, |_, window, cx| window.dispatch_event(click.to_platform_input(), cx)).unwrap();
+    };
+    check("field", &["l", "e", "t", ".", "*", "f3", "shift-f3", "backspace", "backspace", "enter"], false);
+    check("text", &["x", "y", "f3", "z", "backspace", "shift-f3"], true);
 }
 
 /// Another program has written the file anew, and every breakpoint looks for its line.

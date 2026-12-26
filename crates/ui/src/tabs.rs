@@ -9,13 +9,14 @@ use crate::keys::{
     self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab, Resume, StepInto, StepOut,
     StepOver,
 };
+use crate::panel::LEAST_TEXT_HEIGHT;
 use crate::staging::Difference;
 use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyContext, Pixels, Render, Role,
-    Stateful, Window, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyContext, ModifiersChangedEvent,
+    Pixels, Render, Role, ScrollEvent, Stateful, Window, div, prelude::*, px, rgb,
 };
 use protocol::Step;
 use std::mem;
@@ -47,6 +48,7 @@ impl Workspace {
         self.focus_document(window, cx);
         self.tabs_scroll.scroll_to_item(index);
         self.git_changed(cx);
+        self.look_at_compared(cx);
         cx.notify();
     }
 
@@ -83,6 +85,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        self.close_old_picker(window, cx);
+        self.note_front(cx);
+        self.keep_searching(window, cx);
         if !self.debug_panel.is_shown || self.output.is_some() {
             self.end_selecting(cx);
         }
@@ -105,7 +110,21 @@ impl Render for Workspace {
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
             .capture_key_down(|_, _, cx| cx.propagate())
             .on_modifiers_changed(keys::end_alt_code)
-            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| workspace.user_acted()))
+            .on_modifiers_changed(cx.listener(|workspace, event: &ModifiersChangedEvent, _, _| {
+                if event.modifiers.modified() {
+                    workspace.presses = workspace.presses.saturating_add(1);
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| {
+                workspace.presses = 0;
+                workspace.user_acted();
+            }))
+            .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, _| {
+                // One that still turns by itself is not used.
+                if event.modifiers.modified() {
+                    workspace.presses = 0;
+                }
+            }))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))
@@ -121,8 +140,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::go_to_file))
+            .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
+            .on_action(cx.listener(Self::find_text))
+            .on_action(cx.listener(Self::replace_text))
+            .on_action(cx.listener(Self::next_match))
+            .on_action(cx.listener(Self::previous_match))
+            .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::debug_panel))
@@ -148,10 +175,10 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .overflow_hidden() // In a very low window, what does not fit must not cover the status bar.
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_h_0()
                                     .flex()
                                     .children(self.render_panel(window, cx))
                                     .child(self.render_documents(window, cx)),
@@ -167,6 +194,7 @@ impl Render for Workspace {
             )
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
+            .children(self.picking.as_ref().map(|open| open.view.clone()))
             .children(resize_edges(window))
     }
 }
@@ -217,12 +245,12 @@ impl Workspace {
                 let back = sign_button("back", "Go back", Some(&GoBack), sign, false, cx).size(px(26.0)).rounded_md();
                 bar.child(back.on_click(cx.listener(|workspace, _, window, cx| workspace.go_back(&GoBack, window, cx))))
             });
-            let place = div().flex_1().min_h_0();
+            let place = div().flex_1().min_h(LEAST_TEXT_HEIGHT);
             let content = match editor {
                 Some(editor) => self.with_popup(place.pt(px(6.0)).child(editor), cx).into_any_element(),
                 None => place.children(difference).into_any_element(),
             };
-            return column.child(bar).child(content);
+            return column.child(bar).children(self.render_find(false, window, cx)).child(content);
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {

@@ -15,7 +15,7 @@ use gpui::{
     outline, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
-use text::{Buffer, Selection};
+use text::Buffer;
 
 /// A line is drawn up to this many characters.
 pub(crate) const DRAWN_CHARACTERS: usize = 10_000;
@@ -271,7 +271,12 @@ impl Editor {
             self.paint_changed_lines(theme, window);
         }
         window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
-            self.paint_selections(theme, window);
+            for found in in_view(&self.found, Range::clone, &self.screen.rows) {
+                self.paint_behind(found, theme.found, window);
+            }
+            for selected in in_view(self.document.selections(), range_of, &self.screen.rows) {
+                self.paint_behind(&range_of(selected), theme.selection, window);
+            }
             for row in &self.screen.rows {
                 let origin = point(self.screen.text_left(), row.top);
                 row.line.paint(origin, window, cx);
@@ -340,22 +345,21 @@ impl Editor {
         }
     }
 
-    fn paint_selections(&self, theme: &Theme, window: &mut Window) {
-        for selected in self.selections_in_view().iter().map(range_of) {
-            for row in &self.screen.rows {
-                let part = clip(&selected, row.start..row.start + row.line.len());
-                let left = row.line.x(part.start);
-                let mut right = row.line.x(part.end);
-                if selected.contains(&row.end) && !row.goes_on {
-                    right += column_width(window); // Shows that the line ending is selected too.
-                }
-                if left == right {
-                    continue;
-                }
-                let origin = point(self.screen.text_left() + left, row.top);
-                let selected = Bounds::new(origin, size(right - left, self.screen.line_height));
-                window.paint_quad(fill(selected, rgb(theme.selection)));
+    /// Gives a part of the text a background.
+    fn paint_behind(&self, place: &Range<usize>, colour: u32, window: &mut Window) {
+        for row in &self.screen.rows {
+            let part = clip(place, row.start..row.start + row.line.len());
+            let left = row.line.x(part.start);
+            let mut right = row.line.x(part.end);
+            if place.contains(&row.end) && !row.goes_on {
+                right += column_width(window); // Shows that the line ending is selected too.
             }
+            if left == right {
+                continue;
+            }
+            let origin = point(self.screen.text_left() + left, row.top);
+            let bounds = Bounds::new(origin, size(right - left, self.screen.line_height));
+            window.paint_quad(fill(bounds, rgb(colour)));
         }
     }
 
@@ -364,10 +368,11 @@ impl Editor {
         let known = self.highlighter.as_ref();
         let pair = known.and_then(|known| known.brackets_at(&self.document, self.lead().head));
         for bracket in pair.into_iter().flatten() {
-            if let Some((start, end)) = self.screen.place_of(bracket).zip(self.screen.place_of(bracket + 1)) {
-                let bounds = Bounds::new(start, size(end.x - start.x, self.screen.line_height));
-                window.paint_quad(outline(bounds, rgb(theme.line_number), BorderStyle::Solid));
-            }
+            let Some(row) = self.screen.rows.iter().find(|row| row.has(bracket)) else { continue };
+            let [left, right] = [bracket, bracket + 1].map(|place| row.line.x(place - row.start));
+            let origin = point(self.screen.text_left() + left, row.top);
+            let bounds = Bounds::new(origin, size(right - left, self.screen.line_height));
+            window.paint_quad(outline(bounds, rgb(theme.line_number), BorderStyle::Solid));
         }
     }
 
@@ -402,21 +407,21 @@ impl Editor {
     }
 
     fn paint_carets(&self, theme: &Theme, window: &mut Window) {
-        for selection in self.selections_in_view() {
+        for selection in in_view(self.document.selections(), range_of, &self.screen.rows) {
             if let Some(place) = self.screen.place_of(selection.head) {
                 let caret = Bounds::new(place, size(CARET_WIDTH, self.screen.line_height));
                 window.paint_quad(fill(caret, rgb(theme.caret)));
             }
         }
     }
+}
 
-    fn selections_in_view(&self) -> &[Selection] {
-        let selections = self.document.selections();
-        let (Some(first), Some(last)) = (self.screen.rows.first(), self.screen.rows.last()) else { return &[] };
-        let start = selections.partition_point(|selection| range_of(selection).end < first.start);
-        let end = selections.partition_point(|selection| range_of(selection).start <= last.end);
-        &selections[start..end]
-    }
+/// Of places from top to bottom, those that are in view.
+fn in_view<'places, T>(places: &'places [T], range: impl Fn(&T) -> Range<usize>, rows: &[Row]) -> &'places [T] {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return &[] };
+    let start = places.partition_point(|place| range(place).end < first.start);
+    let end = places.partition_point(|place| range(place).start <= last.end);
+    &places[start..end]
 }
 
 /// Returns where a line starts, and what is drawn of it: all, unless it is very long.

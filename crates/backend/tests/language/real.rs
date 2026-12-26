@@ -11,7 +11,7 @@ use protocol::{Event, LanguageAsk, Place, Request, Response, Snapshot, Stamp, To
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Child;
+use std::process::{Child, Command};
 use std::time::Instant;
 use text::Point;
 
@@ -38,6 +38,29 @@ fn cpp() {
 #[test]
 fn zig() {
     script(&project::ZIG);
+}
+
+/// The library is only in the environment, which the user makes while the folder is open. ty would find a new `.venv` by itself, but not
+/// with a wrong `VIRTUAL_ENV`, so this also shows that it gets ours.
+#[test]
+fn ty_finds_the_libraries_of_an_environment_that_appears_later() {
+    let mut editor = Editor::open_as("backend environment", &project::PYTHON, |backend| {
+        backend.env("VIRTUAL_ENV", "not-absolute");
+    });
+    editor.sync("a.py", "import only_there\n\nonly_there.foo()\n");
+    editor.wait_for_problems("a.py", true);
+    let [python, library] = match cfg!(windows) {
+        true => ["Scripts/python.exe", "Lib/site-packages/only_there.py"],
+        false => ["bin/python", "lib/python3.14/site-packages/only_there.py"],
+    };
+    let home = format!("home = {}\nversion = 3.14.0\n", text_of(&editor.folder));
+    for (name, text) in [(library, "def foo(): return 1\n"), (python, ""), ("pyvenv.cfg", &home)] {
+        let file = editor.folder.join(".venv").join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    editor.wait_for_problems("a.py", false);
+    editor.end();
 }
 
 /// What a user might do with one project.
@@ -122,8 +145,13 @@ struct Editor {
 
 impl Editor {
     fn open(project: &Project) -> Self {
-        let folder = project.make("backend");
-        let (backend, mut interface) = start_backend(None, |_| {});
+        Self::open_as("backend", project, |_| {})
+    }
+
+    /// The same for a project that another test uses too, with a backend that is started in another way.
+    fn open_as(who: &str, project: &Project, change: impl FnOnce(&mut Command)) -> Self {
+        let folder = project.make(who);
+        let (backend, mut interface) = start_backend(None, change);
         interface.open(&folder, true);
         Self { server: project.server, interface, backend, folder, texts: BTreeMap::new() }
     }

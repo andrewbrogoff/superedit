@@ -5,6 +5,7 @@ use lsp::answer::{Refusal, Source, read};
 use proptest::prelude::*;
 use protocol::{Base, Completion, Failure, LanguageAsk, Location, Place, Response, Stamp, TextEdit};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 use text::Point;
 
 const FILE: &str = if cfg!(windows) { r"C:\project\a.py" } else { "/project/a.py" };
@@ -274,4 +275,16 @@ fn a_line_ending_that_stays_is_not_put_in_again() {
     // Here the old one is replaced, or a new one is wanted.
     assert_eq!(insert_after("a\rb", point(1, 0), "c\r"), "c\r");
     assert_eq!(insert_after("é😀\rb", point(0, 3), "c\r"), "c\r");
+}
+
+/// Going through the text from its start for each edit takes minutes, and all other questions wait meanwhile.
+#[test]
+fn many_edits_with_line_endings_take_no_longer_than_few() {
+    let edit = |line| json!({ "range": range(point(line, 0), point(line, 2)), "newText": "b\r" });
+    let answer = (0..100_000).map(edit).collect();
+    let start = Instant::now();
+    let answer = read_with(&FORMAT, point(0, 0), Value::Array(answer), &"a\r\n".repeat(100_000), OPEN);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    let Ok(Response::Edits(edits)) = answer else { panic!("refused") };
+    assert!(edits.iter().all(|edit| edit.insert == "b"));
 }

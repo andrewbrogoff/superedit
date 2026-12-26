@@ -152,6 +152,18 @@ fn a_file_that_grows_very_large_is_shown_in_part_and_stays_whole() {
     story.end();
 }
 
+#[test]
+fn a_file_that_was_made_just_now_is_gone_to() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs");
+    fs::create_dir(story.folder.join("src")).unwrap();
+    fs::write(story.folder.join("src/new.rs"), "new").unwrap();
+    story.screen.press("ctrl-e").type_text("new");
+    story.sees("chosen:new.rs:src").screen.press("enter");
+    story.shows("new");
+    story.end();
+}
+
 /// Tools name files by their real place, and must mean the same files as we do.
 #[cfg(unix)]
 #[test]
@@ -257,6 +269,26 @@ fn a_text_whose_folder_is_gone_finds_another_place() {
     story.screen.cx.simulate_new_path_selection(|_| Some(new));
     story.until("saved", |screen| screen.sees("tab:saved.txt") && !screen.sees("●:saved.txt"));
     assert_eq!(story.read("saved.txt"), "my text");
+    story.end();
+}
+
+#[test]
+fn a_change_by_another_program_is_compared_and_taken_in_part() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE).screen.type_text("// mine ");
+    fs::write(story.folder.join("main.rs"), "use std::fs;\n\nfn main() {}\n").unwrap();
+    story.sees("button:Compare").screen.click("button:Compare");
+    story.sees("row:your line 1: // mine fn main() {}").screen.press("space");
+    story.sees("instead:The file on disk and your text are the same.").shows("use std::fs;\n\nfn main() {}\n");
+
+    story.screen.click("tab:main.rs").press("ctrl-end").type_text("// mine");
+    fs::write(story.folder.join("main.rs"), "use std::io;\n\nfn main() {}\n").unwrap();
+    story.sees("button:Compare").screen.click("button:Compare");
+    story.sees("keyboard:Change 1 of 2, line 1").screen.press("space");
+    story.sees("keyboard:Change 1 of 1, line 4").screen.click("button:Save mine");
+    story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
+    assert_eq!(story.read("main.rs"), "use std::io;\n\nfn main() {}\n// mine");
     story.end();
 }
 

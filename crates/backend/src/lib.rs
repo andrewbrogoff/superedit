@@ -8,20 +8,25 @@
 //!
 //! - one reads files and folders (`files.rs`);
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
-//! - one watches the open folder (`watch.rs`);
+//! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
 //! - one records the local history of the open folder (`history.rs`);
 //! - one writes all answers and news to the interface.
 
 mod debug;
+mod environment;
 mod files;
 mod git;
 mod history;
 mod language;
 mod save;
+#[cfg(unix)]
+pub mod terminal;
 mod tools;
+mod walk;
 mod watch;
 
+pub use environment::home_of;
 pub use tools::find_tool;
 
 use history::Work;
@@ -99,6 +104,8 @@ struct Dispatcher {
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
+    /// Ends the last walk through a folder when dropped, so there is only one at a time.
+    walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
     /// Ends the recording of the open folder when dropped. `None` if it is not recorded.
@@ -120,6 +127,7 @@ impl Dispatcher {
             debug,
             language: Arc::new(Language::start(&send)),
             watch: None,
+            walk: None,
             trusted_folder: None,
             history: None,
             send: Arc::new(send),
@@ -140,6 +148,7 @@ impl Dispatcher {
             Request::OpenFolder { path, trusted, history } => self.open_folder(id, path, trusted, history),
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
+            Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
             Request::Save { snapshot, expected } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
                 self.saves.run(id, move || {

@@ -11,7 +11,11 @@ use protocol::{
 };
 use text::Point;
 
-const KEYS: [&str; 28] = [
+const KEYS: [&str; 35] = [
+    "ctrl-f",
+    "ctrl-r",
+    "f3",
+    "alt-x",
     "alt-0",
     "ctrl-k",
     "ctrl-enter",
@@ -40,9 +44,15 @@ const KEYS: [&str; 28] = [
     "pagedown",
     "ctrl-end",
     "home",
+    "ctrl-e",
+    "ctrl-g",
+    "escape",
 ];
 
-const PLACES: [&str; 28] = [
+const PLACES: [&str; 31] = [
+    "button:Close search",
+    "button:Replace",
+    "button:Replace all",
     "button:Commit",
     "button:Stage all",
     "change:Changes:a.py:M",

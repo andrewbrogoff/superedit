@@ -173,10 +173,24 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
    its part of the line, and everything after this step looks at rows only.
-3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text,
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, marked matches, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Finding and replacing
+
+1. Ctrl+F calls `open_find` in [`find`](../crates/ui/src/find.rs), which shows the bar. `searched_editor` says what is searched: the document in front, or what a program has printed.
+2. Each edit of the field changes the `Query`, and `search` starts a thread that copies the text and searches it. A search for something else takes the place of the last one.
+   In [`search`](../crates/text/src/search.rs), `Pattern` looks at each line by itself.
+3. If the text was edited in the meantime, `search_has_ended` moves all that was found along with the edits, which are in `found_since`. If one of them
+   touches the line of the match to go to, it searches again. Steps that the user asked for in the meantime are the next search.
+   The first matches become `found` in the `Editor`, and `drawing` gives them a background.
+   If the user has done nothing since, the match that they wanted to go to is selected.
+4. If the text changes, the marks move along at first. The next drawing calls `keep_searching`, which sees that the text is another one and searches again, but only once
+   the running search has ended. Otherwise a program that prints all the time would keep every search from ending.
+5. For "Replace all", `Pattern::replacements` makes the edits on the other thread, or says that the text would get too large. They are one step for `Buffer::edit`.
+   With very many matches, those near each other are in one edit, unless there is a caret, a mark or a breakpoint between them. These are the `kept_places`.
 
 ## Showing the problems in the code
 
@@ -212,6 +226,22 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks in the same way. If there is one place, `go_to` notes the way back and
 calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the
 small window lists them. Each edit moves the places on the way back along with their text, in `keep_way_back`.
+
+## Going to a file
+
+1. When a folder is opened, and each time the box opens, `list_files` in [`go_to`](../crates/ui/src/go_to.rs) asks the backend for all files.
+   [`walk`](../crates/backend/src/walk.rs) finds them on a thread of its own, so a save never waits for it. It sends them in `Paths` events of at most 256 KiB,
+   because all of them can be too large for one message, and other answers get their turn in between. A new request ends the walk before.
+2. `files_came` collects the parts. The old list serves until `files_are_complete` puts the new one in its place.
+   If the box was opened while the first list was still coming, that asks once more, because a file made meanwhile can be missing.
+3. The box is a [`Picker`](../crates/ui/src/picker.rs): a field, a list and a line of news. It knows nothing about files, and reports what the user does as `Picked`.
+   Going to a line uses the same box without a list.
+4. With each letter, `search_files` has [`best`](../crates/ui/src/fit.rs) find the files that fit, on another thread. A newer search ends the one before.
+   Without a letter, the list has the files that were in front lately, which `note_front` collects before each drawing.
+   If a place such as `:12:5` is typed too, there can be words before the path. `typed_paths` gives `best` all the ends that can be the path.
+5. Enter calls `take_picked`, which notes the way back and calls `open_file`. If the search is still running or the first list is not there yet, the
+   `Picker` remembers the Enter, and `show` says when the file is known. A line that the user chose meanwhile stays chosen, or none is if it is gone.
+   After a click elsewhere, `close_old_picker` closes the box before the next drawing.
 
 ## Renaming something
 
@@ -409,7 +439,8 @@ What a recording does:
 1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs
    [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
    program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
-   says how to get it. A Python program has its libraries in an environment, mostly its project's `.venv`, and `find_python` finds the Python in there.
+   says how to get it. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
+   [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty asks there too.
    If another program is being debugged, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
    another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.
@@ -464,6 +495,20 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them. Then `run_backend`
    ends what is left.
 
+## Starting a Unix terminal
+
+The window does not offer a terminal yet. The tests run the backend's [starter](../crates/backend/src/terminal.rs)
+the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child`.
+
+1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
+   file number, turns off echo and says it is ready. The worker gives the session number to `register`.
+2. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
+   It then becomes the shell or another program, keeping its process number. The arguments stay separate.
+3. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
+   the program. Even after the program ends, the worker keeps reading until the terminal has given up its last byte.
+   Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
+   The system keeps the process number reserved until the worker lets go of the terminal.
+
 ## Saving a file
 
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
@@ -487,7 +532,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    If it did not work, `save_error` in the `Document` keeps the reason, and a line in the window shows it with two buttons. "Retry" saves the text as it is now.
    "Save as" opens the dialog of step 1, also for a document that has a file. Once the user has chosen, `forget_place` makes it a new document,
    so what is known about the old file stays there, also its breakpoints, and then it is saved like any other new one. The dialog does not open during a save. While it is open, the text is not saved, the line says so, and no program starts. The text stays unsaved, with its journal, until a save works.
-8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
+8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts, or [compare them](#comparing-with-the-file-on-disk). "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either. If the user cancels, a new document loses its place, and the next save asks for another one.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer
    of the user and a new question about closing end that in `stop_closing`.
@@ -509,7 +554,22 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    a save if there is one under way. If a save was sent while the file was being read, it is read once more, because the answer may be the text from
    before the save. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
 6. `Document::file_was_read` compares. A text without unsaved edits follows the file as a single edit, which Undo takes back. Otherwise there is a
-   conflict, and the user chooses.
+   conflict, and the user chooses. From then on the text never follows by itself, even if Undo makes it the saved one again, because Redo would lose the rest.
+
+## Comparing with the file on disk
+
+1. "Compare", in the line about a conflict and in its question, calls `compare` in [`two_texts`](../crates/ui/src/two_texts.rs). It shows the same tab
+   as for [what Git says](#staging-part-of-a-file). Its `Source` tells the two apart, and there is one such tab for both.
+2. `look_at_compared` has the file read again when that tab comes to the front, and after each edit and each save. News of the file does the same as always.
+   So each answer passes through `Document::file_was_read` first, which ends the conflict once both texts are the same.
+3. The answer then goes to `compare_with`. On another thread, `compare` finds the lines that differ. It makes hunks of them, as if they came from Git, and for each
+   one the edit that brings the text of the file into the document.
+4. The view says which button was pressed, and `wished_of_disk` does it. "Take theirs" makes the edit, as typing would, so Undo works. "Use all of theirs" and
+   "Save mine" do what the answers of the question do. If the text has changed since it was compared, or `has_file` says that the file has, nothing happens,
+   because the view is about to show something else. A save names the file that was shown, so one that nobody has heard of yet is not overwritten either.
+   Ctrl+S does the same as in the document, under the same condition for the file.
+5. The tab goes when its document is closed or loses its place, in `leave_file`. It also goes when the file is too large or no text any more, because then
+   there is no whole text to take, and a save would be refused. Each time its document comes to the front, and a line about the file says why.
 
 ## Asking a language server
 
@@ -541,6 +601,7 @@ As an example, someone renames a function in a Rust file.
 
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
+So is ty if another Python environment belongs to the folder now. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
 It also hears which version of the text the server has reported on, even if there is no problem.

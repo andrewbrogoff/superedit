@@ -185,9 +185,10 @@ impl Highlighter {
 
     /// Reads the code near each caret, so that one key knows it as it is now. Another thread reads the rest, which can take long.
     pub fn read_near_carets(&mut self, buffer: &Buffer) {
-        if self.is_read() || !self.near.is_empty() {
+        if self.is_read() {
             return;
         }
+        self.near.clear(); // The carets can be elsewhere since.
         let mut parser = self.language.parser();
         let mut near: Vec<(Range<usize>, Tree)> = Vec::new();
         for selection in buffer.selections() {

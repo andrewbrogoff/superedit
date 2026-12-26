@@ -8,7 +8,7 @@
 //! user can look at everything first, and saving is the normal save, which never overwrites the work of another program.
 
 use crate::completion::{is_in_name, last_name};
-use crate::document::{Document, edit_of, explain, name_of};
+use crate::document::{edit_of, explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{Rename, Undo};
 use crate::popup::{Content, Popup};
@@ -51,7 +51,7 @@ impl Workspace {
             return self.note(spot, "There is no name here.".into(), cx);
         }
         let old = editor.read(cx).document.slice(name.clone()).expect("the name is in the document");
-        let field = cx.new(|cx| Editor::new(Document::field(&old), None, cx));
+        let field = cx.new(|cx| Editor::field("New name", &old, cx));
         field.update(cx, |field, _| field.select(vec![Selection { anchor: 0, head: old.len() }]));
         window.focus(&field.focus_handle(cx), cx);
         self.popup = Some(Popup::new(spot, name.start, Content::NewName { old, field }));

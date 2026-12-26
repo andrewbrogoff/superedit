@@ -31,6 +31,10 @@ From top to bottom:
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
+- **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
+  It is in the line about that and in the question. "-" is the file on disk, and "+" the own text. "Take theirs" takes a single change from the file,
+  "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.
+  The tab follows both texts. It stays when they are the same, so that no key that was meant for it reaches the text.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
 - **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
   until it is closed or one of the two is opened.
@@ -78,6 +82,8 @@ Rules for all of it:
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the chosen file, group or change | Space | Space | panels |
 | Show what has changed in the chosen file | Enter | Enter | panels |
+| Take the chosen change from the file on disk, while it is compared | Space | Space | compare |
+| Take back, do again what was taken there | Ctrl+Z, Ctrl+Shift+Z | Cmd+Z, Cmd+Shift+Z | compare |
 | Next, previous change, while they are shown | F7, Shift+F7 | F7, Shift+F7 | panels |
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
@@ -92,16 +98,28 @@ Rules for all of it:
 | Start a line below | Shift+Enter | Shift+Enter | commands |
 | Find, replace | Ctrl+F, Ctrl+R | Cmd+F, Cmd+R | find |
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
+| In the bar that finds: match case, whole words, regular expression | Alt+C, Alt+W, Alt+X | Cmd+Option+C, W, X | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
+| Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
+| Go to a line | Ctrl+G | Cmd+L | go to file |
 
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
-  the box for a new name is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
+  the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
   stays where it is.
 - An error that the program does not handle pauses it too. Known limits: a program cannot ask for input yet, it only hears that there is none.
   In Rust, a panic that the program catches pauses it as well, and in JavaScript an error in a promise that the program handles only later.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
+- "Go to a file" opens a box at the top of the window. A file fits if its path has the typed letters in that order. It comes first if they follow each
+  other, start words or are in its name. A path that is typed as it is comes before all others, and then a whole name, with or without its ending.
+  The list has at most 100 files.
+  An empty box lists the last files, so Ctrl+E and Enter switch between two. If Enter comes before the list does, the box waits for it.
+  A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the document in front.
+  `\` counts as `/`. Shift twice does not count if the mouse was used with it, and does nothing in the open box.
+  Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.
+  Known limits: an accent that is a character of its own in the name of a file is not found by a letter that has it, and the other way round.
+  Other worktrees of a repository are left out. So a folder that has only a bare repository and its worktrees lists no source files.
 - F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the
   changes do the same.
 - Shift+Escape in the commit message hides the panel, as in its list. Escape only goes back to the text.
@@ -152,13 +170,26 @@ Rules for all of it:
   and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
+- Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
+  user looks for, unless it is the match that was just found, or longer than 1,000 bytes. Otherwise the bar still has the last text. Matches are marked while the user types,
+  and the nearest one behind the caret is selected. While the user corrects the text, that counts from where the caret was at first.
+- Enter and F3 go on to the next match, Shift+Enter and Shift+F3 back, and around the end with a note. Tab goes from the first field to the second and then to the buttons.
+  Escape closes the bar, in the text too if there is only one caret. After that F3 still goes on, and says at the caret if there is nothing more to find.
+- Enter in the second field replaces the selected match and goes to the next one. If no match is selected, it only goes there. "Replace all" is one step to undo, and gives the
+  keyboard to the document, so Ctrl+Z takes it back.
+  If the text would get larger than 8 MiB, nothing is changed.
+- Each line is searched by itself, so a match never goes over the end of a line, and a field has only one line. With a regular expression, `$1` in the second field
+  stands for what the first group has matched, and `$0` for the whole match. `\n` is a new line, `\t` a tab, `$$` one `$` and `\\` one `\`. Any other of these signs is
+  just that sign.
+- Only the first 10,000 matches are marked and counted. Going from match to match and "Replace all" have no limit.
+- What a program has printed is searched in the same way, if the keyboard is there. It cannot be changed, so it has no second field. The view of changes cannot be searched.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.
   Otherwise the keys keep their normal meaning. Its bindings are added last, because the last one wins.
   Known limits: the first Up or Down must come within a second after the first press is let go, because GPUI waits no longer.
   Ctrl+click and then Ctrl+Up within a second adds a caret too. So does pressing Ctrl, going to another window and back, and then Ctrl+Up,
-  all within a second. Two Shift+clicks within a second open the list of files.
+  all within a second.
 - On a Mac, a shifted sign arrives as that sign: Cmd+Shift+] is `cmd-}`. The tests press what the system really sends.
 - Known limits of other keyboards: where a digit needs Shift, as on a French one, Alt+1, Ctrl+4 and Cmd+1 need it too.
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
@@ -219,10 +250,11 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 | themes: Paper and Dusk, the two buttons, remembering the choice | look | Each click changes the whole window. Dark stays dark when the desktop changes, and going back to System follows it at once. The choice is there after a restart, and a damaged file does no harm |
 | the three panels | look | As in [design.md](design.md). Language comes first and brings the place for panels at the bottom. Git also brings the name of the branch, and marks the lines that changed since the last commit. It compares the file with that commit directly, and hides the marks while the text differs from the file |
 | commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
-| find: in the open file, plain text | look | Replacing everything is one step to undo |
+| find: in the open file and in what a program has printed | look | It finds what `git grep` finds. Replacing everything is one step to undo. No key waits for a search, also in the largest file |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
-worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
+worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files or 32 MiB of paths and says so.
+Another copy of the repository below the open folder, as `git worktree add` makes it, is left out. Otherwise each file would be there once for each copy.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
 Searching the contents of files comes after it, see [plan.md](plan.md).

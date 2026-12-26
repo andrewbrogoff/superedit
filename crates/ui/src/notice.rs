@@ -79,11 +79,17 @@ impl Workspace {
                     }
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
-                let choose = button(("choose", editor.entity_id()), "Choose", cx);
+                let id = editor.entity_id();
+                let compare = matches!(conflict, Conflict::Changed(_)).then(|| {
+                    let editor = editor.clone();
+                    button(("compare", id), "Compare", cx)
+                        .on_click(cx.listener(move |workspace, _, window, cx| workspace.compare(&editor, window, cx)))
+                });
+                let choose = button(("choose", id), "Choose", cx);
                 let choose = choose.on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.ask_about_conflict(&editor, conflict.clone(), window, cx);
                 }));
-                add(text, vec![choose]);
+                add(text, compare.into_iter().chain([choose]).collect());
             }
         }
         let renamed = self.unsaved_after_rename(cx).len();

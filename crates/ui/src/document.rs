@@ -213,6 +213,15 @@ impl Document {
         self.journal_error.as_deref()
     }
 
+    /// Whether the file is in this state, as far as is known. Then the next save replaces nothing else, once the conflict is over.
+    pub(crate) fn has_file(&self, file: &Conflict) -> bool {
+        match (&self.conflict, file) {
+            (Some(conflict), _) => conflict == file,
+            (None, Conflict::Changed(stamp)) => self.base == Some(*stamp),
+            (None, Conflict::Unreadable(_)) => self.base.is_none(),
+        }
+    }
+
     /// Whether news of the file only says what is known already, as it does after each of our own saves.
     pub(crate) fn knows(&self, news: Option<Stamp>) -> bool {
         let known = match &self.conflict {
@@ -300,9 +309,11 @@ impl Document {
         self.restart_journal();
     }
 
-    /// Makes it a new document, whatever file it belonged to. So the next save asks for a place. Returns the path that it had.
-    pub(crate) fn forget_place(&mut self) -> Option<String> {
-        let path = self.path.take()?;
+    /// Makes it a new document, whatever file it belonged to. So the next save asks for a place.
+    pub(crate) fn forget_place(&mut self) {
+        if self.path.take().is_none() {
+            return;
+        }
         self.is_new = true;
         self.base = None;
         self.conflict = None;
@@ -312,7 +323,6 @@ impl Document {
         self.outdated = false;
         self.synced = None;
         self.restart_journal();
-        Some(path)
     }
 
     /// Starts to save the current text, and returns what to send. During another save, it keeps the text until that is answered.
@@ -373,7 +383,9 @@ impl Document {
         let was_read_only = self.read_only.is_some();
         self.read_only = (!is_whole).then(|| ONLY_THE_START.into());
         let is_given_up = self.given_up.take() == Some(self.buffer.version());
-        if is_given_up || !self.buffer.is_dirty() || self.buffer.text() == text {
+        // Once there is a conflict, the user chooses, even if Undo goes back to the saved text. Redo would lose what was undone.
+        let may_follow = !self.buffer.is_dirty() && !matches!(self.conflict, Some(Conflict::Changed(_)));
+        if is_given_up || may_follow || self.buffer.text() == text {
             let change = follow_file(&mut self.buffer, text);
             if was_read_only || !is_whole {
                 // Undo must never bring back a text that is only the start of a file. And of a growing log, each start would stay in

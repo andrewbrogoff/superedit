@@ -27,6 +27,14 @@ const SHORTCUTS: &[Shortcut] = &[
     ),
     ("show the files", &["alt-1 alt-1 alt-1"], &["cmd-1 cmd-1 cmd-1"], "tree, a [b] c: 1/2/3"),
     ("go to the changes and hide them", &["alt-0 alt-0"], &["cmd-0 cmd-0"], "a [b] c: 1/!2/3"),
+    (
+        "go to a file",
+        &["ctrl-shift-n c enter", "+shift -shift +shift -shift c enter"],
+        &["cmd-shift-o c enter", "+shift -shift +shift -shift c enter"],
+        "tree, a b [c]: !c",
+    ),
+    ("go to the last file", &["ctrl-e enter"], &["cmd-e enter"], "tree, a b [c]: !c"),
+    ("go to a line", &["ctrl-g 3 enter"], &["cmd-l 3 enter"], "tree, a [b] c: 1/2/!3"),
     ("redo", &["ctrl-shift-z"], &["cmd-shift-z"], "tree, a [b] c: 1/x!2/3"),
     ("new file", &["alt-insert"], &["cmd-n"], "tree, a b c [Untitled]: !"),
     ("caret above", &["+ctrl -ctrl +ctrl ctrl-up -ctrl"], &["+alt -alt +alt alt-up -alt"], "tree, a [b] c: !1/!2/3"),
@@ -36,6 +44,15 @@ const SHORTCUTS: &[Shortcut] = &[
         &["+alt -alt +alt alt-down -alt"],
         "tree, a [b] c: 1/!2/!3",
     ),
+    // The expression `.` finds each of the three signs.
+    ("next match", &["ctrl-f alt-x . escape f3"], &["cmd-f cmd-alt-x . escape cmd-g"], "tree, a [b] c: 1/2/!"),
+    (
+        "previous match",
+        &["ctrl-f alt-x . escape shift-f3"],
+        &["cmd-f cmd-alt-x . escape cmd-shift-g"],
+        "tree, a [b] c: !/2/3",
+    ),
+    ("replace", &["ctrl-r 2 tab x enter escape"], &["cmd-r 2 tab x enter escape"], "tree, a [b] c: 1/x!/3"),
     (
         "nothing",
         &["ctrl-n", "ctrl-0", "ctrl-up", "ctrl-down", "ctrl-alt-up", "ctrl-alt-down", "shift-escape"],
@@ -108,7 +125,8 @@ fn press(screen: &mut Screen, keys: &str) {
         match key {
             "+ctrl" => screen.cx.simulate_modifiers_change(Modifiers::control()),
             "+alt" => screen.cx.simulate_modifiers_change(Modifiers::alt()),
-            "-ctrl" | "-alt" => screen.cx.simulate_modifiers_change(Modifiers::none()),
+            "+shift" => screen.cx.simulate_modifiers_change(Modifiers::shift()),
+            "-ctrl" | "-alt" | "-shift" => screen.cx.simulate_modifiers_change(Modifiers::none()),
             _ => screen.press_exactly(key),
         }
     }

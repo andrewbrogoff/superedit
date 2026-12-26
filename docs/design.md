@@ -125,6 +125,7 @@ impl Buffer {
     pub fn line_count(&self) -> usize;
     pub fn line(&self, index: usize) -> Option<String>;          // without its ending
     pub fn text(&self) -> String;
+    pub fn text_later(&self) -> impl FnOnce() -> String + Send;  // copies it on another thread
     pub fn slice(&self, range: Range<usize>) -> Option<String>;
     pub fn point(&self, offset: usize) -> Option<Point>;
     pub fn offset(&self, point: Point) -> Option<usize>;         // clamps past line end; None inside a surrogate pair
@@ -144,6 +145,17 @@ impl Buffer {
     pub fn mark_saved(&mut self, state: u64);        // the state of an older text than the current one leaves the buffer dirty
     pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
 }
+
+pub struct Query { pub text: String, pub case: bool, pub words: bool, pub regex: bool }
+impl Pattern {                                       // looks at each line by itself, and is too slow for the interface to wait for
+    pub fn new(query: &Query) -> Result<Self, String>;           // the reason is for the user
+    pub fn find(&self, text: &str, is_wanted: &impl Fn() -> bool) -> impl Iterator<Item = Range<usize>>; // ends early if not
+    /// The edits that replace all matches or only one, and their number. None if the text would get larger than `most`.
+    /// One edit may replace several matches and what is between them, but none of the `kept` places, such as a caret.
+    pub fn replacements(
+        &self, text: &str, only: Option<&Range<usize>>, with: &str, most: usize, kept: &[usize],
+    ) -> Option<(Vec<Edit>, usize)>;
+}
 ```
 
 The resulting size is checked before any text is copied. `removed` is what undo restores, and gives tree-sitter the old end position.
@@ -161,6 +173,7 @@ pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, 
 pub enum Request {
     OpenFolder { path: String, trusted: bool, history: Option<String> }, // history: the state folder, if local history is to be recorded there
     ReadDir { path: String }, ReadFile { path: String },
+    ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
@@ -186,7 +199,7 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Entries(Vec<Entry>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
@@ -200,6 +213,7 @@ pub enum Response {
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     ChangesMissed,                                               // look at every open file and folder again
+    Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
@@ -276,7 +290,7 @@ Each converts an outside tool's output into `protocol` types. Each request gets 
 ```rust
 // lsp
 impl Client {
-    pub fn start(name: &str, command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Client, Failure>;
+    pub fn start(name: &str, command: &ToolCommand, root: &Path, variables: &Variables, send: SyncSender<ToUi>) -> Result<Client, Failure>;
     pub fn sync(&self, snapshot: &Snapshot);         // opens on first sight, then full-text change
     pub fn saved(&self, path: &str);
     pub fn changed_on_disk(&self, paths: &[String]);
@@ -291,7 +305,7 @@ impl Session {
     pub fn request(&self, id: u64, request: DebugRequest);
     pub fn stop(self);                               // terminate the program and what it started, then the adapter
 }
-pub enum Adapter { Debugpy(ToolCommand, Option<String>), JsDebug(ToolCommand), Lldb(ToolCommand) }
+pub enum Adapter { Debugpy(ToolCommand, Option<Python>), JsDebug(ToolCommand), Lldb(ToolCommand) }
 // git: blocking, run on a worker thread
 impl Repo {
     pub fn find(folder: &Path) -> Result<Option<Repo>, Failure>;
@@ -430,10 +444,18 @@ and `ChangesMissed` makes the interface read everything that is open again. It a
 says nothing at all about some disks in the network.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
-never the opened folder. That is also so for debugpy, but the Python program itself runs in the environment in which
-superedit was started (`VIRTUAL_ENV`), or else in the nearest `.venv` between its folder and the open one. If that has lost its Python, the user is told,
-and no other one is used.
+never the opened folder. That is also so for debugpy and ty.
 macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
+
+**Environments.** `environment.rs` alone decides which Python belongs to the open folder: that of the environment in which superedit was started
+(`VIRTUAL_ENV`, if it is absolute), or else of `.venv` in the open folder, or else the user's own. A `.venv` further down does not count, so another tab never means other tools.
+The debugged program runs in that Python, and it and ty get `VIRTUAL_ENV` and a `PATH` that begins with the environment's programs. debugpy itself stays in its own Python.
+Ruff gets nothing, because it neither runs Python nor looks for libraries. If the environment is broken, the user is told, and ty and the program do not start:
+another Python would only fail later, for a reason that is hard to see. Only files are looked at. No program is started to find out.
+A folder with a `:` in its name cannot be on `PATH`, so there a Python that the program starts by name is the one of the user.
+An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
+ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
+If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
 
 ### ui (3,000) and app (300)
 
@@ -469,11 +491,13 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Interface | `gpui` and `gpui_platform` =0.3.0, `futures` (already in GPUI's tree) |
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
+| Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
+| Finding files | `ignore` 0.4, which reads the rules of Git without Git |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |

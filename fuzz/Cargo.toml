@@ -8,6 +8,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+backend = { path = "../crates/backend" }
 dap = { path = "../crates/dap" }
 git = { path = "../crates/git" }
 journal = { path = "../crates/journal" }
@@ -61,8 +62,20 @@ test = false
 doc = false
 
 [[bin]]
+name = "place"
+path = "fuzz_targets/place.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "printed"
 path = "fuzz_targets/printed.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "replacement"
+path = "fuzz_targets/replacement.rs"
 test = false
 doc = false
 
@@ -75,6 +88,12 @@ doc = false
 [[bin]]
 name = "lsp_reply"
 path = "fuzz_targets/lsp_reply.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "pyvenv_cfg"
+path = "fuzz_targets/pyvenv_cfg.rs"
 test = false
 doc = false
 

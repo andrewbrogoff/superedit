@@ -168,3 +168,12 @@ fn no_terminal_opens_when_the_program_that_starts_superedit_has_none() {
     assert!(consoles.status.success(), "{consoles:?}");
     assert_eq!(String::from_utf8(consoles.stdout).unwrap().trim(), "0");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_terminal_starter_refuses_a_missing_request_without_opening_a_window() {
+    let output = run(superedit().arg("--terminal-child"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}

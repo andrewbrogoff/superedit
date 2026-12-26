@@ -132,6 +132,15 @@ impl Editor {
         cx.notify();
     }
 
+    /// The breakpoints and the ends of their lines. They stay where they are as long as no edit goes over one of these.
+    pub(crate) fn places_of_breakpoints(&self) -> impl Iterator<Item = usize> {
+        let places = self.breakpoints.iter().map(|breakpoint| breakpoint.place).chain(self.paused_at);
+        places.flat_map(|place| {
+            let line = self.whole_line(self.line_of(place));
+            [line.start, place, line.end]
+        })
+    }
+
     /// Must be called after each change of the text.
     pub(crate) fn breakpoints_follow(&mut self, change: &Change) {
         let now = self.document.state();

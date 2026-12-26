@@ -332,6 +332,8 @@ fn brackets_work_before_the_code_was_read_again() {
         (Rust, "|()\"\n", &["\"", "right", "backspace"], "\"|)\"\n"),
         (Python, "|a(\n", &["#", "end", "enter"], "#a(\n|\n"),
         (Python, "|a(\n", &["#", "shift-enter"], "#a(\n|\n"),
+        // The first bracket was there already, so only the second one changes the text after the comment.
+        (Python, "a()\n|b\n", &["#", "up", "end", "left", ")", "down", "end", "("], "a()\n#b(|\n"),
     ] {
         let mut screen = open(language, before);
         screen.at_once(|screen, now| keys.iter().for_each(|key| now.key(screen, key)));

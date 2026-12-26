@@ -110,7 +110,9 @@ impl Editor {
         let selected = selections.map(|one| Selection { anchor: follow(one.anchor), head: follow(one.head) }).collect();
         let is_selected = self.document.selections().iter().any(|one| one.anchor != one.head);
         // As one step, because nobody can undo it. Many would need more and more memory.
-        let _ = self.document.edit(|buffer| buffer.edit(edits, Group::Join).ok());
+        if let Some(change) = self.document.edit(|buffer| buffer.edit(edits, Group::Join).ok()) {
+            self.found_follow(&change);
+        }
         // A caret at the end stays there. But what is selected up to the end must not grow with the text.
         if is_selected {
             self.select(selected);
