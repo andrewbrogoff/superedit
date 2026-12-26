@@ -101,12 +101,11 @@ impl Recorder {
 
     /// Records the folder, and tells how that went.
     fn record(&mut self) {
-        // Another folder may be open by now, or the user has taken back their trust.
-        if self.handle.strong_count() == 0 {
+        if !self.is_wanted() {
             return;
         }
         let mut result = self.try_to_record();
-        if matches!(result, Err(Failure::Failed(_))) {
+        if matches!(result, Err(Failure::Failed(_))) && self.is_wanted() {
             // The Git of a window that was killed can go on for a moment, and be in the way.
             result = self.try_to_record();
         }
@@ -116,9 +115,14 @@ impl Recorder {
             Err(Failure::Failed(last_error)) => ToolState::Stopped { last_error },
             Err(failure) => unreachable!("no recording fails with {failure:?}"),
         };
-        if self.handle.strong_count() > 0 {
+        if self.is_wanted() {
             self.send(ToUi::Event(Event::Tool { name: "local history".into(), state }));
         }
+    }
+
+    /// Whether this folder is still the open one, and the user still trusts it.
+    fn is_wanted(&self) -> bool {
+        self.handle.strong_count() > 0
     }
 
     fn try_to_record(&mut self) -> Result<(), Failure> {

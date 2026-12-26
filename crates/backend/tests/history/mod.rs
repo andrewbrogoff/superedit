@@ -20,7 +20,8 @@ pub const TESTS: [(&str, fn()); 5] = [
 ];
 
 #[cfg(unix)]
-pub const WITH_A_BROKEN_GIT: [(&str, fn()); 4] = [
+pub const WITH_A_BROKEN_GIT: [(&str, fn()); 5] = [
+    ("a_recording_is_not_tried_again_without_trust", trust_taken_back),
     ("a_question_right_after_a_save_waits_for_its_recording", question_after_a_save),
     ("a_recording_is_tried_twice", tried_twice),
     ("another_folder_waits_for_no_recording_and_hears_nothing_of_it", other_folder),
@@ -246,6 +247,25 @@ fn tried_twice() {
     let (child, mut interface) = backend_with(&home, script);
     open(&mut interface, &project, true, &state(&home));
     assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert!(home.0.join("failed").exists());
+    end(child, interface);
+}
+
+#[cfg(unix)]
+fn trust_taken_back() {
+    let home = Home::new("history-trust", "");
+    let project = home.repository("project");
+    let state = state(&home);
+    let script = STUCK.replace("esac", "[ -e failed ] || { touch failed; exit 1; } ;; esac");
+    let (child, mut interface) = backend_with(&home, &script);
+    open(&mut interface, &project, true, &state);
+    wait_until_stuck(&home);
+    let file = project.join("file");
+    // This is answered after the last try.
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    open(&mut interface, &project, false, &state);
+    fs::write(home.0.join("go"), "").unwrap();
+    assert_eq!(interface.answer(question), Ok(Response::Versions(vec![])));
     assert!(home.0.join("failed").exists());
     end(child, interface);
 }
