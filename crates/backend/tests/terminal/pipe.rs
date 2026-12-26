@@ -618,6 +618,19 @@ fn own_settings() {
         let mut window = Window::with_shell(&format!("settings-{shell}-{}", zdotdir.is_some()), &program, zdotdir);
         let place = window.folder.join(".venv");
         let (python, wrong, settings) = (place.join("bin/python"), window.home("wrong/python"), window.home(file));
+        // A project with a Zig alone. Our lines leave no failure behind, which many prompts would show.
+        let (zig, tools) = (window.home("zig/zig"), window.home(".config/superedit/tools.json"));
+        install(&zig, "");
+        install(&tools, &format!("{{\"zig\": [\"{}\"]}}", zig.display()));
+        let status = if shell == "fish" { "$status" } else { "$?" };
+        assert_eq!(window.type_line(&format!("echo {status} > out; command -v zig >> out; exit 7")), ended(7));
+        assert_eq!(
+            fs::read_to_string(window.folder.join("out")).unwrap(),
+            format!("0\n{}\n", zig.display()),
+            "{shell}"
+        );
+        fs::remove_file(tools).unwrap();
+
         install(&python, "");
         install(&wrong, "");
         fs::write(place.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
@@ -653,13 +666,29 @@ fn own_settings() {
         // Settings that end the shell end it here too. Some versions of fish go on after that line.
         if shell != "fish" {
             assert_eq!(found(&mut window, Some("exit 3\n")), (ended(3), String::new()), "{shell}");
-            // A PATH that the settings forbid to change stays as it is, and nothing of ours stays behind.
-            let (end, out) = found(&mut window, Some(&format!("{usual}readonly PATH\n")));
-            assert_eq!(end, ended(7), "{shell}");
-            let start = format!("{others_python}\nhello\n<mine><{users}><{others}>\n");
-            assert!(out.starts_with(&start) && out.ends_with("\n0\n"), "{shell}: {out}");
+            // If the settings forbid to change one of them, both still name the same Python, and nothing of ours stays behind.
+            for name in ["PATH", "VIRTUAL_ENV"] {
+                let (end, out) = found(&mut window, Some(&format!("{usual}readonly {name}\n")));
+                assert_eq!(end, ended(7), "{shell}");
+                let start = format!("{others_python}\nhello\n<mine><{users}><{others}>\n");
+                assert!(out.starts_with(&start) && out.ends_with("\n0\n"), "{shell}, {name}: {out}");
+            }
+            install(&settings, "readonly VIRTUAL_ENV\nset -eu\n"); // Any failure ends the shell now.
+            assert_eq!(window.type_line("exit 7"), ended(7), "{shell}");
         }
         assert!(found(&mut window, None).1.starts_with(&format!("{}\n", python.display())), "{shell}");
+
+        // An environment of conda has another variable, and a `VIRTUAL_ENV` of the settings would count more than that.
+        fs::rename(place.join("pyvenv.cfg"), place.join("not-now")).unwrap();
+        fs::create_dir(place.join("conda-meta")).unwrap();
+        install(&settings, &format!("{add}\n{}\n", add.replace("VIRTUAL_ENV", "CONDA_PREFIX")));
+        let end =
+            window.type_line("command -v python > out; env | grep -e ^VIRTUAL_ENV= -e ^CONDA_PREFIX= >> out; exit 7");
+        assert_eq!(end, ended(7), "{shell}");
+        let out = fs::read_to_string(window.folder.join("out")).unwrap();
+        assert_eq!(out, format!("{}\nCONDA_PREFIX={}\n", python.display(), place.display()), "{shell}");
+        fs::remove_dir(place.join("conda-meta")).unwrap();
+        fs::rename(place.join("not-now"), place.join("pyvenv.cfg")).unwrap();
 
         if shell == "bash" {
             // Our folder must be one that nobody else can change. With anything else in its place, the shell starts as it always did.
