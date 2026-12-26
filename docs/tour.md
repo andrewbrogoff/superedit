@@ -759,6 +759,8 @@ Text comes from the system through `replace_text_in_range`, as in the editor. Un
 The program may have asked in output that is not read yet, so `Terminal::newest_mode` waits until it is. Nothing else on the window's thread waits for that of a terminal. It usually takes
 about a millisecond, because the backend sends only 256 KiB ahead, and never more than `LONGEST_WAIT`. After that nothing is pasted, and a question says so, which also catches an Enter that was meant for the text. A key that comes meanwhile waits in the queue of the system.
 All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
+`type_in_terminal` also scrolls to the end. What the mouse does is in [`mouse`](../crates/ui/src/terminal_panel/mouse.rs). It only tells the thread which cell is meant, with `Terminal::change`, and the next picture shows
+what came of it. The text of a selection comes from the thread too, so that copying waits for it without the window. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
@@ -801,7 +803,8 @@ This part is in the window's process.
 3. `Limited` stands between its parser and its rows. A character gets at most eight signs such as accents, and links and the clipboard are left out. Both screens and
    the history have at most a million cells together. How many rows of history that leaves is worked out again for each size.
 4. If a program asks something, such as where the cursor is or which colour the background has, the thread sends an `Answer` before it confirms the output.
-5. After each piece, `Worker::show` makes a `Picture` of the visible rows, but only if something has changed and the window has taken the last one with
+   A selection moves with its rows. `Screen::watch_selection` compares its text before and after each piece, and drops it if that is another one.
+5. After each piece, `Worker::show` makes a `Picture` of the rows that the user looks at, but only if something has changed and the window has taken the last one with
    `Terminal::picture`. So there is at most one for each time that the window draws, and none while the terminal is hidden. After that, the window first gets
    an old picture, and a signal once the new one is there. If a program says that it is in the middle of an update, the rows stay as they were, for at most 150 ms.
 6. `Terminal::resize` only notes the size. The thread takes the newest one before it goes on, changes the rows and sends it to the backend.

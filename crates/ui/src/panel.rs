@@ -186,6 +186,7 @@ impl Workspace {
         self.problems.is_shown = false;
         self.test_panel.is_shown = false;
         self.terminals.is_shown = false;
+        self.terminals.drag = None;
     }
 
     /// Puts a panel in the place below the text, with an edge to drag.

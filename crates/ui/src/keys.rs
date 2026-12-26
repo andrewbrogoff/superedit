@@ -350,6 +350,7 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
     // This comes after Cmd+W for the document, so it wins inside the panel.
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-w" } else { "ctrl-shift-w" }, CloseTerminal, cx);
+    bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-c" } else { "ctrl-shift-c" }, Copy, cx);
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-v" } else { "ctrl-shift-v" }, Paste, cx);
     if !cx.platform_info().is_mac() {
         bind_in(TERMINAL, "shift-insert", Paste, cx);

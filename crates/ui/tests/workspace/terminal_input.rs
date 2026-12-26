@@ -116,7 +116,7 @@ impl Story {
     }
 
     /// Each message from the keyboard to the program.
-    fn inputs(&self, id: u64) -> Vec<String> {
+    pub fn inputs(&self, id: u64) -> Vec<String> {
         let input = |action| match action {
             TerminalAction::Input(bytes) => Some(String::from_utf8(bytes).unwrap()),
             _ => None,
@@ -125,7 +125,7 @@ impl Story {
     }
 
     /// Pastes, and again if the thread of the terminal got no time, as on a computer that runs other tests too.
-    fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str) {
         self.paste_once(text);
         self.until("the terminal answers in time", |story| {
             let is_busy = story.sees(BUSY);
@@ -149,7 +149,7 @@ impl Story {
         self.say(Event::TerminalOutput { id, bytes: output.into() });
     }
 
-    fn compose(&mut self, text: &str) {
+    pub fn compose(&mut self, text: &str) {
         self.with_system(|system, window, cx| system.replace_and_mark_text_in_range(None, text, None, window, cx));
     }
 
@@ -202,7 +202,8 @@ fn the_keys_are_those_of_xterm_256color() {
         before += entries[name];
         assert_eq!(story.typed(id), before, "{key}, which is {name}");
     };
-    story.print(id, entries["smkx"]);
+    // With Shift, some of them scroll back on the other screen.
+    story.print(id, &format!("\x1b[?1049h{}", entries["smkx"]));
     check(&mut story, "begin", "kbeg");
     let held =
         [("shift-", ""), ("alt-", "3"), ("alt-shift-", "4"), ("ctrl-", "5"), ("ctrl-shift-", "6"), ("ctrl-alt-", "7")];
