@@ -4,7 +4,10 @@ use crate::fake::{FOLDER, Fake, Repo, path};
 use crate::picture::{Glyph, ICON, Picture};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
-use gpui::{Bounds, EntityInputHandler, Keystroke, Modifiers, OperatingSystem, Pixels, Point, Rgba, point, px, size};
+use gpui::{
+    Bounds, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba, point, px,
+    size,
+};
 use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -436,6 +439,25 @@ fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
     assert!(story.sees("terminal") && story.sees("keyboard:a"));
     story.screen.press("alt-7 alt-0").press("alt-7").type_text("x");
     assert_eq!(story.typed(id), "x");
+}
+
+#[test]
+fn a_click_beside_the_tabs_leaves_the_keyboard_where_it_is() {
+    let (mut story, id) = Story::with_shell();
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        let click = |screen: &mut Screen, name: &str| {
+            let place = screen.place(name).unwrap();
+            screen.cx.simulate_mouse_down(place, button, Modifiers::none());
+            screen.cx.simulate_mouse_up(place, button, Modifiers::none());
+        };
+        click(&mut story.screen, &format!("terminal folder:{FOLDER}"));
+        story.screen.type_text("1").click("tab:a");
+        click(&mut story.screen, &format!("terminal folder:{FOLDER}"));
+        story.screen.type_text("2");
+        click(&mut story.screen, "terminal");
+        story.screen.type_text("3");
+    }
+    assert_eq!((story.typed(id), story.screen.text()), ("131313".into(), format!("222{TEXT}")));
 }
 
 /// On a Mac, Cmd never belongs to a program, so there the shortcut of the documents can close a terminal too.

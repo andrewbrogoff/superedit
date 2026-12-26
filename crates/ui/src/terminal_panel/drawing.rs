@@ -290,6 +290,7 @@ fn edges(line: u16) -> &'static [[f32; 2]] {
 /// Where a line that comes from a side of the cell ends in the middle, counted as in [`edges`]. A smaller number is further from that side.
 ///
 /// `beside` are the lines that cross there. If this is one of the two of a double line, the first of them is the one that it meets first.
+/// In `╔`, the inner line to the right stops early, at the inner line that goes down. The outer one goes on to the corner.
 fn end_of(is_double: bool, beside: [u16; 2], goes_on: bool) -> f32 {
     let stops_early = if is_double { beside[0] == DOUBLE } else { beside == [DOUBLE; 2] && !goes_on };
     match beside.into_iter().max() {

@@ -347,6 +347,8 @@ impl Workspace {
         let head = self.render_terminal_tabs(window, cx);
         self.render_lower_panel(head, content, window, cx)
             .track_focus(&self.terminals.around)
+            // Or a click beside the tabs would take the keyboard from the shell, and give it to nobody.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .key_context(keys::TERMINAL)
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
