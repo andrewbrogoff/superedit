@@ -1,8 +1,8 @@
 //! The stripe at the left edge of the window, with an icon for each panel, the panel beside it, and the place for panels below the text.
 
 use crate::button::sign_button;
-use crate::icon::{FOLDER, Icon, PLUS, PLUS_MINUS, WARNING, icon};
-use crate::keys::{ChangesPanel, FilesPanel, NewFile, ProblemsPanel};
+use crate::icon::{DEBUG, FOLDER, Icon, PLUS, PLUS_MINUS, WARNING, icon};
+use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, NewFile, ProblemsPanel};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -20,7 +20,7 @@ const LEAST_WIDTH: Pixels = px(120.0);
 const LEAST_TEXT: Pixels = px(200.0);
 
 /// The height of the place below the text until the user drags its edge.
-pub(crate) const FIRST_HEIGHT: Pixels = px(170.0);
+pub(crate) const FIRST_HEIGHT: Pixels = px(220.0);
 const LEAST_HEIGHT: Pixels = px(80.0);
 /// What a high panel leaves for the text and the bars.
 const LEAST_ABOVE: Pixels = px(192.0);
@@ -71,12 +71,16 @@ impl Workspace {
         let are_problems_shown = self.problems.is_shown && self.output.is_none();
         let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, are_problems_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.problems_panel(&ProblemsPanel, window, cx)));
+        let is_debugger_shown = self.debug_panel.is_shown && self.output.is_none();
+        let debug = stripe_button("debug panel", "Debug panel", &DebugPanel, DEBUG, is_debugger_shown, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.debug_panel(&DebugPanel, window, cx)));
+        let below = div().flex().flex_col().gap_1().child(debug).child(problems);
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
         stripe
             .border_r_1()
             .border_color(rgb(theme(cx).border))
             .child(div().flex().flex_col().gap_1().child(files).child(changes))
-            .child(problems)
+            .child(below)
     }
 
     /// The panel beside the text: the files, or what has changed.

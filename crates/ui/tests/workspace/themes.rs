@@ -8,7 +8,9 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
     point, px, rgb, size,
 };
-use protocol::{ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Response, Severity, Side, TextEdit};
+use protocol::{
+    ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TextEdit, Variable,
+};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -143,9 +145,43 @@ impl Window {
         self.studio.cx.run_until_parked();
     }
 
-    /// Goes from the question to a window with a coloured, unsaved document, a chosen file in the tree, and lines at the bottom.
+    /// Trusts the folder, opens a file and pauses a program in it, after a step that has changed a value. The caret is in another line.
+    fn pause(&mut self) {
+        self.trust();
+        self.fake.write("a.py", Some("def f(x):\n    # note\n    return x + 1\n"));
+        self.fake.work_with(|| self.studio.cx.run_until_parked());
+        self.press("down down enter ctrl-f8 down ctrl-f8 shift-f9");
+        self.fake.send(Event::DebugStarted { pid: None });
+        self.debugger_says(Response::Done);
+        for (reason, value) in [("breakpoint", "1"), ("ValueError: it is wrong", "2")] {
+            self.fake.send(Event::Stopped { thread: 1, reason: reason.into() });
+            self.studio.cx.run_until_parked();
+            let frame = |id, name: &str, place: Option<u32>| Frame {
+                id,
+                name: name.into(),
+                place: place.map(|line| (path("a.py"), line)),
+            };
+            self.debugger_says(Response::Frames(vec![frame(1, "f", Some(1)), frame(2, "launcher", None)]));
+            let variable =
+                |name: &str, value: &str, reference| Variable { name: name.into(), value: value.into(), reference };
+            self.debugger_says(Response::Variables(vec![variable("Locals", "", 1), variable("Globals", "", 2)]));
+            self.debugger_says(Response::Variables(vec![variable("x", value, 0), variable("same", "[3]", 3)]));
+            if value == "1" {
+                self.press("f8");
+                self.debugger_says(Response::Done);
+            }
+        }
+        self.press("up");
+    }
+
+    fn debugger_says(&mut self, response: Response) {
+        self.fake.send_from_debugger(Ok(response));
+        self.studio.cx.run_until_parked();
+    }
+
+    /// Goes from the question to a window with a coloured, unsaved document that has a breakpoint, a chosen file in the tree, and lines at the bottom.
     fn fill(&mut self) {
-        self.press("escape down down enter x alt-1 down enter down");
+        self.press("escape down down enter x ctrl-f8 alt-1 down enter down");
     }
 
     fn point_at(&mut self, position: Point<Pixels>) {
@@ -245,6 +281,12 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.press("ctrl-f4");
     window.fail_to_commit();
     window.is_easy_to_read(&["The commit was not made", "too long", "Copy", "Commit"]);
+
+    let mut window = Window::open(choice);
+    window.pause();
+    window.is_easy_to_read(&["Stopped because of an error", "ValueError: it is wrong", "launcher", "a.py:2", "same"]);
+    window.press("alt-5 tab down enter");
+    window.is_easy_to_read(&["Locals"]);
 }
 
 /// Three dots stand for the folders that have no room.
@@ -347,6 +389,10 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     follows(&mut window);
     window.press("enter");
     window.settle();
+    follows(&mut window);
+    let mut window = Window::open(Choice::default());
+    window.want(WindowAppearance::Dark);
+    window.pause();
     follows(&mut window);
 }
 
@@ -499,7 +545,8 @@ fn the_tab_in_front_has_the_shape_of_its_theme() {
         window.press("alt-insert enter"); // Its title is `Untitled`, and `a.rs` is behind it.
         let glyphs = window.picture().glyphs;
         let first = |character| {
-            let beside_the_panel = |glyph: &&Glyph| glyph.place.x > px(220.0) && glyph.character == character;
+            let is_there = |place: Point<Pixels>| place.x > px(220.0) && place.y > px(BAR);
+            let beside_the_panel = |glyph: &&Glyph| is_there(glyph.place) && glyph.character == character;
             glyphs.iter().find(beside_the_panel).unwrap()
         };
         let (front, other, text) = (first('U'), first('a'), first('1'));
@@ -596,6 +643,95 @@ fn the_window_asks_the_system_again_when_that_has_changed() {
     assert_eq!(background(&mut screen), light);
 }
 
+/// The caret is in the line above it.
+#[test]
+fn the_line_at_which_a_program_is_paused_has_a_colour_of_its_own_from_edge_to_edge() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.pause();
+        let glyphs = window.picture().glyphs;
+        let start_of = |word: &str| {
+            let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(word.chars());
+            glyphs.windows(word.len()).find(is_here).unwrap()[0].clone()
+        };
+        let [caret, paused, other] = ["def", "# note", "return"].map(|word| start_of(word).behind);
+        assert!(caret != other && paused != caret && paused != other, "{choice:?}");
+        let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
+        let line = quads.iter().find(|quad| quad.background.as_solid().map(Rgba::from) == Some(paused)).unwrap();
+        assert_eq!(line.bounds.right(), WINDOW.width.scale(2.0));
+        assert!(line.bounds.left() < px(222.0).scale(2.0), "it starts before the numbers: {:?}", line.bounds);
+    }
+}
+
+/// The number of a line says whether it has a breakpoint, whether the debugger can stop there, and where the user and the program are.
+#[test]
+fn a_line_number_looks_like_what_its_line_is() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.pause();
+        let mut numbers = |lines| {
+            window.fake.send(Event::Breakpoints { path: path("a.py"), lines });
+            let mut glyphs = window.picture().glyphs;
+            window.press("ctrl-f8 down ctrl-f8 down");
+            glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y > px(BAR + 36.0));
+            let text = glyphs.iter().find(|glyph| glyph.character == 'd').unwrap().place;
+            glyphs.retain(|glyph| glyph.place.x < text.x && glyph.place.y >= text.y);
+            glyphs
+        };
+        // The debugger has no code for the first one. The program is paused at the second, and the caret is in the first.
+        let marked = numbers(vec![None, Some(1)]);
+        assert_eq!(marked[..4].iter().map(|glyph| glyph.character).collect::<String>(), "1234");
+        let [refused, placed, plain] = [0, 1, 2].map(|index| (marked[index].colour.unwrap(), marked[index].behind));
+        assert_eq!(Rgba::from(refused.0), placed.1, "{choice:?}: an outline and a filled mark have the same colour");
+        assert!(placed.0 != refused.0 && refused.1 != placed.1 && plain.0 != refused.0 && plain.1 != placed.1);
+        // Without breakpoints, and with the caret in the third.
+        let bare = numbers(vec![]);
+        let [first, paused, caret] = [0, 1, 2].map(|index| bare[index].colour.unwrap());
+        assert!(first == plain.0 && paused == caret && paused != plain.0, "{choice:?}");
+    }
+}
+
+/// What the keyboard would act on has a ring. A button is pale while there is nothing to step through, or nothing to stop.
+#[test]
+fn the_debugger_panel_shows_what_can_be_used() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.pause();
+        let rings = |window: &mut Window| {
+            window.picture();
+            let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
+            let has_ring = |quad: &&gpui::Quad| quad.border_widths.left.as_f32() > 0.0 && quad.border_color.a > 0.0;
+            let is_in_panel = |quad: &&gpui::Quad| quad.bounds.top() > px(380.0).scale(2.0);
+            quads.iter().filter(has_ring).filter(is_in_panel).count()
+        };
+        assert_eq!(rings(&mut window), 0, "{choice:?}");
+        window.press("alt-5");
+        let in_functions = rings(&mut window);
+        window.press("tab");
+        assert!(in_functions > 0 && rings(&mut window) == in_functions, "{choice:?}: one ring each");
+        window.press("escape");
+        assert_eq!(rings(&mut window), 0);
+
+        // The first button for steps, and the last one in the bar, which stops the program.
+        let buttons = |window: &mut Window| {
+            let mut icons = window.picture().glyphs;
+            icons.retain(|glyph| glyph.character == ICON && glyph.place.x > px(100.0));
+            let step = icons.iter().find(|glyph| glyph.place.y > px(330.0)).unwrap();
+            let stop = icons.iter().rfind(|glyph| glyph.place.y < px(BAR)).unwrap();
+            [step, stop]
+                .map(|glyph| (contrast(glyph.behind.blend(glyph.colour.unwrap().into()), glyph.behind), glyph.place))
+        };
+        let [paused, _] = buttons(&mut window);
+        window.press("f9");
+        window.studio.cx.update(|cx| cx.background_executor().clone()).advance_clock(Duration::from_millis(200));
+        let [running, can_stop] = buttons(&mut window);
+        assert!(paused.0 > running.0 && paused.1 == running.1, "{choice:?}: {paused:?} {running:?}");
+        window.press("ctrl-f2");
+        let [_, stopped] = buttons(&mut window);
+        assert!(can_stop.0 > stopped.0 && can_stop.1 == stopped.1, "{choice:?}: {can_stop:?} {stopped:?}");
+    }
+}
+
 /// An icon must not be painted beside its button.
 #[test]
 fn icons_are_painted_on_their_buttons() {
@@ -608,7 +744,16 @@ fn icons_are_painted_on_their_buttons() {
     screen.click("button:Do not trust");
     window.fake.work(&mut screen);
     screen.cx.simulate_resize(WINDOW);
-    let buttons = ["button:Files", "button:Changes", "button:Problems", "arrow:src", "button:New file"];
+    let buttons = [
+        "button:Files",
+        "button:Changes",
+        "button:Debug panel",
+        "button:Problems",
+        "arrow:src",
+        "button:New file",
+        "button:Debug",
+        "button:Stop",
+    ];
     assert_eq!(icons.len(), buttons.len());
     for name in buttons {
         let button = screen.cx.debug_bounds(name).unwrap();

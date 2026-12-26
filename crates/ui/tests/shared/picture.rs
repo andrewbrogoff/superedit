@@ -186,9 +186,9 @@ impl PlatformHeadlessRenderer for Recorder {
 /// GPUI's font for tests, except that the number of each glyph is its character.
 struct Letters;
 
-/// Each letter has this size, so that its middle is clearly inside of the box behind it.
+/// Each letter has this size and stands on its line, so that its middle is clearly inside of the box behind it.
 const LETTER: Bounds<DevicePixels> = Bounds {
-    origin: Point { x: DevicePixels(0), y: DevicePixels(0) },
+    origin: Point { x: DevicePixels(0), y: DevicePixels(-4) },
     size: Size { width: DevicePixels(4), height: DevicePixels(4) },
 };
 

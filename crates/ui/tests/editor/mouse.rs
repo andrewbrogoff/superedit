@@ -17,7 +17,7 @@ fn a_click_puts_the_caret_between_the_nearest_characters() {
         ((0, 2.4), "ab|c\nde😀f\n"),
         ((0, 2.6), "abc|\nde😀f\n"),
         ((0, 50.0), "abc|\nde😀f\n"),
-        ((0, -2.0), "|abc\nde😀f\n"),
+        ((0, -0.9), "|abc\nde😀f\n"),
         ((1, 2.9), "abc\nde|😀f\n"),
         ((1, 3.1), "abc\nde😀|f\n"),
         ((2, 3.0), "abc\nde😀f\n|"),

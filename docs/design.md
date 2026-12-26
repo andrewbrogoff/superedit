@@ -30,7 +30,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | --- | --- |
 | A GPUI window draws a second frame on all three systems | GitHub's hosted Windows 2025, macOS 15, Ubuntu 24.04 and Ubuntu 26.04 runners; macOS 26 and ARM are tested by the first PR |
 | GPUI 0.3.0 needs Rust 1.100.0 or newer. We use 1.101.0 | 1.99.1 fails on `trim_prefix` |
-| One `lldb-dap` 23.1.8 stops and shows variables for C, C++, Rust and Zig | Scripted sessions. Zig needs a `-fllvm` build; its own backend shows no variables |
+| One `lldb-dap` 23.1.8 stops and shows variables for C, C++, Rust and Zig | Scripted sessions. Zig needs a `-fllvm` build; its own backend shows no variables. On Windows, lldb does not know a Zig function that returns only `void`, so there the lines are right, but the variables are missing |
 | js-debug works with one child session over TCP | A 50-line client read `sum = 42` |
 | Highlighting is fast enough and needs no `unsafe` of ours | 8 grammars under `forbid(unsafe_code)`. 100,000 lines: first parse 154 ms, reparse 7 ms, visible page 0.2 ms |
 | Whole snapshots are cheap | 8 MiB: 3.8 ms to encode, 8.2 ms to decode. All five language servers accept a change with no range |
@@ -123,7 +123,7 @@ impl Buffer {
     pub fn undo(&mut self) -> Option<Change>;
     pub fn redo(&mut self) -> Option<Change>;
     pub fn cancel(&mut self) -> Option<Change>;      // undo that cannot be redone, for a cancelled composition
-    pub fn mark_saved(&mut self, version: u64);      // an older version than the current one leaves the buffer dirty
+    pub fn mark_saved(&mut self, state: u64);        // the state of an older text than the current one leaves the buffer dirty
     pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
 }
 ```
@@ -367,7 +367,11 @@ impl Repo {
   process it started. So the program ends even if js-debug has crashed or is frozen. For the other two, the program has a group of its own.
 - **Known js-debug limits:** it leaves an empty folder in the temporary folder at each start, and its socket too if it is killed by force. The path of that
   socket must fit into about 100 characters, so JavaScript cannot be debugged with a very long `TMPDIR`.
+- **`dap` answers a list of breakpoints that it has already sent by itself.** js-debug would say that none of them has a place. The interface may
+  send a list as often as it likes, and need not know what the debugger has.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
+- **An error that the program does not handle pauses it.** debugpy and js-debug have a filter for that. For Rust, lldb stops at the first instruction of the function `rust_panic`,
+  which every panic goes through, so one that the program catches pauses it too. `sys.exit(3)` is such an error for debugpy, and is let go on.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
 
@@ -426,7 +430,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
-| Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time |
+| Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |

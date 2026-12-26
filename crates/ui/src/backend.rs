@@ -4,9 +4,10 @@
 //! folder, the texts, and the saves that were not answered. The user can type on all the time.
 
 use crate::Link;
+use crate::debugger::DebugAsk;
 use crate::document::explain;
 use crate::workspace::Workspace;
-use futures::{StreamExt, channel::oneshot};
+use futures::{FutureExt, StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
 use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
 use std::{
@@ -19,6 +20,10 @@ use std::{
 /// A backend that ends is started again, but at most `MOST_RESTARTS` times within `RESTART_PERIOD`.
 const MOST_RESTARTS: usize = 5;
 const RESTART_PERIOD: Duration = Duration::from_secs(60);
+
+/// How long the messages of the backend may keep the window busy at a time, and for how long it then has time for everything else.
+const LONGEST_WORK: Duration = Duration::from_millis(4);
+const SHORT_PAUSE: Duration = Duration::from_millis(1);
 
 /// The connection to the backend.
 pub(crate) struct Backend {
@@ -53,6 +58,11 @@ impl Backend {
     pub fn is_opening(&self, file: &str) -> bool {
         self.asked.values().any(|asked| matches!(asked, Asked::Open { path } if path == file))
     }
+
+    /// Whether a file is still being read that has breakpoints and no tab.
+    pub fn is_reading_closed(&self) -> bool {
+        self.asked.values().any(|asked| matches!(asked, Asked::Closed { .. }))
+    }
 }
 
 /// What a request was for.
@@ -72,6 +82,11 @@ pub(crate) enum Asked {
         path: String,
     },
     Save(EntityId),
+    /// A file without a tab that has breakpoints, because it may have changed.
+    Closed {
+        path: String,
+    },
+    Debug(DebugAsk),
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
 }
@@ -109,9 +124,22 @@ impl Workspace {
         self.backend.start_error = None;
         self.backend.outbox = Some(outbox);
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
-            while let Some(message) = receive.next().await {
+            let executor = cx.background_executor().clone();
+            let mut busy_since = executor.now();
+            loop {
+                let mut message = receive.next().now_or_never();
+                if message.is_none() {
+                    message = Some(receive.next().await);
+                    busy_since = executor.now();
+                }
+                let Some(Some(message)) = message else { break };
                 if workspace.update_in(cx, |workspace, window, cx| workspace.receive(message, window, cx)).is_err() {
                     return; // The window was closed.
+                }
+                // A program that prints without end would keep the window from drawing and from hearing the user.
+                if executor.now().duration_since(busy_since) > LONGEST_WORK {
+                    executor.timer(SHORT_PAUSE).await;
+                    busy_since = executor.now();
                 }
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| workspace.backend_ended(window, cx));
@@ -151,6 +179,7 @@ impl Workspace {
         for (_, asked) in mem::take(&mut self.backend.asked) {
             self.has_no_answer(asked, cx);
         }
+        self.debugger_is_gone(cx);
         self.tools.clear();
         self.forget_problems(cx); // The tools that found them ended too, and the next ones do not know what to take back.
         let now = cx.background_executor().now();
@@ -177,7 +206,15 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
-            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) | Asked::Once(_) => {}
+            Asked::Debug(DebugAsk::Launch { run }) => {
+                self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
+            }
+            Asked::Debug(_)
+            | Asked::OpenFolder
+            | Asked::List { .. }
+            | Asked::Save(_)
+            | Asked::Closed { .. }
+            | Asked::Once(_) => {}
         }
     }
 
@@ -195,8 +232,7 @@ impl Workspace {
                 self.problems_were_found(tool, path, version, items, cx);
             }
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
-            // The debugger's panel will use the others.
-            ToUi::Event(_) => {}
+            ToUi::Event(event) => self.debugger_said(event, cx),
         }
     }
 
@@ -226,18 +262,28 @@ impl Workspace {
                 if editor.read(cx).document.path() != Some(&path) {
                     return; // It was a new document, and got another place.
                 }
+                let was_new = editor.read(cx).document.is_new;
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
+                if was_new && !editor.read(cx).document.is_new {
+                    self.give_breakpoints(&editor, cx);
+                }
                 self.watch_journals(cx);
                 self.git_changed(cx);
                 if editor.read(cx).document.outdated {
                     self.look(&editor, cx);
                 }
+                self.go_on_starting(window, cx);
             }
             Asked::Save(id) => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);
                 }
             }
+            Asked::Closed { path } => {
+                self.closed_file_was_read(&path, result, cx);
+                self.go_on_starting(window, cx);
+            }
+            Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
     }

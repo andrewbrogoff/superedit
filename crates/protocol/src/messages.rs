@@ -45,7 +45,8 @@ pub enum ToUi {
 pub struct Snapshot {
     /// The document's path.
     pub path: String,
-    /// Rises with every edit, so an answer about older text can be recognised.
+    /// Rises with every edit, so an answer about older text can be recognised. In a save it only names the text, and Undo can bring an
+    /// earlier name back.
     pub version: u64,
     /// The whole text.
     pub text: String,
@@ -218,7 +219,8 @@ pub enum Event {
     Stopped {
         /// The thread that caused the pause.
         thread: i64,
-        /// Why, in the debugger's words, such as `breakpoint`.
+        /// Why, in the debugger's words: `breakpoint`, `step`, `pause` for a `debugger` statement of JavaScript, or else an error, such
+        /// as `KeyError: 'a'`.
         reason: String,
     },
     /// The debugged program printed something.

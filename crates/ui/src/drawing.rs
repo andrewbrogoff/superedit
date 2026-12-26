@@ -10,8 +10,9 @@ use crate::problems::Mark;
 use crate::theme::{Theme, theme};
 use crate::wrap::Wrap;
 use gpui::{
-    App, Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, UnderlineStyle, Window, canvas, fill, point, prelude::*, px, rgb, size,
+    App, BorderStyle, Bounds, Canvas, ContentMask, Context, CursorStyle, ElementInputHandler, Entity, Hitbox,
+    HitboxBehavior, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill,
+    outline, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use text::{Buffer, Selection};
@@ -34,6 +35,10 @@ const GUTTER_COLUMNS: usize = 3;
 /// How far above the lower end of a line the wavy line under a problem starts.
 const WAVE: Pixels = px(4.0);
 
+/// How far the mark of a breakpoint reaches beyond the number of its line, and how far it stays away from the lines above and below.
+const MARK_MARGIN: Pixels = px(4.0);
+const MARK_GAP: Pixels = px(2.0);
+
 const CARET_WIDTH: Pixels = px(2.0);
 
 /// What was drawn last, and where.
@@ -41,6 +46,8 @@ const CARET_WIDTH: Pixels = px(2.0);
 pub(crate) struct Screen {
     /// The part of the window that shows text, to the right of the line numbers.
     pub area: Bounds<Pixels>,
+    /// The part with the line numbers. A field has none, so there it is less than empty.
+    numbers: Bounds<Pixels>,
     pub line_height: Pixels,
     /// The version of the text that was drawn.
     version: u64,
@@ -91,6 +98,12 @@ impl Screen {
         ((self.area.size.height / self.line_height) as u32).max(1)
     }
 
+    /// The line whose number is at a place.
+    pub fn number_at(&self, place: Point<Pixels>) -> Option<u32> {
+        let is_beside = |row: &&Row| (row.top..row.top + self.line_height).contains(&place.y);
+        self.rows.iter().find(is_beside).filter(|_| self.numbers.contains(&place)).map(|row| row.number)
+    }
+
     /// Returns the line at a height. Above and below the text it is the nearest line in view.
     pub fn row_at(&self, y: Pixels) -> Option<&Row> {
         self.rows.iter().find(|row| y < row.top + self.line_height).or(self.rows.last())
@@ -125,11 +138,14 @@ impl Code {
 }
 
 /// The element that shows the document.
-pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<()> {
+pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<Hitbox> {
     let painted = editor.clone();
     canvas(
         move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, cx)),
-        move |bounds, (), window, cx| painted.update(cx, |editor, cx| editor.paint(bounds, window, cx)),
+        move |bounds, numbers, window, cx| {
+            window.set_cursor_style(CursorStyle::PointingHand, &numbers);
+            painted.update(cx, |editor, cx| editor.paint(bounds, window, cx));
+        },
     )
     .size_full()
 }
@@ -140,8 +156,13 @@ impl Editor {
         self.screen.version == self.document.version()
     }
 
-    /// Finds what is in view, and where.
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
+    /// Whether the last line was in view.
+    pub(crate) fn shows_end(&self) -> bool {
+        self.screen.rows.last().is_none_or(|row| row.number as usize + 1 == self.document.line_count())
+    }
+
+    /// Finds what is in view, and where. Returns the place of the line numbers, which a field does not have.
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> Hitbox {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
@@ -161,6 +182,10 @@ impl Editor {
             let row = self.row_of(lead);
             self.top = self.top.max(self.below(row, 1.0 - lines_in_view)).min(row);
             window.invalidate_character_coordinates(); // The input method's list of choices must follow the caret.
+        }
+        let is_smaller = area.size.height < self.screen.area.size.height;
+        if self.follows_end.is_some() && is_smaller && self.is_drawn() && self.shows_end() {
+            self.top = line_count as f64; // Otherwise the end would be out of view, as if the user had scrolled up.
         }
         self.top = self.top.min(self.below(line_count as f64, -lines_in_view)).max(0.0);
 
@@ -184,8 +209,10 @@ impl Editor {
         // One column more than the text, so that a caret at the end is in view too.
         let width_of = |row: &Row| row.line.width() + column * (row.mark().chars().count() + 1) as f32;
         let widest = rows.iter().map(width_of).max().unwrap_or_default();
+        let numbers = Bounds::from_corners(bounds.origin, point(area.left() - column, bounds.bottom()));
         self.screen = Screen {
             area,
+            numbers,
             line_height,
             version: self.document.version(),
             rows,
@@ -198,6 +225,7 @@ impl Editor {
         }
         self.left = if self.wraps { px(0.0) } else { self.left.min(widest - area.size.width).max(px(0.0)) };
         self.screen.left = self.left;
+        window.insert_hitbox(numbers, HitboxBehavior::Normal)
     }
 
     /// Returns the rows of a line, which have no place yet.
@@ -231,8 +259,10 @@ impl Editor {
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let input = ElementInputHandler::new(self.screen.area, cx.entity());
-        window.handle_input(&self.focus, input, cx);
+        if self.follows_end.is_none() {
+            let input = ElementInputHandler::new(self.screen.area, cx.entity());
+            window.handle_input(&self.focus, input, cx);
+        }
         self.listen_for_mouse(window, cx);
 
         let theme = theme(cx);
@@ -271,18 +301,41 @@ impl Editor {
         });
     }
 
-    /// Draws the line numbers, and a background for the line of the caret.
+    /// Draws the line numbers, and a background for the line of the caret and for the one at which the program is paused.
     fn paint_line_numbers(&self, bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.line_of(self.lead().head);
-        for row in self.screen.rows.iter().filter(|row| row.number == current) {
-            let whole_width = size(bounds.size.width, self.screen.line_height);
-            window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
+        let paused = self.paused_line();
+        for (number, colour) in [(Some(current), theme.caret_line), (paused, theme.paused_line)] {
+            for row in self.screen.rows.iter().filter(|row| Some(row.number) == number) {
+                let whole_width = size(bounds.size.width, self.screen.line_height);
+                window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(colour)));
+            }
         }
         let right = self.screen.area.left() - column_width(window) * 2.0;
+        let (breakpoints, refused) = (self.breakpoints(), self.refused_breakpoints());
         for row in self.screen.rows.iter().filter(|row| row.is_first) {
-            let colour = if row.number == current { theme.text } else { theme.line_number };
+            let has_breakpoint = breakpoints.contains(&row.number);
+            let is_refused = refused.contains(&row.number);
+            let colour = match row.number {
+                _ if is_refused => theme.error,
+                _ if has_breakpoint => theme.background,
+                number if number == current || Some(number) == paused => theme.text,
+                _ => theme.line_number,
+            };
             let number = plain_line(&(row.number + 1).to_string(), colour, window);
-            number.paint(point(right - number.width(), row.top), window, cx);
+            let place = point(right - number.width(), row.top);
+            if has_breakpoint {
+                let start = place + point(-MARK_MARGIN, MARK_GAP);
+                let end = point(right + MARK_MARGIN, row.top + self.screen.line_height - MARK_GAP);
+                let place = Bounds::from_corners(start, end);
+                let mark = if is_refused {
+                    outline(place, rgb(theme.error), BorderStyle::Solid)
+                } else {
+                    fill(place, rgb(theme.error))
+                };
+                window.paint_quad(mark.corner_radii(MARK_MARGIN));
+            }
+            number.paint(place, window, cx);
         }
     }
 

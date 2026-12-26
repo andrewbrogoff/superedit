@@ -4,6 +4,7 @@
 //! Each argument `COMMAND:TRICK` makes it misbehave whenever it is sent that command. `program:ADDRESS` gives it a real
 //! program to debug. The adapter and then the program connect to that address, so that a test can see when each is gone.
 //! `pid:NUMBER` makes it report that number instead.
+//! `stopped:DETAILS` is what it says about the first stop, as JSON.
 //! `helper:ADDRESS` starts another program in the adapter's process group, and says nothing of it.
 //! `configurationDone:late` refuses the launch, and starts the program all the same.
 //! `startDebugging:accept` means that this request, which only js-debug may make, will not be refused.
@@ -18,7 +19,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio, exit};
 use std::time::Duration;
-use std::{env, thread};
+use std::{env, mem, thread};
 
 /// Longer than any test waits, but not for ever, so that a failed test leaves nothing running.
 const FROZEN: Duration = Duration::from_secs(600);
@@ -49,7 +50,7 @@ pub fn main() {
     let tricks: HashMap<&str, &str> = arguments.iter().filter_map(|argument| argument.split_once(':')).collect();
     let _connected = tricks.get("program").map(|address| TcpStream::connect(address).unwrap());
     let _ = tricks.get("helper").map(|address| start(address, false));
-    let mut launch = 0;
+    let (mut launch, mut has_taken_one) = (0, false);
     while let Ok(Some(message)) = read_frame::<Value>(&mut io::stdin().lock()) {
         if message["type"] == "response" {
             let accept = message["command"] == "startDebugging" && tricks.contains_key("startDebugging");
@@ -62,7 +63,8 @@ pub fn main() {
         match tricks.get(command).copied().unwrap_or_default() {
             "twice" => say(json!({ "type": "response", "request_seq": number, "success": true, "body": body })),
             "shapeless" => body = json!({ "breakpoints": 1, "stackFrames": [{}], "scopes": "?", "variables": [null] }),
-            trick @ ("refuse" | "late") => {
+            "take one" if !mem::replace(&mut has_taken_one, true) => {}
+            trick @ ("refuse" | "late" | "take one") => {
                 // The launch is still unanswered when the adapter refuses to finish it.
                 let refused = if command == "configurationDone" { vec![number, launch] } else { vec![number] };
                 for number in refused {
@@ -112,7 +114,10 @@ pub fn main() {
                 let pid = tricks.get("pid").map_or(0, |pid| pid.parse().unwrap());
                 let pid = tricks.get("program").map_or(pid, |address| start(address, true));
                 event("process", json!({ "systemProcessId": pid }));
-                event("stopped", json!({ "reason": "exception", "description": "signal SIGSEGV", "threadId": 7 }));
+                let crash = json!({ "reason": "exception", "description": "signal SIGSEGV" });
+                let mut stop = tricks.get("stopped").map_or(crash, |details| serde_json::from_str(details).unwrap());
+                stop["threadId"] = 7.into();
+                event("stopped", stop);
             }
             "continue" | "next" | "stepIn" | "stepOut" => {
                 event("stopped", json!({ "reason": command, "description": "more", "threadId": 7 }));
@@ -134,6 +139,8 @@ fn answer(command: &str, arguments: &Value) -> Value {
                 .map(|(index, asked)| json!({ "id": index, "verified": index == 1, "line": asked["line"] }));
             json!({ "breakpoints": places.collect::<Vec<_>>() })
         }
+        // Until version 20, lldb repeats the command first.
+        "evaluate" => json!({ "result": "(lldb) breakpoint set …\nBreakpoint 9: where = a`rust_panic at a.rs:1\n" }),
         "stackTrace" => json!({ "stackFrames": [{ "id": 1, "name": "main", "line": 0, "source": { "path": "/a" } }] }),
         "scopes" => json!({ "scopes": [{ "name": "Locals", "variablesReference": 1 }] }),
         "variables" => json!({ "variables": [{ "name": "x", "value": "1", "variablesReference": 0 }] }),

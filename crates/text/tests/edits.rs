@@ -53,7 +53,13 @@ proptest! {
             buffer.edit(edits, if join { Group::Join } else { Group::New }).unwrap();
         }
         prop_assert_eq!(buffer.text(), plain.clone());
-        while buffer.undo().is_some() {}
+        loop {
+            let expected = buffer.state_before();
+            if buffer.undo().is_none() {
+                break;
+            }
+            prop_assert_eq!(buffer.state(), expected);
+        }
         prop_assert_eq!(buffer.text(), original);
         while buffer.redo().is_some() {}
         prop_assert_eq!(buffer.text(), plain);
@@ -80,7 +86,7 @@ fn typing_after_the_caret_moved_is_a_new_step_even_if_asked_to_join() {
     let interruptions: [Interruption; 4] = [
         |buffer| buffer.move_selections(Motion::Left, false),
         |buffer| buffer.set_selections(vec![caret(0)]).unwrap(),
-        |buffer| buffer.mark_saved(buffer.version()),
+        |buffer| buffer.mark_saved(buffer.state()),
         |buffer| {
             buffer.undo();
             buffer.redo();
@@ -143,12 +149,14 @@ fn undoing_and_redoing_to_the_saved_text_is_clean() {
 #[test]
 fn a_save_that_finishes_after_more_typing_leaves_the_document_dirty() {
     let mut buffer = Buffer::new("").unwrap();
-    buffer.insert("a", Group::New).unwrap();
-    buffer.insert("b", Group::New).unwrap();
-    buffer.mark_saved(1);
+    for letter in ["a", "b", "c"] {
+        buffer.insert(letter, Group::New).unwrap();
+    }
+    buffer.mark_saved(2);
     assert!(buffer.is_dirty());
     buffer.undo();
     assert!(!buffer.is_dirty());
+    assert_eq!(buffer.saved_state(), buffer.state());
 }
 
 #[test]

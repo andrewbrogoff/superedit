@@ -6,7 +6,8 @@ All three council members approved this plan. [design.md](design.md) says how ev
 
 ## The window
 From top to bottom:
-- **Bar**: the project and the branch at the left, the debugger at the right. Without a branch, it names the commit.
+- **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
+  A click on the program's name chooses another one. Without a branch, the bar names the commit.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
@@ -26,7 +27,10 @@ From top to bottom:
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Problems** and **Debug** below the text. What a hook says when it stops a commit is shown there too, until it is closed.
+- **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the two is opened.
+  Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
+  In a narrow window, a button changes between the variables and the output.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 Rules for all of it:
@@ -36,6 +40,8 @@ Rules for all of it:
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
   Between the line number and that bar comes one narrow column. From phase 2, a test has a triangle there that runs it, and its last result.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
+- The line at which a program is paused has a colour of its own over the whole width, stronger than the line of the caret. No line has it while the program runs.
+- A breakpoint is a filled dot. If the debugger has no place for it, or none yet, it is only an outline. Undo brings back the breakpoints that an edit has taken away.
 - A triangle that points to the right starts or resumes something. One that points up means that something is wrong.
 - A message says in plain words what happened, and then the technical name.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
@@ -78,6 +84,12 @@ Rules for all of it:
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 
+- F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
+- When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
+  the box for a new name is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
+  stays where it is.
+- An error that the program does not handle pauses it too. Known limits: a program cannot ask for input yet, it only hears that there is none.
+  In Rust, a panic that the program catches pauses it as well, and in JavaScript an error in a promise that the program handles only later.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the

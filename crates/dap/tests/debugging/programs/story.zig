@@ -8,7 +8,8 @@ fn add(a: i32, b: i32) i32 {
     return second;
 }
 
-pub fn main() void {
+/// It returns an error or nothing. On Windows, lldb does not know a function that returns only `void`, nor its variables.
+pub fn main() anyerror!void {
     const total = add(40, 2);
     std.debug.print("hello {d}\n", .{total});
     std.process.exit(3);

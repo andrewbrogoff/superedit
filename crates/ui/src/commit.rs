@@ -177,7 +177,7 @@ impl Workspace {
                     Ok(Ok(_)) => {}
                     Err(_) => {
                         let text = "Nobody knows whether the commit was made, because the backend ended meanwhile. \
-                            Look at what is staged before you try again.";
+                            Look at the last commit before you try again.";
                         workspace.tell(text.into(), cx);
                     }
                 }
@@ -210,7 +210,7 @@ impl Workspace {
             if field.document.state() == state {
                 let all = Edit { range: 0..field.document.len(), insert: String::new() };
                 let change = field.document.edit(|buffer| buffer.edit(vec![all], Group::New).ok());
-                field.changed(change.expect("an empty text is not too large"), cx);
+                field.follow(change.expect("an empty text is not too large"), cx);
             }
         });
         self.commit.made = Some(format!("Committed: {name}"));

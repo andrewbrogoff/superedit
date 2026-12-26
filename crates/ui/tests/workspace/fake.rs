@@ -8,8 +8,8 @@
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    ChangeKind, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange, LineKind,
-    Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
+    ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange,
+    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -102,6 +102,8 @@ struct Running {
     file_work: VecDeque<(u64, Request)>,
     /// The questions for a language server, until the test answers them.
     questions: VecDeque<(u64, Place, LanguageAsk)>,
+    /// What the debugger was asked, until the test answers it.
+    debugging: VecDeque<(u64, DebugRequest)>,
     git_work: VecDeque<(u64, GitRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
@@ -146,6 +148,7 @@ impl Fake {
                 send,
                 file_work: VecDeque::new(),
                 questions: VecDeque::new(),
+                debugging: VecDeque::new(),
                 git_work: VecDeque::new(),
                 changed: None,
                 from_files: VecDeque::new(),
@@ -192,6 +195,8 @@ impl Fake {
                     running.from_watcher.push_back(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
+                } else if let Request::Debug(request) = body {
+                    running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
                 } else {
@@ -326,6 +331,28 @@ impl Fake {
     pub fn send_answer(&self, result: Result<Response, Failure>) {
         self.take_messages();
         let id = self.state().running.as_mut().unwrap().questions.pop_front().expect("nothing was asked").0;
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
+    }
+
+    /// What the debugger was asked and has not answered yet.
+    pub fn debugging(&self) -> Vec<DebugRequest> {
+        self.take_messages();
+        let state = self.state();
+        state.running.iter().flat_map(|running| &running.debugging).map(|(_, request)| request.clone()).collect()
+    }
+
+    /// Answers the first of them.
+    #[track_caller]
+    pub fn answer_debugging(&self, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.send_from_debugger(result);
+        screen.cx.run_until_parked();
+    }
+
+    /// The same, for a window that is not a [`Screen`].
+    #[track_caller]
+    pub fn send_from_debugger(&self, result: Result<Response, Failure>) {
+        self.take_messages();
+        let id = self.state().running.as_mut().unwrap().debugging.pop_front().expect("nothing was asked").0;
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
     }
 

@@ -9,9 +9,12 @@
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
+use crate::breakpoints::{BreakpointsChanged, Closed};
 use crate::changes::Changes;
 use crate::commit::{Commit, kept_message};
 use crate::completion::Wishes;
+use crate::debug_panel::DebugPanel;
+use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
 use crate::git::Git;
@@ -20,6 +23,7 @@ use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
 use crate::panel::FIRST_HEIGHT;
+use crate::paused::Paused;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
@@ -34,7 +38,7 @@ use gpui::{
     prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
-use std::{io, path::Path, path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
@@ -60,6 +64,11 @@ pub struct Workspace {
     pub(crate) commit: Commit,
     /// Shown instead of the problems, as long as it is there.
     pub(crate) output: Option<Output>,
+    /// The breakpoints of files without a tab, by path.
+    pub(crate) closed_breakpoints: BTreeMap<String, Closed>,
+    pub(crate) debugger: Debugger,
+    pub(crate) paused: Paused,
+    pub(crate) debug_panel: DebugPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -164,6 +173,10 @@ impl Workspace {
             changes: Changes::new(cx),
             commit: Commit::new("", cx),
             output: None,
+            closed_breakpoints: BTreeMap::new(),
+            debugger: Debugger::new(),
+            paused: Paused::new(),
+            debug_panel: DebugPanel::new(cx),
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
@@ -196,7 +209,8 @@ impl Workspace {
             let Ok(chosen) = chosen.await else { return };
             let _ = workspace.update_in(cx, |workspace, window, cx| match chosen {
                 Ok(paths) => {
-                    if let Some(folder) = paths.into_iter().flatten().next() {
+                    // There can be two dialogs, if the user clicked again before the first one was there.
+                    if let Some(folder) = paths.into_iter().flatten().next().filter(|_| workspace.store.is_none()) {
                         workspace.open_folder(&folder, window, cx);
                     }
                 }
@@ -220,6 +234,8 @@ impl Workspace {
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         self.tree.root = folder.clone();
         self.commit = Commit::new(&kept_message(&self.state_dir, &folder), cx);
+        self.program_is_over("", cx);
+        self.debugger = Debugger::new();
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
         self.store = Some(store.clone());
         window.set_window_title(&self.window_title());
@@ -386,9 +402,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
+        let breakpoints = self.take_breakpoints(&document);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
+        editor.update(cx, |editor, _| editor.breakpoints = breakpoints);
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
+            workspace.look_for_return(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
@@ -404,7 +423,11 @@ impl Workspace {
             workspace.typed(editor, *typed, window, cx);
         })
         .detach();
+        cx.subscribe(&editor, |workspace, editor, _: &BreakpointsChanged, cx| workspace.send_breakpoints(&editor, cx))
+            .detach();
         self.mark_problems(&editor, None, cx);
+        self.mark_paused_line(&editor, cx);
+        self.compare_with_start(&editor, cx);
         self.active += usize::from(self.difference_in_front().is_some()); // It stays behind all documents.
         self.editors.push(editor.clone());
         cx.notify();
@@ -412,7 +435,7 @@ impl Workspace {
     }
 
     /// Returns a path as text, or tells the user why that is not possible.
-    fn in_unicode(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<String> {
+    pub(crate) fn in_unicode(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<String> {
         let shown = path.display().to_string();
         let path = path.into_os_string().into_string();
         if path.is_err() {
@@ -546,6 +569,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_new = editor.read(cx).document.is_new;
         let next = editor.update(cx, |editor, cx| {
             cx.notify();
             let saved = match result {
@@ -567,9 +591,15 @@ impl Workspace {
                     self.tell(format!("{name} was not saved: {}", explain(failure)), cx);
                     self.forget_place(editor, cx);
                 }
+                let name = name_of(editor.read(cx).document.path()).to_owned();
+                self.give_up_starting(&name, cx);
             }
             Ok(_) => {
                 self.git_changed(cx);
+                if was_new && let Some(path) = editor.read(cx).document.path() {
+                    self.closed_breakpoints.remove(path); // This text has replaced the one that had them.
+                    self.send_breakpoints(editor, cx);
+                }
                 // A save that began before a rename has not written the new name.
                 if !editor.read(cx).document.is_unsaved() {
                     self.renamed.retain(|id| *id != editor.entity_id());
@@ -578,6 +608,7 @@ impl Workspace {
                     Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
                     None => self.go_on_closing(editor, window, cx),
                 }
+                self.go_on_starting(window, cx);
             }
         }
     }
@@ -696,6 +727,7 @@ impl Workspace {
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         self.git_changed(cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
+        self.look_at_closed(path, cx);
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             let Some(own) = document.path() else { continue };
@@ -788,6 +820,7 @@ impl Workspace {
         }
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
+        self.keep_breakpoints(editor, cx);
         let path = editor.update(cx, |editor, _| {
             editor.document.discard();
             editor.document.path().map(String::from)
@@ -799,6 +832,7 @@ impl Workspace {
         if had_keyboard {
             self.focus_document(window, cx);
         }
+        self.go_on_starting(window, cx); // Nobody waits for its save any more.
         self.git_changed(cx); // About the one that is in front now.
         cx.notify();
     }

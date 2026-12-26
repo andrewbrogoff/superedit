@@ -1,6 +1,4 @@
-//! The bar on top of the window: the name of the open folder, and the branch it is on.
-//!
-//! It only informs. The parts that start and stop a program will be at its right end.
+//! The bar on top of the window: the name of the open folder, the branch it is on, and at its right end what starts and stops a program.
 
 use crate::document::name_of;
 use crate::git::Status;
@@ -36,6 +34,6 @@ impl Workspace {
                     .child(name)
             });
         let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0));
-        bar.border_b_1().border_color(rgb(theme.border)).child(folder).children(branch)
+        bar.border_b_1().border_color(rgb(theme.border)).child(folder).children(branch).child(self.render_starting(cx))
     }
 }

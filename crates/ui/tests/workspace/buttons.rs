@@ -66,14 +66,18 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "Close",
             "Close",
             "Close",
+            "Debug",
+            "Debug panel",
             "Files",
             "Maximise or restore",
             "Minimise",
             "Mode: System",
             "New file",
             "Problems",
+            "Stop",
             "Theme: Slate",
-            "Trust…"
+            "Trust…",
+            "What to debug: Choose a program"
         ],
         "the window and two tabs can be closed"
     );

@@ -10,7 +10,7 @@ use gpui::{
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use std::{fs, io};
+use std::{env, fs, io};
 use ui::{Link, Workspace};
 
 /// The height of the bar on top of the window.
@@ -194,6 +194,26 @@ impl Screen {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
     }
 
+    /// The lines with a breakpoint in the document in front.
+    #[track_caller]
+    pub fn breakpoints(&self) -> Vec<u32> {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).breakpoints())
+    }
+
+    /// The line at which the program is paused, in the document in front.
+    #[track_caller]
+    pub fn paused_line(&self) -> Option<u32> {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).paused_line())
+    }
+
+    /// Where the caret is in the document in front.
+    #[track_caller]
+    pub fn caret(&self) -> usize {
+        let editor =
+            self.workspace.read_with(&self.cx, |workspace, _| workspace.editor().expect("no document").clone());
+        editor.read_with(&self.cx, |editor, _| editor.buffer().selections()[0].head)
+    }
+
     /// The texts of all documents, in the order of the tabs.
     pub fn texts(&self) -> Vec<String> {
         self.cx.read(|cx| {
@@ -233,8 +253,10 @@ fn on_mac(key: &str) -> String {
         "ctrl-f4" => "cmd-w".into(),
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
+        "alt-5" => "cmd-5".into(),
         "alt-6" => "cmd-6".into(),
         "alt-0" => "cmd-0".into(),
+        "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-home" => "cmd-up".into(),
@@ -245,11 +267,16 @@ fn on_mac(key: &str) -> String {
     }
 }
 
+/// Set in the process of a test that runs alone, to the name of the test. Such a process counts its folders from 0 again.
+pub const ALONE: &str = "SUPEREDIT_TEST_IS_ALONE";
+
 /// Makes an empty folder that no other test uses. What an earlier run left there is deleted.
 pub fn empty_folder(name: &str) -> PathBuf {
     static NUMBER: AtomicUsize = AtomicUsize::new(0);
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(format!("{name}-{number}"));
+    let process = env::var(ALONE).unwrap_or_default();
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(process).join(format!("{name}-{number}"));
     if let Err(error) = fs::remove_dir_all(&folder) {
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}: {error}", folder.display());
     }

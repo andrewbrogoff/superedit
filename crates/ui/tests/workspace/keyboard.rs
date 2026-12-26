@@ -6,12 +6,12 @@ use crate::screen::empty_folder;
 use gpui::{ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
 use protocol::{
-    Base, ChangeKind, Completion, Diagnostic, Event, Failure, FileEdits, FileStatus, LanguageAsk, Location, Place,
-    Response, Severity, Side, TextEdit,
+    Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileStatus, Frame, LanguageAsk,
+    Location, Place, Response, Severity, Side, TextEdit, Variable,
 };
 use text::Point;
 
-const KEYS: [&str; 23] = [
+const KEYS: [&str; 26] = [
     "alt-0",
     "ctrl-k",
     "ctrl-enter",
@@ -28,6 +28,9 @@ const KEYS: [&str; 23] = [
     "ctrl-s",
     "alt-1",
     "alt-6",
+    "alt-5",
+    "f8",
+    "ctrl-f2",
     "shift-escape",
     "ctrl-tab",
     "ctrl-f4",
@@ -37,7 +40,7 @@ const KEYS: [&str; 23] = [
     "home",
 ];
 
-const PLACES: [&str; 22] = [
+const PLACES: [&str; 28] = [
     "button:Commit",
     "button:Stage all",
     "change:Changes:a.py:M",
@@ -54,6 +57,12 @@ const PLACES: [&str; 22] = [
     "new name",
     "button:Files",
     "button:Problems",
+    "button:Debug panel",
+    "button:Step into",
+    "button:Resume",
+    "stack",
+    "variables",
+    "printout",
     "button:Go back",
     "button:Save all",
     "button:Discard",
@@ -62,7 +71,7 @@ const PLACES: [&str; 22] = [
     "place of a problem",
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Step {
     Press(&'static str),
     /// Clicks this, if it is there.
@@ -71,6 +80,10 @@ enum Step {
     Scroll,
     /// The language server answers the next question. There are a few answers to each.
     Answer(usize),
+    /// The debugged program starts if it can, and then this happens to it.
+    Debug(Event),
+    /// The debugger answers the next question.
+    Tell,
     /// A tool finds a problem in this file, or takes it back.
     Report(&'static str, bool),
     /// The backend does its work with files.
@@ -80,6 +93,28 @@ enum Step {
     /// From now on, Git works or it does not.
     Git(bool),
     BackendDies,
+}
+
+fn debug_events() -> Vec<Event> {
+    vec![
+        Event::DebugStarted { pid: None },
+        Event::Stopped { thread: 1, reason: "breakpoint".into() },
+        Event::Stopped { thread: 2, reason: "it is wrong".into() },
+        Event::Output { text: "a line\n".repeat(20) },
+        Event::DebugEnded { exit: Some(1) },
+    ]
+}
+
+/// What a debugger says about a program that is always in two functions.
+fn tell(request: &DebugRequest) -> Response {
+    let variable = |name: &str, reference| Variable { name: name.into(), value: "1".into(), reference };
+    let frame = |id, file| Frame { id, name: "main".into(), place: Some((path(file), 90)) };
+    match request {
+        DebugRequest::Stack { .. } => Response::Frames(vec![frame(1, "a.py"), frame(2, "b.py")]),
+        DebugRequest::Scopes { .. } => Response::Variables(vec![variable("Locals", 1)]),
+        DebugRequest::Variables { .. } => Response::Variables(vec![variable("x", 0), variable("y", 2)]),
+        _ => Response::Done,
+    }
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -93,6 +128,8 @@ fn step() -> impl Strategy<Value = Step> {
         8 => (0..4usize).prop_map(Step::Answer),
         2 => (file(), any::<bool>()).prop_map(|(file, is_there)| Step::Report(file, is_there)),
         6 => Just(Step::Work),
+        4 => prop::sample::select(debug_events()).prop_map(Step::Debug),
+        10 => Just(Step::Tell),
         1 => file().prop_map(Step::Write),
         2 => any::<bool>().prop_map(Step::Git),
         1 => Just(Step::BackendDies),
@@ -155,6 +192,15 @@ proptest! {
                 Step::Answer(which) => {
                     if let Some(question) = fake.questions().first() {
                         fake.answer(answer(&fake, question, which), &mut screen);
+                    }
+                }
+                Step::Debug(event) => {
+                    screen.press("shift-f9").press("escape");
+                    fake.say(event, &mut screen);
+                }
+                Step::Tell => {
+                    if let Some(request) = fake.debugging().first() {
+                        fake.answer_debugging(Ok(tell(request)), &mut screen);
                     }
                 }
                 Step::Report(file, is_there) => {

@@ -11,22 +11,30 @@ use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 use std::path::Path;
 use text::Point;
 
+/// The debugger does not say why. It may still find one when the program has loaded more.
+const REFUSED: &str = "The debugger has no place for this breakpoint yet";
+
 impl Workspace {
     pub(crate) fn render_status(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
         let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
+        // Cut when nothing is left of the path.
+        let news = |name, text| part(name, text).flex_shrink(1.0).min_w_0().truncate();
         let editor = self.editor().map(|editor| editor.read(cx));
         // If there is little room, the start of the path is cut, because the name of the file is at its end.
         let path = part("path", editor.map_or(String::new(), |editor| self.path_to_show(editor))).flex_1().min_w_0();
-        let starting = self.tools.starting().map(|names| part("work", format!("Loading {names}…")));
-        let renaming = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
+        let starting = self.tools.starting().map(|names| news("work", format!("Loading {names}…")));
+        let renaming = self.renaming.as_ref().map(|name| news("work", format!("Renaming {name}…")));
+        let is_refused = |editor: &&Editor| editor.refused_breakpoints().contains(&editor.line_of(editor.lead().head));
+        let refused = editor.filter(is_refused).map(|_| news("breakpoint", REFUSED.into()));
         let Choice { theme, mode } = choice(cx);
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())
             .children(starting)
             .children(renaming)
-            .children(self.commit.news(cx).map(|news| part("work", news)))
+            .children(self.commit.news(cx).map(|text| news("work", text)))
+            .children(refused)
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
             .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))

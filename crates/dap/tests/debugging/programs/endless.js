@@ -14,7 +14,8 @@ if (process.argv.length === 3) {
   connection.write("child-of-debugged-program\n");
   connection.pipe(connection);
 }
-// If the test fails to end the program, it ends with the test.
+// If the test fails to end the program, it ends with the test. An error that nobody handles would pause it instead.
+connection.on("error", () => {});
 connection.on("close", () => process.exit());
 let turn = 0;
 setInterval(() => {

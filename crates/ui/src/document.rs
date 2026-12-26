@@ -164,6 +164,11 @@ impl Document {
         self.path.as_deref()
     }
 
+    /// The stamp of the file that the text is based on. Without unsaved text, both are the same.
+    pub(crate) fn stamp(&self) -> Option<Stamp> {
+        self.base
+    }
+
     pub(crate) fn is_field(&self) -> bool {
         self.store.is_none()
     }
@@ -176,7 +181,7 @@ impl Document {
     /// Whether the last save that the user asked for is under way and has exactly this text.
     pub(crate) fn is_being_saved(&self) -> bool {
         let last = self.saving.as_ref().map(|saving| saving.next.as_ref().unwrap_or(&saving.snapshot));
-        last.is_some_and(|snapshot| snapshot.version == self.buffer.version())
+        last.is_some_and(|snapshot| snapshot.version == self.buffer.state())
     }
 
     pub(crate) fn conflict(&self) -> Option<&Conflict> {
@@ -290,9 +295,9 @@ impl Document {
     }
 
     /// Starts to save the current text, and returns what to send. During another save, it keeps the text until that is answered.
-    /// A document without a path cannot be saved.
+    /// A document without a path cannot be saved. The text is named by its state, so that Undo can come back to it.
     pub(crate) fn start_save(&mut self) -> Option<Request> {
-        let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.version(), text: self.buffer.text() };
+        let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.state(), text: self.buffer.text() };
         if let Some(saving) = &mut self.saving {
             saving.next = (snapshot.version != saving.snapshot.version).then_some(snapshot);
             self.buffer.mark_saved(NEVER); // So Undo stops at this text too, as at that of the first save.
@@ -308,14 +313,14 @@ impl Document {
         self.saving.insert(Saving { snapshot, expected: self.base, next: None }).request()
     }
 
-    /// The backend has answered the save. `saved` is the version and the stamp of the file, if it worked.
+    /// The backend has answered the save. `saved` is the state of the text and the stamp of the file, if it worked.
     /// If it did, the text that the user asked to save in the meantime is next, and this returns what to send.
     pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> Option<Request> {
         let next = self.saving.take().and_then(|saving| saving.next);
-        let request = saved.and_then(|(version, stamp)| {
+        let request = saved.and_then(|(state, stamp)| {
             self.is_new = false;
             self.base = Some(stamp);
-            self.buffer.mark_saved(version);
+            self.buffer.mark_saved(state);
             next.map(|snapshot| self.send(snapshot))
         });
         if !self.is_unsaved() {
@@ -339,7 +344,7 @@ impl Document {
             self.is_new = false;
             self.base = Some(stamp);
             self.conflict = None;
-            self.buffer.mark_saved(self.buffer.version());
+            self.buffer.mark_saved(self.buffer.state());
             self.discard();
             return Some(change);
         }

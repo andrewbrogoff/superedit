@@ -530,7 +530,7 @@ fn height(screen: &mut Screen) -> Pixels {
 fn the_edge_can_be_dragged_within_limits() {
     let (_, mut screen) = open(&[("a", "a")]);
     screen.press("alt-6 escape");
-    assert_eq!(height(&mut screen), px(170.0));
+    assert_eq!(height(&mut screen), px(220.0));
     for (mouse, expected) in [(270.0, 300.0), (1.0, 408.0), (599.0, 80.0), (370.0, 200.0)] {
         let start = screen.place("edge of the lower panel").unwrap();
         screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());

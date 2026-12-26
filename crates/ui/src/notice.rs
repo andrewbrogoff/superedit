@@ -160,7 +160,7 @@ impl Render for Question {
                 cx.emit(PromptResponse(index));
             }))
         });
-        let answers = div().flex().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
+        let answers = div().flex().flex_wrap().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
         let detail = self.detail.clone().map(|detail| {
             div().debug_selector(|| format!("detail:{detail}")).text_color(rgb(theme.faint_text)).child(detail)
         });

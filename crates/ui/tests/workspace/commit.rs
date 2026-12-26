@@ -572,6 +572,42 @@ fn the_output_takes_the_place_of_the_problems_until_it_is_closed() {
     screen.check_keyboard();
 }
 
+/// There is one place below the text for all three.
+#[test]
+fn the_output_takes_the_place_of_the_debugger_too() {
+    let icon = |screen: &mut Screen| {
+        let icon = hears(screen, "Button").into_iter().find(|button| button["label"] == "Debug panel").unwrap();
+        icon["toggled"] == "True"
+    };
+    let fail_again = |fake: &Fake, screen: &mut Screen| {
+        fake.state().repo.as_mut().unwrap().failure = None;
+        fake.say(Event::GitChanged, screen);
+        fake.settle(screen);
+        screen.press("ctrl-k ctrl-enter");
+        fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("no".into()));
+        fake.settle(screen);
+        assert!(screen.sees("output says:no") && !screen.sees("printout") && !screen.sees("problems:0"));
+    };
+    let (fake, mut screen) = fail("no");
+    screen.press("alt-5");
+    assert!(!screen.sees("output says:no") && screen.sees("printout") && !screen.sees("problems:0"));
+    assert!(icon(&mut screen));
+    fail_again(&fake, &mut screen);
+    assert!(!icon(&mut screen));
+    // Whoever closes it is back where they were.
+    screen.click("button:Close");
+    assert!(!screen.sees("output says:no") && screen.sees("printout"));
+    screen.check_keyboard();
+
+    // The keyboard was in the panel that it hides.
+    screen.press("alt-5");
+    fail_again(&fake, &mut screen);
+    screen.press("alt-5");
+    assert!(screen.sees("printout") && !screen.sees("output says:no"));
+    screen.press("alt-6");
+    assert!(!screen.sees("printout") && screen.sees("problems:0"));
+}
+
 #[test]
 fn a_long_output_is_cut_and_scrolls_with_the_keyboard() {
     let all: String = (0..5000).map(|number| format!("{number}\n")).collect();
@@ -602,7 +638,7 @@ fn a_backend_that_ends_meanwhile_leaves_the_message_and_says_what_is_not_known()
     fake.state().git_waits = false;
     fake.settle(&mut screen);
     let text = "Nobody knows whether the commit was made, because the backend ended meanwhile. \
-        Look at what is staged before you try again.";
+        Look at the last commit before you try again.";
     assert!(screen.sees(&format!("notice:{text}")));
     message(&mut screen, "message");
     screen.press("ctrl-enter");
