@@ -7,6 +7,7 @@
 //! On Linux and macOS programs form groups, and a whole group can be killed at once. A program belongs to the group of the one that
 //! started it, unless it leaves. So these groups hold everything: the backend's own, that of the debugged program, and that of Git with
 //! its hooks while it makes a commit. debugpy and lldb-dap give the debugged program a group of its own, and js-debug shares one with it.
+//! A terminal instead has a session of its own, because a shell gives each job its own group.
 //! These can escape there:
 //!
 //! - a program in yet another group, if the tool that started it had to be killed. rust-analyzer does this with Cargo, but
@@ -40,7 +41,7 @@ pub fn run_backend(work: impl FnOnce(Stdin, Output) -> io::Result<()>) {
     let groups = Groups::default();
     let watched = groups.clone();
     let output = move |message: &ToUi| {
-        watched.note(message);
+        watched.note(message, process::id())?;
         frame::write_frame(&mut io::stdout(), message)
     };
     if let Err(error) = work(io::stdin(), Box::new(output)) {
@@ -61,12 +62,27 @@ struct Running {
     /// That of the program that is being debugged. The news of its end does not name it.
     debugged: Option<u32>,
     others: HashSet<u32>,
+    #[cfg(unix)]
+    terminals: std::collections::HashMap<u64, backend::terminal::Session>,
 }
 
 impl Groups {
     /// Learns from a message on its way to the interface which groups there are.
-    pub fn note(&self, message: &ToUi) {
-        let ToUi::Event(event) = message else { return };
+    pub fn note(&self, message: &ToUi, backend: u32) -> io::Result<()> {
+        let ToUi::Event(event) = message else { return Ok(()) };
+        #[cfg(windows)]
+        let _ = backend;
+        #[cfg(unix)]
+        if let Event::TerminalSession { id, leader } = event {
+            use std::collections::hash_map::Entry;
+            let session = backend::terminal::Session::record(*leader, backend)?;
+            let mut running = self.0.lock().expect(NEVER_POISONED);
+            let Entry::Vacant(entry) = running.terminals.entry(*id) else {
+                return Err(io::Error::other("the terminal is already running"));
+            };
+            entry.insert(session);
+            return Ok(());
+        }
         let mut running = self.0.lock().expect(NEVER_POISONED);
         match event {
             Event::DebugStarted { pid } => running.debugged = *pid,
@@ -74,8 +90,11 @@ impl Groups {
             Event::DebugEnded { .. } => running.debugged = None,
             Event::GroupStarted { group } => drop(running.others.insert(*group)),
             Event::GroupEnded { group } => drop(running.others.remove(group)),
+            #[cfg(unix)]
+            Event::TerminalEnded { id, .. } => drop(running.terminals.remove(id)),
             _ => {}
         }
+        Ok(())
     }
 
     /// Kills all of them. `backend` is the number of the backend that started them.
@@ -83,6 +102,19 @@ impl Groups {
         let running = self.0.lock().expect(NEVER_POISONED);
         let groups = running.debugged.iter().chain(&running.others);
         groups.filter(|group| !is_stranger(**group, backend)).for_each(|group| kill_group(*group));
+        drop(running);
+        #[cfg(unix)]
+        self.end_terminals();
+    }
+
+    #[cfg(unix)]
+    pub fn end_terminals(&self) {
+        let sessions = std::mem::take(&mut self.0.lock().expect(NEVER_POISONED).terminals);
+        match backend::terminal::end_sessions(&sessions.into_values().collect::<Vec<_>>()) {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => drop(writeln!(io::stderr(), "Still running in the terminal: {}", left.join(", "))),
+            Err(error) => drop(writeln!(io::stderr(), "Cannot check the terminal: {error}")),
+        }
     }
 }
 
