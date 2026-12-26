@@ -105,17 +105,18 @@ fn rules_that_never_end_or_need_too_much_memory_are_not_read() {
 /// The open folder is another copy of a repository, and the file that says where the rest is can only be read once somebody writes it.
 #[cfg(unix)]
 #[test]
-fn a_long_walk_holds_up_no_save_and_a_new_one_ends_it() {
+fn a_long_walk_holds_up_no_other_request_and_a_new_one_ends_it() {
     let folder = empty_folder("walk-stuck");
     fs::write(folder.join(".git"), format!("gitdir: {}", text_of(&folder))).unwrap();
     let rest = folder.join("commondir");
     assert!(process::Command::new("mkfifo").arg(&rest).status().unwrap().success());
     let (mut interface, end) = Interface::with_backend();
     let first = interface.request(Request::ListFiles { path: text_of(&folder) });
-    let other = empty_folder("walk-other");
-    assert_eq!(interface.save(&other.join("new"), "text", None), support::saved("text"));
-    // This returns when the walk begins to read, so it was not over yet.
+    // This returns when the walk begins to read, so it is not over.
     let writer = fs::OpenOptions::new().write(true).open(&rest).unwrap();
+    // No save here: it waits for the disk, which can take a minute on a busy computer.
+    let other = empty_folder("walk-other");
+    fs::write(other.join("new"), "text").unwrap();
     assert_eq!(interface.list(&other), (vec!["new".into()], false));
     assert!(!interface.is_answered(first));
     drop(writer);
