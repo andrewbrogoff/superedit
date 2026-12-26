@@ -456,12 +456,8 @@ pub fn accept(listener: &TcpListener) -> TcpStream {
 
 /// Waits until the program at the other end is gone. Windows reports a killed program as an error instead of the end.
 pub fn expect_end(mut program: TcpStream) {
-    let mut bytes = [0; 64];
-    loop {
-        match program.read(&mut bytes) {
-            Ok(0) => return,
-            Ok(_) => {}
-            Err(error) => return assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
-        }
+    // Unlike `read`, this goes on after an interruption.
+    if let Err(error) = program.read_to_end(&mut Vec::new()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
     }
 }
