@@ -333,9 +333,15 @@ fn stopped_build() {
     end(child, interface);
 }
 
+/// They print a lot at first, and then little, because a slow disk can hold up the save, and this test keeps everything. They end after a
+/// minute at the earliest, so whoever waits for their end gets an exit code.
 fn endless_output() {
     let (child, mut interface, project) = start_backend("tests-endless", &json!({}), None);
-    pretend(&project, &listen(), "while True:\n    print('x' * 1000)");
+    pretend(
+        &project,
+        &listen(),
+        "print('x' * 2_000_000)\nfor _ in range(6000):\n    print('x' * 1000, flush=True)\n    time.sleep(0.01)",
+    );
     start(&mut interface, TestRunner::Pytest);
     interface.wait_for(|event| matches!(event, Event::Output { .. }));
     assert_eq!(interface.save(&project.join("note"), "text", None), saved("text"));

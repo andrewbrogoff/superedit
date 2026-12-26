@@ -176,15 +176,16 @@ impl Workspace {
         self.start_chosen(choose, window, cx);
     }
 
-    /// Must be called when the backend was asked to run the tests. The result can be out of date from the start.
+    /// Must be called when the backend was asked to start something. The result of tests can be out of date from the start.
     pub(crate) fn look_at_new_tests(&mut self, cx: &mut Context<Self>) {
+        let Some(left_out) = self.debugger.tests.as_ref().map(|tests| tests.left_out.clone()) else { return };
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);
         }
         // The user can have typed something while the files were being saved.
         for editor in self.editors.clone() {
             let path = editor.read(cx).document.path().map(|path| self.path_inside(path)).unwrap_or_default();
-            if !self.debugger.tests.iter().any(|tests| tests.left_out.contains(&path)) {
+            if !left_out.contains(&path) {
                 self.look_at_edit(&editor, cx);
             }
         }

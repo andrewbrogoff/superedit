@@ -30,6 +30,8 @@ pub(crate) struct Debugger {
     pub tests: Option<TestRun>,
     /// The built program that the user chose for this folder.
     pub built: Option<String>,
+    /// Why the last start did not happen, as the window says it.
+    pub failure: Option<String>,
     /// The files whose breakpoints were sent since the start and not answered yet, or not taken. What is said about those is about an
     /// older list.
     sent_breakpoints: HashMap<String, Sent>,
@@ -118,6 +120,7 @@ impl Debugger {
             last: None,
             tests: None,
             built: None,
+            failure: None,
             sent_breakpoints: HashMap::new(),
         }
     }
@@ -202,13 +205,13 @@ impl Workspace {
             return;
         }
         match result {
-            Err(failure) => {
-                self.not_started(&format!(": {}", explain(failure)), cx);
+            Err(failure) => self.not_started(&format!(": {}", explain(failure)), cx),
+            Ok(response) => {
+                if let (Response::TestsStarted { command }, Some(tests)) = (response, &mut self.debugger.tests) {
+                    tests.command = Some(command);
+                }
+                self.forget_failure();
             }
-            Ok(Response::TestsStarted { command }) => {
-                self.debugger.tests.iter_mut().for_each(|tests| tests.command = Some(command.clone()));
-            }
-            Ok(_) => {}
         }
     }
 

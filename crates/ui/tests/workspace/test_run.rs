@@ -186,8 +186,21 @@ fn nothing_runs_if_a_text_cannot_be_saved() {
     fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
     screen.type_text("x").press(RUN).click("button:Save all and run");
     fake.work(&mut screen);
-    assert!(screen.sees("notice:The tests were not started, because a.rs is not saved"));
+    let failure = "notice:The tests were not started, because a.rs is not saved";
+    assert!(screen.sees(failure));
     assert_eq!(fake.debugging(), []);
+
+    // Only the last failure stays, and only until a start works.
+    fake.state().save_failure = None;
+    screen.press(RUN).click("button:Save all and run");
+    fake.work(&mut screen);
+    assert!(screen.sees(failure), "it is not known yet whether they run");
+    fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
+    let newer = "notice:The tests were not started: no";
+    assert!(!screen.sees(failure) && screen.sees(newer));
+    screen.press(RUN);
+    runs(&fake, &mut screen);
+    assert!(!screen.sees(newer));
 }
 
 /// Says that this file has another text now, or is gone. Returns whether the window calls the result out of date.
@@ -468,7 +481,7 @@ fn a_start_that_does_not_happen_leaves_no_old_output() {
     fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
     screen.type_text("x").press(RUN).click("button:Save all and run");
     fake.work(&mut screen);
-    assert!(screen.sees("program is:Tests: Not started") && !screen.sees("note:"));
+    assert!(screen.sees("program is:Tests: Not started") && !screen.sees(&format!("note:{COMMAND}")));
     assert_eq!(output(&mut screen), "\n");
 }
 

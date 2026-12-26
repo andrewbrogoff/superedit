@@ -318,8 +318,18 @@ impl Workspace {
             (None, Some(program)) => format!("{} was", self.path_inside(program)),
             _ => "The tests were".into(),
         };
-        self.tell(format!("{what} not started{why}"), cx);
+        self.forget_failure();
+        let failure = format!("{what} not started{why}");
+        self.debugger.failure = Some(failure.clone());
+        self.tell(failure, cx);
         self.program_is_over("Not started", cx);
+    }
+
+    /// Must be called when a newer start has worked, or has failed too.
+    pub(crate) fn forget_failure(&mut self) {
+        if let Some(failure) = self.debugger.failure.take() {
+            self.messages.retain(|message| *message != failure);
+        }
     }
 
     /// Ends the program or the tests, or their start. What the backend still says about it is dropped.
