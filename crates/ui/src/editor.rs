@@ -280,7 +280,7 @@ impl Editor {
         highlighter.newer.clear();
         let last_reader = if afresh { highlighter.reader.take() } else { None };
         let old_tree = if afresh { None } else { highlighter.tree.clone() };
-        let shares_pieces = old_tree.is_some();
+        let is_used = highlighter.reader.is_some();
         let (language, version, text) = (highlighter.language, self.document.version(), self.document.text());
         let parsed = highlighter.some_reader(cx).run(move || {
             let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
@@ -305,7 +305,7 @@ impl Editor {
                     None => highlighter.some_reader(cx).run(|| drop(unneeded)).detach(),
                 }
                 editor.parse(false, cx);
-                editor.rest = shares_pieces.then(|| {
+                editor.rest = is_used.then(|| {
                     cx.spawn(async |editor, cx| {
                         cx.background_executor().timer(REST).await;
                         let _ = editor.update(cx, |editor, cx| editor.parse(true, cx));
