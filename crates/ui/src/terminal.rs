@@ -1,5 +1,6 @@
 //! A terminal in the window's process: everything but its place in the window. What programs print goes to a thread of its own, which keeps
-//! the [`Screen`] and makes a [`Picture`] of it to draw. So the window never waits, however much is printed.
+//! the [`Screen`] and makes a [`Picture`] of it to draw. So the window does not wait,
+//! however much is printed. Only a paste does, for at most `LONGEST_WAIT`.
 
 mod screen;
 

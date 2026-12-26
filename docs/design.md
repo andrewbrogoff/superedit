@@ -504,7 +504,8 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options); 
 `ui`: editor element (rendering, input, mouse), highlighting, tabs and tree, problems and completion, Git panel, debug panel
 and document. Views hold no logic that can live in `text`. `app`: arguments, and `connect`, which starts a backend and its two pipe threads.
 
-**A terminal** also has a thread in the window's process. It keeps the rows and makes a picture of them to draw, so the window never waits for it.
+**A terminal** also has a thread in the window's process. It keeps the rows and makes a picture of them to draw, so the window does not wait for it.
+Only a paste does, usually for about a millisecond and never for more than 200, because it has to know what the program has asked for last.
 A program can fill only so much memory. A million cells of plain text take 25 MB, and about 160 MB if each has eight accents.
 100 MB of output take about 2 s, and a picture of 200 × 60 cells takes 0.25 ms (2026-12-26).
 
