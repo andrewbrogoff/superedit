@@ -104,6 +104,7 @@ pub fn read(
     }
     let mut line = Vec::new();
     let mut output = Vec::new();
+    // We hold back this many bytes until we know whether the line is a rustdoc diagnostic.
     let mut held = 0;
     let read = crate::test_run::pieces(input, |bytes| {
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -258,7 +259,10 @@ impl CargoTests {
             for result in results.iter_mut() {
                 let message = &mut result.message;
                 if message.len() > MAX_MESSAGE {
-                    *message = format!("{}…", &message[..message.floor_char_boundary(MAX_MESSAGE)]);
+                    // Libtest puts the panic after the test's own output.
+                    let first = message.floor_char_boundary(MAX_MESSAGE / 2);
+                    let last = message.ceil_char_boundary(message.len() - MAX_MESSAGE / 2);
+                    *message = format!("{}…{}", &message[..first], &message[last..]);
                 }
             }
             completed(results);
@@ -288,7 +292,11 @@ impl Target {
     fn parse(&self, results: &mut Vec<TestResult>) -> Option<()> {
         let mut lines = self.text.lines();
         let mut names = HashSet::new();
-        let mut line = lines.find(|line| !line.is_empty())?;
+        let mut line = if self.documentation {
+            lines.find(|line| line.starts_with("running "))?
+        } else {
+            lines.find(|line| !line.is_empty())?
+        };
         loop {
             self.batch(line, &mut lines, results, &mut names)?;
             let Some(next) = lines.find(|line| !line.is_empty()) else { return Some(()) };

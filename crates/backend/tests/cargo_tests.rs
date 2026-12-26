@@ -54,7 +54,15 @@ pub fn sample() {}
     fs::write(folder.join("src/main.rs"), "fn main() {} #[test] fn same() {}").unwrap();
     fs::write(folder.join("tests/api.rs"), "#[test] fn same() {}").unwrap();
     let second = folder.join("second/src/lib.rs");
-    fs::write(&second, r#"#[test] fn same() { println!("test fake ... ok"); panic!("broken"); }"#).unwrap();
+    fs::write(
+        &second,
+        r#"#[test] fn same() {
+        println!("test fake ... ok");
+        println!("{}", "x".repeat(24_000));
+        assert_eq!(1, 2, "broken");
+    }"#,
+    )
+    .unwrap();
     let (report, shown) = run(&folder);
     assert!(shown.contains("warning: unknown attribute `no-run`") && !shown.contains("$message_type"), "{shown}");
     assert!(report.complete && !report.passed(), "{report:?}\n{shown}");
@@ -645,7 +653,8 @@ fn even_a_failure_full_of_nuls_fits_on_the_pipe() {
     assert!(report.complete);
     let case = &report.results[0];
     assert_eq!(case.outcome, Failed);
-    assert_eq!(case.message, format!("{}…", "\0".repeat(16 << 10)));
+    let half = "\0".repeat(8 << 10);
+    assert_eq!(case.message, format!("{half}…{half}"));
     let frame = protocol::frame::read_frame(&mut &sent[..]).unwrap();
     assert_eq!(frame, Some(protocol::ToUi::Event(Event::Tests(vec![TestNews::Result(case.clone())]))));
 }
@@ -658,9 +667,9 @@ fn names_stay_whole_and_long_messages_end_on_a_character_boundary() {
     let message = "a".repeat(16 << 10);
     let exact = FAIL.replace("why", &message).replace("one", &name);
     assert_eq!(parse(&format!("{ARTIFACT}{exact}"), Some(101)).results[0].message, message);
-    let prefix = &message[1..];
-    let split = FAIL.replace("why", &format!("{prefix}é"));
-    assert_eq!(parse(&format!("{ARTIFACT}{split}"), Some(101)).results[0].message, format!("{prefix}…"));
+    let edge = "a".repeat((8 << 10) - 1);
+    let split = FAIL.replace("why", &format!("{edge}éé{edge}"));
+    assert_eq!(parse(&format!("{ARTIFACT}{split}"), Some(101)).results[0].message, format!("{edge}…{edge}"));
 }
 
 #[test]
@@ -681,11 +690,11 @@ fn a_rustdoc_diagnostic_can_span_several_reads() {
     let ordinary =
         serde_json::json!({"$message_type":"other", "rendered":"not a warning", "text": "b".repeat(100_000)});
     let tests = PASS.replace("test one", &format!("{ordinary}\ntest one"));
-    let text = format!("{lib}{PASS}   Doc-tests unit\n{json}\n{tests}");
+    let text = format!("{lib}{PASS}   Doc-tests unit\nmacro output\n{json}\n{tests}");
     let mut shown = String::new();
     let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(report.passed() && report.results.len() == 2);
-    assert!(shown.ends_with(&format!("   Doc-tests unit\nwarning: misspelled attribute\n{tests}")));
+    assert!(shown.ends_with(&format!("   Doc-tests unit\nmacro output\nwarning: misspelled attribute\n{tests}")));
     shown.clear();
     let cut = format!("{text}{{partial");
     let report = read(cut.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
