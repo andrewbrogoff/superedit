@@ -4,7 +4,7 @@ use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use crate::test_results::{result, tell};
 use crate::test_signs::{HERE, asked_of, ends, open, signs};
-use gpui::{Modifiers, MouseButton, px, size};
+use gpui::{Modifiers, MouseButton, point, px, size};
 use proptest::prelude::*;
 use protocol::{Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
@@ -129,8 +129,25 @@ fn the_key_runs_the_smallest_test_of_node_around_the_caret() {
     fake.work(&mut screen);
     assert!(fake.debugging().is_empty());
 
+    // A name that is put together in a suite, and one that is too long for a command.
+    let long = "x".repeat(1001);
+    let text = format!(
+        "import {{ describe, it }} from 'node:test';\ndescribe('prices', () => {{\n  it(NAME);\n  it('{long}');\n}});\n"
+    );
+    let (fake, mut screen) = open("a.test.js", &text);
+    screen.press("down");
+    for _ in 0..2 {
+        screen.press("down").press(HERE).click("button:Cancel");
+        fake.work(&mut screen);
+        assert!(fake.debugging().is_empty());
+    }
+
     // Without signs, there is only the whole file, or nothing.
     let (fake, mut screen) = open("a.test.mts", "import { test } from 'node:test';\ntest('total', () => {});\n");
+    // There is no room for signs. Only the four columns of the line number are before the text.
+    let first = screen.cx.debug_bounds("text").unwrap().origin + point(px(7.8 * 8.5), px(11.0));
+    screen.cx.simulate_click(first, Modifiers::none());
+    assert_eq!(screen.caret(), 4);
     screen.press("down").press(HERE);
     assert_eq!(asked(&fake, &mut screen), TestScope::File(path("a.test.mts")));
     let (fake, mut screen) = open("a.test.js", "test('total', () => {});\n");
@@ -182,6 +199,12 @@ fn only_what_was_meant_makes_a_run_of_node_good() {
     let only_others = "note:This test did not run, only others in this file with the same name.";
     let others_too = "note:Others in this file with the same name ran too.";
     let nothing = || vec![ran(0, "", NoTests)];
+    // As long as they run, the right one can still come.
+    screen.press(HERE);
+    asked(&fake, &mut screen);
+    tell(&fake, &mut screen, vec![TestNews::Found(1), ran(5, "prices > total", Passed)]);
+    assert!(!screen.sees(only_others));
+    fake.say(Event::DebugEnded { exit: None }, &mut screen);
     for (results, sign, how, notes) in [
         (vec![ran(5, "prices > total", Passed)], "warning", "1 passed, exit code 0", [true, false]),
         (vec![ran(1, "total", Passed), ran(5, "prices > total", Passed)], "tick", "2 passed", [false, true]),
@@ -208,6 +231,7 @@ test('present', () => {});
 test('present > past', () => {});
 function shared() { test('shared', () => {}); }
 describe('prices', () => { shared(); });
+describe('prices too', () => { shared(); });
 ";
     let (fake, mut screen) = open("a.test.js", text);
     let passed = |line, name| ran(line, name, TestOutcome::Passed);
@@ -218,9 +242,14 @@ describe('prices', () => { shared(); });
         passed(5, "prices > shared"),
     ];
     assert_eq!(run_here(&fake, &mut screen, results), file());
-    assert_eq!(signs(&mut screen), ["total", "total", "present"]);
+    assert_eq!(signs(&mut screen), ["total", "total", "present", "prices too"]);
     assert!(screen.sees("button:present > past: failed. Run again"));
     assert!(screen.sees("button:prices: passed. Run again"));
+
+    let results = || vec![passed(5, "prices > shared"), passed(5, "prices too > shared")];
+    screen.press("down down down down down down");
+    assert_eq!(run_here(&fake, &mut screen, results()), named("prices"));
+    assert!(screen.sees("button:prices: passed. Run again") && screen.sees("button:Run prices too"));
 }
 
 #[test]
@@ -278,6 +307,20 @@ fn a_file_that_node_looks_into_offers_to_run_its_tests() {
     }
 }
 
+/// Where the folder itself lies says nothing about what is in it.
+#[test]
+fn a_folder_with_the_name_of_tests_is_not_full_of_them() {
+    let fake = Fake::with_files(&[("test/shop.js", "x")]);
+    let mut screen = fake.open(&empty_folder("node-signs"));
+    screen.open_folder(path("test"));
+    screen.click("button:Trust");
+    fake.work(&mut screen);
+    let place = screen.place("tree:shop.js").unwrap();
+    screen.cx.simulate_mouse_down(place, MouseButton::Right, Modifiers::none());
+    screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
+    assert!(screen.sees("command:Rename") && !screen.sees("command:Run its tests"));
+}
+
 /// A line of a file, or some of the innermost suites end.
 #[derive(Clone, Debug)]
 enum Part {
@@ -299,6 +342,7 @@ fn part() -> impl Strategy<Value = Part> {
             "// test('comment', () => {});",
             "call(() => { test('call', () => {}); });",
             "pattern.test('text');",
+            "test.before('text');",
             "",
         ])
         .prop_map(Part::Noise),
