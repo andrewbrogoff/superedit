@@ -235,8 +235,7 @@ impl Highlighter {
             return Some(whole);
         }
         let caret = part.end;
-        let is_code = walk.text_around(caret.saturating_sub(1)..caret + 1).is_none();
-        is_code.then(|| {
+        (!self.is_in_text(buffer, caret)).then(|| {
             // A text that ends before the caret is known already, and one that begins behind it does not matter.
             let start = before.filter(|text| text.end <= caret).map_or(start, |text| text.end);
             start..behind.filter(|text| text.start >= caret).map_or(end, |text| text.start)

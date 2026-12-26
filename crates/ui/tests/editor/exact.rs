@@ -685,12 +685,17 @@ fn quick_typing_between_many_lines_works_with_several_carets() {
 /// So many changes at once are too much for a tree. Until the document is read again, each caret only knows its own line.
 #[test]
 fn quick_typing_with_a_thousand_carets_comes_out_as_it_was_typed() {
-    for language in [Python, JavaScript, Rust] {
-        let text = |typed: &str| format!("delta = f({typed}| - MAX_REQUEST_TIMEOUT)\n").repeat(1_000);
+    let check = |language, before: &str, typed: &str, behind: &str| {
+        let text = |typed| format!("{before}{typed}|{behind}\n").repeat(1_000);
         let mut screen = Screen::with(&text(""), Some(language), size(px(800.0), px(10.0 * LINE)));
-        do_quickly(&mut screen, &[("", "now(\")\")")]);
-        assert!(screen.marked() == text("now(\")\")"), "{language:?} {}", &screen.marked()[..100]);
+        do_quickly(&mut screen, &[("", typed)]);
+        assert!(screen.marked() == text(typed), "{language:?} {}", &screen.marked()[..100]);
+    };
+    for language in [Python, JavaScript, Rust] {
+        check(language, "delta = f(", "now(\")\")", " - MAX_REQUEST_TIMEOUT)");
     }
+    // The comment ends before the next line, which no caret is in.
+    check(Rust, "f(", "g()", " // (a)\n)");
 }
 
 /// While the other thread reads, the user goes on typing. Its tree still says that the line begins in a text.

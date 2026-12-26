@@ -351,7 +351,7 @@ impl Highlighter {
     }
 
     /// Whether a caret is in a string, a comment or other text, also in one that has no end yet.
-    fn is_in_text(&self, buffer: &Buffer, caret: usize) -> bool {
+    pub(crate) fn is_in_text(&self, buffer: &Buffer, caret: usize) -> bool {
         if caret == 0 {
             return false;
         }
