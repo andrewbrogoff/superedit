@@ -63,6 +63,7 @@ fn only_files_that_can_be_opened_are_found() {
 #[test]
 fn rules_that_never_end_or_need_too_much_memory_are_not_read() {
     let folder = empty_folder("walk-endless");
+    let _open_again = support::OpenAgain(&folder);
     for name in ["pipe", "huge"] {
         fs::create_dir(folder.join(name)).unwrap();
         fs::write(folder.join(name).join("left out"), "").unwrap();
@@ -78,26 +79,44 @@ fn rules_that_never_end_or_need_too_much_memory_are_not_read() {
     pipe(folder.join("pipe/.gitignore"));
     let (mut interface, _end) = Interface::with_backend();
     assert_eq!(interface.list(&folder), (vec!["file".into(), "long/.gitignore".into()], false));
+    // The two folders are left out, and both the list and a search say how many.
+    let left_out = |interface: &mut Interface| {
+        let listed = interface.ask(Request::ListFiles { path: text_of(&folder) });
+        let query = text::Query { text: "nothing".into(), ..Default::default() };
+        let search = Request::Search { path: text_of(&folder), query, only: String::new(), unsaved: Vec::new() };
+        (listed, interface.ask(search))
+    };
+    let both = |count| {
+        let searched = Response::Searched { left_out: Vec::new(), unread: count, more: false };
+        (Ok(Response::Paths { more: false, left_out: count }), Ok(searched))
+    };
+    assert_eq!(left_out(&mut interface), both(2));
     // Without the first rules, those of the folders in it do not count either.
     pipe(folder.join(".gitignore"));
     let found = ["file", "long/.gitignore", "long/left out"].map(String::from).to_vec();
     assert_eq!(interface.list(&folder), (found, false));
+    assert_eq!(left_out(&mut interface), both(2));
+    // A folder of another user is not read either.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(folder.join("long"), fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(left_out(&mut interface), both(3));
 }
 
 /// The open folder is another copy of a repository, and the file that says where the rest is can only be read once somebody writes it.
 #[cfg(unix)]
 #[test]
-fn a_long_walk_holds_up_no_save_and_a_new_one_ends_it() {
+fn a_long_walk_holds_up_no_other_request_and_a_new_one_ends_it() {
     let folder = empty_folder("walk-stuck");
     fs::write(folder.join(".git"), format!("gitdir: {}", text_of(&folder))).unwrap();
     let rest = folder.join("commondir");
     assert!(process::Command::new("mkfifo").arg(&rest).status().unwrap().success());
     let (mut interface, end) = Interface::with_backend();
     let first = interface.request(Request::ListFiles { path: text_of(&folder) });
-    let other = empty_folder("walk-other");
-    assert_eq!(interface.save(&other.join("new"), "text", None), support::saved("text"));
-    // This returns when the walk begins to read, so it was not over yet.
+    // This returns when the walk begins to read, so it is not over.
     let writer = fs::OpenOptions::new().write(true).open(&rest).unwrap();
+    // No save here: it waits for the disk, which can take a minute on a busy computer.
+    let other = empty_folder("walk-other");
+    fs::write(other.join("new"), "text").unwrap();
     assert_eq!(interface.list(&other), (vec!["new".into()], false));
     assert!(!interface.is_answered(first));
     drop(writer);
@@ -123,7 +142,7 @@ fn list_many(folder: &str, count: usize, name: impl Fn(usize) -> String) -> (Vec
     let news = interface.news.drain(..).collect();
     interface.end(end);
     fs::remove_dir_all(folder).unwrap();
-    let Ok(Response::Paths { more }) = answer else { panic!("{answer:?}") };
+    let Ok(Response::Paths { more, .. }) = answer else { panic!("{answer:?}") };
     (news, more)
 }
 

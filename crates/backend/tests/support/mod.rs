@@ -93,7 +93,7 @@ impl Interface {
     #[track_caller]
     pub fn list(&mut self, folder: &Path) -> (Vec<String>, bool) {
         let id = self.request(Request::ListFiles { path: text_of(folder) });
-        let Ok(Response::Paths { more }) = self.answer(id) else { panic!("{} is not listed", folder.display()) };
+        let Ok(Response::Paths { more, .. }) = self.answer(id) else { panic!("{} is not listed", folder.display()) };
         let mut found = Vec::new();
         self.news.retain(|event| match event {
             Event::Paths { id: of, paths } if *of == id => {
@@ -209,6 +209,18 @@ pub fn empty_folder(name: &str) -> PathBuf {
     }
     fs::create_dir_all(&folder).unwrap();
     folder
+}
+
+/// Gives back the right to open every folder in this one when the test ends, also if it fails. Otherwise `cargo clean` could not
+/// delete them.
+#[cfg(unix)]
+pub struct OpenAgain<'a>(pub &'a Path);
+
+#[cfg(unix)]
+impl Drop for OpenAgain<'_> {
+    fn drop(&mut self) {
+        open_folders(self.0);
+    }
 }
 
 /// Some tests take away the right to change a folder, and then nobody can delete what is in it.

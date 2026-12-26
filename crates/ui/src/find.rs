@@ -36,7 +36,7 @@ const MOST_FOLLOWED: usize = 100;
 const MOST_WAITING: usize = 10;
 
 /// Nobody looks for a longer text than this, in bytes. It may just be selected.
-const MOST_LOOKED_FOR: usize = 1000;
+pub(crate) const MOST_LOOKED_FOR: usize = 1000;
 
 pub(crate) struct Find {
     is_shown: bool,
@@ -114,10 +114,15 @@ impl Find {
             replacing: None,
         }
     }
+
+    /// What the bar looks for, if the keyboard is in it.
+    pub(crate) fn typed(&self, window: &Window, cx: &App) -> Option<Query> {
+        self.focus.contains_focused(window, cx).then(|| self.query.clone())
+    }
 }
 
 /// Makes a field in which everything is selected.
-fn field(name: &'static str, text: &str, cx: &mut Context<Workspace>) -> Entity<Editor> {
+pub(crate) fn field(name: &'static str, text: &str, cx: &mut Context<Workspace>) -> Entity<Editor> {
     let field = cx.new(|cx| {
         let mut editor = Editor::field(name, text, cx);
         editor.focus = editor.focus.tab_stop(true).tab_index(-1); // Tab goes from one field to the other before the buttons.
@@ -425,6 +430,7 @@ impl Workspace {
             self.find.query.text = text;
             self.search(vec![Way::Nearest], cx);
         }
+        self.search_field_was_edited(&field, cx);
         cx.notify();
     }
 
@@ -555,6 +561,11 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| workspace.go_to_match(Way::Previous, window, cx)));
         let next = bar_button("Next match", &NextMatch, icon(ARROW_DOWN, px(16.0), theme.faint_text), cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.go_to_match(Way::Next, window, cx)));
+        // Some input methods keep the key for themselves.
+        let everywhere =
+            button("in all files", "In all files", cx).on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.show_search(Some(workspace.find.query.clone()), None, window, cx);
+            }));
         let close = bar_button("Close search", &LeavePanel, "×", cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.close_find(window, cx)));
         let says = self.find_says(editor.read(cx));
@@ -596,7 +607,8 @@ impl Workspace {
                 workspace.turn_switch(|query| &mut query.regex, cx);
             }))
             .on_action(cx.listener(Self::leave_find));
-        let first = row().child(first).children(switches).child(previous).child(next).child(close).child(says);
+        let first = row().child(first).children(switches).child(previous).child(next);
+        let first = first.child(everywhere).child(close).child(says);
         Some(bar.child(first).children(mistake).children(second))
     }
 
@@ -609,10 +621,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let is_on = *switch(&mut self.find.query.clone());
-        sign_button(name, name, Some(shortcut), sign, is_on, cx)
-            .size(px(26.0))
-            .rounded_md()
-            .aria_toggled(if is_on { Toggled::True } else { Toggled::False })
+        switch_button(name, sign, shortcut, is_on, cx)
             .on_click(cx.listener(move |workspace, _, _, cx| workspace.turn_switch(switch, cx)))
     }
 
@@ -637,11 +646,26 @@ impl Workspace {
     }
 }
 
+/// A button that turns one of the ways to search on or off.
+pub(crate) fn switch_button(
+    name: &'static str,
+    sign: &'static str,
+    shortcut: &dyn Action,
+    is_on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    sign_button(name, name, Some(shortcut), sign, is_on, cx).size(px(26.0)).rounded_md().aria_toggled(if is_on {
+        Toggled::True
+    } else {
+        Toggled::False
+    })
+}
+
 fn bar_button(name: &'static str, shortcut: &dyn Action, sign: impl IntoElement, cx: &App) -> Stateful<Div> {
     sign_button(name, name, Some(shortcut), sign, false, cx).size(px(26.0)).rounded_md()
 }
 
-fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {
+pub(crate) fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {
     let theme = theme(cx);
     let editor = field.read(cx);
     let name = editor.name.unwrap_or_default();

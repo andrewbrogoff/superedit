@@ -3,9 +3,9 @@
 use crate::button::sign_button;
 use crate::document::name_of;
 use crate::font::with_keycaps;
-use crate::icon::{DEBUG, FOLDER, HISTORY, Icon, PLUS, PLUS_MINUS, RESULTS, TERMINAL, WARNING, icon};
+use crate::icon::{DEBUG, FOLDER, HISTORY, Icon, PLUS, PLUS_MINUS, RESULTS, SEARCH, TERMINAL, WARNING, icon};
 use crate::keys::{
-    ChangesPanel, DebugPanel, FilesPanel, HistoryPanel, NewFile, ProblemsPanel, TerminalPanel, TestPanel,
+    ChangesPanel, DebugPanel, FilesPanel, HistoryPanel, NewFile, ProblemsPanel, SearchPanel, TerminalPanel, TestPanel,
 };
 use crate::terminal_panel::NoTerminals;
 use crate::theme::theme;
@@ -111,7 +111,10 @@ impl Workspace {
         let is_terminal_shown = self.are_terminals_seen(window, cx);
         let terminal = stripe_button("terminal panel", "Terminal", &TerminalPanel, TERMINAL, is_terminal_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.terminal_panel(&TerminalPanel, window, cx)));
-        let below = div().flex().flex_col().gap_1().child(tests).child(debug).child(problems);
+        let is_search_shown = self.search_panel.is_shown && self.output.is_none();
+        let search = stripe_button("search panel", "Search", &SearchPanel, SEARCH, is_search_shown, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.search_panel(&SearchPanel, window, cx)));
+        let below = div().flex().flex_col().gap_1().child(search).child(tests).child(debug).child(problems);
         let below = below.when(!cx.has_global::<NoTerminals>(), |below| below.child(terminal));
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
         stripe
@@ -184,6 +187,7 @@ impl Workspace {
         self.forget_seen_output(window, cx);
         self.debug_panel.is_shown = false;
         self.problems.is_shown = false;
+        self.search_panel.is_shown = false;
         self.test_panel.is_shown = false;
         self.terminals.is_shown = false;
         self.terminals.drag = None;

@@ -50,6 +50,7 @@ mod printout;
 mod problems;
 mod rename;
 pub mod running;
+mod search;
 mod staging;
 mod starting;
 mod state_file;

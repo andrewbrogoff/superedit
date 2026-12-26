@@ -173,6 +173,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::replace_text))
             .on_action(cx.listener(Self::next_match))
             .on_action(cx.listener(Self::previous_match))
+            .on_action(cx.listener(Self::search_in_files))
+            .on_action(cx.listener(Self::search_panel))
             .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
@@ -219,6 +221,9 @@ impl Render for Workspace {
                             .when(are_terminals_seen, |column| column.child(self.render_terminals(window, cx)))
                             .when(self.problems.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_problems(window, cx))
+                            })
+                            .when(self.search_panel.is_shown && self.output.is_none(), |column| {
+                                column.child(self.render_search_panel(window, cx))
                             })
                             .when(self.debug_panel.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_debug_panel(window, cx))

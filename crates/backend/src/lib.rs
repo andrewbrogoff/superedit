@@ -11,6 +11,7 @@
 //!   the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so there each move has a thread of its own;
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
+//! - six search the text of these files, four of which read them (`search.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
 //!   (`debug.rs`);
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
@@ -28,6 +29,7 @@ mod history;
 mod language;
 mod names;
 mod save;
+mod search;
 #[cfg_attr(windows, path = "terminal/windows.rs")]
 pub mod terminal;
 mod test_report;
@@ -137,6 +139,8 @@ struct Dispatcher {
     watch: Option<watch::Handle>,
     /// Ends the last walk through a folder when dropped, so there is only one at a time.
     walk: Option<walk::Handle>,
+    /// The same for the last search in all files.
+    search: Option<search::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
     agent: Option<Arc<agent::Copy>>,
@@ -170,6 +174,7 @@ impl Dispatcher {
             chosen,
             watch: None,
             walk: None,
+            search: None,
             trusted_folder: None,
             agent: None,
             folder: None,
@@ -230,6 +235,9 @@ impl Dispatcher {
                 self.files.run(id, move || files::read_file(&path, folder.as_deref()));
             }
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
+            Request::Search { path, query, only, unsaved } => {
+                self.search = Some(search::start(id, path, query, only, unsaved, SyncSender::clone(&self.send)));
+            }
             Request::Save { snapshot, expected } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
                 self.saves.run(id, move || {

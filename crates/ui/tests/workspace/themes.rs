@@ -10,8 +10,8 @@ use gpui::{
     WindowAppearance, point, px, rgb, size,
 };
 use protocol::{
-    ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TestNews,
-    TestOutcome, TestResult, TextEdit, Variable,
+    ChangeKind, Completion, Diagnostic, Event, Failure, FileMatches, FileStatus, Frame, Request, Response, Severity,
+    Side, TestNews, TestOutcome, TestResult, TextEdit, ToBackend, Variable,
 };
 use std::fs;
 use std::path::Path;
@@ -266,6 +266,25 @@ impl Window {
         self.settle();
     }
 
+    /// The search in all files has found a line, and could not read a file.
+    fn show_found(&mut self) {
+        self.press("ctrl-shift-f o enter");
+        self.settle();
+        let search = |message: &ToBackend| match message {
+            ToBackend::Request { id, body: Request::Search { .. } } => Some(*id),
+            _ => None,
+        };
+        let id = self.fake.state().received.iter().rev().find_map(search).unwrap();
+        let place = |utf16| text::Point { line: 1, utf16 };
+        let line = text::Match { start: place(6), end: place(11), text: "it is found here".into(), cut: 0 };
+        self.fake.send(Event::Found { id, files: vec![FileMatches { path: "a.rs".into(), lines: vec![line] }] });
+        self.fake.respond(
+            id,
+            Ok(Response::Searched { left_out: vec![("not text in UTF-8".into(), 1)], unread: 0, more: false }),
+        );
+        self.settle();
+    }
+
     /// Fails if anything on the screen is hard to read, wherever the mouse is.
     #[track_caller]
     fn is_easy_to_read(&mut self, words: &[&str]) {
@@ -368,6 +387,8 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
         "[last]",
         "assert 1",
     ]);
+    window.show_found();
+    window.is_easy_to_read(&["Only in", "1 line in 1 file", "1 file was not searched", "a.rs", "it is found here"]);
 }
 
 /// Three dots stand for the folders that have no room.
@@ -855,6 +876,7 @@ fn icons_are_painted_on_their_buttons() {
         "button:Files",
         "button:Changes",
         "button:History",
+        "button:Search",
         "button:Tests",
         "button:Debug panel",
         "button:Problems",

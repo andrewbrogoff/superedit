@@ -341,12 +341,14 @@ impl Workspace {
             ToUi::Event(Event::ChangesMissed) => {
                 self.tests_are_outdated("some changes may have been missed.", cx);
                 self.look_at_everything(cx);
+                self.search_missed_changes(cx);
             }
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
             }
             ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
+            ToUi::Event(Event::Found { id, files }) => self.lines_were_found(id, files, cx),
             ToUi::Event(Event::Moving { id, identity }) => self.moving(id, identity),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             ToUi::Event(Event::TerminalOutput { id, bytes }) => self.terminal_has_printed(id, bytes),

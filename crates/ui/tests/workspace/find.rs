@@ -372,7 +372,7 @@ fn undo_after_replacing_everything_takes_that_back() {
     let (_fake, mut screen) = open(WORDS);
     screen.press("ctrl-r").type_text("one").press("tab").type_text("1").click("button:Replace all");
     screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
-    screen.press("ctrl-r tab tab tab tab tab tab tab tab tab").press_button();
+    screen.press("ctrl-r tab tab tab tab tab tab tab tab tab tab").press_button();
     screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
     // Typing goes on behind the first of them, which was selected, and does not replace it.
     screen.press("ctrl-home ctrl-r").type_text("one").click("button:Replace all").type_text("x");
@@ -596,7 +596,7 @@ fn everything_fits_in_a_narrow_window() {
     let (_fake, mut screen) = open(WORDS);
     screen.press("ctrl-r");
     screen.cx.simulate_resize(size(px(480.0), px(400.0)));
-    for name in ["Match case", "Next match", "Close search", "Replace", "Replace all"] {
+    for name in ["Match case", "Next match", "In all files", "Close search", "Replace", "Replace all"] {
         let place = screen.cx.debug_bounds(format!("button:{name}").leak()).unwrap();
         assert!(place.right() <= px(480.0), "{name} is at {place:?}");
     }

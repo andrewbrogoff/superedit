@@ -193,6 +193,8 @@ pub enum Request {
     Trash { path: String, identity: String },        // only if it is still that one. Never repeated: afterwards, Identity says whether anything is still there
     Ignored { root: String, path: String },          // which names in one folder does ListFiles leave out of root? ReadDir does not wait for that
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
+    // The lines with this text in these files; ends an earlier one. unsaved: files that the window searches itself
+    Search { path: String, query: Query, only: String, unsaved: Vec<String> },
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
@@ -221,7 +223,10 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>), Paths { more: bool }, File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>),
+    Paths { more: bool, left_out: u32 },                         // left_out: folders that were not read
+    Searched { left_out: Vec<(String, u32)>, unread: u32, more: bool }, // files not searched for each reason, and folders not read
+    File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
@@ -239,6 +244,7 @@ pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     ChangesMissed,                                               // look at every open file and folder again
     Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
+    Found { id: u64, files: Vec<FileMatches> },                  // a part of the answer to Search, in the order of the paths
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },

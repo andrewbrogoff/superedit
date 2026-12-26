@@ -6,7 +6,12 @@
 use crate::Stamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use text::Point;
+use text::{Match, Point, Query};
+
+/// A search ends at this many lines.
+pub const MOST_FOUND_LINES: usize = 10_000;
+/// It also ends at this many bytes of lines and paths, 4 MiB, if that comes first.
+pub const MOST_FOUND_BYTES: usize = 4 << 20;
 
 /// A message from the interface to the backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +177,19 @@ pub enum Request {
         /// The folder's path.
         path: String,
     },
+    /// Search the text of the files that [`Request::ListFiles`] would find, in their order. The lines come in some [`Event::Found`], and
+    /// then it is answered with `Searched`. The next request of this kind ends it, and then the answer is `Stale`.
+    Search {
+        /// The folder's path.
+        path: String,
+        /// What to look for. Without a text, nothing is searched.
+        query: Query,
+        /// Which paths count, such as `*.rs, crates/ui, !target`. Empty for all of them.
+        only: String,
+        /// Files that the interface searches itself, because it holds other text than the disk: their paths from the folder on, with
+        /// `/`. Each one that would be searched comes in its turn without lines.
+        unsaved: Vec<String>,
+    },
     /// Read one file. Answered with `File`, or with `Start` if it is too large to be a document.
     ReadFile {
         /// The file's path.
@@ -242,6 +260,17 @@ pub enum Response {
     /// All paths were sent.
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.
+        more: bool,
+        /// How many folders were not read: those of another user, and those whose rules never end or need too much memory.
+        left_out: u32,
+    },
+    /// A search has ended.
+    Searched {
+        /// Why files were not searched, and how many for each reason.
+        left_out: Vec<(String, u32)>,
+        /// How many folders were not read, as in `Paths`. Those that the request leaves out do not count.
+        unread: u32,
+        /// Whether it ended at [`MOST_FOUND_LINES`] or [`MOST_FOUND_BYTES`], and there may be more.
         more: bool,
     },
     /// A file's content.
@@ -392,6 +421,13 @@ pub enum Event {
         /// Their paths from the folder on, with `/` on every system.
         paths: Vec<String>,
     },
+    /// Some of the lines that a [`Request::Search`] has found. A file with many lines can be in several of these.
+    Found {
+        /// The `id` of the request.
+        id: u64,
+        /// In the order of the search.
+        files: Vec<FileMatches>,
+    },
     /// The branch, the last commit or what is staged may be another one now, whoever did it. Earlier answers about Git may be out of date.
     /// It is only sent for a trusted folder. Commits inside a submodule, or another repository below the open folder, are not told,
     /// so the marks of the open files must be asked for again when the window gets the focus.
@@ -535,6 +571,15 @@ pub struct Entry {
     pub name: String,
     /// Whether it is a folder itself.
     pub is_dir: bool,
+}
+
+/// The lines of one file in which a search has found something.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileMatches {
+    /// Its path from the searched folder on, with `/` on every system.
+    pub path: String,
+    /// From top to bottom.
+    pub lines: Vec<Match>,
 }
 
 /// What an outside tool is doing.

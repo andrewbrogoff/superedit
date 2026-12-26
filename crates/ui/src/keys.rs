@@ -29,6 +29,7 @@ pub(crate) const PICKER: &str = "Picker";
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
 pub(crate) const TESTS: &str = "Tests";
+pub(crate) const SEARCH: &str = "Search";
 // What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
 pub(crate) const PRINTOUT: &str = "Printout";
 // The whole window has this name too while a program is paused.
@@ -55,6 +56,7 @@ actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
+actions!(find, [SearchFiles, SearchPanel]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -114,7 +116,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS, CHANGES, HISTORY, OUTPUT, DEBUG, TESTS] {
+    for panel in [TREE, PROBLEMS, CHANGES, HISTORY, OUTPUT, DEBUG, TESTS, SEARCH] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -134,6 +136,8 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(&format!("{field} > {EDITOR}"), "shift-enter", OpenSelected, cx);
     }
 
+    // From a field of the panel to its list. A field has no line below.
+    bind_in(&format!("{SEARCH} > {EDITOR}"), "down", SelectBelow, cx);
     let in_find = format!("{FIND} > {EDITOR}");
     bind_in(&in_find, "enter", OpenSelected, cx);
     bind_in(&in_find, "shift-enter", PreviousMatch, cx);
@@ -339,6 +343,7 @@ fn bind_workspace_keys(cx: &mut App) {
     for context in [WORKSPACE, TERMINAL] {
         bind_in(context, &format!("{held}-1"), FilesPanel, cx);
         bind_in(context, &format!("{held}-0"), ChangesPanel, cx);
+        bind_in(context, &format!("{held}-3"), SearchPanel, cx);
         bind_in(context, &format!("{held}-4"), TestPanel, cx);
         bind_in(context, &format!("{held}-5"), DebugPanel, cx);
         bind_in(context, &format!("{held}-6"), ProblemsPanel, cx);
@@ -366,6 +371,7 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);
+    bind_in(WORKSPACE, "secondary-shift-f", SearchFiles, cx);
     bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
