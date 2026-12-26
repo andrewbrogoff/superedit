@@ -138,15 +138,25 @@ impl Widths {
                     let from = text.len() - next.len() - character.len_utf8();
                     let behind = next.trim_start_matches(is_joined);
                     rest = behind.chars();
-                    let word = &text[from..text.len() - behind.len()];
-                    x + match word.len() {
-                        ..=LONGEST_WORD => self.width_of_word(word, window),
-                        _ => self.width_of_many(word, window),
+                    // The last letter can be narrower because of what follows, such as the T in "T.".
+                    let follower = &behind[..behind.chars().next().map_or(0, char::len_utf8)];
+                    let end = text.len() - behind.len();
+                    if behind.len() == next.len() || follower == "\t" {
+                        x + self.width_of(&text[from..end], window)
+                    } else {
+                        x + self.width_of(&text[from..end + follower.len()], window) - self.width_of(follower, window)
                     }
                 }
             };
         }
         x
+    }
+
+    fn width_of(&mut self, word: &str, window: &Window) -> f64 {
+        match word.len() {
+            ..=LONGEST_WORD => self.width_of_word(word, window),
+            _ => self.width_of_many(word, window),
+        }
     }
 
     /// Adds up how much wider each visible character makes the two before it. The shape of a letter depends on its neighbours, but hardly

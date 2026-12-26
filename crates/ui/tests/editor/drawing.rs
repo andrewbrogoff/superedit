@@ -363,6 +363,32 @@ fn what_follows_many_joined_letters_is_right_behind_them_with_real_fonts() {
     }
 }
 
+/// The letter before a comma can be narrower than before another letter, also if the comma is drawn with another font.
+#[cfg(target_os = "linux")]
+#[test]
+fn letters_beside_plain_characters_go_on_evenly_in_the_next_piece_with_real_fonts() {
+    const UNITS: &[&str] = &[
+        "{\"όνομα\":\"Γιώργος\",\"πόλη\":\"Αθήνα\",\"τιμή\":12.5},",
+        "\"ΑΘΗΝΑ\",\"ΠΑΤΡΑ\",\"ΒΟΛΟΣ\",\"ΣΥΡΟΣ\",",
+        "Π.Δ. 12/2020, Φ.Ε.Κ. Α' 5, Τ.Κ. 10431, Α.Φ.Μ. ",
+        "t('Αποθήκευση'),t('Ακύρωση'),",
+        "Τ,Υ,Ρ,Γ,",
+        "Τésté,ΥЖ,Τ\t",
+        "Η Αθήνα είναι η πρωτεύουσα της Ελλάδας. ",
+    ];
+    for unit in UNITS {
+        let text = unit.repeat(13_000 / unit.len());
+        // The second piece begins a little before byte 4,096.
+        let carets: Vec<_> = (3900..4200).filter(|place| text.is_char_boundary(*place)).collect();
+        let places = real_places_in(400_000.0, &text, &carets);
+        assert_eq!(places.len(), carets.len(), "{unit}");
+        let steps: Vec<_> = places.windows(2).map(|places| places[1] - places[0]).collect();
+        let later = &steps[unit.chars().count()..];
+        // Carets are painted at whole pixels.
+        assert!(later.iter().zip(&steps).all(|(later, step)| (later - step).abs() < 4.0), "{unit}: {steps:?}");
+    }
+}
+
 /// The font can draw signs such as `!=` as one, narrower or wider than its characters.
 #[cfg(target_os = "linux")]
 #[test]
