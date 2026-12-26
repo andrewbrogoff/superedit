@@ -130,15 +130,24 @@ fn a_thousand_requests_while_a_window_exits() {
 
 #[cfg(unix)]
 #[test]
-fn a_command_uses_the_same_directory_link_as_the_tree() {
+fn the_first_and_next_command_use_the_same_link_as_the_tree() {
     let (state, inbox, _lock) = listening("directory-link");
     let project = ui::real_folder(&state);
     fs::create_dir(project.join("src")).unwrap();
     fs::write(project.join("src/file"), "original").unwrap();
     std::os::unix::fs::symlink("src", project.join("link")).unwrap();
-    let file = project.join("link/file");
+    fs::create_dir(project.join(".git")).unwrap();
+    fs::create_dir(project.join("cfg")).unwrap();
+    std::os::unix::fs::symlink("../src/file", project.join("cfg/current")).unwrap();
     fs::write(inbox.join("folder"), project.to_str().unwrap()).unwrap();
-    assert_eq!(requested_path(&state, &inbox, &file), file);
+    for name in ["link/file", "cfg/current", "link/new"] {
+        let file = project.join(name);
+        let first = superedit::window_to_open(&file, state.join("fresh")).unwrap().unwrap();
+        assert_eq!(first.folder.as_ref(), Some(&project));
+        let next = requested_path(&state, &inbox, &file);
+        assert_eq!(next, file);
+        assert_eq!(Path::new(&first.file.unwrap().path), next);
+    }
 }
 
 #[cfg(unix)]

@@ -34,13 +34,9 @@ pub fn window_to_open(argument: &Path, state_dir: PathBuf) -> Result<Option<ui::
     if running::send(&state_dir, folder.as_deref(), file.as_ref()).map_err(explain)? {
         return Ok(None);
     }
-    // Only a new window needs a real parent. An existing one may know the file through a directory link.
-    let folder = if let Some(file) = &mut file {
-        let name = Path::new(&file.path);
-        file.path = for_new_window(name).map_err(explain)?;
-        Some(ui::folder_for_file(&state_dir, Path::new(&file.path)))
-    } else {
-        folder
+    let folder = match &mut file {
+        Some(file) => Some(file.for_new_window(&state_dir).map_err(explain)?),
+        None => folder,
     };
     Ok(Some(ui::Options { folder, file, state_dir, smoke: false }))
 }
@@ -55,22 +51,7 @@ fn file_path(path: &Path) -> io::Result<String> {
         Err(error) => return Err(error),
         _ => return Err(io::Error::other("choose a regular file")),
     }
-    unicode(ui::disk_spelling(path))
-}
-
-fn for_new_window(path: &Path) -> io::Result<String> {
-    let parent = path.parent().unwrap();
-    if path.is_symlink() {
-        let target = path.canonicalize()?;
-        if !target.starts_with(parent.canonicalize()?) {
-            return unicode(ui::disk_spelling(&target));
-        }
-    }
-    unicode(ui::real_folder(parent).join(path.file_name().unwrap()))
-}
-
-fn unicode(path: PathBuf) -> io::Result<String> {
-    path.into_os_string().into_string().map_err(|_| io::Error::other("the name is not Unicode"))
+    ui::disk_spelling(path).into_os_string().into_string().map_err(|_| io::Error::other("the name is not Unicode"))
 }
 
 /// Finds the folder for what must survive a crash, above all unsaved text, and creates it if needed. A new one can be read only by this user.

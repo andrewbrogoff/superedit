@@ -168,10 +168,11 @@ fn opening_a_file_finds_its_working_copy_then_prefers_a_more_specific_recent_fol
 fn the_folder_is_resolved_but_a_link_keeps_the_name_of_its_tab() {
     let home = ui::real_folder(&empty_folder("link"));
     let project = home.join("project");
-    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(project.join(".git")).unwrap();
     fs::write(project.join("file"), "disk").unwrap();
     std::os::unix::fs::symlink("file", project.join("link")).unwrap();
     std::os::unix::fs::symlink(&project, home.join("alias")).unwrap();
     let options = superedit::window_to_open(&home.join("alias/link:5"), home.clone()).unwrap().unwrap();
+    assert_eq!(options.folder.as_ref(), Some(&project));
     assert_eq!(Path::new(&options.file.unwrap().path), project.join("link"));
 }

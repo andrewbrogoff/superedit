@@ -217,6 +217,54 @@ impl Inbox {
     }
 }
 
+fn real(path: &Path) -> io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    // Keep ordinary drive and network names in the same form as the tree and the list of recent folders.
+    #[cfg(windows)]
+    let path = match path.to_str().and_then(|name| name.strip_prefix(r"\\?\")) {
+        Some(name) if name.starts_with(r"UNC\") => PathBuf::from(format!(r"\\{}", &name[4..])),
+        Some(name) if Path::new(name).is_absolute() => PathBuf::from(name),
+        _ => path,
+    };
+    Ok(crate::disk_spelling(&path))
+}
+
+impl OpenFile {
+    fn target(&self) -> io::Result<PathBuf> {
+        let path = Path::new(&self.path);
+        if path.is_symlink() {
+            return real(path);
+        }
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(real(parent)?.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?))
+    }
+
+    // The target chooses the window. The name in its tree identifies the tab, even on the very first command.
+    fn in_window(&self, folder: &Path, root: &Path, target: &Path) -> Option<Self> {
+        let relative = target.strip_prefix(root).ok()?;
+        let requested = Path::new(&self.path);
+        let path = if let Ok(name) = protocol::tree_path(folder, requested) {
+            folder.join(name)
+        } else if requested.is_symlink()
+            && let Ok(parent) = real(requested.parent()?).ok()?.strip_prefix(root)
+        {
+            // The caller came through another name for the project. Keep the link's own last name.
+            folder.join(parent).join(requested.file_name()?)
+        } else {
+            folder.join(relative)
+        };
+        Some(Self { path: path.into_os_string().into_string().ok()?, point: self.point })
+    }
+
+    /// Choose a new window's folder and use the same tab name as a later request to that window.
+    pub fn for_new_window(&mut self, state: &Path) -> io::Result<PathBuf> {
+        let target = self.target()?;
+        let folder = crate::folder_for_file(state, &target);
+        *self = self.in_window(&folder, &folder, &target).ok_or_else(|| io::Error::other("the name is not Unicode"))?;
+        Ok(folder)
+    }
+}
+
 /// Ask an open window to show a file or its folder. With a folder, only that exact window may take it.
 /// Without one, choose the deepest open folder containing the file. `false` means nobody took the request.
 /// This waits for the other process, so never call it on the window thread.
@@ -225,15 +273,9 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
     if !windows.symlink_metadata().is_ok_and(|info| info.is_dir()) {
         return Ok(false);
     }
-    let real = |folder: &Path| folder.canonicalize().map(|path| crate::disk_spelling(&path));
     let exact = folder.map(real).transpose()?;
     let target = match file {
-        Some(file) if Path::new(&file.path).is_absolute() => {
-            let path = Path::new(&file.path);
-            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Ok(false) };
-            let resolved = if path.is_symlink() { real(path)? } else { real(parent)?.join(name) };
-            Some((resolved, path, file.point))
-        }
+        Some(file) if Path::new(&file.path).is_absolute() => Some((file, file.target()?)),
         Some(_) => return Ok(false),
         None => None,
     };
@@ -250,13 +292,9 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
             if !fits {
                 return None;
             }
-            let file = if let Some((resolved, requested, point)) = &target {
-                let relative = resolved.strip_prefix(&root).ok()?;
-                // A link has its own row in the tree, and that spelling identifies its unsaved tab.
-                let path = window.folder.join(protocol::tree_path(&window.folder, requested).unwrap_or(relative));
-                Some(OpenFile { path: path.into_os_string().into_string().ok()?, point: *point })
-            } else {
-                None
+            let file = match &target {
+                Some((file, path)) => Some(file.in_window(&window.folder, &root, path)?),
+                None => None,
             };
             Some((root.components().count(), window, file))
         })
@@ -357,9 +395,10 @@ impl Workspace {
         let path = file.path;
         let position = self.position(&path, cx);
         // A debugger stop can give a panel its focus back. Opening a file from outside takes it away.
-        let typing = self.is_typing(window, cx, window.is_window_active())
-            || self.commit.message.read(cx).focus.is_focused(window)
-            || self.find.focus.contains_focused(window, cx);
+        let typing = window.is_window_active()
+            && (self.is_typing(window, cx)
+                || self.commit.message.read(cx).focus.is_focused(window)
+                || self.find.focus.contains_focused(window, cx));
         let waiting = self.acts == acts && !self.quitting && !typing;
         if typing {
             if position == Some(self.active) {

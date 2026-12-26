@@ -233,7 +233,7 @@ fn editing() -> (std::path::PathBuf, Fake, Screen, String) {
     screen.double_click("tree:here");
     fake.work(&mut screen);
     screen.shows("here");
-    (state, fake, screen, json!({"path":root.join("other")}).to_string())
+    (state, fake, screen, json!({"path":root.join("other"),"point":{"line":0,"utf16":3}}).to_string())
 }
 
 #[test]
@@ -284,11 +284,17 @@ fn unfinished_fields_keep_the_keyboard_during_a_pause() {
 
 #[test]
 fn leaving_for_an_external_command_ends_the_typing_pause() {
-    let (state, fake, mut screen, other) = editing();
-    screen.type_text("x").shows("xhere");
-    screen.cx.deactivate_window();
-    post(&state, other.as_bytes(), &mut screen);
-    fake.work(&mut screen);
-    screen.shows("other");
-    screen.kill();
+    for key in ["ctrl-f", "ctrl-k", "ctrl-e", ""] {
+        let (state, fake, mut screen, other) = editing();
+        if !key.is_empty() {
+            screen.press(key);
+        }
+        screen.type_text("x");
+        screen.cx.deactivate_window();
+        post(&state, other.as_bytes(), &mut screen);
+        fake.work(&mut screen);
+        screen.shows("other");
+        assert_eq!(screen.caret(), 3, "{key}");
+        screen.kill();
+    }
 }
