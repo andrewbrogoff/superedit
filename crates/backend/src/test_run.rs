@@ -12,7 +12,7 @@ use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 use protocol::{
     Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToUi, ToolCommand, Variables,
 };
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Cursor, Read};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -83,6 +83,10 @@ impl TestRun {
         let (group, output) = Group::start(command)
             .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
+        // This part is empty. It is there as long as the output is being read, and not while a long report is sorted after that.
+        let open: Arc<[u8]> = Arc::new([]);
+        let is_open = Arc::downgrade(&open);
+        let output = output.chain(Cursor::new(open));
 
         let stop = Arc::<AtomicBool>::default();
         let has_ended = Arc::<AtomicBool>::default();
@@ -107,7 +111,7 @@ impl TestRun {
             // It fails only if the thread has panicked. Then the end of the report is missing, and the window says so.
             let _ = results.map(JoinHandle::join);
             // A program that has left the group can hold the output open for ever.
-            let (start, tests) = wait_until(LAST_WORDS, || reader.is_finished())
+            let (start, tests) = wait_until(LAST_WORDS, || is_open.strong_count() == 0)
                 .then(|| reader.join().ok())
                 .flatten()
                 .unwrap_or_default();

@@ -243,7 +243,7 @@ impl Workspace {
 
     /// Asks the backend to start the program or the tests.
     fn launch(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let needs_python = match &self.debugger.tests {
+        let needs_python = match self.debugger.current_tests() {
             Some(tests) => tests.runner == TestRunner::Pytest,
             None => self.debugger.last.as_ref().is_some_and(|program| program.ends_with(".py")),
         };

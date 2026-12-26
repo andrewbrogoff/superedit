@@ -93,9 +93,6 @@ pub fn read(
             }
         };
         let text = String::from_utf8_lossy(&bytes);
-        if !text.ends_with('\n') || matches!(text, std::borrow::Cow::Owned(_)) {
-            tests.cut = true;
-        }
         if text.starts_with('{')
             && let Ok(value) = serde_json::from_str::<Value>(&text)
         {
@@ -119,13 +116,12 @@ pub fn read(
     let read = crate::test_run::pieces(input, |bytes| {
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
             let counting = tests.built == Some(true) && tests.reserve(part.len());
-            if counting && line.len() <= MAX_LINE {
+            if line.len() <= MAX_LINE {
                 line.extend_from_slice(part);
             }
             let whole = part.ends_with(b"\n");
             // Only a possible rustdoc diagnostic has to wait for the rest of the line.
-            if counting
-                && line.starts_with(b"{")
+            if line.starts_with(b"{")
                 && line.len() <= MAX_LINE
                 && tests.current.as_ref().is_some_and(|target| target.documentation)
             {
