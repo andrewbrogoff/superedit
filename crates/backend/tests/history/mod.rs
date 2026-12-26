@@ -54,14 +54,14 @@ fn next_state(interface: &mut Interface) -> ToolState {
 
 fn versions_of(interface: &mut Interface, request: HistoryRequest) -> Vec<Version> {
     match interface.ask(Request::History(request)) {
-        Ok(Response::Versions(versions)) => versions,
+        Ok(Response::Versions { versions, .. }) => versions,
         other => panic!("{other:?}"),
     }
 }
 
 /// The texts of a file over time, the newest first.
 fn texts(interface: &mut Interface, file: &Path) -> Vec<String> {
-    let versions = versions_of(interface, HistoryRequest::Versions { path: text_of(file) });
+    let versions = versions_of(interface, HistoryRequest::Versions { path: text_of(file), text: None });
     let read = |Version { at, path, .. }| match interface.ask(Request::History(HistoryRequest::Read { at, path })) {
         Ok(Response::File { text, stamp: its_stamp }) => {
             assert_eq!(its_stamp, stamp(&text));
@@ -77,6 +77,8 @@ fn every_occasion() {
     let project = home.repository("project");
     let (file, picture) = (project.join("file"), project.join("picture"));
     fs::write(&picture, "\0").unwrap();
+    fs::write(project.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(project.join("ignored.log"), "").unwrap();
     let (child, mut interface) = home.backend();
     open(&mut interface, &project, true, &state(&home));
     assert_eq!(next_state(&mut interface), ToolState::Ready);
@@ -85,6 +87,16 @@ fn every_occasion() {
     // Another program could write over it at any moment.
     assert_eq!(interface.save(&file, "saved", Some(stamp("a\nb\nc\n"))), saved("saved"));
     assert_eq!(texts(&mut interface, &file), ["saved", "a\nb\nc\n"]);
+
+    // What the window shows is no version to go back to, and a file without versions has none for a reason.
+    let mut ask = |name: &str, text: Option<&str>| {
+        let path = text_of(&project.join(name));
+        interface.ask(Request::History(HistoryRequest::Versions { path, text: text.map(String::from) }))
+    };
+    let answer = ask("file", Some("saved"));
+    assert!(matches!(&answer, Ok(Response::Versions { versions, bytes }) if versions.len() == 1 && *bytes > 0));
+    let answer = ask("ignored.log", None);
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains(".gitignore:1:*.log")), "{answer:?}");
 
     fs::write(&file, "by another program").unwrap();
     while texts(&mut interface, &file).len() < 3 {
@@ -262,10 +274,10 @@ fn trust_taken_back() {
     wait_until_stuck(&home);
     let file = project.join("file");
     // This is answered after the last try.
-    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
     open(&mut interface, &project, false, &state);
     fs::write(home.0.join("go"), "").unwrap();
-    assert_eq!(interface.answer(question), Ok(Response::Versions(vec![])));
+    assert!(matches!(interface.answer(question), Ok(Response::Versions { versions, .. }) if versions.is_empty()));
     assert!(home.0.join("failed").exists());
     end(child, interface);
 }
@@ -280,10 +292,10 @@ fn question_after_a_save() {
     // The save and the question both come before the first recording ends.
     let file = project.join("file");
     assert_eq!(interface.save(&file, "saved", Some(stamp("a\nb\nc\n"))), saved("saved"));
-    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
     fs::write(home.0.join("go"), "").unwrap();
     let answer = interface.answer(question);
-    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 2), "{answer:?}");
+    assert!(matches!(&answer, Ok(Response::Versions { versions, .. }) if versions.len() == 2), "{answer:?}");
     end(child, interface);
 }
 
@@ -301,7 +313,7 @@ fn other_folder() {
         interface.save(&file, "after the first recording", Some(stamp("a\nb\nc\n"))),
         saved("after the first recording")
     );
-    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
 
     open(&mut interface, &other, true, &state);
     assert_eq!(next_state(&mut interface), ToolState::Ready);
@@ -313,7 +325,7 @@ fn other_folder() {
     interface.news.clear();
     fs::write(home.0.join("go"), "").unwrap();
     let answer = interface.answer(question);
-    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 1), "{answer:?}");
+    assert!(matches!(&answer, Ok(Response::Versions { versions, .. }) if versions.len() == 1), "{answer:?}");
     assert!(!interface.news.iter().any(is_about_history), "nobody wants to hear of that folder now");
     end(child, interface);
 }

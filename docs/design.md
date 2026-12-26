@@ -192,7 +192,7 @@ pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
-pub enum HistoryRequest { Versions { path: String }, Deleted, Read { at: String, path: String } } // Read answers with File
+pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String } } // text: what the window has; versions that hold it are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
 pub enum Step { Continue, Over, Into, Out }
 pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
@@ -208,7 +208,7 @@ pub enum Response {
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
-    Versions(Vec<Version>),                                      // the newest first
+    Versions { versions: Vec<Version>, bytes: u64 },             // the newest first. bytes: what the whole history takes
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },

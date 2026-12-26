@@ -131,9 +131,16 @@ impl Recorder {
 
     fn answer(&mut self, request: HistoryRequest) -> Result<Response, Failure> {
         let history = self.history()?;
+        let listed = |versions| Ok(Response::Versions { versions, bytes: history.size()? });
         match request {
-            HistoryRequest::Versions { path } => history.versions(&path).map(Response::Versions),
-            HistoryRequest::Deleted => history.deleted().map(Response::Versions),
+            HistoryRequest::Versions { path, text } => {
+                let versions = history.versions(&path, text.as_deref())?;
+                match history.why_not(&path).filter(|_| versions.is_empty()) {
+                    Some(reason) => Err(Failure::Unsupported(reason)),
+                    None => listed(versions),
+                }
+            }
+            HistoryRequest::Deleted => listed(history.deleted()?),
             HistoryRequest::Read { at, path } => {
                 let bytes = history.read(&at, &path)?;
                 let stamp = Stamp::of(&bytes);

@@ -130,19 +130,59 @@ impl History {
         lock.set_modified(SystemTime::now()).map_err(failed)
     }
 
-    /// The versions of a file, the newest first.
-    pub fn versions(&self, path: &str) -> Result<Vec<Version>, Failure> {
+    /// The versions of a file, the newest first. Left out are those in which only the right to run the file has changed, and those
+    /// that hold `text`: what the user has in the window, if the file is open there.
+    pub fn versions(&self, path: &str, text: Option<&str>) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
         let mut versions = self.log("%H", "--diff-filter=d", &["--", &self.name(path)])?;
         // If this was a folder once, Git also lists what was in it.
-        versions.retain(|version| version.path == path);
-        Ok(versions)
+        versions.retain(|(_, version)| version.path == path);
+        let text = text.map(|text| self.git(&["hash-object", "--stdin"], text.as_bytes())).transpose()?;
+        let text = text.as_deref().map(first_line).transpose()?;
+        // `:100644 100755 <content before> <content after> M`
+        let is_other = |(change, _): &(String, Version)| {
+            let mut contents = change.split_whitespace().skip(2);
+            let (before, after) = (contents.next(), contents.next());
+            before != after && after != text.as_deref()
+        };
+        Ok(versions.into_iter().filter(is_other).map(|(_, version)| version).collect())
+    }
+
+    /// Why nothing of a file is recorded as things are, in words for the user. `None` if no reason is found.
+    pub fn why_not(&self, path: &str) -> Option<String> {
+        let name = self.name(path);
+        let file = self.real.root.join(&name);
+        let mut folders = file.ancestors().skip(1).take_while(|folder| *folder != self.real.root);
+        if let Some(folder) = folders.find(|folder| is_foreign(folder)) {
+            let folder = self.opened.root.join(folder.strip_prefix(&self.real.root).ok()?);
+            let folder = folder.display();
+            return Some(format!(
+                "{folder} is a repository of its own, or a link, so nothing in it is recorded here. Open that folder to see its history."
+            ));
+        }
+        if fs::symlink_metadata(&file).is_ok_and(|file| file.len() > MAX_BYTES as u64) {
+            return Some("This file is larger than 8 MiB, so nothing of it is recorded.".into());
+        }
+        // `.gitignore:1:*.log<Tab>name`, and nothing if no rule ignores it. The file with the rule is named from the top of the
+        // repository, which can be above the opened folder.
+        let (mut command, top) = self.project_git().ok()?;
+        command.args(["check-ignore", "--verbose", "--", &name]);
+        let rule = output(command, b"").ok()?;
+        let rule = String::from_utf8_lossy(&rule);
+        let (rule, _) = rule.split_once('\t')?;
+        Some(format!("Git ignores this file, so nothing of it is recorded. The rule is {}", top.join(rule).display()))
+    }
+
+    /// How many bytes the copies take.
+    pub fn size(&self) -> Result<u64, Failure> {
+        self.weight().map(|(_, size)| size)
     }
 
     /// The last version of each file that is gone, with the one that was deleted last at the top.
     pub fn deleted(&self) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
-        let mut files = self.log("%P", "--diff-filter=D", &[])?;
+        let files = self.log("%P", "--diff-filter=D", &[])?;
+        let mut files: Vec<_> = files.into_iter().map(|(_, file)| file).collect();
         let mut seen = HashSet::new();
         files.retain(|file| {
             // One look at the disk for each file is enough, however often it was deleted.
@@ -158,10 +198,16 @@ impl History {
         Ok(files)
     }
 
-    /// The content of a file as it was in the recording `at`. Of a link, that is where it leads.
+    /// The content of a file as it was in the recording `at`. Of a link, that is where it leads. It is `Unsupported` if the recording
+    /// went since it was listed, because it got too old or the history too large.
     pub fn read(&self, at: &str, path: &str) -> Result<Vec<u8>, Failure> {
         self.check_place()?;
-        self.git(&["cat-file", "blob", &format!("{at}:{}", self.name(path))], b"")
+        let content = self.git(&["cat-file", "blob", &format!("{at}:{}", self.name(path))], b"");
+        if content.is_err() && self.git(&["cat-file", "-e", at], b"").is_err() {
+            let reason = "it is no longer kept. Versions go after 30 days, or earlier if they take more than 1 GB";
+            return Err(Failure::Unsupported(reason.into()));
+        }
+        content
     }
 
     /// Fails if the opened folder is another one by now. The paths of the interface would lead into that one.
@@ -204,6 +250,25 @@ impl History {
 
     /// The names of the files that Git does not ignore.
     fn listed(&self) -> Result<HashSet<String>, Failure> {
+        let (mut command, root) = self.project_git()?;
+        command.args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+        // The warnings are recognised by their English text.
+        command.env("LC_ALL", "C");
+        let (listing, warnings) = output_and_warnings(command, b"")?;
+        // Git goes on without an ignore file that it cannot read, and lists what may be a secret. It warns about each one that counts,
+        // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
+        // that is gone or half written for a moment.
+        let warnings = String::from_utf8_lossy(&warnings);
+        let is_unread = |line: &&str| line.contains("unable to access") && !is_skipped_link(line, &root);
+        if let Some(warning) = warnings.lines().find(is_unread) {
+            let reason = warning.trim_start_matches("warning: ");
+            return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
+        }
+        Ok(names(&listing))
+    }
+
+    /// Prepares the Git that knows which files are ignored, and names the folder from which it counts their names.
+    fn project_git(&self) -> Result<(Command, PathBuf), Failure> {
         let mut command = git(&self.real.root);
         let repo = Repo::find(&self.real.root)?;
         if repo.is_none() {
@@ -212,21 +277,8 @@ impl History {
             self.lead(&mut command).env("GIT_INDEX_FILE", self.store.join("none"));
         }
         // The project's settings can name a program for `fsmonitor`, which would run each time.
-        command.args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-        // The warnings are recognised by their English text.
-        command.env("LC_ALL", "C");
-        let (listing, warnings) = output_and_warnings(command, b"")?;
-        // Git goes on without an ignore file that it cannot read, and lists what may be a secret. It warns about each one that counts,
-        // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
-        // that is gone or half written for a moment.
-        let warnings = String::from_utf8_lossy(&warnings);
-        let root = repo.map_or(self.real.root.clone(), |repo| repo.root);
-        let is_unread = |line: &&str| line.contains("unable to access") && !is_skipped_link(line, &root);
-        if let Some(warning) = warnings.lines().find(is_unread) {
-            let reason = warning.trim_start_matches("warning: ");
-            return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
-        }
-        Ok(names(&listing))
+        command.args(["-c", "core.fsmonitor=false"]);
+        Ok((command, repo.map_or(self.real.root.clone(), |repo| repo.root)))
     }
 
     /// The names of the files that may be recorded.
@@ -236,8 +288,6 @@ impl History {
         if allowed.len() > MOST_FILES {
             return Err(self.refusal("it has more than 100,000 files"));
         }
-        // Git can still list what is behind a link by now, or in a repository of its own. It does not know what that one ignores.
-        let is_foreign = |folder: &Path| folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok();
         let mut is_elsewhere = HashMap::new();
         allowed.retain(|name| {
             let path = root.join(name);
@@ -403,14 +453,15 @@ impl History {
         self.git(&["update-ref", "HEAD", &commit], b"").map(drop)
     }
 
-    /// Lists changes, the newest first. `at` is Git's letter for the recording to name: `%H` is the one with the change, `%P` the one before.
-    fn log(&self, at: &str, filter: &str, paths: &[&str]) -> Result<Vec<Version>, Failure> {
+    /// Lists changes, the newest first, each with what Git says about it. `at` is Git's letter for the recording to name: `%H` is the
+    /// one with the change, `%P` the one before.
+    fn log(&self, at: &str, filter: &str, paths: &[&str]) -> Result<Vec<(String, Version)>, Failure> {
         // With `--branches`, it is no failure if there is no recording yet.
         let format = format!("--format=/{at} %ct");
-        let options = ["log", "--branches", "-z", "--no-renames", "--name-status", filter, &format];
+        let options = ["log", "--branches", "-z", "--no-renames", "--raw", "--no-abbrev", filter, &format];
         let listing = self.git(&[&options, paths].concat(), b"")?;
         let (mut at, mut time, mut versions) = (String::new(), 0, Vec::new());
-        // `/<hash> <time>`, and then for each file its kind of change and its name.
+        // `/<hash> <time>`, and then for each file what changed about it and its name.
         let mut fields = entries(&listing);
         while let Some(field) = fields.next() {
             if let Some(recording) = field.strip_prefix(b"/") {
@@ -418,7 +469,8 @@ impl History {
                 let (hash, seconds) = recording.split_once(' ').unwrap_or_default();
                 (at, time) = (hash.into(), seconds.parse().unwrap_or_default());
             } else if let Some(name) = fields.next() {
-                versions.push(Version { at: at.clone(), time, path: self.opened.full_path(name) });
+                let version = Version { at: at.clone(), time, path: self.opened.full_path(name) };
+                versions.push((String::from_utf8_lossy(field).into_owned(), version));
             }
         }
         Ok(versions)
@@ -482,6 +534,11 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
         return Ok(text.replacen(r"\\?\UNC\", r"\\", 1).trim_start_matches(r"\\?\").into());
     }
     Ok(real)
+}
+
+/// Whether Git does not list what is in a folder: it is a link, or a repository of its own, and Git does not know what that one ignores.
+fn is_foreign(folder: &Path) -> bool {
+    folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok()
 }
 
 /// Whether a warning is about a `.gitignore` of the project that is a link. Git never follows one, so nothing is missing without it.

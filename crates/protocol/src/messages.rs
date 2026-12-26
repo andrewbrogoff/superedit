@@ -219,7 +219,12 @@ pub enum Response {
     /// Variables, or the groups of variables ("scopes") of a frame.
     Variables(Vec<Variable>),
     /// Files as they were recorded in the local history.
-    Versions(Vec<Version>),
+    Versions {
+        /// The versions that were asked for.
+        versions: Vec<Version>,
+        /// How many bytes the history of the open folder takes on the disk.
+        bytes: u64,
+    },
 }
 
 /// Something that happened in the backend.
@@ -745,9 +750,13 @@ pub struct Variable {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryRequest {
     /// Which versions of a file are there? Answered with `Versions`, the newest first. After a save, that one is among them.
+    /// A version in which only the right to run the file has changed is left out. If there is none and nothing of the file is
+    /// recorded as things are, such as because Git ignores it, that is `Unsupported`.
     Versions {
         /// The file's path.
         path: String,
+        /// What the user has in the window, if the file is open there. Versions that hold the same are left out.
+        text: Option<String>,
     },
     /// Which files are gone? Answered with `Versions`: the last one of each file, and first the file that was deleted last.
     Deleted,

@@ -53,7 +53,7 @@ impl Sandbox {
     }
 
     fn contents_in(&self, history: &History, name: &str) -> Vec<Vec<u8>> {
-        let versions = history.versions(&self.path(name)).unwrap();
+        let versions = history.versions(&self.path(name), None).unwrap();
         versions.iter().map(|version| history.read(&version.at, &version.path).unwrap()).collect()
     }
 
@@ -66,7 +66,7 @@ impl Sandbox {
 fn earlier_versions_and_deleted_files_come_back() {
     isolated("", &[], |sandbox| {
         let history = sandbox.history();
-        assert_eq!((history.versions(&sandbox.path("a")), history.deleted()), (Ok(vec![]), Ok(vec![])));
+        assert_eq!((history.versions(&sandbox.path("a"), None), history.deleted()), (Ok(vec![]), Ok(vec![])));
         sandbox.commit("a", "first\n");
         sandbox.commit("folder/b", "b\n");
         sandbox.record();
@@ -109,6 +109,81 @@ fn earlier_versions_and_deleted_files_come_back() {
     });
 }
 
+/// Then the first entry of the list always shows something.
+#[test]
+fn versions_that_hold_the_text_in_the_window_are_left_out() {
+    isolated("", &[], |sandbox| {
+        for text in ["one\n", "two\n", "one\n", "three\r\n"] {
+            sandbox.write("a", text);
+            sandbox.record();
+        }
+        let history = sandbox.history();
+        let texts = |text| {
+            let versions = history.versions(&sandbox.path("a"), text).unwrap();
+            let read =
+                |version: &Version| String::from_utf8(history.read(&version.at, &version.path).unwrap()).unwrap();
+            versions.iter().map(read).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(None), ["three\r\n", "one\n", "two\n", "one\n"]);
+        assert_eq!(texts(Some("one\n")), ["three\r\n", "two\n"]);
+        assert_eq!(texts(Some("three\r\n")), ["one\n", "two\n", "one\n"]);
+        assert_eq!(texts(Some("three\n")).len(), 4, "another line ending is another text");
+        assert_eq!(texts(Some("")).len(), 4);
+    });
+}
+
+/// It is recorded, so that the right comes back with the file. But the list would show the same text twice.
+#[cfg(unix)]
+#[test]
+fn a_change_of_only_the_right_to_run_a_file_is_no_version() {
+    use std::os::unix::fs::PermissionsExt;
+    isolated("", &[], |sandbox| {
+        sandbox.write("script", "echo\n");
+        sandbox.record();
+        fs::set_permissions(sandbox.root.join("script"), fs::Permissions::from_mode(0o755)).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.store_git(&["rev-list", "--count", "HEAD"]), "2\n");
+        assert_eq!(sandbox.contents("script"), [b"echo\n"]);
+        sandbox.write("script", "echo more\n");
+        sandbox.record();
+        assert_eq!(sandbox.contents("script"), [&b"echo more\n"[..], b"echo\n"]);
+    });
+}
+
+#[test]
+fn it_says_why_nothing_of_a_file_is_recorded() {
+    isolated("[core]\n    excludesFile = ~/ignored-everywhere\n", &[], |sandbox| {
+        fs::write(sandbox.home.join("ignored-everywhere"), "*.log\n").unwrap();
+        sandbox.write("web/.gitignore", "*.key\n");
+        sandbox.write("web/page", "page\n");
+        sandbox.write("web/large", vec![b'a'; text::MAX_BYTES + 1]);
+        sandbox.git(&["init", "--quiet", "web/inner"]);
+        let web = Sandbox { opened: sandbox.root.join("web"), ..sandbox };
+        web.record();
+        let history = web.history();
+        let why = |name: &str| history.why_not(&web.path(name)).unwrap_or_default();
+        assert_eq!((why("web/page"), why("web/not there")), (String::new(), String::new()));
+        // Git names the file with the rule from the top of the repository, with `/` on every system.
+        assert!(why("web/my.key").ends_with("web/.gitignore:1:*.key"), "{}", why("web/my.key"));
+        assert!(why("web/my.log").ends_with("ignored-everywhere:1:*.log"), "{}", why("web/my.log"));
+        assert!(why("web/large").contains("larger than 8 MiB"), "{}", why("web/large"));
+        let inner = format!("{} is a repository of its own", web.path("web/inner"));
+        assert!(why("web/inner/deep/file").starts_with(&inner), "{}", why("web/inner/deep/file"));
+
+        // A folder below a repository that ignores everything has no history at all.
+        web.write(".gitignore", "*\n");
+        let above = format!("work{}.gitignore:1:*", std::path::MAIN_SEPARATOR);
+        assert!(why("web/page").ends_with(&above), "{}", why("web/page"));
+        // Without a repository of the project, the user's own rules still count.
+        let plain = web.home.join("plain-folder");
+        fs::create_dir(&plain).unwrap();
+        let history = History::open(&web.state(), &plain).unwrap();
+        let why = |name: &str| history.why_not(plain.join(name).to_str().unwrap()).unwrap_or_default();
+        assert_eq!(why("page"), "");
+        assert!(why("my.log").ends_with("ignored-everywhere:1:*.log"), "{}", why("my.log"));
+    });
+}
+
 /// The settings, the variables and the project's own attributes all ask Git to change what is in the files.
 #[test]
 fn no_byte_is_changed_whatever_the_settings_say() {
@@ -145,7 +220,7 @@ fn no_byte_is_changed_whatever_the_settings_say() {
             assert_eq!(sandbox.contents(name), [content], "{name}");
         }
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-        let time = sandbox.history().versions(&sandbox.path("text.loud")).unwrap()[0].time;
+        let time = sandbox.history().versions(&sandbox.path("text.loud"), None).unwrap()[0].time;
         assert!(now.abs_diff(time) < 600, "{time}");
     });
 }
@@ -342,7 +417,7 @@ fn nothing_is_recorded_while_an_ignore_file_cannot_be_read() {
             history.record().unwrap();
             assert_eq!(sandbox.contents_in(&history, "opened/page"), [&b"changed\n"[..], b"page\n"]);
             for name in ["opened/deep/my.secret0", "opened/deep/my.secret1", "opened/deep/my.secret2"] {
-                assert_eq!(history.versions(&sandbox.path(name)), Ok(vec![]));
+                assert_eq!(history.versions(&sandbox.path(name), None), Ok(vec![]));
             }
             // Git never follows a link there, so this is no reason to stop.
             #[cfg(unix)]
@@ -376,7 +451,7 @@ fn nothing_is_recorded_while_a_link_to_an_ignore_file_goes_in_circles() {
             std::os::unix::fs::symlink(place.file_name().unwrap(), &place).unwrap();
             assert!(matches!(history.record(), Err(Failure::Failed(_))), "{setting}");
             fs::remove_file(&place).unwrap();
-            assert_eq!(history.versions(&sandbox.path("local.txt")), Ok(vec![]), "{setting}");
+            assert_eq!(history.versions(&sandbox.path("local.txt"), None), Ok(vec![]), "{setting}");
         }
     });
 }
@@ -449,7 +524,7 @@ fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
         assert!(!sandbox.everything().contains("second"));
         // The paths of these answers would lead into the second project.
         let is_refused = |failure| matches!(failure, Failure::Failed(reason) if reason.contains("another folder"));
-        assert!(is_refused(history.versions(&sandbox.path("a")).unwrap_err()));
+        assert!(is_refused(history.versions(&sandbox.path("a"), None).unwrap_err()));
         assert!(is_refused(history.deleted().unwrap_err()));
         assert!(is_refused(history.read("HEAD", &sandbox.path("a")).unwrap_err()));
         sandbox.record();
@@ -511,7 +586,7 @@ fn our_own_state_folder_is_never_recorded() {
         }
         let inside = History::open(&sandbox.state(), &sandbox.root.join("state/journals")).unwrap();
         inside.record().unwrap();
-        assert_eq!(inside.versions(&sandbox.path("state/journals/0")), Ok(vec![]));
+        assert_eq!(inside.versions(&sandbox.path("state/journals/0"), None), Ok(vec![]));
     });
 }
 
@@ -704,6 +779,23 @@ fn versions_that_were_replaced_more_than_thirty_days_ago_are_deleted() {
         assert_eq!(sandbox.contents("b"), [b"from the start\n"]);
         assert_eq!(sandbox.deleted(), [sandbox.path("b")]);
         assert_eq!(sandbox.store_git(&["fsck"]), "");
+    });
+}
+
+/// A window can still list a version that another one has deleted since.
+#[test]
+fn a_version_that_went_since_it_was_listed_is_said_to_be_gone() {
+    isolated("", &[], |sandbox| {
+        sandbox.record_versions(&[40, 32, 0].map(|days| days * 24));
+        let history = sandbox.history();
+        let listed = history.versions(&sandbox.path("a"), None).unwrap();
+        sandbox.begin_a_day();
+        sandbox.record();
+        let read = |version: &Version| history.read(&version.at, &version.path);
+        assert!(matches!(read(&listed[2]), Err(Failure::Unsupported(reason)) if reason.contains("no longer kept")));
+        assert!(read(&listed[0]).is_ok() && read(&listed[1]).is_ok());
+        let missing = Version { path: sandbox.path("missing"), ..listed[0].clone() };
+        assert!(matches!(read(&missing), Err(Failure::Failed(_))), "the recording is there, and never had this file");
     });
 }
 
