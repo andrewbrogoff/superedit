@@ -48,6 +48,7 @@ fn the_best_file_comes_first() {
     for (typed, best_first) in [
         // Letters that follow each other, that start words, and that are in the name.
         ("ree", &["ui/trees_and_more.rs", "ui/xrxexe.rs"][..]),
+        ("ree", &["ui/trees.rs", "trees/ui.rs"]),
         ("gtf", &["src/go_to_file.rs", "src/xgxtxf.rs"]),
         ("gtf", &["src/GoToFile.java", "src/digestfile.java"]),
         ("tree", &["ui/tree.rs", "tree/ui.rs"]),

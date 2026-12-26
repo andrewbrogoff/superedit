@@ -68,10 +68,12 @@ fn ends_with(path: &str, letters: &[char]) -> bool {
 
 /// Letters count as the same if only their case differs, and so do the two signs between folders.
 fn plain(letter: char) -> char {
-    match letter {
-        '\\' => '/',
-        _ if letter.is_ascii() => letter.to_ascii_lowercase(), // The rest gives the same, but takes much longer.
-        _ => letter.to_lowercase().next().unwrap_or(letter),
+    if letter == '\\' {
+        '/'
+    } else if letter.is_ascii() {
+        letter.to_ascii_lowercase() // The rest gives the same, but takes much longer.
+    } else {
+        letter.to_lowercase().next().unwrap_or(letter)
     }
 }
 
