@@ -45,6 +45,9 @@ impl Workspace {
         }
         if let Some(editor) = self.editor() {
             let document = &editor.read(cx).document;
+            if let Some(reason) = document.read_only() {
+                add(format!("{} cannot be changed here: {reason}.", name_of(document.path())), vec![]);
+            }
             if let Some(conflict) = document.conflict() {
                 let text = match conflict {
                     Conflict::Changed(_) => format!("{}. Your text here is not saved.", document.describe(conflict)),
@@ -162,7 +165,9 @@ impl Render for Question {
         });
         let answers = div().flex().flex_wrap().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
         let detail = self.detail.clone().map(|detail| {
-            div().debug_selector(|| format!("detail:{detail}")).text_color(rgb(theme.faint_text)).child(detail)
+            // It can name a very long path, and the answers below it must stay in the window.
+            let detail = div().id("detail").debug_selector(|| format!("detail:{detail}")).child(detail);
+            detail.overflow_y_scroll().text_color(rgb(theme.faint_text))
         });
         let question = div()
             .id("question")
@@ -171,6 +176,7 @@ impl Render for Question {
             .aria_label(self.text.clone())
             .w(px(460.0))
             .max_w_full()
+            .max_h_full()
             .p_4()
             .flex()
             .flex_col()

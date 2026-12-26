@@ -38,6 +38,9 @@ pub(crate) struct LastRename {
 /// The box for the new name.
 impl Workspace {
     pub(crate) fn start_rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor() {
+            editor.update(cx, Editor::say_if_read_only);
+        }
         let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx) && self.can_ask(cx)) else { return };
         if self.renaming.is_some() {
             return self.note(spot, "The last rename is still going on.".into(), cx);
@@ -202,7 +205,7 @@ impl Workspace {
         for (path, open, edits) in checked {
             let editor = match (open, read.remove(&path)) {
                 (Some(editor), _) => editor,
-                (None, Some((text, stamp))) => self.add_file(path, &text, stamp, window, cx),
+                (None, Some((text, stamp))) => self.add_file(path, &text, stamp, true, window, cx),
                 (None, None) => unreachable!("a file without a tab was read"),
             };
             editor.update(cx, |editor, cx| {

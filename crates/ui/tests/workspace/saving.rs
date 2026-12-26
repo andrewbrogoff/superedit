@@ -240,7 +240,7 @@ fn a_save_that_failed_says_why_and_can_be_repeated() {
     fake.state().save_failure = Some(Failure::TooLarge);
     screen.press("ctrl-s");
     fake.work(&mut screen);
-    let reason = "the file is larger than 8 MiB, which is the most superedit can open";
+    let reason = "the file is larger than 8 MiB, which is the most superedit can change";
     assert!(screen.sees(&format!("notice:a.txt was not saved: {reason}")));
     fake.state().save_failure = None;
     screen.press("ctrl-s");

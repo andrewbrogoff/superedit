@@ -411,7 +411,7 @@ fn a_file_in_which_nothing_changes_is_no_part_of_the_rename() {
 /// The last of the files is the one with the wrong edits.
 #[test]
 fn edits_that_cannot_be_made_change_nothing() {
-    let too_large = "the file is larger than 8 MiB, which is the most superedit can open";
+    let too_large = "the file is larger than 8 MiB, which is the most superedit can change";
     let stale = "a text was changed in the meantime";
     let huge = "x".repeat(text::MAX_BYTES);
     for (place, insert, reason) in [((9, 0), "size", stale), ((1, 2), &*huge, too_large)] {

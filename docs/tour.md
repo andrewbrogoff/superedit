@@ -43,7 +43,11 @@ They talk through two pipes, one for each direction. The interface does everythi
    The user may have gone on meanwhile, and what they type must not end up in this file. So it comes to the front and gets the keyboard only
    if `wanted` still names it. Every key and click clears that, and so do typed text and a question, but not Ctrl, Alt or Shift alone, or a drag of
    the edge of the panel or of the window. Otherwise its tab waits behind the others.
-4. If the file cannot be opened, a line at the bottom of the window says why.
+4. If the file cannot be opened, a line at the bottom of the window says why. [`read_file`](../crates/backend/src/files.rs) refuses what is not text in UTF-8.
+5. Of a file larger than 8 MiB, `read_file` sends the first 8 MiB as `Start`. Then the `Document` has a reason in `read_only`, which a line at the bottom shows.
+   `Document::edit` refuses every change, and the `Editor` has the reason shown at the caret, with `say_if_read_only`. Language servers do not get
+   this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
+   Such a tab stays read-only, also when the file gets smaller, until it is closed and opened again.
 
 ## Starting the backend
 
@@ -409,8 +413,11 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    folder counts as new.
 3. The interface gets `DirChanged` for each folder with other entries, and `FileChanged` with a new stamp, or with none if the path is gone.
    If a whole folder is gone, or something else took its place, only the folder may be named. What is there now is reported after that.
-4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so. The same happens when the open folder is gone.
-   If it comes back, it is watched only after the interface opens it again.
+4. If the system had more changes to report than it can keep, `start_again` watches everything anew and sends `ChangesMissed`. Then `look_at_everything` in
+   [`workspace`](../crates/ui/src/workspace.rs) has all open files read and all open folders listed again. The same happens each time the window gets the
+   keyboard, because nobody reports what another computer changes on a disk in the network.
+   If changes cannot be seen, a `Tool` event for the "file watcher" says so. It also does when the open folder is gone.
+   If the folder comes back, it is watched only after the interface opens it again.
 5. The interface does not believe the news. `file_changed` in [`workspace`](../crates/ui/src/workspace.rs) only has the file read again, after the answer to
    a save if there is one under way. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
 6. `Document::file_was_read` compares. A text without unsaved edits follows the file as a single edit, which Undo takes back. Otherwise there is a
