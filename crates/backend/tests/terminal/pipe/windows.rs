@@ -17,6 +17,7 @@ pub fn run() {
     busy_and_idle();
     full_in_both_directions();
     job_after_shell();
+    printing_after_shell();
     end_of_backend();
 }
 
@@ -274,7 +275,7 @@ fn replaced_folder() {
     fs::remove_dir(&link).unwrap();
     assert!(Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&other).status().unwrap().success());
     let id = window.request();
-    let reason = "the open folder was moved or replaced. Open it again".to_string();
+    let reason = format!("the folder is reached through a link. Open {} instead", other.display());
     assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
     assert_eq!(window.finish(id), (None, reason));
     window.close();
@@ -289,5 +290,36 @@ fn job_after_shell() {
     let numbers = fs::read_to_string(window.folder.join("ids")).unwrap();
     let ids: Vec<_> = numbers.split_whitespace().map(|id| id.parse().unwrap()).collect();
     crate::windows::gone(&ids);
+    window.close();
+}
+
+fn printing_after_shell() {
+    let mut window = Window::open("printing-after-shell");
+    let id = window.start(
+        "[IO.File]::WriteAllText('shell', $PID)
+         Start-Process -NoNewWindow $env:TEST_TOOL -ArgumentList '--ticker'
+         while (!(Test-Path ticker)) { Start-Sleep -Milliseconds 10 }
+         'LAST3141'
+         exit 7",
+    );
+    window.read_until(id, "LAST3141");
+    let pid = |file| fs::read_to_string(window.folder.join(file)).unwrap().parse::<u32>().unwrap();
+    let ticker = pid("ticker");
+    crate::windows::gone(&[pid("shell")]);
+    window.shells.get_mut(&id).unwrap().output.clear();
+    window.read_until(id, "TICK");
+    let running = window.interface.ask(Request::Running { terminals: vec![id] });
+    let start = Instant::now();
+    while window.shells[&id].end.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "still printing, Running reported {running:?}");
+        window.receive();
+        window.confirm(id);
+    }
+    let name = env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_string();
+    assert_eq!(running, Ok(Response::Running { programs: vec![(id, name.clone())] }));
+    let (code, reason) = window.finish(id);
+    assert_eq!(code, Some(7));
+    assert!(reason.contains(&name), "{reason}");
+    crate::windows::gone(&[ticker]);
     window.close();
 }

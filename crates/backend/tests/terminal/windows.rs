@@ -46,6 +46,14 @@ pub fn run() -> ExitCode {
             assert!(now.elapsed() < Duration::from_secs(5));
             gone(&[host]);
         }
+        Some("--ticker") => {
+            fs::write("ticker", std::process::id().to_string()).unwrap();
+            loop {
+                println!("TICK");
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+        Some("--mark") => fs::write("ran", "").unwrap(),
         Some("--flood") => {
             io::copy(&mut io::repeat(b'x'), &mut io::stdout()).unwrap();
         }
@@ -397,10 +405,8 @@ fn crash(root: &Path, backend_dies: bool) {
 
 fn changed_folder(root: &Path) {
     let first = root.join("first");
-    let second = root.join("second");
     let link = root.join("approved");
     fs::create_dir(&first).unwrap();
-    fs::create_dir(&second).unwrap();
     let point_to = |target: &Path| {
         let status = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(target).status().unwrap();
         assert!(status.success());
@@ -411,23 +417,27 @@ fn changed_folder(root: &Path) {
     point_to(&first);
     let launch = || Launch::Program(program("--tree"));
     let replaced = start(&link, &link, launch(), HashMap::new(), SIZE, |_| panic!("replaced"), &|| false);
-    assert_eq!(replaced.err().unwrap().to_string(), "the open folder was moved or replaced. Open it again");
-    let changed = start(
-        root,
-        &link,
-        launch(),
-        HashMap::new(),
-        SIZE,
-        |_| {
-            fs::remove_dir(&link)?;
-            point_to(&second);
-            Ok(())
-        },
-        &|| false,
-    );
-    assert_eq!(changed.err().unwrap().to_string(), "the terminal folder changed while starting");
+    assert!(replaced.err().unwrap().to_string().contains(&text_of(&first)));
+    // The last cancellation check used to run after the junction had been checked for the last time.
+    let outside = empty_folder("other-project-target");
+    let change = || {
+        if link.canonicalize().unwrap() == first.canonicalize().unwrap() {
+            fs::remove_dir(&link).unwrap();
+            point_to(&outside);
+        }
+        false
+    };
+    let changed = start(root, &link, Launch::Program(program("--mark")), HashMap::new(), SIZE, |_| Ok(()), &change);
+    if let Ok(mut terminal) = changed {
+        terminal.wait(None, &mut [], &[], None).unwrap();
+        panic!("accepted a junction, ran outside project: {}", outside.join("ran").exists());
+    }
     fs::remove_dir(&link).unwrap();
-    let long = root.join("a".repeat(130)).join("b".repeat(130));
+    let base = root.as_os_str().to_string_lossy().encode_utf16().count();
+    let fits = root.join("a".repeat(257 - base));
+    fs::create_dir(&fits).unwrap();
+    drop(open(&fits, "--wait"));
+    let long = root.join("a".repeat(258 - base));
     fs::create_dir_all(&long).unwrap();
     let result = start(root, &long, launch(), HashMap::new(), SIZE, |_| Ok(()), &|| false);
     assert!(result.err().unwrap().to_string().contains("too long"));

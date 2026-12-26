@@ -521,8 +521,8 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
    `--terminal-host` in the installation folder. The host waits on a private pipe. The backend puts it in a new
    Windows job inside its own job. The interface need not register a session. Stop can cancel the start before the launch
    message goes out and while the backend waits for the answer.
-2. A junction in place of the approved folder or one of its parents cancels the start. The backend holds the
-   folders open and passes the original working path to the host, so a mapped drive keeps its letter.
+2. The backend holds the approved folder and any separate working folder open through launch. A link or junction
+   in either path cancels the start and the message names the real folder to open. A mapped drive keeps its letter.
    The host starts Windows PowerShell from the system directory or runs the requested program directly.
    Only that program gets the project settings. Alacritty quotes its arguments.
 3. `Terminal::wait` can request one read and one write at a time. A thread wakes the host for these requests and
@@ -531,8 +531,11 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
 4. `programs` checks only this job. The first input records the prompt's helpers by number and start time.
    A program that has already ended can lose its name during the check and is left out.
 5. On Stop the host leaves first, so console programs get up to a second to save before the backend closes
-   the job. After a normal exit the worker keeps the job while it reads the last output. If the backend dies,
-   Windows closes the job immediately. If the interface dies, Windows ends the outer job too.
+   the job. If the backend dies, Windows closes the job immediately. If the interface dies, Windows ends the outer job too.
+6. When the shell exits, `Running` still answers while the worker reads the last output. If that takes more than
+   a second, the worker ends the remaining programs and names them. It checks membership again after opening each
+   process handle, so a reused number cannot point it at another terminal. The host and console stay alive to
+   deliver the remaining bytes. Only if cleanup fails does the worker limit further output to 1 MiB and say so.
 
 ## Typing into a terminal and reading from it
 

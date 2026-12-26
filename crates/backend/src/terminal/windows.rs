@@ -34,6 +34,7 @@ use winsafe::{GetSystemDirectory, HPROCESS, co};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const STILL_ACTIVE: u32 = 259;
+const GRACE: Duration = Duration::from_secs(1);
 
 /// Windows PowerShell ships with the system. Neither PATH nor the project chooses the executable.
 pub fn shell() -> io::Result<ToolCommand> {
@@ -83,6 +84,13 @@ fn check_place(root: &Path) -> io::Result<()> {
     if root.is_absolute() && root.ancestors().all(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
         return Ok(());
     }
+    if root.is_dir()
+        && let Ok(real) = root.canonicalize()
+    {
+        let path = real.to_string_lossy().replacen(r"\\?\UNC\", r"\\", 1);
+        let path = path.trim_start_matches(r"\\?\");
+        return Err(Error::other(format!("the folder is reached through a link. Open {path} instead")));
+    }
     Err(Error::other("the open folder was moved or replaced. Open it again"))
 }
 
@@ -108,7 +116,8 @@ pub fn start(
     if args.iter().any(|arg| arg.contains('\0')) {
         return Err(Error::other("a terminal argument contains a null character"));
     }
-    if folder.as_os_str().encode_wide().count() >= 260 {
+    // CreateProcessW also needs room for the trailing separator and the terminating null.
+    if folder.as_os_str().encode_wide().count() > 258 {
         return Err(Error::other("the folder path is too long for Windows shells"));
     }
     // Without FILE_SHARE_DELETE neither directory can be replaced until CreateProcessW has returned.
@@ -121,15 +130,15 @@ pub fn start(
     let opened = hold.open(root);
     check_place(root)?;
     let _root = opened?;
-    let working = if folder == root {
-        None
-    } else {
-        let directory = folder.canonicalize()?;
-        if !directory.starts_with(root.canonicalize()?) {
+    // A handle on the target would not stop a junction in the launch path being redirected.
+    let _working;
+    if folder != root {
+        _working = hold.open(folder)?;
+        check_place(folder)?;
+        if !folder.canonicalize()?.starts_with(root.canonicalize()?) {
             return Err(Error::other("the terminal folder is outside the project"));
         }
-        Some((hold.open(&directory)?, directory))
-    };
+    }
 
     let executable = env::current_exe()?;
     let mut host = Command::new(&executable);
@@ -167,12 +176,6 @@ pub fn start(
     let child = host.spawn()?;
     job.assign_process(child.as_raw_handle() as isize)?;
     register(child.id())?;
-    // Holding a junction's target does not pin the junction itself.
-    if let Some((_, directory)) = &working
-        && folder.canonicalize()? != *directory
-    {
-        return Err(Error::other("the terminal folder changed while starting"));
-    }
     connect(job, child, start, shell, cancelled)
 }
 
@@ -219,6 +222,7 @@ fn connect(
         job: Some(job),
         host: child.id(),
         leader,
+        leader_start: creation(leader),
         pipe: Some(pipe),
         resize: None,
         exited: false,
@@ -236,6 +240,7 @@ pub struct Terminal {
     job: Option<Job>,
     host: u32,
     leader: u32,
+    leader_start: Option<u64>,
     pipe: Option<ChildStdin>,
     resize: Option<[u16; 2]>,
     exited: bool,
@@ -263,13 +268,45 @@ pub struct Activity {
 impl Control {
     fn finish(&mut self, mut terminal: Terminal, exit: io::Result<ExitStatus>) -> (Option<i32>, String) {
         let code = exit.as_ref().ok().and_then(|status| status.code());
-        // The host owns the last output and measures quiet only when there is room to read.
         let mut result = exit.map(drop);
+        let mut reasons = Vec::new();
+        let mut deadline = Some(Instant::now() + GRACE);
+        let mut left = None;
         while result.is_ok() && !terminal.is_drained() {
-            result = self.step(&mut terminal, None).map(drop);
+            let wait = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+            if wait == Some(Duration::ZERO) {
+                // End the writers, keeping the host and console alive for the last output.
+                deadline = None;
+                match terminal.end_writers() {
+                    Ok(names) if !names.is_empty() => {
+                        reasons.push(format!("Ended {} after the shell exited", names.join(", ")))
+                    }
+                    Ok(_) => (),
+                    Err(error) => {
+                        // A program we cannot stop might print forever. Count bytes, not time waiting for the window.
+                        reasons.push(error.to_string());
+                        left = Some(1usize << 20);
+                    }
+                }
+                continue;
+            }
+            result = self.step(&mut terminal, wait).map(|activity| {
+                if let Some(bytes) = &mut left {
+                    *bytes = bytes.saturating_sub(activity.read.unwrap_or(0));
+                }
+            });
+            if left == Some(0) {
+                reasons.push(
+                    "A program that goes on without the shell printed more than 1 MiB. The rest was left out".into(),
+                );
+                break;
+            }
         }
         terminal.stop();
-        (code, result.err().map_or(String::new(), |error| error.to_string()))
+        if let Err(error) = result {
+            reasons.push(error.to_string());
+        }
+        (code, reasons.join(". "))
     }
 }
 
@@ -283,7 +320,7 @@ impl Terminal {
     pub fn stop(&mut self) {
         // EOF ends the host. Windows then gives console programs a chance to save on hangup.
         self.pipe.take();
-        let end = Instant::now() + Duration::from_secs(1);
+        let end = Instant::now() + GRACE;
         while Instant::now() < end && self.members().is_ok_and(|ids| !ids.is_empty()) {
             thread::sleep(Duration::from_millis(10));
         }
@@ -305,6 +342,25 @@ impl Terminal {
         write_frame(self.pipe.as_mut().ok_or(io::ErrorKind::BrokenPipe)?, &request)
     }
 
+    fn send_input(&mut self, input: &[u8], reading: bool) -> io::Result<()> {
+        let writing = !input.is_empty() && !self.writing;
+        if (reading || writing)
+            && let Some(size) = self.resize.take()
+        {
+            self.request(Request::Resize(size))?;
+        }
+        if writing {
+            if self.prompt.is_none() {
+                // A failed look must never hide programs started by this key or a later one.
+                let ids = self.members().unwrap_or_default();
+                self.prompt = Some(ids.into_iter().filter_map(|id| Some((id, creation(id)?))).collect());
+            }
+            self.request(Request::Write(input[..input.len().min(MOST_IN_PIECE)].to_vec()))?;
+            self.writing = true;
+        }
+        Ok(())
+    }
+
     /// An empty output buffer pauses reads. Keep offering the same input until it is accepted.
     pub fn wait(
         &mut self,
@@ -318,21 +374,8 @@ impl Terminal {
             return Ok(Activity { control: true, ..Activity::default() });
         }
         let mut activity = Activity::default();
-        let writing = !input.is_empty() && !self.writing && !self.exited;
-        if !self.exited
-            && (!output.is_empty() || writing)
-            && let Some(size) = self.resize.take()
-        {
-            self.request(Request::Resize(size))?;
-        }
-        if writing {
-            if self.prompt.is_none() {
-                // A failed look must never hide programs started by this key or a later one.
-                let ids = self.members().unwrap_or_default();
-                self.prompt = Some(ids.into_iter().filter_map(|id| Some((id, creation(id)?))).collect());
-            }
-            self.request(Request::Write(input[..input.len().min(MOST_IN_PIECE)].to_vec()))?;
-            self.writing = true;
+        if !self.exited {
+            self.send_input(input, !output.is_empty())?;
         }
         if !output.is_empty() && !self.reading && self.pending.is_empty() {
             self.request(Request::Read(output.len().min(MOST_IN_PIECE)))?;
@@ -386,7 +429,34 @@ impl Terminal {
 
     /// Name work in this job alone. A direct launch counts even before its first input.
     pub fn programs(&self) -> io::Result<Vec<String>> {
-        let Some(prompt) = &self.prompt else { return Ok(vec![]) };
+        self.inspect(false)
+    }
+
+    fn end_writers(&self) -> io::Result<Vec<String>> {
+        let end = Instant::now() + Duration::from_millis(250);
+        let mut names = Vec::new();
+        let mut empty = false;
+        loop {
+            let running = self.inspect(true)?;
+            if running.is_empty() && (empty || Instant::now() >= end) {
+                names.sort_unstable();
+                names.dedup();
+                return Ok(names);
+            }
+            empty = running.is_empty();
+            if !empty && Instant::now() >= end {
+                return Err(Error::other(format!("Still running: {}", running.join(", "))));
+            }
+            names.extend(running);
+            // Termination is asynchronous, and a writer may have started another one during the scan.
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn inspect(&self, ending: bool) -> io::Result<Vec<String>> {
+        if !self.exited && self.prompt.is_none() {
+            return Ok(vec![]);
+        }
         let ids = self.members()?;
         let mut names = Vec::new();
         for id in ids {
@@ -398,23 +468,38 @@ impl Terminal {
                 Err(co::ERROR::INVALID_PARAMETER) => continue, // Already gone.
                 Err(error) => return Err(Error::other(error)),
             };
-            let start = u64::from(process.GetProcessTimes().map_err(Error::other)?.0);
-            if prompt.get(&id) == Some(&start) {
-                continue;
+            if !self.exited
+                && let Some(prompt) = &self.prompt
+            {
+                let start = u64::from(process.GetProcessTimes().map_err(Error::other)?.0);
+                if prompt.get(&id) == Some(&start) {
+                    continue;
+                }
             }
             let path = match process.QueryFullProcessImageName(co::PROCESS_NAME::WIN32) {
                 Ok(path) => path,
                 // A program can finish between asking for the list and asking for its name.
                 Err(_) if process.GetExitCodeProcess().is_ok_and(|code| code != STILL_ACTIVE) => continue,
-                Err(co::ERROR::INSUFFICIENT_BUFFER) => {
-                    names.push(format!("process {id}"));
-                    continue;
-                }
+                Err(co::ERROR::INSUFFICIENT_BUFFER) => format!("process {id}"),
                 Err(error) => return Err(Error::other(error)),
             };
             let name = path.rsplit('\\').next().unwrap();
-            if name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe") {
-                continue;
+            // The console is created before the shell. A later program with its name is still a job.
+            if (name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe"))
+                && id != self.leader
+            {
+                let start = u64::from(process.GetProcessTimes().map_err(Error::other)?.0);
+                if self.leader_start.is_none_or(|shell| start <= shell) {
+                    continue;
+                }
+            }
+            if ending {
+                // A process number can be reused. Open the handle first, then verify membership again.
+                if let Ok(target) = HPROCESS::OpenProcess(co::PROCESS::TERMINATE, false, id)
+                    && self.members()?.contains(&id)
+                {
+                    let _ = target.TerminateProcess(1);
+                }
             }
             names.push(name.to_owned());
         }

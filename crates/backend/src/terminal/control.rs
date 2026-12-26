@@ -43,7 +43,6 @@ struct Worker {
     shared: Arc<Shared>,
     actions: Sender<TerminalAction>,
     questions: Sender<Question>,
-    registered: bool,
 }
 
 /// What the worker must know at once, however much waits in the queue and the socket.
@@ -51,6 +50,8 @@ struct Worker {
 struct Shared {
     /// The user pressed Stop, trusts the folder no longer or has opened another one.
     is_stopped: AtomicBool,
+    /// Ready to answer Running, including while the last background programs are being stopped.
+    registered: AtomicBool,
     /// Only while the shell runs. A start or an end can take seconds, and nobody would count what comes in meanwhile.
     takes_input: AtomicBool,
 }
@@ -86,6 +87,8 @@ impl Terminals {
             let started = control.start_shell(&folder, size);
             let result = match &started {
                 Ok((shell, _)) => {
+                    #[cfg(windows)]
+                    control.shared.registered.store(true, Relaxed);
                     control.shared.takes_input.store(true, Relaxed);
                     Ok(Response::TerminalStarted { shell: shell.clone() })
                 }
@@ -113,16 +116,7 @@ impl Terminals {
         let (action, actions) = mpsc::channel();
         let (question, questions) = mpsc::channel();
         let shared = Arc::<Shared>::default();
-        self.0.insert(
-            id,
-            Worker {
-                wake,
-                shared: Arc::clone(&shared),
-                actions: action,
-                questions: question,
-                registered: cfg!(windows),
-            },
-        );
+        self.0.insert(id, Worker { wake, shared: Arc::clone(&shared), actions: action, questions: question });
         let (queue, messages) = mpsc::channel();
         // Sending fails only while the backend ends.
         thread::spawn(move || messages.into_iter().for_each(|message| drop(send.send(message))));
@@ -145,14 +139,14 @@ impl Terminals {
             TerminalAction::Registered => {
                 #[cfg(unix)]
                 if let Some(worker) = self.0.get_mut(&id)
-                    && !worker.registered
+                    && !worker.shared.registered.load(Relaxed)
                 {
-                    worker.registered = worker.wake.write_all(b"R").is_ok();
+                    worker.shared.registered.store(worker.wake.write_all(b"R").is_ok(), Relaxed);
                 }
             }
             action => {
                 if let Some(worker) = self.0.get_mut(&id)
-                    && worker.registered
+                    && worker.shared.registered.load(Relaxed)
                     && (worker.shared.takes_input.load(Relaxed) || !matches!(action, TerminalAction::Input(_)))
                     && worker.actions.send(action).is_ok()
                 {
@@ -165,12 +159,9 @@ impl Terminals {
     pub(crate) fn running(&mut self, ids: Vec<u64>) -> impl FnOnce() -> Result<Response, Failure> + use<> {
         let mut replies = Vec::new();
         for id in ids {
-            let Some(worker) = self.0.get_mut(&id) else { continue };
-            #[cfg(unix)]
-            let ready = worker.registered;
-            #[cfg(windows)]
-            let ready = worker.shared.takes_input.load(Relaxed);
-            if ready {
+            if let Some(worker) = self.0.get_mut(&id)
+                && worker.shared.registered.load(Relaxed)
+            {
                 let (send, reply) = mpsc::channel();
                 if worker.questions.send(send).is_ok() {
                     worker.wake();
@@ -272,6 +263,7 @@ impl Control {
             }
         };
         self.shared.takes_input.store(false, Relaxed);
+        self.input.clear();
         self.finish(terminal, exit)
     }
 

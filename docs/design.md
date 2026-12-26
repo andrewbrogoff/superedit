@@ -443,7 +443,8 @@ Each language server has a thread of its own. One that ended is started again fo
 Each terminal has a worker that never waits for the window and a thread that sends its output. A Unix socket or a Windows channel wakes the worker.
 Only Unix needs registration before the shell runs. On Windows the backend first puts a private console host in a job of its own.
 At most 256 KiB or 16 output messages may be unconfirmed. Then reads pause until the window sends `Parsed`. Stop still wakes the worker.
-On normal exit Windows drains the console before closing the job. The host waits for a quarter of a second of quiet, excluding pauses.
+On Windows the host waits for a quarter of a second of quiet after shell exit, excluding pauses. If output continues for a second,
+the worker ends the remaining programs before it finishes reading. Only a failed cleanup limits further output to 1 MiB.
 On Unix the worker reads while ending the session, then allows up to 1 MiB more in case another session keeps the terminal open.
 Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. On Linux `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
