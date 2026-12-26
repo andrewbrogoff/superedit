@@ -26,7 +26,7 @@ mod tools;
 mod walk;
 mod watch;
 
-pub use environment::home_of;
+pub use environment::{home_of, minimum_zig_version, toolchain};
 pub use tools::find_tool;
 
 use history::Work;
@@ -52,7 +52,21 @@ const STOP_LIMIT: Duration = Duration::from_secs(3);
 /// Input that cannot be understood ends the backend in the same way, and gives an error.
 ///
 /// Every message for the interface goes to `output`, which writes it to the pipe. The caller can thus see what passes.
-pub fn run(mut input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()> {
+pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    run_with_terminals(
+        input,
+        output,
+        #[cfg(unix)]
+        terminal::Terminals::default(),
+    )
+}
+
+/// Like [`run`], with terminal workers already waiting for registration.
+pub fn run_with_terminals(
+    mut input: impl Read,
+    output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static,
+    #[cfg(unix)] terminals: terminal::Terminals,
+) -> io::Result<()> {
     let (send, messages) = mpsc::sync_channel(WAITING_MESSAGES);
     let (writer_is_alive, writer_ended) = mpsc::channel::<()>();
     thread::spawn(move || {
@@ -60,7 +74,11 @@ pub fn run(mut input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + S
         drop(writer_is_alive);
     });
 
-    let mut dispatcher = Dispatcher::new(send);
+    let mut dispatcher = Dispatcher::new(
+        send,
+        #[cfg(unix)]
+        terminals,
+    );
     let result = loop {
         match frame::read_frame(&mut input) {
             Ok(Some(message)) => dispatcher.handle(message),
@@ -70,7 +88,8 @@ pub fn run(mut input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + S
     };
     dispatcher.stop();
 
-    // Every other thread holds a sender for the writer, so the writer ends after all of them. Waiting for it is enough.
+    // Every other thread but the recorder of the local history holds a sender for the writer, so the writer ends after them.
+    // Waiting for it is enough.
     let _ = writer_ended.recv_timeout(STOP_LIMIT);
     result
 }
@@ -94,6 +113,10 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 
 /// Gives each message to the thread that does the work. It never waits for one of them.
 struct Dispatcher {
+    #[cfg(unix)]
+    terminals: terminal::Terminals,
+    #[cfg(unix)]
+    questions: Option<Worker>,
     files: Worker,
     saves: Worker,
     git: Worker,
@@ -115,11 +138,15 @@ struct Dispatcher {
 }
 
 impl Dispatcher {
-    fn new(send: SyncSender<ToUi>) -> Self {
+    fn new(send: SyncSender<ToUi>, #[cfg(unix)] terminals: terminal::Terminals) -> Self {
         let (debug, debug_requests) = mpsc::channel();
         let debug_send = send.clone();
         thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
+            #[cfg(unix)]
+            terminals,
+            #[cfg(unix)]
+            questions: None,
             files: Worker::start(send.clone()),
             saves: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
@@ -140,11 +167,22 @@ impl Dispatcher {
             ToBackend::Sync(snapshot) => self.language.sync(&snapshot),
             ToBackend::Close { path } => self.language.close(&path),
             ToBackend::Request { id, body } => self.request(id, body),
+            #[cfg(unix)]
+            ToBackend::Terminal { id, action } => self.terminals.tell(id, action),
+            #[cfg(windows)]
+            ToBackend::Terminal { .. } => {}
         }
     }
 
     fn request(&mut self, id: u64, body: Request) {
         match body {
+            #[cfg(unix)]
+            Request::Running { terminals } => {
+                let worker = self.questions.get_or_insert_with(|| Worker::start(SyncSender::clone(&self.send)));
+                worker.run(id, self.terminals.running(terminals));
+            }
+            #[cfg(windows)]
+            Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
             Request::OpenFolder { path, trusted, history } => self.open_folder(id, path, trusted, history),
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
