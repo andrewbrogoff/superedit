@@ -3,6 +3,7 @@
 use crate::buttons::hears;
 use crate::fake::{Fake, LARGE, NOT_TEXT, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, MouseButton};
 use proptest::prelude::*;
 use protocol::{ChangeKind, Failure, FileStatus, Side};
 
@@ -317,6 +318,9 @@ fn a_click_compares_only_the_document_on_which_it_began() {
     screen.click_during("button:Compare", |screen| {
         screen.press("ctrl-tab");
         sees(screen, &["front:a.rs", "button:Compare"]);
+        // After a key, GPUI counts a release only once the mouse has moved.
+        let place = screen.place("button:Compare").unwrap();
+        screen.cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
     });
     fake.work(&mut screen);
     assert!(screen.sees("front:a.rs") && !screen.sees("differences"));
