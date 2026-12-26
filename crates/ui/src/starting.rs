@@ -25,7 +25,7 @@ const ICON: Pixels = px(16.0);
 
 /// For what gets narrower long before everything beside it. Very small numbers for the rest would not do: if all of them together are
 /// below one, not all that is too wide goes away.
-pub(crate) const FIRST: f32 = 1_000_000.0;
+const FIRST: f32 = 1_000_000.0;
 
 /// The names beside it stay readable in a window of usual size.
 const WIDEST_RESULT: Pixels = px(360.0);
@@ -377,7 +377,7 @@ impl Workspace {
             .h(px(24.0))
             .px_2()
             .min_w_0()
-            .flex_shrink(if self.debugger.is_testing { FIRST } else { 1.0 })
+            .flex_shrink(self.shrink_of_names())
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_program(window, cx)));
         let start = sign_button("debug", "Debug", Some(&StartDebugging), icon(START, ICON, theme.accent), false, cx)
@@ -387,7 +387,7 @@ impl Workspace {
         // For the short time of a step, this would only flicker.
         let doing = if self.looks_paused() { "Paused".into() } else { self.debugger.doing() };
         let doing = div().debug_selector(|| format!("program is:{doing}")).min_w_0().truncate().child(doing);
-        // If there is little room, this gives way before the name of the program. But the names give way to the result of tests.
+        // If there is little room, this gives way before the name of the program.
         let doing = if self.debugger.is_testing {
             doing.flex_shrink(1.0).max_w(WIDEST_RESULT)
         } else {
@@ -400,6 +400,11 @@ impl Workspace {
             .child(choose)
             .child(start)
             .child(self.stop_button("stop", cx))
+    }
+
+    /// How much the names in the bar give way if there is little room. The result of tests needs it more than they do.
+    pub(crate) fn shrink_of_names(&self) -> f32 {
+        if self.debugger.is_testing { FIRST } else { 1.0 }
     }
 
     pub(crate) fn stop_button(&self, id: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
