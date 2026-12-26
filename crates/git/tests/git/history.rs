@@ -351,6 +351,27 @@ fn nothing_is_recorded_while_an_ignore_file_cannot_be_read() {
     });
 }
 
+/// Git follows a link to these two, so one that leads nowhere hides what they say. The user's own may be called `.gitignore` too.
+#[cfg(unix)]
+#[test]
+fn nothing_is_recorded_while_a_link_to_an_ignore_file_goes_in_circles() {
+    isolated("[core]\n    excludesFile = ~/.gitignore\n", &[], |sandbox| {
+        sandbox.write("local.txt", "a secret\n");
+        let history = sandbox.history();
+        for name in ["../.gitignore", ".git/info/exclude"] {
+            let place = sandbox.root.join(name);
+            sandbox.write(name, "local.txt\n");
+            history.record().unwrap();
+            fs::remove_file(&place).unwrap();
+            std::os::unix::fs::symlink(place.file_name().unwrap(), &place).unwrap();
+            assert!(matches!(history.record(), Err(Failure::Failed(_))), "{name}");
+            fs::remove_file(&place).unwrap();
+            sandbox.write(name, "local.txt\n");
+            assert_eq!(history.versions(&sandbox.path("local.txt")), Ok(vec![]), "{name}");
+        }
+    });
+}
+
 /// Does something while nobody can read a file.
 fn while_closed<Answer>(path: &Path, action: impl FnOnce() -> Answer) -> Answer {
     #[cfg(unix)]

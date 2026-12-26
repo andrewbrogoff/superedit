@@ -186,9 +186,9 @@ impl History {
         let (listing, warnings) = output_and_warnings(command, b"")?;
         // Git goes on without an ignore file that it cannot read, and lists what may be a secret. It warns about each one that counts,
         // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
-        // that is gone or half written for a moment. A `.gitignore` that is a link brings a warning too, but Git never uses one.
+        // that is gone or half written for a moment.
         let warnings = String::from_utf8_lossy(&warnings);
-        let is_unread = |line: &&str| line.contains("unable to access") && !line.ends_with("symbolic links");
+        let is_unread = |line: &&str| line.contains("unable to access") && !is_skipped_link(line);
         if let Some(warning) = warnings.lines().find(is_unread) {
             let reason = warning.trim_start_matches("warning: ");
             return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
@@ -309,6 +309,14 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
         return Ok(text.replacen(r"\\?\UNC\", r"\\", 1).trim_start_matches(r"\\?\").into());
     }
     Ok(real)
+}
+
+/// Whether a warning is about a `.gitignore` of the project that is a link. Git never uses one, so nothing is missing without it.
+/// It does follow a link to the ignore file of the user, which it names by its full path, and to `.git/info/exclude`.
+fn is_skipped_link(warning: &str) -> bool {
+    let name = warning.strip_prefix("warning: unable to access '");
+    let name = name.and_then(|rest| rest.strip_suffix("': Too many levels of symbolic links")).map(Path::new);
+    name.is_some_and(|name| name.is_relative() && name.ends_with(".gitignore"))
 }
 
 /// The names in a listing of Git, without those that are not Unicode.
