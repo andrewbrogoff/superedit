@@ -209,12 +209,15 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Colouring code
 
-1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
+1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
+   The interface never waits for it.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
    that would take too long, so the text has no colours until it is read again.) Then the changed parts are
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
+5. Five seconds after the last change, a new `Reader` reads the document afresh. The old one takes the old trees apart and ends. Only then does the
+   system get their memory back, which can be more than 100 MB.
 
 ## Choosing a theme, dark or light
 

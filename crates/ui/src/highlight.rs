@@ -9,6 +9,7 @@
 
 use crate::editor::{clip, range_of};
 use crate::walk::Walk;
+use gpui::{App, DedicatedExecutor, Task};
 use std::ops::Range;
 use std::{cmp::Reverse, iter, path::Path, sync::OnceLock};
 use text::{Buffer, Change, CommentSigns};
@@ -148,6 +149,33 @@ impl Language {
     }
 }
 
+/// The thread that reads one document for its colours, and takes its old trees apart.
+///
+/// A tree can take 100 MB. What a thread has freed is kept for the same thread, until that ends. So if the threads for all kinds of work
+/// took turns, each of them would soon keep that much.
+pub(crate) struct Reader(DedicatedExecutor);
+
+impl Reader {
+    fn new(cx: &App) -> Self {
+        Self(DedicatedExecutor::new(&cx.background_executor().scheduler_executor()))
+    }
+
+    pub fn run<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+        self.0.spawn(async { work() })
+    }
+
+    /// Ends the thread when it has taken these trees apart.
+    pub fn end(self, unneeded: Vec<Tree>, cx: &App) {
+        let last = self.run(|| drop(unneeded));
+        cx.background_executor()
+            .spawn(async move {
+                last.await;
+                drop(self);
+            })
+            .detach();
+    }
+}
+
 /// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
@@ -159,6 +187,10 @@ pub(crate) struct Highlighter {
     near: Vec<(Range<usize>, Tree)>,
     /// The changes since the other thread began to read. Its tree is moved along with them.
     pub newer: Vec<Change>,
+    /// Trees that the reader must take apart. This can take longer than a frame.
+    pub unneeded: Vec<Tree>,
+    /// `None` until the document is read for the first time.
+    pub reader: Option<Reader>,
 }
 
 /// How many characters before and as many behind the carets are looked at for one key. Farther away, nobody would see a bracket.
@@ -175,7 +207,28 @@ const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
     pub fn new(language: Language) -> Self {
-        Self { language, tree: None, read_until: 0, near: Vec::new(), newer: Vec::new() }
+        Self {
+            language,
+            tree: None,
+            read_until: 0,
+            near: Vec::new(),
+            newer: Vec::new(),
+            unneeded: Vec::new(),
+            reader: None,
+        }
+    }
+
+    /// The reader, or a new one if there is none.
+    pub fn some_reader(&mut self, cx: &App) -> &Reader {
+        self.reader.get_or_insert_with(|| Reader::new(cx))
+    }
+
+    /// Must be called when the document is closed.
+    pub fn close(mut self, cx: &App) {
+        self.unneeded.extend(self.tree);
+        if let Some(reader) = self.reader {
+            reader.end(self.unneeded, cx);
+        }
     }
 
     /// Whether the tree belongs to the text as it is now.
@@ -240,19 +293,18 @@ impl Highlighter {
         near.map(|(_, tree)| tree).or(self.tree.as_ref())
     }
 
-    /// Takes a tree of the text as it is now, and returns the old one.
-    fn replace_tree(&mut self, tree: Tree) -> Option<Tree> {
+    /// Takes a tree of the text as it is now.
+    fn replace_tree(&mut self, tree: Tree) {
         (self.read_until, self.near) = (usize::MAX, Vec::new());
         self.newer.clear();
-        self.tree.replace(tree)
+        self.unneeded.extend(self.tree.replace(tree));
     }
 
-    /// Takes a tree of the text as it was before the changes in `newer`, and returns the old one.
-    pub fn catch_up(&mut self, tree: Tree) -> Option<Tree> {
+    /// Takes a tree of the text as it was before the changes in `newer`.
+    pub fn catch_up(&mut self, tree: Tree) {
         let newer = std::mem::take(&mut self.newer);
-        let old = self.replace_tree(tree);
+        self.replace_tree(tree);
         newer.iter().for_each(|change| self.follow(change));
-        old
     }
 
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
@@ -260,7 +312,7 @@ impl Highlighter {
         self.read_until = self.read_until.min(change.edits.first().map_or(usize::MAX, |edit| edit.range.start));
         self.near.clear();
         self.newer.push(change.clone());
-        self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
+        self.unneeded.extend(self.tree.take_if(|_| change.edits.len() >= MANY_EDITS));
         let Some(tree) = &mut self.tree else { return };
         // From the last to the first, so that the offsets of the edits still to do stay right.
         for edit in change.edits.iter().rev() {

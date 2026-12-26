@@ -5,6 +5,7 @@ use crate::picture::{all_themes, contrast};
 use crate::screen::{LINE, Screen, press_key};
 use gpui::{OperatingSystem, px, size};
 use proptest::prelude::*;
+use std::time::Duration;
 use text::Buffer;
 use ui::{Language, Syntax};
 
@@ -230,12 +231,24 @@ fn after_a_thousand_edits_at_once_the_colours_are_right_again() {
     }
 }
 
-/// What a user may do between two drawings: press a key, or give the other thread some time.
+/// To see that this line cannot be a comment, the key reads the text itself. The other thread is then reading an older one.
+#[test]
+fn a_tree_of_an_older_text_is_not_used() {
+    let mut screen = open("<style>\nb {}\n</style>\n<p>a</p>\n", Language::Html);
+    for key in ["x", "y", "down", "down", "ctrl-/"] {
+        press_only(&mut screen, key);
+    }
+    screen.cx.run_until_parked();
+    assert_eq!(screen.text(), "xy<style>\nb {}\n</style>\n<p>a</p>\n");
+    assert_eq!(screen.syntax(), open(&screen.text(), Language::Html).syntax());
+}
+
+/// What a user may do between two drawings: press a key, give the other thread some time, or take a rest.
 fn action() -> impl Strategy<Value = &'static str> {
     let keys = "left right up down ctrl-left ctrl-right shift-ctrl-right shift-down home end ctrl-home backspace delete \
         ctrl-backspace ctrl-z ctrl-shift-z ctrl-c ctrl-v enter tab space ctrl+ctrl-down escape a é 1 _ \" ' ` / * < > { } ( ) ; = # \\";
     let keys: Vec<_> = keys.split_whitespace().collect();
-    prop_oneof![4 => prop::sample::select(keys), 1 => Just("wait")]
+    prop_oneof![8 => prop::sample::select(keys), 2 => Just("wait"), 1 => Just("rest")]
 }
 
 proptest! {
@@ -250,10 +263,10 @@ proptest! {
         let (language, text) = SAMPLES[sample];
         let mut screen = open(text, language);
         for action in actions {
-            if action == "wait" {
-                screen.cx.executor().tick();
-            } else {
-                press_only(&mut screen, action);
+            match action {
+                "wait" => _ = screen.cx.executor().tick(),
+                "rest" => _ = screen.wait(Duration::from_secs(5)),
+                key => press_only(&mut screen, key),
             }
         }
         screen.cx.run_until_parked();

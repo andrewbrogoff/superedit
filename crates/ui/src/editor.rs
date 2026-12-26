@@ -19,7 +19,7 @@ use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, WeakFocusHandle, Window, div,
+    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, Task, WeakFocusHandle, Window, div,
     prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
@@ -37,12 +37,17 @@ const LINES_ABOVE: f64 = 6.0;
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
 
+/// A document that has not changed for this long is read afresh for its colours, see [`Editor::parse`].
+const REST: Duration = Duration::from_secs(5);
+
 /// A view that shows one document and lets the user change it.
 pub struct Editor {
     pub(crate) document: Document,
     pub(crate) highlighter: Option<Highlighter>,
     /// Whether another thread is reading the document for its colours.
     pub(crate) parsing: bool,
+    /// Waits until the document can be read afresh for its colours.
+    rest: Option<Task<()>>,
     pub(crate) focus: FocusHandle,
     /// Of the sign on its tab that closes it.
     pub(crate) close_focus: FocusHandle,
@@ -130,6 +135,7 @@ impl Editor {
             document,
             highlighter: language.map(Highlighter::new),
             parsing: false,
+            rest: None,
             focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             lead: 0,
@@ -152,7 +158,8 @@ impl Editor {
             reported: BTreeMap::new(),
             changed_lines: None,
         };
-        editor.parse(cx);
+        editor.parse(false, cx);
+        cx.on_release(Self::forget_colours).detach();
         editor
     }
 
@@ -186,7 +193,7 @@ impl Editor {
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
             self.breakpoints_follow(&change);
-            self.parse(cx);
+            self.parse(false, cx);
             cx.emit(Edited(change));
         }
         self.moved(cx);
@@ -228,8 +235,9 @@ impl Editor {
 
     /// Gives a new document its place on disk, and its colours.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.forget_colours(cx);
         self.highlighter = Language::of(&path).map(Highlighter::new);
-        self.parse(cx);
+        self.parse(false, cx);
         self.document.set_path(path);
         cx.notify();
     }
@@ -249,17 +257,29 @@ impl Editor {
         self.highlighter.as_ref().is_none_or(|highlighter| highlighter.tree.is_some())
     }
 
-    /// Reads the document for its colours on another thread, unless that is already going on.
-    fn parse(&mut self, cx: &mut Context<Self>) {
+    /// The thread that may still be reading for them ends when it is done.
+    fn forget_colours(&mut self, cx: &mut App) {
+        if let Some(highlighter) = self.highlighter.take() {
+            highlighter.close(cx);
+        }
+    }
+
+    /// Reads the document for its colours on another thread, unless that is done or already going on.
+    ///
+    /// The new tree shares pieces with the old one, which saves time. But they lie all over the old one's memory, and the system does not
+    /// get that back. So a while after the last change, the document is read `afresh`: by a new thread, and without the old tree.
+    fn parse(&mut self, afresh: bool, cx: &mut Context<Self>) {
         let Some(highlighter) = &mut self.highlighter else { return };
-        if self.parsing {
+        if self.parsing || (highlighter.is_read() && !afresh) {
             return;
         }
         self.parsing = true;
         highlighter.newer.clear();
-        let (language, old_tree) = (highlighter.language, highlighter.tree.clone());
-        let (version, text) = (self.document.version(), self.document.text());
-        let parsed = cx.background_spawn(async move {
+        let last_reader = if afresh { highlighter.reader.take() } else { None };
+        let old_tree = if afresh { None } else { highlighter.tree.clone() };
+        let shares_pieces = old_tree.is_some();
+        let (language, version, text) = (highlighter.language, self.document.version(), self.document.text());
+        let parsed = highlighter.some_reader(cx).run(move || {
             let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
             language.parse(text_from, old_tree.as_ref())
         });
@@ -268,20 +288,27 @@ impl Editor {
             // It fails if the editor was closed in the meantime. Then nobody needs the colours.
             let _ = editor.update(cx, |editor, cx| {
                 editor.parsing = false;
-                let mut unneeded = tree;
-                let now = editor.document.version();
+                let Some(highlighter) = &mut editor.highlighter else { return };
                 // Not if this thread has read a newer text in the meantime.
-                let is_next =
-                    |known: &&mut Highlighter| known.language == language && version + known.newer.len() as u64 == now;
-                if let Some(highlighter) = editor.highlighter.as_mut().filter(is_next) {
-                    unneeded = unneeded.and_then(|tree| highlighter.catch_up(tree));
+                let is_next = highlighter.language == language
+                    && version + highlighter.newer.len() as u64 == editor.document.version();
+                match tree {
+                    Some(tree) if is_next => highlighter.catch_up(tree),
+                    tree => highlighter.unneeded.extend(tree),
                 }
-                if editor.highlighter.as_ref().is_some_and(|known| !known.is_read()) {
-                    editor.parse(cx);
+                let unneeded = std::mem::take(&mut highlighter.unneeded);
+                match last_reader {
+                    Some(reader) => reader.end(unneeded, cx),
+                    None => highlighter.some_reader(cx).run(|| drop(unneeded)).detach(),
                 }
+                editor.parse(false, cx);
+                editor.rest = shares_pieces.then(|| {
+                    cx.spawn(async |editor, cx| {
+                        cx.background_executor().timer(REST).await;
+                        let _ = editor.update(cx, |editor, cx| editor.parse(true, cx));
+                    })
+                });
                 cx.notify();
-                // Taking a large tree apart can take longer than a frame.
-                cx.background_spawn(async move { drop(unneeded) }).detach();
             });
         })
         .detach();
