@@ -10,6 +10,7 @@
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
+//! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
 //! - one writes all answers and news to the interface.
 
 mod debug;
@@ -192,7 +193,9 @@ impl Dispatcher {
                 self.stop_commit.store(true, Relaxed);
                 self.files.run(id, || Ok(Response::Done));
             }
-            Request::Language { .. } | Request::Git(_) | Request::Debug(_) => self.tool_request(id, body),
+            Request::StartTerminal { .. } | Request::Language { .. } | Request::Git(_) | Request::Debug(_) => {
+                self.tool_request(id, body);
+            }
         }
     }
 
@@ -200,6 +203,9 @@ impl Dispatcher {
         let folder = PathBuf::from(path);
         self.trusted_folder = trusted.then(|| folder.clone());
         self.debug.send(None).expect(WORKER_CRASHED);
+        // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
+        #[cfg(unix)]
+        drop(std::mem::take(&mut self.terminals));
         self.language.open_folder(&folder, trusted);
         // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
         self.watch = None;
@@ -222,13 +228,23 @@ impl Dispatcher {
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 self.git.run(id, move || git::run(&folder, request, &stop, &tell));
             }
+            #[cfg_attr(windows, expect(unused_variables, reason = "there is no terminal yet"))]
+            Request::StartTerminal { size } => {
+                #[cfg(unix)]
+                let started = self.terminals.start(id, folder, size, self.send.clone());
+                #[cfg(windows)]
+                let started: Result<(), _> = Err(Failure::Unsupported("There is no terminal on Windows yet.".into()));
+                if let Err(failure) = started {
+                    self.files.run(id, || Err(failure));
+                }
+            }
             Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
                     self.files.run(id, || Err(failure));
                 }
             }
-            _ => unreachable!("`request` passes on only these three"),
+            _ => unreachable!("`request` passes on only these four"),
         }
     }
 

@@ -1,6 +1,6 @@
 //! Knows the tools of a project: which Python runs its files, which Rust builds them and whether Zig and ZLS agree.
 //!
-//! Language servers and the debugger all ask here, each time just before they start something, so they agree with each other, and a
+//! Language servers, the debugger and the terminal all ask here, each time just before they start something, so they agree with each other, and a
 //! new environment counts from the next start on.
 //! Nobody may ask before the user trusts the folder. See `Dispatcher` in `lib.rs`.
 
@@ -53,6 +53,23 @@ pub fn for_server(
         "zls" => zig::zig(command, &check),
         _ => Ok((Environment::default(), None)),
     }
+}
+
+/// What the user's shell gets in this folder. Nothing here can refuse a terminal, because the user may need this very one to repair what
+/// is broken. The Rust of the project is left to rustup, which looks at its pin each time. A choice made here would count more, also after a
+/// change of the pin and in the next project the user goes to.
+#[cfg_attr(windows, allow(dead_code, reason = "there is no terminal on Windows yet"))]
+pub fn for_terminal(folder: &Path) -> Variables {
+    let mut variables = python(folder).unwrap_or_default().variables;
+    if let Some(zig) = zig::for_terminal() {
+        // Behind the project's Python, which can be in the folder of this Zig too, and before the rest.
+        let inherited = env::var_os("PATH").unwrap_or_default();
+        let python = variables.iter().position(|(name, _)| *name == "PATH").map(|at| variables.remove(at).1);
+        let mut folders: Vec<_> = env::split_paths(python.as_ref().unwrap_or(&inherited)).collect();
+        folders.insert(folders.len() - env::split_paths(&inherited).count(), zig);
+        variables.extend(env::join_paths(folders).ok().or(python).map(|path| ("PATH", path)));
+    }
+    variables
 }
 
 impl Environment {

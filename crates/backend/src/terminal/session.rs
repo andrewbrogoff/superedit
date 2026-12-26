@@ -6,7 +6,6 @@ use nix::errno::Errno;
 use nix::unistd::{Pid, getsid};
 use rustix::process::Signal;
 use std::io::{self, Error};
-use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -81,7 +80,8 @@ impl Session {
 pub const SWEEP: Duration = Duration::from_secs(2);
 
 /// End all the terminals together. Return the names of any survivors, for example a program running as another user.
-pub fn end_sessions(sessions: &[Session]) -> io::Result<Vec<String>> {
+/// `pause` has to take about as long as it is told, like [`std::thread::sleep`].
+pub fn end_sessions(sessions: &[Session], mut pause: impl FnMut(Duration)) -> io::Result<Vec<String>> {
     if sessions.is_empty() {
         return Ok(Vec::new());
     }
@@ -121,7 +121,7 @@ pub fn end_sessions(sessions: &[Session]) -> io::Result<Vec<String>> {
             Err(error) if now >= end => return Err(error),
             Err(_) => empty = false,
         }
-        thread::sleep(Duration::from_millis(25));
+        pause(Duration::from_millis(25));
     }
 }
 
@@ -218,6 +218,7 @@ impl Program {
 fn ps() -> io::Result<Vec<Program>> {
     use std::process::Command;
     use std::sync::mpsc;
+    use std::thread;
 
     let (send, result) = mpsc::channel();
     thread::Builder::new().spawn(move || {

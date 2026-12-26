@@ -104,6 +104,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "terminal_flow"
+path = "fuzz_targets/terminal_flow.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "toolchains"
 path = "fuzz_targets/toolchains.rs"
 test = false
