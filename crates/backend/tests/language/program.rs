@@ -8,6 +8,8 @@ use protocol::{content_length, frame};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use std::{env, fs, thread};
 
 fn main() {
@@ -20,6 +22,7 @@ fn main() {
     let arguments: Vec<_> = arguments.collect();
     let explicit = name == "rustup" && arguments == ["run", "stable", "rust-analyzer"];
     match name {
+        "rustup" if arguments == ["helper"] => return thread::sleep(Duration::from_secs(20)),
         "rustup" if !explicit && !Path::new("hang").exists() => {
             assert_eq!(env::var("RUSTUP_AUTO_INSTALL").unwrap(), "0");
             let channel = fs::read_to_string("rust-toolchain")
@@ -40,6 +43,13 @@ fn main() {
             }
             if channel == "flood" {
                 println!("{}", "a".repeat(65536));
+                std::process::exit(1);
+            }
+            if channel == "helper" {
+                // It keeps the error output open, so nobody can know whether all of it is there.
+                let mut helper = Command::new(env::current_exe().unwrap());
+                helper.arg("helper").stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+                eprintln!("error: a helper goes on");
                 std::process::exit(1);
             }
             if channel == "gone" {
