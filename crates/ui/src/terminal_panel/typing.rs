@@ -3,7 +3,7 @@
 //! Keys with a name become the bytes that a program knows from xterm. Text comes from the system, as in the editor (see `input.rs`), so dead
 //! keys and input methods work. A program keeps its text to itself, so the system can only add to it, and never replace a part.
 
-use super::Tab;
+use super::{Tab, pasting::Input};
 use crate::keys::is_in_alt_code;
 use crate::terminal::TermMode;
 use crate::workspace::Workspace;
@@ -48,6 +48,7 @@ fn bytes_of(key: &Keystroke, mode: TermMode, os: OperatingSystem) -> Option<Stri
         "left" => named(arrow, 'D'),
         "home" => named(arrow, 'H'),
         "end" => named(arrow, 'F'),
+        "begin" => named(arrow, 'E'), // The middle key of the number pad without NumLock.
         "f1" => named('O', 'P'),
         "f2" => named('O', 'Q'),
         "f3" => named('O', 'R'),
@@ -90,14 +91,22 @@ impl Workspace {
     pub(super) fn press_in_terminal(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // With AltGr or a number on the pad, Windows makes a character.
         let is_text = event.prefer_character_input || is_in_alt_code(cx);
-        // GPUI knows a dead key only by the place that it has in America, so `^` with Ctrl would be another sign. It is composing by now.
-        let is_dead = event.keystroke.modifiers.control && !self.terminals.composing.is_empty();
-        if is_text || is_dead || !self.terminals.takes_keys(window) {
+        if is_text || !self.terminals.takes_keys(window) {
             return;
         }
-        let Tab { id, terminal, .. } = &self.terminals.tabs[self.terminals.active];
-        if let Some(bytes) = bytes_of(&event.keystroke, terminal.mode(), cx.platform_info().os) {
-            self.type_in_terminal(*id, bytes);
+        let Tab { id, ref terminal, .. } = self.terminals.tabs[self.terminals.active];
+        let os = cx.platform_info().os;
+        // GPUI knows a dead key only by the place that it has in America, so `^` with Ctrl would be another sign. What is composed tells that this
+        // is a dead key, or comes after one.
+        let is_dead = event.keystroke.modifiers.control && !self.terminals.composing.is_empty();
+        let bytes = if is_dead { None } else { bytes_of(&event.keystroke, terminal.mode(), os) };
+        if (is_dead || bytes.is_some()) && os == OperatingSystem::Linux {
+            // GPUI does not tell there that such a key ends what the dead key has begun. An input method shows its text again when it changes.
+            self.terminals.composing.clear();
+            cx.notify();
+        }
+        if let Some(bytes) = bytes {
+            self.type_in_terminal(id, bytes);
             cx.stop_propagation(); // Or the system would type the character of the key too.
         }
     }
@@ -117,6 +126,9 @@ impl Workspace {
 
     pub(super) fn type_in_terminal(&mut self, id: u64, text: String) {
         self.keep_terminal(id);
+        if let Some(waiting) = self.terminals.find(id).and_then(|tab| tab.after_paste.as_mut()) {
+            return waiting.push(Input::Typed(text));
+        }
         self.tell_terminal(id, TerminalAction::Input(text.into()));
     }
 }
@@ -179,15 +191,14 @@ impl EntityInputHandler for Workspace {
         None
     }
 
-    /// The list of choices goes to the cursor, or to the start of what is composed. That is all that `drawing` calls the input.
     fn bounds_for_range(
         &mut self,
         _: Range<usize>,
-        cursor: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(cursor)
+        Some(self.terminals.input_place)
     }
 
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {

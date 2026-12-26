@@ -37,19 +37,22 @@ impl Workspace {
         let (workspace, painted) = (cx.entity(), cx.entity());
         let focus = self.terminals.focus.clone();
         let composed = composed(&self.terminals.composing, &picture);
+        let cursor = picture.cursor;
+        let input_column = composed.first().map_or(cursor.column, |run| run.column);
         let (is_over, takes_keys) = (tab.terminal.end().is_some(), self.terminals.takes_keys(window));
         canvas(
             move |bounds, window, cx| {
                 let cell = size(column_width(window), ROW);
-                workspace.update(cx, |workspace, _| workspace.fit_terminal(bounds, cell));
-                Grid { origin: bounds.origin + point(MARGIN, UPPER_MARGIN), cell }
+                let grid = Grid { origin: bounds.origin + point(MARGIN, UPPER_MARGIN), cell };
+                workspace.update(cx, |workspace, _| {
+                    workspace.fit_terminal(bounds, cell);
+                    workspace.terminals.input_place = grid.cells(cursor.row, input_column, 1);
+                });
+                grid
             },
             move |bounds, grid, window, cx| {
-                let cursor = picture.cursor;
                 if takes_keys {
-                    let column = composed.first().map_or(cursor.column, |run| run.column);
-                    let place = grid.cells(cursor.row, column, 1);
-                    window.handle_input(&focus, ElementInputHandler::new(place, painted), cx);
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, painted), cx);
                 }
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     grid.paint(&picture, window, cx);

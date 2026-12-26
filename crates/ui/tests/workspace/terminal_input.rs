@@ -5,7 +5,7 @@ use crate::screen::{Screen, empty_folder};
 use crate::terminals::{Story, TEXT, started};
 use gpui::{
     ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, OperatingSystem, PlatformInput,
-    Window,
+    PromptLevel, Window,
 };
 use proptest::prelude::*;
 use protocol::{Event, MOST_TERMINAL_INPUT, TerminalAction};
@@ -122,9 +122,20 @@ impl Story {
         self.fake.told(id).into_iter().filter_map(input).collect()
     }
 
-    fn paste(&mut self, text: &str) {
+    fn paste(&mut self, id: u64, text: &str) {
+        self.press_paste(text);
+        self.catch_up(id);
+    }
+
+    fn press_paste(&mut self, text: &str) {
         self.screen.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         self.screen.press_exactly(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
+    }
+
+    /// A paste waits until the terminal has read what came before it. This waits for that too.
+    fn catch_up(&mut self, id: u64) {
+        self.print(id, "\x1b[m");
+        self.screen.cx.run_until_parked();
     }
 
     fn compose(&mut self, text: &str) {
@@ -167,7 +178,9 @@ fn every_key_goes_to_the_program_and_none_to_the_window() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_keys_are_those_of_xterm_256color() {
-    let list = std::process::Command::new("infocmp").args(["-x", "-1", "xterm-256color"]).output().unwrap();
+    let Ok(list) = std::process::Command::new("infocmp").args(["-x", "-1", "xterm-256color"]).output() else {
+        return eprintln!("infocmp is not installed, so the keys were not compared");
+    };
     let list = String::from_utf8(list.stdout).unwrap().replace("\\E", "\x1b");
     let entries: HashMap<_, _> =
         list.lines().filter_map(|line| line.trim().trim_end_matches(',').split_once('=')).collect();
@@ -179,6 +192,7 @@ fn the_keys_are_those_of_xterm_256color() {
         assert_eq!(story.typed(id), before, "{key}, which is {name}");
     };
     story.print(id, entries["smkx"]);
+    check(&mut story, "begin", "kbeg");
     let held =
         [("shift-", ""), ("alt-", "3"), ("alt-shift-", "4"), ("ctrl-", "5"), ("ctrl-shift-", "6"), ("ctrl-alt-", "7")];
     for (key, plain, name) in [
@@ -194,7 +208,7 @@ fn the_keys_are_those_of_xterm_256color() {
         ("pagedown", "knp", "kNXT"),
     ] {
         check(&mut story, key, plain);
-        for (held, number) in held {
+        for (held, number) in held.into_iter().filter(|(held, _)| (key, *held) != ("insert", "shift-")) {
             check(&mut story, &format!("{held}{key}"), &format!("{name}{number}"));
         }
     }
@@ -226,6 +240,35 @@ fn what_the_system_makes_of_keys_is_left_to_it() {
     story.compose("");
     story.screen.press_exactly("ctrl-[");
     assert_eq!(story.typed(id), "\x1b");
+}
+
+/// GPUI says that a dead key has begun a sign, but on Linux not that a key with Ctrl or Alt has ended that.
+#[test]
+fn a_dead_key_does_not_keep_later_keys_from_the_program() {
+    let marked = |story: &mut Story| story.with_system(|system, window, cx| system.marked_text_range(window, cx));
+    let (mut story, id) = Story::on(OperatingSystem::Linux);
+    story.compose("´");
+    story.screen.press_exactly("ctrl-cacute"); // GPUI makes one name of both.
+    assert_eq!((story.typed(id), marked(&mut story)), (String::new(), None));
+    story.screen.press_exactly("ctrl-c");
+    assert_eq!(story.typed(id), "\x03");
+    story.compose("^");
+    story.screen.press_exactly("alt-a->â");
+    assert_eq!((story.typed(id), marked(&mut story)), ("\x03\x1bâ".into(), None));
+
+    // An input method that has passed on such a key still has its text.
+    story.compose("ni");
+    story.screen.press_exactly("ctrl-c");
+    story.compose("nih");
+    assert_eq!(marked(&mut story), Some(0..3));
+    story.with_system(|system, window, cx| system.replace_text_in_range(None, "你", window, cx));
+    assert_eq!(story.typed(id), "\x03\x1bâ你");
+
+    // On a Mac, that would lead Enter past it.
+    let (mut story, id) = Story::on(OperatingSystem::Mac);
+    story.compose("ni");
+    story.screen.press_exactly("ctrl-c");
+    assert_eq!((story.typed(id), marked(&mut story)), (String::new(), Some(0..2)));
 }
 
 /// The text of a composition is not for the program until the user has chosen.
@@ -337,57 +380,130 @@ fn a_program_that_asks_gets_a_paste_with_marks_and_no_control_characters() {
             pieces.iter().map(|index| part(&PIECES[*index]).to_string() + " ").collect::<String>()
         };
         let mut story = shared.borrow_mut();
-        story.paste(&join(|piece| piece.0));
+        story.paste(id, &join(|piece| piece.0));
         prop_assert_eq!(story.inputs(id).pop().unwrap(), format!("\x1b[200~{}\x1b[201~", join(|piece| piece.1)));
     });
     let mut story = shared.into_inner();
     // Without the mark in the middle, another one would be left.
-    story.paste("a\x1b[20\x1b[201~1~\nb");
+    story.paste(id, "a\x1b[20\x1b[201~1~\nb");
     assert_eq!(story.inputs(id).pop().unwrap(), "\x1b[200~a[201~\rb\x1b[201~");
     let count = story.inputs(id).len();
-    story.paste("\x1b");
-    assert_eq!(story.inputs(id).len(), count, "nothing is left of it");
-    story.paste("first\nsecond");
+    story.paste(id, "\x1b");
+    assert_eq!(story.inputs(id).len(), count);
+    assert!(story.sees("notice:bash did not get the text. It has only control characters."));
+    story.paste(id, "first\nsecond");
     story.screen.type_text("x");
     assert_eq!(story.inputs(id)[count..], ["\x1b[200~first\rsecond\x1b[201~", "x"]);
+    if !cfg!(target_os = "macos") {
+        story.screen.press_exactly("shift-insert");
+        story.catch_up(id);
+        assert_eq!(story.inputs(id).pop().unwrap(), "\x1b[200~first\rsecond\x1b[201~");
+    }
 }
 
 #[test]
 fn lines_are_shown_before_a_shell_without_marks_runs_them() {
     let (mut story, id) = Story::with_shell();
-    story.paste("echo a\tb");
+    story.paste(id, "echo a\tb");
     assert_eq!(story.inputs(id), ["echo a\tb"], "it only stands there");
-    let detail = "detail:Each line break is like Enter, so commands run at once.\n\n";
-    story.paste("ls\r\n");
-    assert!(story.sees("question:Paste 1 line into bash?") && story.sees(&format!("{detail}ls\n")));
+    let detail = "detail:Each line break is like Enter, so commands run at once.";
+    story.paste(id, "ls\r\n");
+    assert!(story.sees("question:Paste 1 line into bash?") && story.sees(&format!("{detail}\n\nls\n")));
     story.screen.press_button();
     assert!(!story.sees("question:Paste 1 line into bash?"));
-    story.paste("ls\nrm \x1bx");
-    assert!(story.sees("question:Paste 2 lines into bash?") && story.sees(&format!("{detail}ls\nrm x")));
+    story.paste(id, "ls\nrm \x1bx");
+    assert!(story.sees("question:Paste 2 lines into bash?") && story.sees(&format!("{detail}\n\nls\nrm x")));
     story.screen.press("escape").type_text("y");
     assert_eq!(story.inputs(id)[1..], ["y"]);
-    story.paste("ls\nrm x");
+    story.paste(id, "ls\nrm x");
     story.screen.click("button:Paste").type_text("z");
+    story.catch_up(id);
     assert_eq!(story.inputs(id)[2..], ["ls\rrm x", "z"]);
 
     // A long text says how much of it cannot be seen.
-    story.paste(&("界\n".repeat(500)));
-    assert!(story.sees(&format!("{detail}{}", "界\n".repeat(500))));
+    story.paste(id, &("界\n".repeat(500)));
+    assert!(story.sees(&format!("{detail}\n\n{}", "界\n".repeat(500))));
     story.screen.press("escape");
-    story.paste(&("界\n".repeat(500) + "ab"));
+    story.paste(id, &("界\n".repeat(500) + "ab"));
     assert!(story.sees("question:Paste 501 lines into bash?"));
-    assert!(story.sees(&format!("{detail}{}…\n\n2 more characters are not shown.", "界\n".repeat(500))));
+    assert!(
+        story.sees(&format!("{detail} Only the first 1000 of 1002 characters are shown.\n\n{}", "界\n".repeat(500)))
+    );
 
     // While the question is open, the program can begin to ask for marks, or end.
     story.print(id, "\x1b[?2004h");
     story.screen.click("button:Paste");
+    story.catch_up(id);
     assert!(story.inputs(id).pop().unwrap().starts_with("\x1b[200~界\r"));
     story.print(id, "\x1b[?2004l");
-    story.paste("a\nb");
+    story.paste(id, "a\nb");
     story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
     story.screen.click("button:Paste");
+    story.catch_up(id);
     assert_eq!(story.inputs(id).len(), 5);
     assert!(story.sees("notice:bash did not get the text. No shell runs there."));
+    assert!(!story.sees("notice:bash did not get the text, because another question came up."));
+}
+
+/// The program has gone back to a shell without marks, but the window has not heard of it yet.
+#[test]
+fn a_paste_waits_for_the_output_before_it() {
+    let (mut story, id) = Story::with_shell();
+    story.print(id, "\x1b[?2004h");
+    story.print(id, "\x1b[?2026h\x1b[?2004l"); // The picture is not finished, so all after it is held back.
+    story.paste(id, "ls\nrm x");
+    assert!(story.sees("question:Paste 2 lines into bash?") && story.inputs(id).is_empty());
+    story.screen.press("escape");
+    assert_eq!(story.inputs(id), [""; 0]);
+
+    // What comes after a paste does not overtake it.
+    let output = "x".repeat(200_000) + "\x1b[?2004h";
+    *story.printed.get_mut(&id).unwrap() += output.len() as u64;
+    story.say(Event::TerminalOutput { id, bytes: output.into() });
+    story.press_paste("a\nb");
+    story.screen.type_text("1");
+    story.press_paste("c\nd");
+    story.screen.type_text("2").press("enter");
+    story.until("all of it goes out", |story| story.inputs(id).len() == 5);
+    assert_eq!(story.inputs(id), ["\x1b[200~a\rb\x1b[201~", "1", "\x1b[200~c\rd\x1b[201~", "2", "\r"]);
+}
+
+/// The question would take the keyboard, and what is composed would be lost.
+#[test]
+fn a_question_does_not_interrupt_a_composition() {
+    let (mut story, id) = Story::with_shell();
+    story.compose("ni");
+    story.paste(id, "ls\nrm x");
+    assert!(story.sees("notice:bash did not get the text. Finish what you are composing first."));
+    story.paste(id, "ls");
+    assert_eq!(story.inputs(id), ["ls"]);
+    assert_eq!(story.with_system(|system, window, cx| system.marked_text_range(window, cx)), Some(0..2));
+}
+
+/// The backend still looks for programs in it, and would say that nothing runs there while the question is open.
+#[test]
+fn a_terminal_does_not_close_under_a_paste() {
+    let (mut story, id) = Story::with_shell();
+    story.screen.click("button:Close bash");
+    story.paste(id, "ls\nrm x");
+    story.fake.settle(&mut story.screen);
+    story.screen.click("button:Paste");
+    story.catch_up(id);
+    assert!(story.sees("terminal front:bash"));
+    assert_eq!(story.inputs(id), ["ls\rrm x"]);
+}
+
+#[test]
+fn a_question_that_loses_its_place_to_another_is_told() {
+    let (mut story, id) = Story::with_shell();
+    story.paste(id, "ls\nrm x");
+    story.screen.cx.update(|window, cx| drop(window.prompt(PromptLevel::Info, "Other?", None, &["Yes"], cx)));
+    story.screen.cx.run_until_parked();
+    assert!(story.sees("notice:bash did not get the text, because another question came up."));
+    story.screen.press("escape");
+    story.paste(id, "ls\n");
+    story.screen.press("escape");
+    assert!(story.sees("terminal") && story.inputs(id).is_empty());
 }
 
 #[test]
@@ -395,22 +511,23 @@ fn a_paste_that_cannot_arrive_is_told() {
     let (mut story, id) = Story::with_shell();
     let refused = "notice:bash did not get the text. It is longer than a megabyte.";
     let most = "x".repeat(MOST_TERMINAL_INPUT);
-    story.paste(&most);
+    story.paste(id, &most);
     assert!(story.inputs(id) == [&*most] && !story.sees(refused));
-    story.paste(&(most.clone() + "x"));
+    story.paste(id, &(most.clone() + "x"));
     assert!(story.sees(refused) && story.inputs(id).len() == 1);
     story.print(id, "\x1b[?2004h");
-    story.paste(&most[12..]);
+    story.paste(id, &most[12..]);
     assert_eq!(story.inputs(id).pop().unwrap().len(), MOST_TERMINAL_INPUT);
-    story.paste(&most[11..]);
+    story.paste(id, &most[11..]);
     assert_eq!(story.inputs(id).len(), 2);
 
     story.screen.press_exactly("ctrl-shift-t");
-    story.paste("a\nb");
+    let starting = *story.fake.terminals().last().unwrap();
+    story.paste(starting, "a\nb");
     assert!(story.sees("notice:shell did not get the text. Its shell is still starting."));
     let second = story.answer(started());
     story.say(Event::TerminalEnded { id: second, code: Some(0), reason: String::new() });
-    story.paste("a");
+    story.paste(second, "a");
     assert!(story.sees("notice:bash 2 did not get the text. No shell runs there."));
     assert_eq!(story.inputs(second), [""; 0]);
 }

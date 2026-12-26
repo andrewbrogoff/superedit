@@ -345,6 +345,9 @@ fn bind_workspace_keys(cx: &mut App) {
     // This comes after Cmd+W for the document, so it wins inside the panel.
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-w" } else { "ctrl-shift-w" }, CloseTerminal, cx);
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-v" } else { "ctrl-shift-v" }, Paste, cx);
+    if !cx.platform_info().is_mac() {
+        bind_in(TERMINAL, "shift-insert", Paste, cx);
+    }
     bind_in(TERMINAL, "shift-escape", HidePanel, cx);
     bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);

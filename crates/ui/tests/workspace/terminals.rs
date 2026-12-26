@@ -5,8 +5,8 @@ use crate::picture::{Glyph, ICON, Picture};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
 use gpui::{
-    Bounds, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba, point, px,
-    size,
+    Bounds, ClipboardItem, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba,
+    point, px, size,
 };
 use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
@@ -788,6 +788,27 @@ fn each_character_is_in_its_own_cell() {
     assert_eq!(drawn.print(&row).letters(), expected);
 }
 
+/// So that `l` and `1` cannot be mistaken for each other.
+#[test]
+fn commands_are_shown_in_the_font_of_the_code() {
+    let mut drawn = Drawn::new();
+    drawn.window.with_app(|cx| cx.write_to_clipboard(ClipboardItem::new_string("ls\n".into())));
+    drawn.window.press(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
+    let start = Instant::now();
+    // The terminal is still empty, so these stand in the question.
+    let glyphs = loop {
+        drawn.window.settle();
+        let glyphs = drawn.window.picture().glyphs;
+        if glyphs.iter().any(|glyph| glyph.is_code) {
+            break glyphs;
+        }
+        assert!(start.elapsed() < PATIENCE, "the question was never painted");
+        thread::sleep(Duration::from_millis(5));
+    };
+    let code = glyphs.iter().filter(|glyph| glyph.is_code).map(|glyph| glyph.character);
+    assert_eq!(code.collect::<String>(), "ls");
+}
+
 #[test]
 fn a_program_chooses_how_its_text_looks() {
     let mut drawn = Drawn::new();
@@ -881,6 +902,18 @@ fn what_is_composed_is_drawn_at_the_cursor_with_a_line_below() {
     shown.sort();
     assert_eq!((shown[0], shown.len()), ((0, 0, 'b'), 1 + columns / 2), "there are {columns} columns");
     assert_near(&drawn.compose("", "").boxes_in(caret), &[cells(0, 0, 1)], "nothing is composed any more");
+
+    // The input method shows its list at the start of what is composed.
+    let mut place_of = |text, sign| {
+        drawn.compose(text, &format!("{sign}{end}"));
+        let mut place = Bounds::default();
+        drawn.window.with_workspace(|workspace, window, cx| {
+            place = workspace.bounds_for_range(0..0, place, window, cx).unwrap();
+        });
+        let first = drawn.window.picture().glyphs.into_iter().find(|glyph| glyph.character == sign).unwrap().place;
+        ((place.origin.x - first.x) / CELL.width).round() as usize
+    };
+    assert_eq!([place_of("", 'Q'), place_of("名x", 'Q')], [columns - 1, columns - 3]);
 }
 
 /// Lines and corners reach the edges of their cells, and go only to the sides where a neighbour goes on.

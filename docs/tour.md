@@ -657,7 +657,8 @@ shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/term
 sends for them. A program can ask for other bytes. The thread that keeps the rows reads that, and `Terminal::mode` says it.
 Text comes from the system through `replace_text_in_range`, as in the editor. Until an input method commits it, `composing` holds it and
 [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) shows it at the cursor. The input method knows nothing of tabs, so it stays there when another tab comes to the front.
-`paste_in_terminal` in [`pasting`](../crates/ui/src/terminal_panel/pasting.rs) cleans a text, puts the marks around it if the program has asked for them, and otherwise asks the user about line breaks.
+`paste` in [`pasting`](../crates/ui/src/terminal_panel/pasting.rs) waits until the thread has read all that has arrived, because the program may have asked for something else in it, and what is typed meanwhile
+waits behind it. Then `paste_in_terminal` puts the marks around the text if the program has asked for them, and otherwise asks the user about line breaks.
 All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 

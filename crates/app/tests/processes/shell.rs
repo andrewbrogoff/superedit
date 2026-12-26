@@ -56,11 +56,11 @@ pub fn user() {
     screen.type_text("echo ready; cat").press("enter");
     until(&mut screen, |screen| shown(screen, "\nready"));
     echoes(&mut screen, "one");
-    paste(&mut screen, "three\nfour\n");
-    screen.click("button:Cancel");
-    paste(&mut screen, "five\nsix\n");
-    assert!(screen.sees("question:Paste 2 lines into sh?"));
-    screen.click("button:Paste");
+    for (text, answer) in [("three\nfour\n", "button:Cancel"), ("five\nsix\n", "button:Paste")] {
+        paste(&mut screen, text);
+        until(&mut screen, |screen| screen.sees("question:Paste 2 lines into sh?"));
+        screen.click(answer);
+    }
     until(&mut screen, |screen| shown(screen, "\nsix\nsix") || shown(screen, "\nsix\nfive\nsix"));
     assert!(!shown(&mut screen, "three"), "the user has said no");
     screen.click("button:Close sh");

@@ -19,8 +19,8 @@ use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
 use futures::StreamExt;
 use gpui::{
-    Action, App, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task, Window,
-    div, prelude::*, px, rgb,
+    Action, App, Bounds, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task,
+    Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
@@ -60,6 +60,8 @@ pub(crate) struct TerminalPanel {
     colours: Option<Colours>,
     /// What an input method has not committed yet. It belongs to the keyboard, so it stays when another tab comes to the front.
     composing: String,
+    /// The cell where that begins, or that of the cursor. An input method shows its list there.
+    input_place: Bounds<Pixels>,
     /// The question to the backend what still runs, before something closes.
     pub check: Option<(Ending, Task<()>)>,
 }
@@ -70,6 +72,8 @@ struct Tab {
     name: String,
     state: State,
     terminal: Terminal,
+    /// What the user types and pastes while a paste waits for the newest output. It goes to the program after that.
+    after_paste: Option<Vec<pasting::Input>>,
     /// Has the window drawn when there is a new picture.
     _drawing: Task<()>,
 }
@@ -127,6 +131,7 @@ impl TerminalPanel {
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             colours: None,
             composing: String::new(),
+            input_place: Default::default(),
             check: None,
         }
     }
@@ -209,7 +214,7 @@ impl Workspace {
                 }
             }
         });
-        Some(Tab { id, name, state: State::Starting, terminal, _drawing: drawing })
+        Some(Tab { id, name, state: State::Starting, terminal, after_paste: None, _drawing: drawing })
     }
 
     /// Starts another shell in place of the one that has ended.

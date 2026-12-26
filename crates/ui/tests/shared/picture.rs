@@ -31,10 +31,14 @@ pub struct Glyph {
     /// The colour of everything below it.
     pub behind: Rgba,
     pub is_bold: bool,
+    /// Whether it is in the font of the code.
+    #[allow(dead_code, reason = "only the tests of the workspace need it")]
+    pub is_code: bool,
 }
 
-/// Marks the number of a bold glyph. All others are below this one.
+/// These mark the number of a glyph. The numbers themselves are below them.
 const BOLD: u32 = 1 << 24;
+const CODE: u32 = 1 << 25;
 
 /// A program whose windows can be asked for a [`Picture`].
 pub struct Studio {
@@ -138,7 +142,8 @@ impl PlatformHeadlessRenderer for Recorder {
             let below = scene.quads.iter().filter(|quad| quad.order <= order && covers(quad, bounds.center()));
             glyphs.push(Glyph {
                 character: char::from_u32(tile.tile_id.0 % BOLD).unwrap(),
-                is_bold: tile.tile_id.0 >= BOLD,
+                is_bold: tile.tile_id.0 & BOLD > 0,
+                is_code: tile.tile_id.0 & CODE > 0,
                 place: in_our_pixels(bounds.origin),
                 colour,
                 behind: below.fold(rgba(0), |behind, quad| {
@@ -164,6 +169,7 @@ impl PlatformHeadlessRenderer for Recorder {
             glyphs.push(Glyph {
                 character: ICON,
                 is_bold: false,
+                is_code: false,
                 place: in_our_pixels(icon.bounds.center()),
                 colour: icon.color.as_solid(),
                 behind: opaque.next_back().unwrap().into(),
@@ -250,7 +256,7 @@ impl PlatformTextSystem for Letters {
     /// Fails for other fonts than that of the window and the one for code.
     fn font_id(&self, font: &Font) -> Result<FontId> {
         assert!([TextStyle::default().font_family, "Geist Mono".into()].contains(&font.family), "{font:?}");
-        Ok(FontId((font.weight > FontWeight::NORMAL).into()))
+        Ok(FontId(usize::from(font.weight > FontWeight::NORMAL) + 2 * usize::from(font.family == "Geist Mono")))
     }
 
     fn font_metrics(&self, font: FontId) -> FontMetrics {
@@ -282,7 +288,9 @@ impl PlatformAtlas for Letters {
     ) -> Result<Option<AtlasTile>> {
         let texture_id = AtlasTextureId { index: 0, kind: key.texture_kind() };
         let AtlasKey::Glyph(glyph) = key else { panic!("only text is painted") };
-        let tile_id = TileId(glyph.glyph_id.0 + if glyph.font_id == FontId(1) { BOLD } else { 0 });
+        // As `font_id` numbers them.
+        let marks = [0, BOLD, CODE, BOLD | CODE].get(glyph.font_id.0).copied().unwrap_or(0);
+        let tile_id = TileId(glyph.glyph_id.0 + marks);
         Ok(Some(AtlasTile { texture_id, tile_id, padding: 0, bounds: LETTER }))
     }
 
