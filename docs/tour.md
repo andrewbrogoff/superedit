@@ -539,7 +539,7 @@ The tests take the place of a debugged program, in the window and in the backend
    Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
-   A part of the tests begins at `run_tests`, with the scope from a sign, from `tests_at_caret`, from the menu in Files, or from `chosen_tests` in the panel.
+   A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
@@ -550,7 +550,6 @@ The tests take the place of a debugged program, in the window and in the backend
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
    file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
    writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
-   If the folder was opened through a link, `follow_link` puts the user's path into the results, for Node too, because a program only learns the real one.
    All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.

@@ -27,6 +27,10 @@ const RUNNERS: [(TestRunner, &str); 3] = [
 pub(crate) const NO_TEST: &str =
     "There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
 
+pub(crate) const NOT_READ: &str = "This file is still being read. Try again.";
+
+pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
+
 /// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last five.
 const NOT_OURS: [&str; 10] = [
     "__pycache__",

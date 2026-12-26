@@ -465,21 +465,6 @@ fn parts_of_the_tests() {
     let (told, exit) = report(&mut interface);
     let names: Vec<_> = results(&told).map(|result| result.name.as_str()).collect();
     assert_eq!((names, exit), (vec!["test_right"], Some(0)));
-
-    // Python only learns the real path of a folder. The results must have the one by which it was opened, or they cannot be run again.
-    #[cfg(unix)]
-    {
-        let link = around.join("link");
-        std::os::unix::fs::symlink("open", &link).unwrap();
-        interface.open(&link, true);
-        let path = text_of(&link.join("test_second.py"));
-        for scope in [TestScope::File(path.clone()), TestScope::Named { path: path.clone(), name: "test_a".into() }] {
-            assert!(matches!(run(&mut interface, scope), Ok(Response::TestsStarted { .. })));
-            let (told, _) = report(&mut interface);
-            let places: Vec<_> = results(&told).map(|result| (&result.group, result.place.as_ref())).collect();
-            assert_eq!(places, [(&path, Some(&(path.clone(), 0)))]);
-        }
-    }
     end(child, interface);
 }
 

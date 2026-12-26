@@ -13,7 +13,7 @@ use crate::keys::{
 };
 use crate::printout::Printout;
 use crate::test_results::{Row, TestResults, in_words, is_failure};
-use crate::test_run::{NO_TEST, TestRun, time_in_words};
+use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun, time_in_words};
 use crate::theme::{Theme, theme};
 use crate::workspace::{Goal, Workspace};
 use gpui::{
@@ -147,7 +147,7 @@ impl Workspace {
     /// Must be called when other tests take the place of the last ones.
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
-        self.messages.retain(|message| ![NO_PLACE, NO_TEST, ONLY_ALL].contains(&message.as_str()));
+        self.messages.retain(|message| ![NO_PLACE, NO_TEST, NOT_READ, REPLACED, ONLY_ALL].contains(&message.as_str()));
     }
 
     /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.

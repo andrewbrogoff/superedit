@@ -2,9 +2,9 @@
 
 use crate::buttons::hears;
 use crate::fake::{Fake, path, stamp};
-use crate::screen::{Screen, empty_folder};
+use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::test_results::{result, tell};
-use gpui::{Modifiers, MouseButton, point, px, size};
+use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, point, px, size};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
@@ -294,7 +294,67 @@ fn a_sign_shows_what_became_of_its_test() {
     assert_eq!(asked(&fake, &mut screen), named("TestBasket"));
 }
 
-/// Neither the panel nor a sign may promise more than what ran.
+/// The editor reads a changed text on another thread. Until then it does not know the test that was just pasted.
+#[test]
+fn a_text_that_is_not_read_yet_runs_nothing() {
+    let (fake, mut screen) = open("test_a.py", "def test_a(): pass\n");
+    screen.press("ctrl-end");
+    let keys = ["ctrl-v", HERE].map(|key| Keystroke::parse(on_this_system(key).leak()).unwrap());
+    screen.cx.update(|window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("def test_new(): pass".into()));
+        for key in keys {
+            window.dispatch_keystroke(key, cx);
+        }
+    });
+    screen.cx.run_until_parked();
+    let why = "notice:This file is still being read. Try again.";
+    assert!(fake.debugging().is_empty() && screen.sees(why) && !screen.sees("button:Save all and run"));
+    screen.press(HERE).click("button:Save all and run");
+    assert_eq!(asked(&fake, &mut screen), named("test_new"));
+    assert!(!screen.sees(why));
+}
+
+/// It would run the later one, and the user would take that for this one.
+#[test]
+fn a_test_that_a_later_one_replaces_is_not_run() {
+    let text = "\
+def test_a(): pass
+def test_a(): pass
+class TestB:
+    def test_c(self): pass
+    def test_c(self): pass
+class TestB:
+    def test_a(self): pass
+    def test_d(self): pass
+if WINDOWS:
+    def test_e(): pass
+else:
+    def test_e(): pass
+";
+    let why = "notice:A later one with the same name replaces this test, so Python never runs it.";
+    let last = |line| match line {
+        1 => Some("test_a"),
+        5 => Some("TestB"),
+        6 => Some("TestB::test_a"),
+        7 => Some("TestB::test_d"),
+        9 | 11 => Some("test_e"),
+        _ => None,
+    };
+    for line in (0..12).filter(|line| ![8, 10].contains(line)) {
+        let (fake, mut screen) = open("test_a.py", text);
+        (0..line).for_each(|_| _ = screen.press("down"));
+        screen.press(HERE);
+        match last(line) {
+            Some(name) => assert_eq!(asked(&fake, &mut screen), named(name), "line {line}"),
+            None => assert!(fake.debugging().is_empty() && screen.sees(why), "line {line}"),
+        }
+    }
+    // The same with a click.
+    let (fake, mut screen) = open("test_a.py", "class TestA:\n    def test_b(self): pass\nclass TestA: pass\n");
+    screen.click("button:Run TestA::test_b");
+    assert!(fake.debugging().is_empty() && screen.sees(why));
+}
+
 /// Python only knows the last one of a name in the same place. pytest says in which line it is.
 #[test]
 fn of_tests_with_the_same_name_only_the_one_that_ran_has_a_result() {
@@ -339,6 +399,7 @@ class TestE(Elsewhere): pass
     assert_eq!(has_result, [true, false, false, false, true, true, true, true]);
 }
 
+/// Neither the panel nor a sign may promise more than what ran.
 #[test]
 fn one_test_that_has_passed_is_not_taken_for_all() {
     let (fake, mut screen) = open("test_a.py", TESTS);

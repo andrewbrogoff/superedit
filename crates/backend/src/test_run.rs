@@ -59,7 +59,7 @@ impl TestRun {
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
         let report = (runner == TestRunner::Pytest || reporter.is_some())
-            .then(|| TestReport::new(folder, &mut command, reporter))
+            .then(|| TestReport::new(&mut command, reporter))
             .transpose();
         let report = report.map_err(|error| {
             Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))

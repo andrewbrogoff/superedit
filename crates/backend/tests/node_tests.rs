@@ -59,13 +59,6 @@ fn version() -> (u64, u64) {
 #[test]
 fn only_cases_count_and_the_output_cannot_invent_one() {
     let folder = empty_folder("node tests");
-    // Node only learns the real path. The results must have the one by which the folder was opened.
-    #[cfg(unix)]
-    let folder = {
-        fs::create_dir(folder.join("real")).unwrap();
-        std::os::unix::fs::symlink("real", folder.join("link")).unwrap();
-        folder.join("link")
-    };
     let file = folder.join("math.test.cjs");
     let cases = r#"const {describe, it, test} = require('node:test');
 const assert = require('node:assert/strict');

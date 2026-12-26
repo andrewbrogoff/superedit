@@ -12,7 +12,7 @@ use crate::highlight::{Highlighter, Language, start_of};
 use crate::icon::RUN;
 use crate::keys::RunTest;
 use crate::test_panel::{FADED, render_sign, sign_of};
-use crate::test_run::{NO_TEST, TestRun};
+use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -33,6 +33,8 @@ struct LikelyTest {
     place: Range<usize>,
     /// Where its own name is.
     sign_at: usize,
+    /// The number of the node in which it stands, such as the text of a class or one branch of an `if`.
+    parent: Option<usize>,
 }
 
 /// Whether pytest looks for tests in a file with this name. `tests.py` and names that end in `_tests` are for Django, whose projects have
@@ -84,7 +86,9 @@ impl Highlighter {
                         if is_class {
                             around.push(found.len());
                         }
-                        found.push(LikelyTest { name, place: decorated.unwrap_or(node).byte_range(), sign_at });
+                        let whole = decorated.unwrap_or(node);
+                        let parent = whole.parent().map(|parent| parent.id());
+                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, parent });
                     }
                     is_test_class
                 }
@@ -147,11 +151,22 @@ impl Editor {
         in_view.collect()
     }
 
-    /// The smallest test around the caret, or else the class, or else the whole file. `None` if this is no file with tests.
-    fn tests_at_caret(&self) -> Option<TestScope> {
-        let path = self.document.path().filter(|path| may_have_tests(path))?.to_owned();
-        let line = self.whole_line(self.line_of(self.lead().head));
-        Some(match self.likely_tests(line).pop() {
+    /// The smallest test around a line, or else the class, or else the whole file. If nothing can be run, this says why.
+    fn tests_around(&self, line: u32) -> Result<TestScope, &'static str> {
+        let path = self.document.path().filter(|path| may_have_tests(path)).ok_or(NO_TEST)?.to_owned();
+        if !self.highlighter.as_ref().is_some_and(Highlighter::is_read) {
+            return Err(NOT_READ);
+        }
+        // pytest would run the later one. This looks through the rest of the file, so it is not done for each sign that is drawn.
+        let is_replaced = |test: &LikelyTest| {
+            let later = self.likely_tests(test.place.end..self.document.len());
+            later.iter().any(|other| other.parent == test.parent && other.name == test.name)
+        };
+        let mut around = self.likely_tests(self.whole_line(line));
+        if around.iter().any(is_replaced) {
+            return Err(REPLACED);
+        }
+        Ok(match around.pop() {
             Some(LikelyTest { name, .. }) => TestScope::Named { path, name },
             None => TestScope::File(path),
         })
@@ -183,9 +198,14 @@ impl Workspace {
         if self.test_panel.focus.contains_focused(window, cx) {
             return self.run_chosen_tests(window, cx);
         }
-        match self.editor().and_then(|editor| editor.read(cx).tests_at_caret()) {
-            Some(scope) => self.run_tests(TestRunner::Pytest, scope, window, cx),
-            None => self.tell(NO_TEST.into(), cx),
+        let editor = self.editor().map(|editor| editor.read(cx));
+        self.run_tests_around(editor.map_or(0, |editor| editor.line_of(editor.lead().head)), window, cx);
+    }
+
+    fn run_tests_around(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        match self.editor().map_or(Err(NO_TEST), |editor| editor.read(cx).tests_around(line)) {
+            Ok(scope) => self.run_tests(TestRunner::Pytest, scope, window, cx),
+            Err(why) => self.tell(why.into(), cx),
         }
     }
 
@@ -213,7 +233,7 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.run_tests(TestRunner::Pytest, test.clone(), window, cx);
+                workspace.run_tests_around(line, window, cx);
             }))
     }
 }
