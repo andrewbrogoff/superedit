@@ -339,10 +339,13 @@ fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
         let history = sandbox.history();
         history.record().unwrap();
         assert_eq!(sandbox.contents("a"), [b"of the first\n"]);
-        sandbox.write("gone", "gone\n");
-        history.record().unwrap();
-        fs::remove_file(current.join("gone")).unwrap();
-        history.record().unwrap();
+        for name in ["gone", "back"] {
+            sandbox.write(name, "content\n");
+            history.record().unwrap();
+            fs::remove_file(current.join(name)).unwrap();
+            history.record().unwrap();
+        }
+        sandbox.write("back", "content\n");
         fs::create_dir(sandbox.home.join("other")).unwrap();
         fs::write(sandbox.home.join("other/b"), "of the second\n").unwrap();
         fs::remove_file(&current).unwrap();
@@ -350,7 +353,7 @@ fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
         assert!(matches!(history.record(), Err(Failure::Failed(reason)) if reason.contains("another folder")));
         assert!(!sandbox.everything().contains("second"));
         let deleted: Vec<_> = history.deleted().unwrap().into_iter().map(|file| file.path).collect();
-        assert_eq!(deleted, [sandbox.path("gone")], "`a` is still in the first project");
+        assert_eq!(deleted, [sandbox.path("gone")], "the other one is back in the first project");
         sandbox.record();
         assert_eq!((sandbox.contents("a").len(), sandbox.contents("b").len()), (0, 1));
     });
@@ -366,9 +369,9 @@ fn a_folder_that_is_closed_for_a_moment_loses_nothing() {
         let sandbox = Sandbox { root: root.clone(), opened: root.clone(), ..sandbox };
         let set_rights = |path: &Path, rights| fs::set_permissions(path, fs::Permissions::from_mode(rights)).unwrap();
         sandbox.write("temp/deep/file", "content\n");
-        sandbox.write("gone", "gone\n");
+        sandbox.write("gone/file", "content\n");
         sandbox.record();
-        fs::remove_file(root.join("gone")).unwrap();
+        fs::remove_dir_all(root.join("gone")).unwrap();
         // With the right 1 alone, a folder can be entered, but nobody learns what is in it.
         for (folder, rights) in [("temp", 0), ("temp", 0o100), ("temp/deep", 0), ("", 0o100)] {
             set_rights(&root.join(folder), rights);
@@ -383,7 +386,7 @@ fn a_folder_that_is_closed_for_a_moment_loses_nothing() {
             sandbox.record();
             assert_eq!(sandbox.contents("temp/deep/file"), [b"content\n"]);
         }
-        assert_eq!(sandbox.deleted(), [sandbox.path("gone")]);
+        assert_eq!(sandbox.deleted(), [sandbox.path("gone/file")]);
         // What is behind a link is gone all the same.
         let closed = sandbox.home.join("closed");
         fs::create_dir_all(&closed).unwrap();
