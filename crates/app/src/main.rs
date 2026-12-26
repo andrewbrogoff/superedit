@@ -1,6 +1,8 @@
 //! The superedit program. It reads the command line and starts the interface, the server for agents,
 //! or the backend if the interface asks for that.
 
+#[cfg(unix)]
+use backend::terminal::child as run_terminal;
 use std::env;
 use std::ffi::OsString;
 use std::path::Path;
@@ -15,15 +17,15 @@ const USAGE: &str = "usage: superedit [folder]
   mcp      answer an AI agent that works in this folder; the program that runs the agent starts this
   --smoke  show some code until the standard input ends (for automated tests)";
 
+const TERMINAL: &str = if cfg!(windows) { "--terminal-host" } else { "--terminal-child" };
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     let (folder, smoke) = match arguments.as_slice() {
         [] => (None, false),
         [only] if only == "--smoke" => (None, true),
-        #[cfg(unix)]
-        [role, rest @ ..] if role == "--terminal-child" => return backend::terminal::child(rest),
-        #[cfg(windows)]
-        [role] if role == "--terminal-host" => return backend::terminal::host(),
+        // Only for our own use: this is how the backend starts each terminal.
+        [role, rest @ ..] if role == TERMINAL => return run_terminal(rest),
         // Only for our own use: this is how the interface starts its backend.
         [only] if only == "--backend" => {
             run_backend(backend::run);
@@ -49,6 +51,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The backend sends what to start later.
+#[cfg(windows)]
+fn run_terminal(_: &[OsString]) -> ExitCode {
+    backend::terminal::host()
 }
 
 /// Without a folder it is the one that we were started in.
