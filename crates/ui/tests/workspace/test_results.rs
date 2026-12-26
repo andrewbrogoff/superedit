@@ -609,7 +609,9 @@ fn node_tells_what_ran_and_where_without_promising_a_total() {
     let one = result("a.test.js", "math > one", TestOutcome::Failed, "wrong");
     tell(&fake, &mut screen, vec![TestNews::Found(1), one]);
     assert!(screen.sees("why:Running: 1 failed") && screen.sees("test:a.test.js: 1 failed"));
-    tell(&fake, &mut screen, vec![TestNews::End]);
+    let helper = result("helper.js", "", TestOutcome::NoTests, "");
+    tell(&fake, &mut screen, vec![TestNews::Found(1), helper, TestNews::End]);
+    assert!(screen.sees("test:helper.js: no tests reported"));
     fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
     screen.press("alt-4 down down");
     assert_eq!(beside(&mut screen), "wrong");

@@ -83,6 +83,9 @@ pub(crate) struct Group {
 
 impl Group {
     pub fn sum(&self) -> String {
+        if self.counts[TestOutcome::NoTests as usize] == 1 && self.failed.len() + self.others.len() == 1 {
+            return in_words(TestOutcome::NoTests).into();
+        }
         sum(&self.counts)
     }
 }

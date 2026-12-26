@@ -64,6 +64,7 @@ module.exports = async function* report(source) {
             return;
         }
         if (!['test:dequeue', 'test:start', 'test:pass', 'test:fail'].includes(type)) return;
+        // A failed root hook names the file but points at the hook instead of line one.
         const file = data.nesting === 0 && resolve(data.name) === group &&
             (!data.file || data.line === 1 && data.column === 1 || data.details?.error?.failureType === 'hookFailed');
         if (type === 'test:start') {
