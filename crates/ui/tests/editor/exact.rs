@@ -716,7 +716,7 @@ fn a_text_over_several_lines_is_seen_without_a_pause_in_typing() {
 }
 
 /// Some of the pieces cut out of finished code go wrong when they are typed again. Mostly, the cut goes through a text: its rest looks
-/// like code, and the code behind it like a text. How many they are may only go down.
+/// like code, and the code behind it like a text. These two are known, and there may be no others.
 #[test]
 fn a_piece_that_is_typed_again_comes_out_as_it_was() {
     let mut wrong = String::new();
@@ -734,11 +734,12 @@ fn a_piece_that_is_typed_again_comes_out_as_it_was() {
             }
         }
     }
-    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+    let known = [r#"Python "\"" after "lass=ABCMeta):\n    \"""#, r#"JavaScript "e({" after " onClick={() => clos""#];
+    assert_eq!(wrong.lines().collect::<Vec<_>>(), known);
 }
 
 /// Where two brackets close something side by side, one is taken away and typed again. The one that is left must not stand in for it.
-/// It only does where more of them are open in the lines above, because the missing one could be theirs. That may only become rarer.
+/// It only does where more of them are open in the lines above, because the missing one could be theirs. Only these two are known.
 #[test]
 fn a_bracket_beside_the_same_one_is_not_mistaken_for_it() {
     let mut wrong = String::new();
@@ -748,14 +749,15 @@ fn a_bracket_beside_the_same_one_is_not_mistaken_for_it() {
             let mut screen = open(*language, [&code[..place], &code[place + 1..]]);
             screen.type_text(&code[place..=place]);
             if screen.text() != *code {
-                wrong += &format!("{language:?} {:?}\n", &code[..place + 2]);
+                wrong += &format!("{language:?} {:?}\n", &code[place.saturating_sub(15)..place + 2]);
             }
         }
     }
-    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+    let known = [r#"Cpp ", T>> all{{1, {}}""#, r#"Cpp "}, {2, T(8'000)}}""#];
+    assert_eq!(wrong.lines().collect::<Vec<_>>(), known);
 }
 
-/// The same with a bracket missing somewhere, when one of the next lines is typed again. How many go wrong may only go down.
+/// The same with a bracket missing somewhere, when one of the next lines is typed again. Only these two are known.
 #[test]
 fn a_missing_bracket_does_not_matter_in_other_lines() {
     let mut wrong = String::new();
@@ -785,7 +787,11 @@ fn a_missing_bracket_does_not_matter_in_other_lines() {
             }
         }
     }
-    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+    let known = [
+        r#"JavaScript "} else {" without ( in "te(\"\");\n  useEffect(""#,
+        r#"JavaScript "} else {" without { in "/[\"'(]/.test(text)) ""#,
+    ];
+    assert_eq!(wrong.lines().collect::<Vec<_>>(), known);
 }
 
 /// There is no difference between a bracket that the editor has closed and any other.

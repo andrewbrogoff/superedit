@@ -141,6 +141,9 @@ fn receive(message: Message, calls: &Calls) -> io::Result<()> {
         "ping" => answer(&id, json!({})),
         "tools/list" => answer(&id, json!({ "tools": tools() })),
         "tools/call" if params["name"] != "folder" => refuse(Some(&id), INVALID_PARAMETERS, "There is no such tool"),
+        "tools/call" if ![Value::Null, json!({})].contains(&params["arguments"]) => {
+            refuse(Some(&id), INVALID_PARAMETERS, "This tool takes no arguments")
+        }
         "tools/call" if calls.lock().ids.len() == MAX_WAITING => {
             refuse(Some(&id), BUSY, "Too many calls are waiting. Try again")
         }

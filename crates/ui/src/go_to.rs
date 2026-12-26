@@ -18,6 +18,7 @@ use protocol::{Failure, Request, Response};
 use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path};
 use std::sync::Arc;
 use std::{iter, mem};
+use text::{place, split_place};
 
 /// How many files count as open lately.
 const MOST_RECENT: usize = 50;
@@ -200,10 +201,10 @@ impl Workspace {
     /// The path to look for. Compilers write a place as `./src/main.rs:12:5` or with the whole path, and there can be words before it,
     /// such as `panicked at src/main.rs:12:5` or `at run (src/main.rs:12:5)`. So all ends of the text follow that can be the path.
     fn typed_paths(&self, text: &str) -> Vec<String> {
-        let (path, goal) = split(text);
+        let (path, place) = split_place(text);
         let path = path.trim().trim_end_matches(':');
         let starts = path.match_indices(|sign: char| sign.is_whitespace() || "([\"'`".contains(sign));
-        let starts = starts.filter(|_| goal.is_some() && path.len() < LONGEST_LINE);
+        let starts = starts.filter(|_| place.is_some() && path.len() < LONGEST_LINE);
         let ends = starts.map(|(start, sign)| path[start + sign.len()..].trim_start());
         iter::once(path).chain(ends).map(|end| self.path_inside(end).trim_start_matches("./").into()).collect()
     }
@@ -245,7 +246,7 @@ impl Workspace {
         let first_comes = self.first_list_comes();
         let Some(open) = &self.picking else { return };
         let text = open.view.read(cx).text(cx);
-        let goal = if open.is_for_file { line_alone(&text) } else { place(&text) };
+        let goal = if open.is_for_file { line_alone(&text) } else { place(&text).map(shown) };
         if let Some((goal, editor)) = goal.zip(self.editor().cloned()) {
             self.way_back.extend(self.here(cx));
             self.close_picker(window, cx);
@@ -258,31 +259,17 @@ impl Workspace {
             // A file in another folder has its whole path, which takes the place of the open one.
             let path = Path::new(&self.tree.root).join(path.replace('/', MAIN_SEPARATOR_STR));
             self.close_picker(window, cx);
-            self.leave_for(path.display().to_string(), split(&text).1, window, cx);
+            self.leave_for(path.display().to_string(), split_place(&text).1.map(shown), window, cx);
         }
     }
 }
 
-/// Takes the place in a file off a text such as `main.rs:12:5`. The rest of a message of a compiler goes too.
-fn split(text: &str) -> (&str, Option<Goal>) {
-    let colon = text.match_indices(':').find_map(|(colon, _)| Some((colon, place(&text[colon + 1..])?)));
-    colon.map_or((text, None), |(colon, goal)| (&text[..colon], Some(goal)))
-}
-
 /// Reads a place without a file, such as `:12`. It is one in the document in front.
 fn line_alone(text: &str) -> Option<Goal> {
-    let (path, goal) = split(text);
-    goal.filter(|_| path.trim().is_empty())
+    let (path, place) = split_place(text);
+    place.filter(|_| path.trim().is_empty()).map(shown)
 }
 
-/// Reads a line, or a line and a column, such as `12:5`. Some compilers write more right behind that, such as `12:5 - error`.
-fn place(text: &str) -> Option<Goal> {
-    let number = |part: &str| {
-        let digits = part.trim();
-        let is_number = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
-        is_number.then(|| digits.parse().unwrap_or(usize::MAX)) // Any number that large is behind the end.
-    };
-    let (line, rest) = text.split_once(':').unwrap_or((text, ""));
-    let column = rest.split(|letter: char| !letter.is_ascii_digit()).next().and_then(number);
-    Some(Goal::Shown { line: number(line)?, column: column.unwrap_or(1) })
+fn shown((line, column): (usize, usize)) -> Goal {
+    Goal::Shown { line, column }
 }
