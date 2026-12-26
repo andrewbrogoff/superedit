@@ -1,6 +1,5 @@
 //! Run the terminal tests in their own process so they can count file descriptors and start the same binary.
 
-#[cfg(unix)]
 #[path = "../support/mod.rs"]
 mod support;
 #[cfg(unix)]
@@ -26,5 +25,10 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(not(unix))]
-fn main() {}
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    windows::run()
+}

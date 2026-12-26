@@ -18,7 +18,7 @@ mod files;
 mod git;
 mod language;
 mod save;
-#[cfg(unix)]
+#[cfg_attr(windows, path = "terminal/windows.rs")]
 pub mod terminal;
 mod tools;
 mod walk;

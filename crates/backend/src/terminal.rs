@@ -2,12 +2,14 @@
 //! directory and wait for registration before any code from the project runs. The worker reads through `unix`.
 
 mod control;
+mod launch;
 mod process;
 mod session;
 mod unix;
 
 pub use alacritty_terminal::event::WindowSize;
 pub use control::{Control, Terminals};
+pub use launch::Launch;
 pub use session::{SWEEP, Session, end_sessions};
 pub use unix::{Activity, Terminal};
 
@@ -44,14 +46,6 @@ pub fn shell() -> io::Result<ToolCommand> {
     };
     let args = if cfg!(target_os = "macos") { vec!["-l".into()] } else { vec![] };
     Ok(ToolCommand { program, args })
-}
-
-/// Only a shell can have idle prompt helpers.
-pub enum Launch {
-    /// A prompt waiting for commands.
-    Shell(ToolCommand),
-    /// A program that counts as work even before the first key.
-    Program(ToolCommand),
 }
 
 /// Starts on a worker. `register` gets the session leader and must return success only after the interface
