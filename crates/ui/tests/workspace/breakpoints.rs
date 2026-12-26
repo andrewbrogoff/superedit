@@ -160,6 +160,8 @@ fn of_two_equal_lines_the_deleted_one_loses_its_breakpoint() {
         // What is left of the line stands somewhere else.
         ("a\nabc", 1, "end shift-down delete", &[0]),
         ("  go()\n  go()\nend", 0, "right right shift-down delete", &[0]),
+        // The line above it was typed over, and its first letter too.
+        ("one\ntwo\nthree", 2, "down shift-down shift-right x", &[]),
     ];
     for (text, line, keys, expected) in steps {
         let (_fake, mut screen) = open(text);

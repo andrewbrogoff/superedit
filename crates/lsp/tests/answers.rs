@@ -5,10 +5,12 @@ use lsp::answer::{Refusal, Source, read};
 use proptest::prelude::*;
 use protocol::{Base, Completion, Failure, LanguageAsk, Location, Place, Response, Stamp, TextEdit};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 use text::Point;
 
 const FILE: &str = if cfg!(windows) { r"C:\project\a.py" } else { "/project/a.py" };
 const OPEN: Base = Base::Version(1);
+const FORMAT: LanguageAsk = LanguageAsk::Format { tab: 4, spaces: true };
 
 fn read_with(ask: &LanguageAsk, caret: Point, answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
     let at = Place { path: FILE.into(), version: 1, point: caret };
@@ -60,13 +62,15 @@ fn exists(point: Point, places: &[Point]) -> bool {
 
 proptest! {
     #[test]
-    fn a_rename_is_accepted_exactly_if_every_place_exists_and_no_edits_overlap(
+    fn edits_are_accepted_exactly_if_every_place_exists_and_no_two_overlap(
         text in "[ab😀é\n\r]{0,12}",
         ends in prop::collection::vec(((0u32..5, 0u32..7), (0u32..5, 0u32..7)), 1..4),
     ) {
         let ends: Vec<_> = ends.into_iter().map(|((a, b), (c, d))| (point(a, b), point(c, d))).collect();
         let edits: Vec<Value> = ends.iter().map(|(start, end)| json!({ "range": range(*start, *end), "newText": "x" })).collect();
-        let answer = rename_with(json!({ "changes": { address(): edits } }), &text, OPEN);
+        let answer = rename_with(json!({ "changes": { address(): &edits } }), &text, OPEN);
+        let formatted = read_with(&FORMAT, point(0, 0), json!(edits), &text, OPEN);
+        prop_assert_eq!(formatted.is_ok(), answer.is_ok(), "{:?}", formatted);
 
         let places = all_places(&text);
         let all_exist = ends.iter().all(|(start, end)| start <= end && exists(*start, &places) && exists(*end, &places));
@@ -211,6 +215,7 @@ fn a_backwards_or_unreadable_answer_breaks_the_protocol() {
         (LanguageAsk::Definition, json!("a.py")),
         (LanguageAsk::Complete, json!([{ "name": "label is missing" }])),
         (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": [] })),
+        (FORMAT, json!([{ "newText": "range is missing" }])),
     ] {
         let refused = read_with(&ask, point(0, 0), answer.clone(), "abc", OPEN);
         assert!(matches!(refused, Err(Refusal::Broken(_))), "{answer} gave {refused:?}");
@@ -245,4 +250,48 @@ fn a_file_may_be_listed_in_parts_but_not_under_two_addresses() {
     let same_file = address().replace("a.py", "%61.py");
     let twice = json!({ "documentChanges": [part(address(), 0), part(same_file, 0)] });
     assert!(matches!(rename_with(twice, "abc", OPEN), Err(Refusal::Broken(_))));
+}
+
+#[test]
+fn a_formatter_can_have_nothing_to_change() {
+    for answer in [Value::Null, json!([])] {
+        assert_eq!(read_with(&FORMAT, point(0, 0), answer, "abc", OPEN), Ok(Response::Edits(vec![])));
+    }
+}
+
+/// clangd counts the CR as a part of the line, and sorts includes with an edit that ends behind it.
+#[test]
+fn a_line_ending_that_stays_is_not_put_in_again() {
+    let insert_after = |text: &str, end: Point, new: &str| {
+        let answer = json!([{ "range": range(point(0, 0), end), "newText": new }]);
+        let Ok(Response::Edits(edits)) = read_with(&FORMAT, point(0, 0), answer, text, OPEN) else {
+            panic!("{text:?}")
+        };
+        edits[0].insert.clone()
+    };
+    assert_eq!(insert_after("é😀\r\na\r\n", point(1, 2), "a\r\né😀\r"), "a\r\né😀");
+    assert_eq!(insert_after("é😀\r\na\r\n", point(0, 4), "b\r"), "b");
+    assert_eq!(insert_after("a\r\n", point(0, 2), "b"), "b");
+    // Here the old one is replaced, or a new one is wanted.
+    assert_eq!(insert_after("a\rb", point(1, 0), "c\r"), "c\r");
+    assert_eq!(insert_after("é😀\rb", point(0, 3), "c\r"), "c\r");
+    // Two edits in one line, and one in the next, which is shorter.
+    let edit = |line, start, end, new| json!({ "range": range(point(line, start), point(line, end)), "newText": new });
+    let answer = json!([edit(0, 0, 1, "x"), edit(0, 1, 4, "y\r"), edit(1, 0, 2, "z\r")]);
+    let Ok(Response::Edits(edits)) = read_with(&FORMAT, point(0, 0), answer, "abc\r\na\r\n", OPEN) else {
+        panic!("refused")
+    };
+    assert_eq!(edits.iter().map(|edit| edit.insert.as_str()).collect::<Vec<_>>(), ["x", "y", "z"]);
+}
+
+/// Going through the text from its start for each edit takes minutes, and all other questions wait meanwhile.
+#[test]
+fn many_edits_with_line_endings_take_no_longer_than_few() {
+    let edit = |line| json!({ "range": range(point(line, 0), point(line, 2)), "newText": "b\r" });
+    let answer = (0..100_000).map(edit).collect();
+    let start = Instant::now();
+    let answer = read_with(&FORMAT, point(0, 0), Value::Array(answer), &"a\r\n".repeat(100_000), OPEN);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    let Ok(Response::Edits(edits)) = answer else { panic!("refused") };
+    assert!(edits.iter().all(|edit| edit.insert == "b"));
 }

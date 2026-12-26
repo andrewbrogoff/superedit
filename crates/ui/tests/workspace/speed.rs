@@ -13,7 +13,9 @@
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::real::{PATIENCE, Story};
 use crate::screen::{Screen, empty_folder, on_this_system};
-use gpui::{AnyWindowHandle, HeadlessAppContext, Keystroke, px, size};
+use gpui::{
+    AnyWindowHandle, HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, point, px, size,
+};
 use protocol::{ChangeKind, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, ToBackend};
 use std::path::Path;
 use std::sync::Arc;
@@ -128,6 +130,37 @@ fn the_largest_document_stays_usable() {
     let line = "let a = \"b\";\n";
     let (most, _) = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()), false);
     assert!(most < 3 * FRAME, "{most:?}");
+}
+
+/// While the bar is open, each letter in the text or in the field starts a search in all of it.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn finding_text_holds_up_no_key_in_the_largest_document() {
+    let line = "let a = \"b\";\n";
+    let text = line.repeat((8 * 1024 * 1024 - 1000) / line.len());
+    let fake = Fake::with_files(&[("big.txt", &text)]);
+    let mut opened = open(&fake, &empty_folder("speed"));
+    for key in ["down", "enter", "ctrl-f", "alt-x"] {
+        time_of(&[key], &fake, &mut opened);
+    }
+    let mut check = |place: &str, keys: &[&str], is_edited: bool| {
+        let mut times: Vec<_> = (0..10).flat_map(|_| keys).map(|key| time_of(&[key], &fake, &mut opened)).collect();
+        times.sort();
+        let (most, slowest) = (times[times.len() * 95 / 100], times[times.len() - 1]);
+        println!("finding in 8 MiB, keys in the {place}: 95% within {most:?}, slowest {slowest:?}");
+        assert!(most < FRAME && slowest < LONGEST);
+        let (cx, window) = &mut opened;
+        let workspace = window.downcast::<Workspace>().unwrap();
+        let now = cx.update(|cx| workspace.read(cx).unwrap().editor().unwrap().read(cx).buffer().text());
+        assert_eq!(now != text, is_edited, "the keys have gone elsewhere");
+        // Then a click into the text.
+        let (position, button, modifiers, click_count) =
+            (point(px(1000.0), px(600.0)), MouseButton::Left, Modifiers::none(), 1);
+        let click = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+        cx.update_window(*window, |_, window, cx| window.dispatch_event(click.to_platform_input(), cx)).unwrap();
+    };
+    check("field", &["l", "e", "t", ".", "*", "f3", "shift-f3", "backspace", "backspace", "enter"], false);
+    check("text", &["x", "y", "f3", "z", "backspace", "shift-f3"], true);
 }
 
 /// Another program has written the file anew, and every breakpoint looks for its line.
