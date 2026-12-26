@@ -126,12 +126,15 @@ impl Terminals {
                 }
             }
             action => {
-                if let Some(worker) = self.0.get_mut(&id)
-                    && worker.registered
-                    && (worker.shared.takes_input.load(Relaxed)
-                        || !matches!(action, TerminalAction::Input(_) | TerminalAction::Answer(_)))
-                    && worker.actions.send(action).is_ok()
-                {
+                let Some(worker) = self.0.get_mut(&id) else { return };
+                let is_wanted = match action {
+                    // The window says each size once, also while the shell starts. It then waits in the queue.
+                    TerminalAction::Resize(_) => true,
+                    TerminalAction::Input(_) | TerminalAction::Answer(_) => worker.shared.takes_input.load(Relaxed),
+                    _ => worker.registered,
+                };
+                // Any byte in the socket before that of Registered would count as it.
+                if is_wanted && worker.actions.send(action).is_ok() && worker.registered {
                     worker.wake();
                 }
             }

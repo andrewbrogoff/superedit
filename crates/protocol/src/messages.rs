@@ -36,7 +36,7 @@ pub enum ToBackend {
 /// A command that needs no answer of its own. One that makes no sense, such as a size of zero, ends its terminal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalAction {
-    /// The interface can now clean up if the backend dies. Until then only `Stop` counts.
+    /// The interface can now clean up if the backend dies. Until then only `Stop` and `Resize` count.
     Registered,
     /// One key or one paste. The program gets this and each `Answer` in the order in which they were sent.
     /// Nobody takes any before `TerminalStarted` or after the end of the shell.
@@ -45,7 +45,7 @@ pub enum TerminalAction {
     /// What the terminal itself says when a program asks, such as where the cursor is. The user did nothing, so this is not their first
     /// key, and nobody hears about it if it does not fit.
     Answer(Vec<u8>),
-    /// The window shows this many cells now.
+    /// The window shows this many cells now. The shell gets the newest size even if it was still starting.
     Resize(TerminalSize),
     /// The interface has worked through its output up to here. Without this, the output soon pauses, and with it the program.
     Parsed {

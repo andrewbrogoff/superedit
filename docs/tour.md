@@ -546,6 +546,8 @@ This part is in the window's process. No panel shows it yet, so only tests use i
    `Terminal::picture`. So there is at most one for each time that the window draws, and none while the terminal is hidden. After that, the window first gets
    an old picture, and a signal once the new one is there. If a program says that it is in the middle of an update, the rows stay as they were, for at most 150 ms.
 6. `Terminal::resize` only notes the size. The thread takes the newest one before it goes on, changes the rows and sends it to the backend.
+   It says each size only once, so the backend keeps one that comes while the shell still starts, in the queue of the worker. `Screen::resize` halves the width at most, again and
+   again, because alacritty_terminal splits all rows before it drops the oldest.
 7. `Terminal::finish` notes whether the shell has exited or the backend is gone. The last picture stays, and it still follows the size and the theme.
 
 ## Saving a file

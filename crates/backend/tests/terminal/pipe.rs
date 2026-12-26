@@ -22,12 +22,13 @@ const SIZE: TerminalSize = TerminalSize { columns: 80, rows: 24, cell_width: 8, 
 const SHELL: &str = "#!/bin/sh\n: > ran\nstty -echo\nprintf R\nread -r line\neval \"$line\"\n";
 
 pub fn run() {
-    let tests: [(&str, fn()); 22] = [
+    let tests: [(&str, fn()); 23] = [
         ("flow", flow),
         ("cancelled_after_registration", cancelled_after_registration),
         ("numbers", numbers),
         ("running_programs", running_programs),
         ("answer_before_the_first_key", answer_before_the_first_key),
+        ("resized_while_it_starts", resized_while_it_starts),
         ("slow_window", slow_window),
         ("late_window", late_window),
         ("full_in_both_directions", full_in_both_directions),
@@ -334,6 +335,21 @@ fn answer_before_the_first_key() {
     window.close();
 }
 
+/// The user can drag the edge of the panel before the shell is there.
+fn resized_while_it_starts() {
+    let mut window = Window::open("resized-start");
+    let (id, _) = window.begin();
+    for columns in [70, 60] {
+        window.tell(id, TerminalAction::Resize(TerminalSize { columns, rows: 18, ..SIZE }));
+    }
+    window.tell(id, TerminalAction::Registered);
+    window.read_until(id, "R");
+    window.tell(id, TerminalAction::Input(b"stty size; exit 0\n".to_vec()));
+    assert_eq!(window.finish(id), ended(0));
+    assert!(window.shells[&id].output.ends_with(b"R18 60\r\n"));
+    window.close();
+}
+
 fn slow_window() {
     let mut window = Window::open("slow-window");
     let id = window.start("dd if=/dev/zero bs=1024 count=1024 2>/dev/null; printf LAST; exit 7");
@@ -445,6 +461,8 @@ fn job_after_the_shell() {
 fn never_registered() {
     let mut window = Window::open("never-registered");
     let (id, _) = window.begin();
+    // Only Registered lets the shell start.
+    window.tell(id, TerminalAction::Resize(SIZE));
     let start = Instant::now();
     // The ten seconds must not begin again each time, or they would never end.
     while !window.interface.is_answered(id) {

@@ -29,10 +29,14 @@ enum Step<'a> {
     EndUpdate,
 }
 
-/// Mostly small, because a large screen takes a hundred times as long. One in sixteen can be anything.
+/// Mostly small, because a large screen takes a hundred times as long. One side in sixteen can be anything, but never both at once:
+/// a single input would then take seconds.
 fn size(columns: u16, rows: u16, cell_width: u16, cell_height: u16) -> TerminalSize {
-    let is_wild = cell_width % 16 == 1;
-    let (columns, rows) = if is_wild { (columns, rows) } else { (columns % 40, rows % 12) };
+    let (columns, rows) = match cell_width % 16 {
+        1 => (columns, rows % 12),
+        2 => (columns % 40, rows),
+        _ => (columns % 40, rows % 12),
+    };
     TerminalSize { columns, rows, cell_width, cell_height }
 }
 

@@ -217,11 +217,14 @@ impl Screen {
     /// Changes the size, if this one is [`possible`]. Long lines are wrapped anew.
     pub fn resize(&mut self, size: TerminalSize) {
         let size = possible(size);
-        // The wider rows must fit before there are any.
-        self.grid.term.set_options(config(history(self.grid.size).min(history(size))));
-        self.grid.term.resize(cells(size));
-        self.grid.term.set_options(config(history(size)));
-        self.grid.size = size;
+        while self.grid.size != size {
+            // alacritty_terminal splits all rows before it drops the oldest. Half the width at a time, that is never much more than fits.
+            let columns = size.columns.max(self.grid.size.columns.div_ceil(2));
+            self.grid.size = TerminalSize { columns, ..size };
+            // First, so that wider rows fit before there are any, and more narrow ones are kept.
+            self.grid.term.set_options(config(history(self.grid.size)));
+            self.grid.term.resize(cells(self.grid.size));
+        }
         self.has_changed = true;
     }
 
@@ -428,7 +431,7 @@ macro_rules! pass_on {
     };
 }
 
-/// What the parser finds goes to the `Term`, except for four methods here. Those that are missing do nothing, on purpose: links would need
+/// What the parser finds goes to the `Term`, except for five methods here. Those that are missing do nothing, on purpose: links would need
 /// a limit, a program must not get at the clipboard, and the rest has no effect in `Term` or is switched off there.
 impl Handler for Limited {
     fn input(&mut self, character: char) {
@@ -449,6 +452,12 @@ impl Handler for Limited {
         self.said.answer(&format!("\x1b[4;{};{}t", rows * cell_height, columns * cell_width));
     }
 
+    fn reset_state(&mut self) {
+        self.term.reset_state();
+        // `Term` forgets the title, but tells nobody.
+        self.said.0.borrow_mut().title.clear();
+    }
+
     pass_on! {
         set_title(title: Option<String>), push_title(), pop_title(),
         set_cursor_style(style: Option<CursorStyle>), set_cursor_shape(shape: CursorShape),
@@ -465,7 +474,7 @@ impl Handler for Limited {
         set_active_charset(index: CharsetIndex), configure_charset(index: CharsetIndex, charset: StandardCharset),
         set_mode(mode: Mode), unset_mode(mode: Mode), report_mode(mode: Mode),
         set_private_mode(mode: PrivateMode), unset_private_mode(mode: PrivateMode), report_private_mode(mode: PrivateMode),
-        set_keypad_application_mode(), unset_keypad_application_mode(), reset_state(), decaln(),
+        set_keypad_application_mode(), unset_keypad_application_mode(), decaln(),
         identify_terminal(intermediate: Option<char>), device_status(number: usize), text_area_size_chars()
     }
 }

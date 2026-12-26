@@ -274,6 +274,7 @@ fn a_long_title_is_left_out() {
         assert_eq!(title_after(&["\x1b", sign, "]2;", &most, "x\x07after"]), "first");
     }
     assert_eq!(title_after(&["\x1b]2;\x07after"]), "");
+    assert_eq!(title_after(&["\x1bcafter"]), "");
     // The program puts the title aside and takes it back, but there was none.
     assert_eq!(screen_with("\x1b[22;0t\x1b]2;title\x07\x1b[23;0t").picture().title, "");
 }
@@ -326,6 +327,16 @@ fn the_history_is_what_the_screen_leaves() {
             assert_eq!(screen.total_rows(), most);
         }
     }
+}
+
+/// A narrow row takes fewer cells, so there is room for more of them.
+#[test]
+fn a_narrower_screen_keeps_what_fits() {
+    let mut screen = Screen::new(sized(200, 60), colours());
+    screen.print(&vec![b'x'; 960_000]);
+    assert_eq!(screen.total_rows(), 4_800);
+    screen.resize(sized(100, 60));
+    assert_eq!(screen.total_rows(), 9_600);
 }
 
 /// Old rows come back when there is more room.
