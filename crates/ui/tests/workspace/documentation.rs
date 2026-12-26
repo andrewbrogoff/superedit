@@ -345,6 +345,14 @@ fn a_late_answer_is_dropped() {
     page.move_to(page.place(0, 3));
     page.answer("one");
     assert!(!page.screen.sees("popup"), "nothing is there now");
+    // Now the window about the other name is open, and still waits for its documentation.
+    page.report(0, (4, 7), "first");
+    page.rest_on(0, 1);
+    page.rest_on(0, 5);
+    page.answer("one");
+    assert!(page.screen.sees(FIRST) && page.documentation().is_none());
+    page.answer("two");
+    assert_eq!(page.documentation().as_deref(), Some("two"));
 }
 
 #[test]

@@ -6,7 +6,6 @@
 
 use crate::commit::ROW;
 use crate::document::{Document, explain};
-use crate::drawing::CARET_WIDTH;
 use crate::editor::{Editor, range_of};
 use crate::font::code_font;
 use crate::highlight::Language;
@@ -204,7 +203,7 @@ impl Editor {
             let columns = |line: &str| line.len() + line.matches('\t').count() * TAB_COLUMNS as usize + 1;
             let columns = self.document.text().lines().map(columns).max().unwrap_or(0);
             let width = (column_width(window) * columns as f32).min(room.width);
-            self.screen.wrap = Some(Wrap::new(width - CARET_WIDTH, window, cx));
+            self.screen.wrap = Some(Wrap::new(width, window, cx));
             let rows = self.count_rows((room.height / ROW) as usize + 1);
             size(width, (ROW * rows as f32).min(room.height))
         })
@@ -214,7 +213,8 @@ impl Editor {
     fn under_mouse(&self, place: Point<Pixels>, window: &Window) -> Option<(Range<usize>, Vec<Rc<Diagnostic>>)> {
         let row = self.screen.row_at(place.y)?;
         // Below the last line there is nothing, and after an edit the places are known only once it is drawn.
-        let is_in_text = self.screen.area.contains(&place) && place.y < row.top + self.screen.line_height;
+        let is_in_text =
+            self.screen.area.contains(&place) && (row.top..row.top + self.screen.line_height).contains(&place.y);
         if !is_in_text || !self.is_drawn() {
             return None;
         }
@@ -222,7 +222,8 @@ impl Editor {
         let problems: Vec<_> = marks.map(|(mark, _)| mark.found.clone()).collect();
         let x = place.x - self.screen.left_of(row);
         let character = row.start + row.line.character_at(x).start;
-        let name = Some(self.name_at(character)).filter(|name| x < row.line.width() && name.contains(&character));
+        let name = Some(self.name_at(character))
+            .filter(|name| (px(0.0)..row.line.width()).contains(&x) && name.contains(&character));
         (name.is_some() || !problems.is_empty()).then(|| (name.unwrap_or(character..character), problems))
     }
 }
