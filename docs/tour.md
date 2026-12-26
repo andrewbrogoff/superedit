@@ -388,6 +388,7 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
    It then becomes the shell or another program, keeping its process number. The arguments stay separate.
 3. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
    the program. Even after the program ends, the worker keeps reading until the terminal has given up its last byte.
+   Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
    The system keeps the process number reserved until the worker lets go of the terminal.
 
 ## Saving a file
