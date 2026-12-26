@@ -952,6 +952,61 @@ fn an_external_module_and_a_test_can_share_a_name() {
 }
 
 #[test]
+fn a_function_never_takes_a_failure_from_a_module_of_the_same_name() {
+    let fake = Fake::with_files(&[("Cargo.toml", ""), ("lib.rs", "mod parse;\n#[test] fn parse() {}")]);
+    let mut screen = fake.open(&empty_folder("test-signs"));
+    screen.double_click("tree:lib.rs");
+    fake.work(&mut screen);
+    screen.press("shift-f10");
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_answer(&[("parse".into(), 1)])), &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(1) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+
+    let failed = rust_result("parse::fails", TestOutcome::Failed);
+    tell(&fake, &mut screen, vec![TestNews::Found(2), failed]);
+    assert!(screen.sees("button:Run parse"));
+    let passed = rust_result("parse", TestOutcome::Passed);
+    tell(&fake, &mut screen, vec![passed, TestNews::End]);
+    fake.say(Event::DebugEnded { exit: Some(101) }, &mut screen);
+    assert!(screen.sees("tick before parse"));
+}
+
+#[test]
+fn a_function_counts_only_the_exact_cases_found_at_its_declaration() {
+    for (second, sign) in [
+        (None, "button:Run parse"),
+        (Some(TestOutcome::Failed), "cross before parse"),
+        (Some(TestOutcome::Passed), "tick before parse"),
+    ] {
+        let (fake, mut screen) = open("lib.rs", "#[rstest]\n        fn parse() {}");
+        let cases = [("parse::case_1".into(), 1), ("parse::case_2".into(), 1)];
+        screen.click("button:Run parse");
+        let mut results = vec![rust_result("parse::case_1", TestOutcome::Passed)];
+        if let Some(outcome) = second {
+            results.push(rust_result("parse::case_2", outcome));
+        }
+        pass_rust_tests(&fake, &mut screen, &cases, results);
+        assert!(screen.sees(sign), "{second:?}");
+    }
+}
+
+#[test]
+fn a_fenced_example_above_a_module_or_function_does_not_run_its_unit_tests() {
+    for source in [
+        "/// ```rust\n/// assert!(false);\n/// ```\npub mod tests {\n#[test] fn green() {}\n}",
+        "/** ```\n assert!(false);\n``` */\npub mod tests {\n#[test] fn green() {}\n}",
+        "/// ```\n/// assert!(false);\n/// ```\n#[test] fn green() {}",
+    ] {
+        let (fake, mut screen) = open("lib.rs", source);
+        screen.press("down").press(HERE);
+        fake.work(&mut screen);
+        assert!(fake.questions().is_empty() && fake.debugging().is_empty());
+        assert!(screen.sees("notice:Run all tests to include Rust documentation tests."));
+    }
+}
+
+#[test]
 fn a_doc_comment_on_a_module_runs_the_module_but_one_on_a_helper_does_not() {
     let source = "/// Examples\nmod tests {\n/// Helper\nfn helper() {}\n#[test] fn one() {}\n}";
     let (fake, mut screen) = open("tax.rs", source);

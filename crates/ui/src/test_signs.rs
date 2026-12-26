@@ -211,8 +211,10 @@ impl Editor {
                             .into(),
                     );
                 }
-                Some(item) if item.kind == Kind::Function || self.lead().head < item.sign_at => {}
-                _ if self.in_rust_docs(line) => return Err("Run all tests to include Rust documentation tests.".into()),
+                Some(item) if item.kind == Kind::Function && self.lead().head >= item.sign_at => {}
+                item if self.in_rust_docs(line, item) => {
+                    return Err("Run all tests to include Rust documentation tests.".into());
+                }
                 _ => {}
             }
         } else if around.iter().any(is_replaced) {

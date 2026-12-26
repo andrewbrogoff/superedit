@@ -95,7 +95,7 @@ fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
 }
 
 impl Editor {
-    pub(super) fn in_rust_docs(&self, line: u32) -> bool {
+    pub(super) fn in_rust_docs(&self, line: u32, item: Option<&LikelyTest>) -> bool {
         let Some(tree) = self.highlighter.as_ref().and_then(|h| h.tree.as_ref()) else { return false };
         let start = self.whole_line(line).start;
         let indent: usize =
@@ -104,6 +104,13 @@ impl Editor {
         let mut node = tree.root_node().descendant_for_byte_range(at, at);
         while let Some(n) = node {
             if n.child_by_field_name("doc").is_some() {
+                // A fenced example can span several separate /// comments.
+                if let Some(item) = item.filter(|item| at < item.sign_at) {
+                    return self
+                        .document
+                        .slice(item.place.start..item.sign_at)
+                        .is_some_and(|docs| docs.contains("```"));
+                }
                 return true;
             }
             node = n.parent();
@@ -178,11 +185,12 @@ impl Editor {
         let start = self.document.point(item.place.start)?;
         let end = self.document.point(item.place.end)?;
         let first = tests.partition_point(|case| case.at < start);
+        let mut cases = tests[first..].iter().take_while(|case| case.at < end);
+        if item.kind == Kind::Function {
+            return run.results.rust_function(cases.filter(|case| self.in_item(item, case).is_some()));
+        }
         // A macro can generate the first case without a function in the syntax tree.
-        let (group, name) = tests[first..]
-            .iter()
-            .take_while(|case| case.at < end)
-            .find_map(|case| Some((&case.group, self.in_item(item, case)?)))?;
+        let (group, name) = cases.find_map(|case| Some((&case.group, self.in_item(item, case)?)))?;
         let all = match &run.scope {
             TestScope::All | TestScope::CargoTarget(_) => true,
             TestScope::File(file) => file == path,
