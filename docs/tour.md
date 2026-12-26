@@ -571,8 +571,8 @@ The tests take the place of a debugged program, in the window and in the backend
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.
 8. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
-   `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. `became` knows nothing about a file in `changed`, and calls
-   something good only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
+   `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. `became` knows nothing about a file in `changed`. It calls
+   a single test good at once, and a class or a test with several cases only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
 
 ## Inside the backend
 
