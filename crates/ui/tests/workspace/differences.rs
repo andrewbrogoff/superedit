@@ -1129,7 +1129,7 @@ fn holding_the_button_on_the_numbers_or_on_a_title_scrolls_and_marks_nothing() {
 /// The window hears the mouse only for a view that it draws, so the button can be let go without the view knowing. And whatever
 /// else marks or takes the lines away must not be undone by the mouse.
 #[test]
-fn a_drag_ends_when_the_keyboard_marks_when_the_content_goes_and_when_another_tab_comes() {
+fn a_drag_ends_when_the_keyboard_moves_or_marks_when_the_content_goes_and_when_another_tab_comes() {
     use gpui::{point, px};
     let (button, modifiers) = (MouseButton::Left, Modifiers::none());
     let press = |window: &mut Window, position| {
@@ -1155,6 +1155,12 @@ fn a_drag_ends_when_the_keyboard_marks_when_the_content_goes_and_when_another_ta
     let mut window = open_picture("", hunks.clone());
     let start = ends_of(&mut window, "line0")[0];
     let in_view = painted(&mut window).len();
+    let top = |window: &mut Window| painted(window)[0].1.iter().map(|glyph| glyph.character).collect::<String>();
+    press(&mut window, start);
+    window.send(MouseMoveEvent { position: below, pressed_button: Some(button), modifiers });
+    window.press("pageup");
+    window.settle();
+    assert_eq!(top(&mut window), "line0;", "the key has the last word");
     press(&mut window, start);
     window.send(MouseMoveEvent { position: below, pressed_button: Some(button), modifiers });
     for hunks in [vec![], hunks.clone()] {
@@ -1162,8 +1168,7 @@ fn a_drag_ends_when_the_keyboard_marks_when_the_content_goes_and_when_another_ta
         window.fake.send(Event::GitChanged);
         window.settle();
     }
-    let top: String = painted(&mut window)[0].1.iter().map(|glyph| glyph.character).collect();
-    assert_eq!(top, "line0;", "the lines that came back are not scrolled");
+    assert_eq!(top(&mut window), "line0;", "the lines that came back are not scrolled");
 
     // The keyboard is in the list of changes, so the view hears nothing of the key that brings the other tab.
     let mut window = open_picture("", hunks);

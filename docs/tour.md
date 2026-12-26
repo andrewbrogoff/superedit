@@ -358,7 +358,7 @@ file, also with the stamp. If the answer is `Stale`, nothing was staged. The win
 
 Text in the view can be marked and copied, whatever it shows. `lines` draws a row and tells the view where its letters are, so that `place_at` finds the
 letter nearest to the mouse, also when the mouse is beyond the rows. `press` on a line begins a drag, `scroll_while_dragging` scrolls past the edge with the
-arithmetic of the editor's [`mouse`](../crates/ui/src/mouse.rs), and `end_drag` ends it: for the mouse button, new content, marks from the keyboard and
+arithmetic of the editor's [`mouse`](../crates/ui/src/mouse.rs), and `end_drag` ends it: for the mouse button, new content, the keyboard and
 another tab. `marked_in` says what of a row is marked, and `copy` asks each
 [`Row`](../crates/ui/src/compared.rs) for that part of its line as it is in the file, which can be more than the row shows.
 

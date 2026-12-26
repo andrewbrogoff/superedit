@@ -173,6 +173,7 @@ impl Differences {
     /// Goes to a row without Shift, which leaves nothing marked, as in a text.
     fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
         self.marked = None;
+        self.end_drag();
         self.choose(index, cx);
     }
 
@@ -262,7 +263,7 @@ impl Differences {
     }
 
     /// From now on the mouse marks nothing, and nothing scrolls under it. This is for whatever takes the marks or the lines away
-    /// from the mouse: its button, other content, marks from the keyboard, and another tab, behind which the mouse is not heard.
+    /// from the mouse: its button, other content, the keyboard, and another tab, behind which the mouse is not heard.
     pub(crate) fn end_drag(&mut self) {
         self.drag = None;
     }
@@ -375,6 +376,7 @@ impl Differences {
     fn go_to_change(&mut self, title: Option<usize>, cx: &mut Context<Self>) {
         if let Some(title) = title {
             self.marked = None;
+            self.end_drag();
             self.chosen = title;
             self.scroll.scroll_to_item_strict(title, ScrollStrategy::Top);
             cx.notify();
