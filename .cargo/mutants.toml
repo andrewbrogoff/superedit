@@ -30,6 +30,10 @@ exclude_re = [
     'replace == with != in Session::record$',
     'terminal/session\.rs:\d+:51: replace == with != in inspect$',
     'delete ! in <impl Drop for Terminal>::drop$',
+    # Then a terminal that has ended is looked at once more at the end. It is seen to be no longer ours, so nothing else happens.
+    'delete match arm Event::TerminalEnded',
+    # Then each look also opens handles that it does not need.
+    'terminal/session\.rs:\d+:42: replace \|\| with && in inspect$',
     # This matters only if every look at the running programs fails, which a test cannot bring about on Linux.
     'replace - with \+ in end_sessions$',
     # Only a program of another user survives `KILL`, and a test cannot start one.
