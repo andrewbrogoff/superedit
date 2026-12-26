@@ -15,8 +15,8 @@ use std::{fs, thread};
 fn python() {
     script(
         &project::PYTHON,
-        "x = [1,2]\n\n\n\n\nif x:\n  y = 1\n  print( z )\n",
-        "x = [1, 2]\n\n\nif x:\n    y = 1\n    print(z)\n",
+        "x = [1,2]\n\n\n\n\ndef a(): return 1\ndef b(): return 2\ndef z(): return 3\n",
+        "x = [1, 2]\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n\n\ndef z():\n    return 3\n",
     );
 }
 
@@ -39,8 +39,8 @@ fn rust() {
 fn cpp() {
     script(
         &project::CPP,
-        "int f(int z){\n  z++;\n\n\n\n      return  z;\n}\n",
-        "int f(int z) {\n  z++;\n\n  return z;\n}\n",
+        "#include \"d.h\"\n#include \"c.h\"\n\nint f(int z){\n  z++;\n\n\n\n      return  z;\n}\n",
+        "#include \"c.h\"\n#include \"d.h\"\n\nint f(int z) {\n  z++;\n\n  return z;\n}\n",
     );
 }
 
@@ -49,7 +49,7 @@ fn zig() {
     script(&project::ZIG, "fn f(z:u8) u8 {\n\n\n\n  return  z;\n}\n", "fn f(z: u8) u8 {\n    return z;\n}\n");
 }
 
-/// `messy` is some code, and `tidy` is what the formatter makes of it. The last `z` is in a line that moves up.
+/// `messy` is some code, and `tidy` is what the formatter makes of it. The last `z` is in a line that moves.
 fn script(project: &Project, messy: &str, tidy: &str) {
     let mut story = Story::open(project.make("window"), empty_folder("state"), "Trust");
     let (user, definition) = (project.text(project.user), project.text(project.definition));

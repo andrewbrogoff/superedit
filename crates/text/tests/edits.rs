@@ -175,11 +175,22 @@ fn edits_leave_selections_on_the_text_they_were_on() {
         (caret(8), Edit { range: 6..11, insert: "a😀".into() }, caret(7)),
         // Text added behind changes nothing.
         (selected(1, 4), insertion(5, "!"), selected(1, 4)),
+        // Also right behind it, or the next letter would replace it. A caret has nothing before it that could be kept apart.
+        (selected(1, 4), insertion(4, "!"), selected(1, 4)),
+        (selected(4, 1), insertion(4, "!"), selected(4, 1)),
+        (selected(4, 1), insertion(1, "!"), selected(5, 2)),
+        (caret(4), insertion(4, "!"), caret(5)),
+        // What replaces the end of it stays selected.
+        (selected(1, 4), Edit { range: 3..4, insert: "123".into() }, selected(1, 6)),
     ] {
         let mut buffer = Buffer::new("hello world").unwrap();
         buffer.set_selections(vec![before]).unwrap();
         buffer.edit(vec![edit.clone()], Group::New).unwrap();
         assert_eq!(buffer.selections(), [after], "{before:?} after {edit:?}");
+        buffer.undo().unwrap();
+        assert_eq!(buffer.selections(), [before], "undo of {edit:?}");
+        buffer.redo().unwrap();
+        assert_eq!(buffer.selections(), [after], "redo of {edit:?}");
     }
 }
 

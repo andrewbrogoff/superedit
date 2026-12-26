@@ -229,9 +229,11 @@ small window lists them. Each edit moves the places on the way back along with t
    the question goes the same way as that for a definition. Each tool follows the settings of the project. TypeScript's alone wants to be told
    how the code is indented, so the question says how the lines around the caret are. rust-analyzer is asked only once it has loaded the project, because before that it does not know the edition.
 2. The answer is a list of edits, or none. ruff, rust-analyzer and zls also answer with none if they cannot read the code, and do not say so. So the note names the reasons that it can have.
-3. If the text is another one by now, nothing happens and a line says so. Otherwise `check` in `rename` makes the edits in a copy.
+3. If the text is another one by now, nothing happens and a line says so. The same goes if a rename or a list of choices has come up meanwhile, because new text
+   would close it, and the next key would go into the text. Otherwise `check` in `rename` makes the edits in a copy.
 4. Ruff answers with one edit from the first change to the last, which would take all carets, breakpoints and marks in between out of their places. So `differences` compares
-   the old and the new lines without their blanks, then each pair of lines letter by letter. Only what differs is edited, as one step for Undo.
+   the old and the new lines without their blanks, then each pair of lines letter by letter. Only what differs is edited, as one step for Undo. Breakpoints
+   look for their old line in the new text. If a line was split and is not there any more, they stay with its first letter.
 
 ## Colouring code
 

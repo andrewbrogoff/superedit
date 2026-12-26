@@ -174,8 +174,16 @@ fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Resu
 
 fn format(answer: Value, source: &Source) -> Result<Response, Refusal> {
     let edits: Vec<Edit> = parse(answer)?.unwrap_or_default();
-    let edits = in_order(edits.into_iter().map(text_edit).collect())?;
+    let mut edits = in_order(edits.into_iter().map(text_edit).collect())?;
     check_points(&source.text, edits.iter().flat_map(both_ends))?;
+    // clangd takes the CR of a CRLF for a part of the line. An end behind it means the end of the line, so the CR stays, and the one in
+    // the new text would be a second line ending.
+    for edit in edits.iter_mut().filter(|edit| edit.insert.ends_with('\r')) {
+        let line = lines(&source.text).nth(edit.end.line as usize).expect("it was checked");
+        if edit.end.utf16 as usize > line.encode_utf16().count() {
+            edit.insert.pop();
+        }
+    }
     Ok(Response::Edits(edits))
 }
 

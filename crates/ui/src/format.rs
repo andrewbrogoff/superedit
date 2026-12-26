@@ -4,7 +4,8 @@
 //! Made like that, all carets, breakpoints and marks in there would lose their places. So the old and the new text are compared, and
 //! only what really differs is edited. Undo takes all of it back in one step.
 //!
-//! The answer can take a while. If the user types meanwhile, their text stays as it is.
+//! The answer can take a while. If the user types meanwhile, their text stays as it is. The same goes for a box or a list that has come
+//! up over the text and waits for a key. New text would close it, and the key would go into the text.
 
 use crate::document::{explain, name_of};
 use crate::editor::Editor;
@@ -35,6 +36,8 @@ impl Workspace {
         // The width of a tab counts only where the lines have both.
         let ask = LanguageAsk::Format { tab: if spaces { unit.len() as u32 } else { 4 }, spaces };
         let Some(answer) = self.ask_language(ask, cx) else { return };
+        self.popup = None; // A list that is open already would be in the way of the answer.
+        cx.notify();
         let task = cx.spawn_in(window, async move |workspace, cx| {
             let answer = answer.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
@@ -55,18 +58,24 @@ impl Workspace {
     ) {
         let Some(editor) = self.find(spot.editor) else { return };
         let is_same_text = editor.read(cx).document.version() == spot.version;
+        let is_in_the_way =
+            self.renaming.is_some() || self.popup.as_ref().is_some_and(|popup| popup.waits_for_key_in(spot.editor));
         let result = match answer {
-            Ok(Response::Edits(edits)) if is_same_text => {
-                editor.update(cx, |editor, cx| editor.take_formatted(edits, window, cx))
-            }
+            Ok(Response::Edits(edits)) if is_same_text => editor.read(cx).formatting(edits),
             Ok(_) => Err(Failure::Stale),
             Err(failure) => Err(failure),
         };
-        let is_at = self.is_at(spot, window, cx);
+        let result = match result {
+            Ok(edits) if is_in_the_way && !edits.is_empty() => {
+                Err(Failure::Failed("a rename or a list of choices came first".into()))
+            }
+            result => result,
+        };
+        let is_at = !is_in_the_way && self.is_at(spot, window, cx);
         match result {
-            Ok(true) => {}
-            Ok(false) if !is_at => {} // There may be another small window by now.
-            Ok(false) => {
+            Ok(edits) if !edits.is_empty() => editor.update(cx, |editor, cx| editor.edit_in_place(edits, window, cx)),
+            Ok(_) if !is_at => {}
+            Ok(_) => {
                 let doubt = "That can also mean a syntax error, or settings that leave this file out.";
                 self.note(spot, format!("{tool} changes nothing here. {doubt}"), cx);
             }
@@ -83,21 +92,14 @@ impl Workspace {
 }
 
 impl Editor {
-    /// Makes the edits of a formatter. Returns whether anything is different now.
-    fn take_formatted(
-        &mut self,
-        edits: Vec<TextEdit>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<bool, Failure> {
+    /// Returns the small edits that do the same as those of a formatter.
+    fn formatting(&self, edits: Vec<TextEdit>) -> Result<Vec<Edit>, Failure> {
         let old = self.document.text();
-        let (_, new) = check(&old, edits)?;
-        let edits = differences(&old, &self.document.with_line_endings(&new));
-        let is_new = !edits.is_empty();
-        if is_new {
-            self.edit_in_place(edits, window, cx);
+        let (edits, new) = check(&old, edits)?;
+        if edits.is_empty() {
+            return Ok(edits); // Even the line endings stay as they are.
         }
-        Ok(is_new)
+        Ok(differences(&old, &self.document.with_line_endings(&new)))
     }
 }
 

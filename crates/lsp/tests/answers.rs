@@ -257,3 +257,21 @@ fn a_formatter_can_have_nothing_to_change() {
         assert_eq!(read_with(&FORMAT, point(0, 0), answer, "abc", OPEN), Ok(Response::Edits(vec![])));
     }
 }
+
+/// clangd counts the CR as a part of the line, and sorts includes with an edit that ends behind it.
+#[test]
+fn a_line_ending_that_stays_is_not_put_in_again() {
+    let insert_after = |text: &str, end: Point, new: &str| {
+        let answer = json!([{ "range": range(point(0, 0), end), "newText": new }]);
+        let Ok(Response::Edits(edits)) = read_with(&FORMAT, point(0, 0), answer, text, OPEN) else {
+            panic!("{text:?}")
+        };
+        edits[0].insert.clone()
+    };
+    assert_eq!(insert_after("é😀\r\na\r\n", point(1, 2), "a\r\né😀\r"), "a\r\né😀");
+    assert_eq!(insert_after("é😀\r\na\r\n", point(0, 4), "b\r"), "b");
+    assert_eq!(insert_after("a\r\n", point(0, 2), "b"), "b");
+    // Here the old one is replaced, or a new one is wanted.
+    assert_eq!(insert_after("a\rb", point(1, 0), "c\r"), "c\r");
+    assert_eq!(insert_after("é😀\rb", point(0, 3), "c\r"), "c\r");
+}

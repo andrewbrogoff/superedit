@@ -87,6 +87,11 @@ impl Popup {
         }
     }
 
+    /// Whether the next key of the user is for this window, which stands over the text of this editor.
+    pub fn waits_for_key_in(&self, editor: EntityId) -> bool {
+        self.spot.editor == editor && (self.count() > 0 || matches!(self.content, Content::NewName { .. }))
+    }
+
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {

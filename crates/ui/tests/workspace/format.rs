@@ -5,7 +5,9 @@ use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::OperatingSystem;
 use proptest::prelude::*;
-use protocol::{Diagnostic, Event, Failure, LanguageAsk, Response, Severity, TextEdit, ToolState};
+use protocol::{
+    Base, Completion, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Response, Severity, TextEdit, ToolState,
+};
 use text::Point;
 
 const OLD: &str = "a=[1,\n2]\n\n\n\n\ndef f():\n  x = 'é'\n  return x\n";
@@ -104,6 +106,116 @@ fn what_is_typed_meanwhile_stays() {
     fake.answer(whole(OLD, NEW), &mut screen);
     screen.shows(&format!("#{OLD}"));
     assert!(screen.sees("notice:a.py was not reformatted: a text was changed in the meantime"));
+}
+
+/// Otherwise the rest of the name, or the Enter that chooses from the list, would go into the text.
+#[test]
+fn a_box_or_a_list_that_waits_for_a_key_comes_first() {
+    let told = |why: &str| format!("notice:a.py was not reformatted: {why}");
+    for (answer, why) in [
+        (whole("x=1", "x = 1"), "a rename or a list of choices came first"),
+        (Err(Failure::Failed("ruff.toml has a mistake".into())), "ruff.toml has a mistake"),
+    ] {
+        let (fake, mut screen) = open("x=1");
+        screen.press("ctrl-alt-l shift-f6").type_text("longer");
+        fake.answer(answer.clone(), &mut screen);
+        assert!(screen.sees(&told(why)));
+        screen.type_text("name").press("enter").shows("x=1");
+        assert_eq!(fake.questions()[0].1, LanguageAsk::Rename { name: "longername".into() });
+
+        let (fake, mut screen) = open("x=1");
+        let start = Point { line: 0, utf16: 0 };
+        let edits = vec![TextEdit { start, end: Point { utf16: 1, ..start }, insert: "xy".into() }];
+        let list = Ok(Response::Completions(vec![Completion { label: "xy".into(), detail: None, edits }]));
+        screen.press("right ctrl-space");
+        fake.answer(list.clone(), &mut screen);
+        assert!(screen.sees("chosen:xy:"));
+        // The keys that reformat are done with the old list. A new one is in the way.
+        screen.press("ctrl-alt-l");
+        assert!(!screen.sees("popup"));
+        screen.press("ctrl-space");
+        fake.answer_newest(list, &mut screen);
+        fake.answer(answer, &mut screen);
+        assert!(screen.sees(&told(why)));
+        screen.press("enter").shows("xy=1");
+    }
+}
+
+/// The new name fits only into the text that the question was about.
+#[test]
+fn a_rename_that_waits_for_its_answer_comes_first() {
+    let (fake, mut screen) = open("x=1");
+    screen.press("ctrl-alt-l shift-f6").type_text("y").press("enter");
+    fake.answer(whole("x=1", "x = 1"), &mut screen);
+    screen.shows("x=1");
+    let edits =
+        vec![TextEdit { start: Point { line: 0, utf16: 0 }, end: Point { line: 0, utf16: 1 }, insert: "y".into() }];
+    let files = vec![FileEdits { path: path("a.py"), base: Base::Version(0), edits }];
+    fake.answer(Ok(Response::Rename { files, warning: None }), &mut screen);
+    screen.shows("y=1").press("ctrl-alt-l");
+    fake.answer(whole("y=1", "y = 1"), &mut screen);
+    screen.shows("y = 1");
+}
+
+/// A box in another tab has nothing to lose.
+#[test]
+fn a_box_over_another_text_is_not_in_the_way() {
+    let (fake, mut screen) = open("x=1");
+    screen.press("ctrl-alt-l").click("tab:b.py").press("shift-f6").type_text("longer");
+    fake.answer(whole("x=1", "x = 1"), &mut screen);
+    assert!(screen.sees("new name") && !screen.sees("button:Dismiss"));
+    screen.press("escape").click("tab:a.py").shows("x = 1");
+}
+
+/// The next letter replaces what is selected, and not the blank behind it.
+#[test]
+fn what_comes_behind_selected_text_is_not_selected() {
+    let (fake, mut screen) = open("x=1");
+    screen.press("shift-right ctrl-alt-l");
+    fake.answer(whole("x=1", "x = 1"), &mut screen);
+    screen.shows("x = 1").type_text("z").shows("z = 1");
+    screen.press("ctrl-z ctrl-z").shows("x=1").press("ctrl-shift-z").shows("x = 1").type_text("z").shows("z = 1");
+}
+
+/// As from Ruff, which makes three lines of each. No old line is left to be found again.
+#[test]
+fn a_breakpoint_goes_along_with_a_line_that_is_split() {
+    let old = "def a(): return 1\ndef b(): return 2\ndef c(): return 3\n";
+    let new = "def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\ndef c():\n    return 3\n";
+    let (fake, mut screen) = open(old);
+    click_number(&mut screen, 1);
+    click_number(&mut screen, 2);
+    screen.press("ctrl-alt-l");
+    fake.answer(whole(old, new), &mut screen);
+    assert_eq!(screen.shows(new).breakpoints(), [4, 8]);
+    assert_eq!(screen.press("ctrl-z").shows(old).breakpoints(), [1, 2]);
+    assert_eq!(screen.press("ctrl-shift-z").shows(new).breakpoints(), [4, 8]);
+}
+
+/// Here the first letter of a line is another one too.
+#[test]
+fn a_breakpoint_stays_where_only_the_first_letter_changes() {
+    let (old, new) = ("if a: x()\n'b';c\n", "if a:\n    x()\n\"b\"\nc\n");
+    let (fake, mut screen) = open(old);
+    click_number(&mut screen, 1);
+    screen.press("ctrl-alt-l");
+    fake.answer(whole(old, new), &mut screen);
+    assert_eq!(screen.shows(new).breakpoints(), [2]);
+}
+
+/// Ruff answers with no edit for a file that its settings leave out.
+#[test]
+fn no_edits_change_no_line_endings() {
+    let old = "a = 1\r\nb = 2\rc = 3\n";
+    let (fake, mut screen) = open(old);
+    let start = Point { line: 0, utf16: 0 };
+    let same = TextEdit { start, end: Point { utf16: 1, ..start }, insert: "a".into() };
+    for edits in [vec![], vec![same]] {
+        screen.press("ctrl-alt-l");
+        fake.answer(Ok(Response::Edits(edits)), &mut screen);
+        assert!(screen.shows(old).sees(NOTHING) && !screen.sees("●:a.py"));
+        screen.press("escape");
+    }
 }
 
 /// The caret may move, and another tab may come to the front.

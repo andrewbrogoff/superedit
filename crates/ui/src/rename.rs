@@ -278,10 +278,10 @@ pub(crate) fn check(text: &str, edits: Vec<TextEdit>) -> Result<(Vec<Edit>, Stri
     let mut copy = Buffer::new(text).map_err(|_| Failure::TooLarge)?;
     let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(&copy, edit)).collect();
     let edits = edits.ok_or(Failure::Stale)?;
-    match copy.edit(edits, Group::New) {
-        Ok(_) if copy.text() == text => Ok((vec![], text.into())),
-        Ok(change) => Ok((change.edits, copy.text())),
-        Err(text::EditError::TooLarge) => Err(Failure::TooLarge),
-        Err(_) => Err(Failure::Stale),
-    }
+    let change = copy.edit(edits, Group::New).map_err(|error| match error {
+        text::EditError::TooLarge => Failure::TooLarge,
+        _ => Failure::Stale,
+    })?;
+    let new = copy.text();
+    Ok((if new == text { vec![] } else { change.edits }, new))
 }
