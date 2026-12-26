@@ -717,6 +717,16 @@ fn without_pytest() {
     assert!(!output.contains("pytest is missing"), "{output}");
     assert_eq!(exit, Some(0));
 
+    // The same, but as the first line, and long before the next one.
+    let first =
+        "import time\nprint('python: No module named pytest', flush=True)\ntime.sleep(0.5)\nprint('and more')\n";
+    write(&project, &[("pytest.py", first)]);
+    start(&mut interface, TestRunner::Pytest);
+    let (output, exit) = result(&mut interface);
+    assert_eq!(output.lines().collect::<Vec<_>>(), ["python: No module named pytest", "and more"]);
+    assert_eq!(exit, Some(0));
+    write(&project, &[("pytest.py", same)]);
+
     // The tests follow what the user chose for the folder.
     let made =
         Command::new(PYTHON).args(["-m", "venv", "--without-pip", "other"]).current_dir(&project).status().unwrap();
@@ -919,10 +929,10 @@ fn split_character() {
     let (child, mut interface, project) = start_backend("tests-split-character", &json!({}), None);
     let listener = listen();
     let print = |bytes| format!("sys.stdout.buffer.write(b'{bytes}')\nsys.stdout.flush()\n");
-    pretend(&project, &listener, &[&print("a\\xc3"), WAITS, "\n", &print("\\xa9b\\xffc")].concat());
+    pretend(&project, &listener, &[&print("a\\xc3"), WAITS, "\n", &print("\\xa9b\\xffc\\xc3")].concat());
     start(&mut interface, TestRunner::Pytest);
     interface.wait_for(|event| *event == Event::Output { text: "a".into() });
     accept(&listener).write_all(b"x").unwrap();
-    assert_eq!(result(&mut interface), ("éb\u{fffd}c".into(), Some(0)));
+    assert_eq!(result(&mut interface), ("éb\u{fffd}c\u{fffd}".into(), Some(0)));
     end(child, interface);
 }

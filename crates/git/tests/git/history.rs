@@ -1170,20 +1170,21 @@ fn a_history_that_nobody_uses_is_deleted() {
         let store = sandbox.store();
         let lock = store.with_extension("lock");
         let open_another = || drop(History::open(&sandbox.state(), &sandbox.home).unwrap());
+        // A window has the folder open all the time, and nothing changes there.
+        set_age(&lock, 31);
+        open_another();
+        sandbox.write("a", "other\n");
+        history.record().unwrap();
+        assert_eq!(sandbox.contents_in(&history, "a"), [&b"other\n"[..], b"a\n"]);
+        drop(history);
         set_age(&lock, 29);
         open_another();
         assert!(store.exists());
-        // Another window works with it at this moment.
-        let used = set_age(&lock, 31);
-        used.lock().unwrap();
-        open_another();
-        assert!(store.exists());
-        drop(used);
+        set_age(&lock, 31);
         open_another();
         assert!(!store.exists());
-        // A window that was open all the time starts again.
-        history.record().unwrap();
-        assert_eq!(sandbox.contents_in(&history, "a"), [b"a\n"]);
+        sandbox.record();
+        assert_eq!(sandbox.contents("a"), [b"other\n"]);
         open_another();
         assert!(store.exists(), "it was used just now");
     });

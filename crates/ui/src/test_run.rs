@@ -67,7 +67,7 @@ pub(crate) struct TestRun {
     pub files: Started,
     /// Why the result says nothing about the project as it is now.
     outdated: Option<String>,
-    /// What was directly in the open folder at the start.
+    /// What was directly in the open folder at the start, and all files that were seen since.
     names: BTreeSet<String>,
     /// The files of the project whose text is another one than the tests have read, or may be.
     pub changed: HashSet<String>,
@@ -196,6 +196,10 @@ impl TestRun {
         // Tests in several processes write `.coverage.` and a number.
         let is_written_by_tools = |name| NOT_OURS.contains(&name) || name.starts_with(".coverage.");
         let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
+        // The tests may have read what was made while the files were being saved.
+        if stamp.is_some() {
+            self.names.insert(name.to_string());
+        }
         was_never_there || is_from_cargo || is_temporary || is_not_ours
     }
 }
@@ -393,7 +397,8 @@ impl Workspace {
 
     /// The result says nothing any more about the project as it is now, if there are tests that were started.
     pub(crate) fn tests_are_outdated(&mut self, why: &str, cx: &mut Context<Self>) {
-        let was_sent = self.debugger.was_sent();
+        // They can end before the answer to their start is here. If they never started, nobody sees this.
+        let was_sent = self.debugger.was_sent() || !self.debugger.is_active();
         if let Some(tests) = &mut self.debugger.tests
             && tests.outdated.is_none()
             && (was_sent || tests.command.is_some())
