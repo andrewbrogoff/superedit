@@ -69,6 +69,8 @@ fn run_tests() {
         tests.push(("a_backend_can_be_started_after_an_update_deleted_the_program", updated_program));
     }
     #[cfg(unix)]
+    tests.push(("nothing_is_left_of_a_recording_of_the_local_history", stuck_recording));
+    #[cfg(unix)]
     tests.push(("a_hook_can_tidy_up_when_the_interface_leaves", hook_that_tidies_up_at_the_end));
     #[cfg(unix)]
     tests.push(("a_stranger_is_left_alone_even_if_the_interface_is_busy", stranger_and_busy_interface));
@@ -299,7 +301,7 @@ fn commit_with_hook(name: &str, script: &str) -> Superedit {
     let mut superedit = Superedit::prepare();
     superedit.run_with("interface", &folder, "", |command| without_settings(command, &folder));
     let path = |path: &Path| path.to_str().unwrap().to_owned();
-    superedit.ask(Request::OpenFolder { path: path(&folder), trusted: true }).unwrap();
+    superedit.ask(Request::OpenFolder { path: path(&folder), trusted: true, history: None }).unwrap();
     let paths = vec![path(&folder.join("file"))];
     superedit.ask(Request::Git(GitRequest::ApplyFiles { paths, side: Staged::Unstaged, solved: false })).unwrap();
     let Ok(Response::Status { stamp: seen, .. }) = superedit.ask(Request::Git(GitRequest::Status)) else {
@@ -341,6 +343,32 @@ fn hanging_hook() {
     };
     while !is_stopped(&superedit.next_message()) {}
     superedit.end();
+}
+
+/// Git is stuck in the middle of a recording. Unlike a commit, it has no group of its own.
+#[cfg(unix)]
+fn stuck_recording() {
+    kill_each_side(|side| {
+        let home = empty_folder(&format!("history-{side:?}"));
+        let folders = ["project", "programs", "state"].map(|name| home.join(name));
+        folders.iter().for_each(|folder| fs::create_dir(folder).unwrap());
+        let [project, programs, state] = folders;
+        let (git, tool) = (programs.join("git"), env::current_exe().unwrap());
+        let stuck = format!("case \"$*\" in *write-tree*) '{}' tool stubborn ;; esac", tool.display());
+        fs::write(&git, format!("#!/bin/sh\nPATH=${{PATH#*:}}\n{stuck}\nexec git \"$@\"\n")).unwrap();
+        fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+        let mut superedit = Superedit::prepare();
+        superedit.run_with("interface", &project, "", |command| {
+            without_settings(command, &project);
+            command.env("PATH", format!("{}:{}", programs.display(), env::var("PATH").unwrap()));
+        });
+        let path = |path: &Path| path.to_str().unwrap().to_owned();
+        let open = Request::OpenFolder { path: path(&project), trusted: true, history: Some(path(&state)) };
+        superedit.ask(open).unwrap();
+        let tools = ["stubborn", "child-of-stubborn"].map(|name| superedit.meet(name));
+        kill_and_check(side, superedit, tools.into())
+    });
 }
 
 /// It gets the signal of Ctrl+C before anything is killed, so it can bring back what it has put away.

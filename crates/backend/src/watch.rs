@@ -3,13 +3,14 @@
 //! The system reports changes in different ways on Linux, macOS and Windows, so its reports only say where to look.
 //! What we tell comes from looking at the disk: a file has a new stamp, or it is gone.
 //!
-//! For Git it only tells that something changed, see [`GIT_FILES`].
+//! For Git it only tells that something changed, see [`GIT_FILES`]. The local history also hears only that.
 //!
 //! What tools write for themselves is left out, see [`is_ignored`].
 //! Links to folders inside the open folder are not followed. A link to a file gets the stamp of the file it leads to, but only when
 //! the link itself changes.
 
 use crate::files::{failed, read_start};
+use crate::history::{self, Work};
 use crate::language::Language;
 use ::git::Repo;
 use notify::event::{EventKind, ModifyKind};
@@ -47,13 +48,22 @@ type News = notify::Result<notify::Event>;
 pub type Handle = Arc<Sender<News>>;
 
 /// Starts to watch `folder`, on a thread of its own. It tells the state of the "file watcher", and then it
-/// answers request `id`. If the state is `Ready`, changes are reported from that moment on.
-pub fn start(id: u64, folder: PathBuf, trusted: bool, send: SyncSender<ToUi>, language: Arc<Language>) -> Handle {
+/// answers request `id`. If the state is `Ready`, changes are reported from that moment on. `state` is superedit's own folder.
+pub fn start(
+    id: u64,
+    folder: PathBuf,
+    trusted: bool,
+    send: SyncSender<ToUi>,
+    language: Arc<Language>,
+    history: history::Listener,
+    state: Option<PathBuf>,
+) -> Handle {
     let (sender, news) = mpsc::channel();
     let handle = Arc::new(sender);
     let news_sender = Arc::downgrade(&handle);
+    let (git_folder, own_folder, watcher, problem) = (None, None, None, None);
     let mut watch =
-        Watch { folder, trusted, git_folder: None, send, language, news: news_sender, watcher: None, problem: None };
+        Watch { folder, trusted, git_folder, send, language, history, own_folder, news: news_sender, watcher, problem };
     thread::spawn(move || {
         let path = watch.folder.to_string_lossy();
         if let Err(error) = fs::read_dir(&watch.folder) {
@@ -61,9 +71,12 @@ pub fn start(id: u64, folder: PathBuf, trusted: bool, send: SyncSender<ToUi>, la
             let _ = watch.send.send(ToUi::Response { id, result });
             return;
         }
+        watch.own_folder = state.and_then(|state| inside(&watch.folder, &state));
         watch.watch_everything();
         let state = watch.problem.take().map_or(ToolState::Ready, |last_error| ToolState::Stopped { last_error });
         watch.tell_state(state);
+        // Not earlier, or nobody would record what changes between the recording and the watching.
+        history::tell(&watch.history, Work::Record);
         let _ = watch.send.send(ToUi::Response { id, result: Ok(Response::Done) });
         watch.run(news);
     });
@@ -78,6 +91,9 @@ struct Watch {
     git_folder: Option<PathBuf>,
     send: SyncSender<ToUi>,
     language: Arc<Language>,
+    history: history::Listener,
+    /// superedit's own folder, if it is in the open one. The local history is in there, so its news must not cause another recording.
+    own_folder: Option<PathBuf>,
     /// Where the watcher puts its news.
     news: Weak<Sender<News>>,
     watcher: Option<RecommendedWatcher>,
@@ -113,6 +129,10 @@ impl Watch {
                 self.tell(Event::GitChanged);
             }
             let (folders, files) = self.look_at(places.into_iter().collect());
+            let is_own = |path: &PathBuf| self.own_folder.as_ref().is_some_and(|own| path.starts_with(own));
+            if changes_were_lost || !folders.iter().chain(&files).all(is_own) {
+                history::tell(&self.history, Work::Changed);
+            }
             self.report(folders, files);
             if !self.folder.exists() {
                 self.problem = Some("The open folder is gone. If it comes back, open it again to see changes.".into());
@@ -300,6 +320,12 @@ impl Watch {
             let _ = self.send.send(ToUi::Event(event));
         }
     }
+}
+
+/// The path by which a folder is found below the open one, if it is in there. Either can be reached through a link.
+fn inside(open_folder: &Path, folder: &Path) -> Option<PathBuf> {
+    let (real_open, real) = (fs::canonicalize(open_folder).ok()?, fs::canonicalize(folder).ok()?);
+    Some(open_folder.join(real.strip_prefix(real_open).ok()?))
 }
 
 /// Whether a path in the open folder belongs to what tools write for themselves: `.git`, `.cache`, `.zig-cache` and Cargo's `target`.

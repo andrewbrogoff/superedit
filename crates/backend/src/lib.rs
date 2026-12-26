@@ -10,11 +10,13 @@
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
 //! - one watches the open folder (`watch.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
+//! - one records the local history of the open folder (`history.rs`);
 //! - one writes all answers and news to the interface.
 
 mod debug;
 mod files;
 mod git;
+mod history;
 mod language;
 mod save;
 mod tools;
@@ -22,6 +24,7 @@ mod watch;
 
 pub use tools::find_tool;
 
+use history::Work;
 use language::Language;
 use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
@@ -98,7 +101,10 @@ struct Dispatcher {
     watch: Option<watch::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
-    send: SyncSender<ToUi>,
+    /// Ends the recording of the open folder when dropped. `None` if it is not recorded.
+    history: Option<history::Handle>,
+    /// The recorder does not own a sender, so that the writer can end without it.
+    send: Arc<SyncSender<ToUi>>,
 }
 
 impl Dispatcher {
@@ -115,7 +121,8 @@ impl Dispatcher {
             language: Arc::new(Language::start(&send)),
             watch: None,
             trusted_folder: None,
-            send,
+            history: None,
+            send: Arc::new(send),
         }
     }
 
@@ -130,14 +137,15 @@ impl Dispatcher {
 
     fn request(&mut self, id: u64, body: Request) {
         match body {
-            Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),
+            Request::OpenFolder { path, trusted, history } => self.open_folder(id, path, trusted, history),
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
             Request::Save { snapshot, expected } => {
-                let language = Arc::clone(&self.language);
+                let (language, history) = (Arc::clone(&self.language), self.history_listener());
                 self.saves.run(id, move || {
                     let saved = save::save(&snapshot, expected)?;
                     language.saved(&snapshot.path);
+                    history::tell(&history, Work::Record);
                     Ok(saved)
                 });
             }
@@ -146,18 +154,28 @@ impl Dispatcher {
                 self.stop_commit.store(true, Relaxed);
                 self.files.run(id, || Ok(Response::Done));
             }
-            Request::Language { .. } | Request::Git(_) | Request::Debug(_) => self.tool_request(id, body),
+            Request::Language { .. } | Request::Git(_) | Request::Debug(_) | Request::History(_) => {
+                self.tool_request(id, body);
+            }
         }
     }
 
-    fn open_folder(&mut self, id: u64, path: String, trusted: bool) {
+    fn open_folder(&mut self, id: u64, path: String, trusted: bool, history: Option<String>) {
         let folder = PathBuf::from(path);
         self.trusted_folder = trusted.then(|| folder.clone());
         self.debug.send(None).expect(WORKER_CRASHED);
         self.language.open_folder(&folder, trusted);
+        let state = history.filter(|_| trusted).map(PathBuf::from);
+        let start = |state| history::start(state, folder.clone(), Arc::downgrade(&self.send));
+        self.history = state.clone().map(start);
         // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
         self.watch = None;
-        self.watch = Some(watch::start(id, folder, trusted, self.send.clone(), Arc::clone(&self.language)));
+        let (send, language) = (SyncSender::clone(&self.send), Arc::clone(&self.language));
+        self.watch = Some(watch::start(id, folder, trusted, send, language, self.history_listener(), state));
+    }
+
+    fn history_listener(&self) -> history::Listener {
+        self.history.as_ref().map(Arc::downgrade).unwrap_or_default()
     }
 
     /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.
@@ -171,7 +189,7 @@ impl Dispatcher {
                 if matches!(request, GitRequest::Commit { .. }) {
                     self.stop_commit = Arc::default();
                 }
-                let (stop, send) = (Arc::clone(&self.stop_commit), self.send.clone());
+                let (stop, send) = (Arc::clone(&self.stop_commit), SyncSender::clone(&self.send));
                 // Sending fails only while the backend ends.
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 self.git.run(id, move || git::run(&folder, request, &stop, &tell));
@@ -182,7 +200,14 @@ impl Dispatcher {
                     self.files.run(id, || Err(failure));
                 }
             }
-            _ => unreachable!("`request` passes on only these three"),
+            Request::History(request) => match &self.history {
+                Some(history) => history.send(Work::Answer(id, request)).expect(WORKER_CRASHED),
+                None => {
+                    let reason = "no local history is recorded here".into();
+                    self.files.run(id, || Err(Failure::Unsupported(reason)));
+                }
+            },
+            _ => unreachable!("`request` passes on only these four"),
         }
     }
 

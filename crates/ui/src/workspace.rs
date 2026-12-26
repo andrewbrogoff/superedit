@@ -289,7 +289,8 @@ impl Workspace {
         let question = "Do you trust this folder?";
         let detail = format!(
             "If you do, language servers, Git and debuggers can run code from it. \
-            Otherwise they stay off, and you can still read, edit and save files.\n\n{}",
+            superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
+            Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );
         self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {

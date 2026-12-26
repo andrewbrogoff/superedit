@@ -130,7 +130,7 @@ pub fn any_order() {
     });
     let (child, interface, project) = start_backend("any-order", &tools, None);
     let interface = std::cell::RefCell::new(interface);
-    let open = Request::OpenFolder { path: text_of(&project), trusted: true };
+    let open = Request::OpenFolder { path: text_of(&project), trusted: true, history: None };
     let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
     let requests =
         [launch("program"), launch("program"), launch("a.js"), launch("a.py"), stop(), stack(), step, open.clone()];

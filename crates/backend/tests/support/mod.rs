@@ -85,7 +85,8 @@ impl Interface {
     }
 
     pub fn open(&mut self, folder: &Path, trusted: bool) {
-        assert_eq!(self.ask(Request::OpenFolder { path: text_of(folder), trusted }), Ok(Response::Done));
+        let request = Request::OpenFolder { path: text_of(folder), trusted, history: None };
+        assert_eq!(self.ask(request), Ok(Response::Done));
     }
 
     pub fn save(&mut self, path: &Path, text: &str, expected: Option<Stamp>) -> Result<Response, Failure> {

@@ -11,7 +11,7 @@ mod commit;
 mod history;
 pub mod patch;
 
-pub use history::{History, Version};
+pub use history::History;
 
 use patch::{Patch, RawHunk, Span, select_hunks};
 use protocol::{

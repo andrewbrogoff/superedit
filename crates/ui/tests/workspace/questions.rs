@@ -11,7 +11,7 @@ fn is_trusted(fake: &Fake) -> bool {
     fake.take_messages();
     let state = fake.state();
     let trust = |message: &ToBackend| match message {
-        ToBackend::Request { body: Request::OpenFolder { path, trusted }, .. } if path == FOLDER => Some(*trusted),
+        ToBackend::Request { body: Request::OpenFolder { path, trusted, .. }, .. } if path == FOLDER => Some(*trusted),
         _ => None,
     };
     state.received.iter().rev().find_map(trust).unwrap()

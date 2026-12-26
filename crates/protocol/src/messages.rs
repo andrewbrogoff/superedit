@@ -1,7 +1,7 @@
 //! Every message between the interface and the backend.
 //!
 //! Start at [`ToBackend`] and [`ToUi`]; everything else is a part of one of them.
-//! The types are grouped by feature: files, language servers, Git, then the debugger.
+//! The types are grouped by feature: files, language servers, Git, the debugger, then the local history.
 
 use crate::Stamp;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,9 @@ pub enum Request {
         path: String,
         /// Whether the user trusts it. Until they do, no tool that could run the folder's code is started.
         trusted: bool,
+        /// superedit's state folder, to record the local history in there if the user trusts the folder. `None` if nothing is to be
+        /// recorded, which is for windows only: a backend that works for an AI agent must not do it.
+        history: Option<String>,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
@@ -94,6 +97,8 @@ pub enum Request {
     StopCommit,
     /// Do something with the debugger.
     Debug(DebugRequest),
+    /// Look into the local history of the open folder. `Unsupported` if none is recorded.
+    History(HistoryRequest),
 }
 
 /// The successful answer to a [`Request`].
@@ -176,6 +181,8 @@ pub enum Response {
     Frames(Vec<Frame>),
     /// Variables, or the groups of variables ("scopes") of a frame.
     Variables(Vec<Variable>),
+    /// Files as they were recorded in the local history.
+    Versions(Vec<Version>),
 }
 
 /// Something that happened in the backend.
@@ -218,7 +225,8 @@ pub enum Event {
         /// The problems.
         items: Vec<Diagnostic>,
     },
-    /// An outside tool started, stopped or could not be found.
+    /// An outside tool started, stopped or could not be found. This also comes after each recording of the `local history`: `Ready` if it
+    /// worked, and otherwise why not.
     Tool {
         /// The tool's name, such as `rust-analyzer`.
         name: String,
@@ -671,4 +679,36 @@ pub struct Variable {
     pub value: String,
     /// What to ask for to see inside it, or 0 if there is nothing inside.
     pub reference: i64,
+}
+
+// Local history
+
+/// A question about the local history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryRequest {
+    /// Which versions of a file are there? Answered with `Versions`, the newest first. After a save, that one is among them.
+    Versions {
+        /// The file's path.
+        path: String,
+    },
+    /// Which files are gone? Answered with `Versions`: the last one of each file, and first the file that was deleted last.
+    Deleted,
+    /// What was in this version? Answered with `File`. It is `Unsupported` if that is no text.
+    Read {
+        /// The [`Version::at`].
+        at: String,
+        /// The [`Version::path`].
+        path: String,
+    },
+}
+
+/// A file as it was recorded once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    /// The recording that has it.
+    pub at: String,
+    /// When it was recorded, or for a deleted file, when it was found to be gone. In seconds since 1970.
+    pub time: u64,
+    /// Its full path.
+    pub path: String,
 }

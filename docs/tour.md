@@ -371,18 +371,33 @@ and the interface hears `GitChanged` and asks again.
 
 ## Keeping earlier versions
 
-Nothing in the window uses this yet. [`History`](../crates/git/src/history.rs) keeps copies of the files in the opened folder, in a Git repository of its own in the state folder.
-The project's own repository is only asked which files there are.
+[`History`](../crates/git/src/history.rs) keeps copies of the files in the opened folder, in a Git repository of its own in the state folder.
+The project's own repository is only asked which files there are. The window cannot show the copies yet. It only says when a recording has failed.
+
+[`history.rs`](../crates/backend/src/history.rs) in the backend decides when to record. `OpenFolder` starts a thread for it if the user trusts the folder and the
+request names the state folder. Three kinds of `Work` reach it:
+
+- The watcher sends `Record` once it sees every change, and then `Changed` with each. A recording begins three seconds after the last change, but at most a minute after the first.
+- A save sends `Record`, because another program could write over the file within those three seconds.
+- The interface asks for versions with `HistoryRequest`. If a recording is due, that comes first, so the answer has what was just saved.
+
+After each recording, the event `Tool` for the "local history" says whether it worked, and `tool_changed` shows a line if not. If one fails, it is tried once more at once.
+Another folder gets another thread, and the old one records nothing new. When the backend ends, it does not wait for this thread, and `run_backend` kills its Git.
+
+What a recording does:
 
 1. `History::open` finds the store of a folder by a stamp of the folder's real path, or makes one. Only this user can read it.
+   It also deletes each history that nobody has used for 30 days.
 2. `record` refuses if the folder was opened through a link that leads somewhere else by now. Then it waits for the lock, so that two windows take turns.
    `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours.
    In a folder without a repository, the store's Git makes the list, by the same rules. If Git cannot read a file that says what to ignore, nothing is recorded.
 3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
    Only what is in a folder that Git may not look into at the moment stays. Then `git diff` says which files have changed.
    Those and the new ones go to `git update-index`, without the ones that cannot be opened: Git would stop there.
+   Before that, `make_room` looks at the limits. Once a day it deletes what is older than 30 days. If the new files do not fit into 1 GB, it deletes the older half
+   of all recordings, again and again. If they still do not fit, nothing is recorded, and the window says so. `keep` tells Git with which recording the history begins, and Git deletes the rest.
 4. `commit` makes a commit of that, unless everything is as it was.
-5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version.
+5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version. They refuse like `record` if a link has moved.
 
 ## Debugging a program
 
@@ -437,7 +452,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 
 1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind
    of work and never waits for it. So the backend always notices when the interface goes away.
-2. Requests to language servers, Git and the debugger can run code from the opened folder. The dispatcher refuses them until the user trusts it.
+2. Requests to language servers, Git, the debugger and the local history can run code from the opened folder. The dispatcher refuses them until the user trusts it.
    When another folder is opened, or the same one without trust, the language servers and the debugged program are stopped, and their open
    questions are answered with that reason. Git still finishes what it was asked before. The answer to `OpenFolder` waits for none of this.
 3. All answers go through one queue to the writer thread, which puts them on the pipe.
