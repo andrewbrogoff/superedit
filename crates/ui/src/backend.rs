@@ -233,7 +233,7 @@ impl Workspace {
             }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
             ToUi::Event(Event::ChangesMissed) => {
-                self.tests_are_outdated("some changes may have been missed", cx);
+                self.tests_are_outdated("some changes may have been missed.", cx);
                 self.look_at_everything(cx);
             }
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),

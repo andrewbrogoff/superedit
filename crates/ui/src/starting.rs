@@ -23,6 +23,9 @@ use std::time::SystemTime;
 
 const ICON: Pixels = px(16.0);
 
+/// For what gets narrower only when nothing beside it can any more.
+const LAST: f32 = 0.000_001;
+
 /// The state of a text that no document ever has, see [`text::Buffer::state`].
 const NEVER: u64 = u64::MAX;
 
@@ -122,20 +125,19 @@ impl Workspace {
             workspace.debugger.last = Some(program);
             workspace.debugger.tests = None;
         };
-        self.start_chosen(choose, true, window, cx);
+        self.start_chosen(choose, window, cx);
     }
 
     /// Starts what `choose` puts into `debugger`, a program or the tests. If there is one already, the user is asked first.
     pub(crate) fn start_chosen(
         &mut self,
         choose: impl FnOnce(&mut Self) + 'static,
-        saves_all: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.debugger.is_active() {
             choose(self);
-            return self.save_and_start(saves_all, window, cx);
+            return self.save_and_start(window, cx);
         }
         let question = match (&self.debugger.tests, &self.debugger.last) {
             (None, Some(program)) => format!("{} is still being debugged.", self.path_inside(program)),
@@ -147,20 +149,22 @@ impl Workspace {
             if answer == 1 {
                 workspace.stop_debugging(&StopDebugging, window, cx);
                 choose(workspace);
-                workspace.save_and_start(saves_all, window, cx);
+                workspace.save_and_start(window, cx);
             }
         });
     }
 
-    fn save_and_start(&mut self, saves_all: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Even if nothing starts, or what the last one printed would look like the output of this one.
+        self.debug_panel.printout.update(cx, |printout, cx| printout.clear(cx));
         if self.backend.outbox.is_none() {
             return self.not_started(": the backend ended", cx);
         }
         self.debugger.run += 1;
-        if !saves_all {
-            return self.launch(cx);
-        }
         self.debugger.state = State::Saving;
+        if self.leaves_out_some() {
+            return self.go_on_starting(window, cx);
+        }
         cx.set_global(LastEdit(None)); // Not later, because the user can go on typing while the files are saved.
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
@@ -171,6 +175,11 @@ impl Workspace {
         }
         self.look_at_closed("", cx);
         self.go_on_starting(window, cx);
+    }
+
+    /// Whether the user wants to run the tests without some of the unsaved texts.
+    pub(crate) fn leaves_out_some(&self) -> bool {
+        self.debugger.tests.as_ref().is_some_and(|tests| !tests.left_out.is_empty())
     }
 
     /// Must be called after each save, and after each file that was read. Goes on once all are done.
@@ -184,7 +193,7 @@ impl Workspace {
         let is_kept_back = |document: &&Document| {
             document.conflict().is_some() || document.path().is_some() && document.choosing_place
         };
-        if let Some(document) = documents().find(is_kept_back) {
+        if let Some(document) = documents().find(is_kept_back).filter(|_| !self.leaves_out_some()) {
             let name = name_of(document.path()).to_owned();
             return self.give_up_starting(&name, cx);
         }
@@ -230,7 +239,6 @@ impl Workspace {
     fn launch(&mut self, cx: &mut Context<Self>) {
         self.debugger.state = State::Starting;
         self.show_debug_panel(cx);
-        self.debug_panel.printout.update(cx, |printout, cx| printout.clear(cx));
         let is_debugged = self.debugger.tests.is_none();
         let mut files = HashMap::new();
         for editor in &self.editors {
@@ -253,6 +261,7 @@ impl Workspace {
             }),
         };
         self.ask_debugger(request, DebugAsk::Launch { run: self.debugger.run }, cx);
+        self.look_at_new_tests(cx);
         cx.notify();
     }
 
@@ -354,9 +363,17 @@ impl Workspace {
         let doing = if self.looks_paused() { "Paused".into() } else { self.debugger.doing() };
         let doing = if self.debugger.tests.is_some() { format!("Tests: {doing}") } else { doing };
         let doing = div().debug_selector(|| format!("program is:{doing}")).min_w_0().truncate().child(doing);
-        // Gives way before the name of the program if there is little room.
-        let doing = doing.flex_shrink(100.0);
-        let row = div().flex_auto().min_w(px(120.0)).flex().justify_end().items_center().gap_1();
+        // If there is little room, this gives way before the name of the program. But the names give way to the result of tests.
+        let is_result = self.debugger.tests.is_some();
+        let doing = doing.flex_shrink(if is_result { LAST } else { 100.0 });
+        let row = div()
+            .flex_auto()
+            .when(is_result, |row| row.flex_shrink(LAST))
+            .min_w(px(120.0))
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap_1();
         row.text_color(rgb(theme.faint_text))
             .child(doing)
             .child(choose)

@@ -53,11 +53,11 @@ pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, send: SyncS
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
-            (DebugRequest::RunTests(runner), _) => TestRun::start(&folder, runner, &send).map(|(tests, command)| {
+            (DebugRequest::RunTests(runner), None) => TestRun::start(&folder, runner, &send).map(|(tests, command)| {
                 running = Some(Running::Tests(tests));
                 Response::TestsStarted { command }
             }),
-            (DebugRequest::Launch(launch), _) => match find_adapter(&folder, Path::new(&launch.program)) {
+            (DebugRequest::Launch(launch), None) => match find_adapter(&folder, Path::new(&launch.program)) {
                 Ok(adapter) => {
                     running = Some(Running::Program(Session::launch(id, adapter, launch, send.clone())));
                     continue;

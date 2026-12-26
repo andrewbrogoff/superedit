@@ -48,8 +48,9 @@ impl TestRun {
                 && lacks_pytest(&start)
             {
                 let text = format!(
-                    "\npytest is missing in the Python that was used, {python}. \
-                     Install pytest there, or in a Python environment with the name .venv in the open folder.\n"
+                    "\npytest is missing in the Python that was used, {python}.\n\
+                     Install pytest there, or in a Python environment\n\
+                     with the name .venv in the open folder.\n"
                 );
                 tell(&send, Event::Output { text });
             }
@@ -78,7 +79,13 @@ fn find_runner(folder: &Path, runner: TestRunner) -> Result<(ToolCommand, Variab
     let (mut tool, args, variables): (_, &[&str], _) = match runner {
         TestRunner::Cargo => {
             let hint = "It comes with Rust, see https://rustup.rs";
-            (find_or_explain("cargo", &[], hint)?, &["test", "--workspace", "--no-fail-fast"], Variables::default())
+            let cargo = find_or_explain("cargo", &[], hint)?;
+            // Cargo would look for one further up, and run the tests of a project that is not open.
+            if !folder.join("Cargo.toml").is_file() {
+                let reason = "the open folder has no Cargo.toml. Open the folder of the Rust project, which has one";
+                return Err(Failure::Failed(reason.into()));
+            }
+            (cargo, &["test", "--workspace", "--no-fail-fast"], Variables::default())
         }
         TestRunner::Node => {
             let hint = "It is part of Node.js, see https://nodejs.org";

@@ -12,11 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 10] = [
+pub const TESTS: [(&str, fn()); 12] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("a_missing_test_runner_is_explained", missing_runners),
+    ("cargo_runs_no_project_around_the_open_folder", no_manifest),
     ("a_python_without_pytest_is_named", without_pytest),
+    ("the_tests_get_no_input", no_input),
     ("tests_and_programs_run_one_at_a_time", one_at_a_time),
     ("whatever_ends_the_tests_ends_all_that_they_have_started", nothing_is_left),
     ("what_the_tests_leave_running_ends_with_them", left_running),
@@ -149,7 +151,7 @@ fn without_pytest() {
     let interpreter = command.strip_suffix(" -m pytest").unwrap();
     assert!(Path::new(interpreter).starts_with(project.join(".venv")), "{command}");
     let (output, exit) = result(&mut interface);
-    let explanation = format!("pytest is missing in the Python that was used, {interpreter}. ");
+    let explanation = format!("pytest is missing in the Python that was used, {interpreter}.\nInstall pytest there");
     assert!(output.contains(&explanation), "{output}");
     assert_eq!(exit, Some(1));
 
@@ -272,6 +274,44 @@ fn left_running() {
         interface.has_news();
         assert!(!interface.news.iter().any(|event| matches!(event, Event::Output { .. })));
     }
+    end(child, interface);
+}
+
+/// Cargo itself would look for a project further up.
+fn no_manifest() {
+    let (child, mut interface, project) = start_with_cargo("tests-no-manifest");
+    write(&project, &[("Cargo.toml", "[package]\nname = \"outer\"\n"), ("inner/part/Cargo.toml", "")]);
+    interface.open(&project.join("inner"), true);
+    let reason = "the open folder has no Cargo.toml. Open the folder of the Rust project, which has one";
+    assert_eq!(interface.ask(run_tests(TestRunner::Cargo)), failed(reason));
+    end(child, interface);
+}
+
+/// These programs do not hear polite requests. On Linux and macOS, a program whose end nobody has asked for stays in the list.
+#[cfg(unix)]
+pub fn killed_tests() {
+    let (child, mut interface, project) = start_backend("tests-killed", &json!({}), None);
+    let listener = listen();
+    pretend(&project, &listener, &format!("signal.signal(signal.SIGINT, signal.SIG_IGN)\n{WAITS}"));
+    start(&mut interface, TestRunner::Pytest);
+    let started = interface.wait_for(|event| matches!(event, Event::DebugStarted { .. }));
+    let Event::DebugStarted { pid: Some(pid) } = started else { panic!("{started:?}") };
+    let tests = accept(&listener);
+    let is_listed = || Command::new("kill").args(["-0", &pid.to_string()]).output().unwrap().status.success();
+    assert!(is_listed());
+    assert_eq!(interface.ask(stop()), Ok(Response::Done));
+    expect_end(tests);
+    assert!(!is_listed());
+    end(child, interface);
+}
+
+/// What the backend reads belongs to the window.
+fn no_input() {
+    let (child, mut interface, project) = start_backend("tests-no-input", &json!({}), None);
+    pretend(&project, &listen(), "print(len(sys.stdin.read()))");
+    start(&mut interface, TestRunner::Pytest);
+    let (output, exit) = result(&mut interface);
+    assert_eq!((output.trim(), exit), ("0", Some(0)));
     end(child, interface);
 }
 

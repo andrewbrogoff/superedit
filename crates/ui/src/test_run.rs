@@ -5,11 +5,14 @@
 //! passed here. And it says nothing any more about a project that has changed since.
 
 use crate::document::name_of;
+use crate::editor::Editor;
 use crate::keys::RunAllTests;
+use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
-use gpui::{Context, Window};
+use gpui::{Context, Entity, Window};
 use protocol::{Stamp, TestRunner};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -19,17 +22,31 @@ const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Node, "JavaScript: node --test"),
 ];
 
-/// What tests and other tools write for themselves in a project of Python.
-const NOT_OURS: [&str; 6] = ["__pycache__", ".pytest_cache", ".hypothesis", ".mypy_cache", ".ruff_cache", ".coverage"];
+/// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last five.
+const NOT_OURS: [&str; 10] = [
+    "__pycache__",
+    ".pytest_cache",
+    ".hypothesis",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".coverage",
+    "htmlcov",
+    "coverage.xml",
+    "coverage.json",
+    "coverage.lcov",
+];
 
 /// The tests that were started last, while they run and after that.
 pub(crate) struct TestRun {
     pub runner: TestRunner,
     pub started: Instant,
-    /// The command, and what else there is to say about the result. Empty until the tests run.
-    pub notes: Vec<String>,
-    /// Whether the project has changed since the start.
-    pub is_outdated: bool,
+    /// The unsaved files that the user did not want to save for this run.
+    pub left_out: Vec<String>,
+    /// The command. `None` until the tests run.
+    pub command: Option<String>,
+    exit: Option<i32>,
+    /// Why the result says nothing about the project as it is now.
+    outdated: Option<String>,
     /// What was directly in the open folder at the start.
     names: BTreeSet<String>,
 }
@@ -37,25 +54,42 @@ pub(crate) struct TestRun {
 impl TestRun {
     /// Must be called when they have ended by themselves. Returns how.
     pub fn end(&mut self, exit: Option<i32>, now: Instant) -> String {
+        self.exit = exit;
         let time = in_words(now.duration_since(self.started));
-        let Some(code) = exit else { return format!("Ended without an exit code after {time}") };
-        if code == 0 {
-            self.notes
-                .push("superedit does not count tests yet. The output says how many ran, or that none did.".into());
-        }
-        format!("Ended with exit code {code} after {time}")
+        exit.map_or(format!("No exit code after {time}"), |code| format!("Exit code {code} after {time}"))
+    }
+
+    /// Whether there is a result, or will be, and it is out of date.
+    pub fn is_outdated(&self) -> bool {
+        self.command.is_some() && self.outdated.is_some()
+    }
+
+    /// What the user has to know about the result. There is little room, so the most important one comes first.
+    pub fn notes(&self) -> Vec<String> {
+        let Some(command) = &self.command else { return Vec::new() };
+        let outdated = self.outdated.as_ref().map(|why| format!("Out of date: {why}"));
+        let left_out = (!self.left_out.is_empty())
+            .then(|| format!("Tested without what is not saved in {}.", self.left_out.join(", ")));
+        let uncounted = "Tests are not counted. Look in the output for how many ran.";
+        let uncounted = (self.exit == Some(0)).then(|| uncounted.into());
+        [outdated, Some(command.clone()), left_out, uncounted].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended.
-    fn may_ignore(&self, path: &Path, stamp: Option<Stamp>, is_over: bool) -> bool {
+    fn may_ignore(&mut self, path: &Path, stamp: Option<Stamp>, is_over: bool) -> bool {
         let name = path.to_string_lossy();
         // Cargo and pytest give a new folder another name first, so that is gone when we hear of it.
         let was_never_there = stamp.is_none() && path.components().count() == 1 && !self.names.contains(&*name);
-        // Cargo writes this one itself, if it has to.
-        let is_from_cargo = !is_over && self.runner == TestRunner::Cargo && path.ends_with("Cargo.lock");
+        // Cargo makes this one if there is none. Whoever changes it after that is somebody else.
+        let is_from_cargo = !is_over
+            && self.runner == TestRunner::Cargo
+            && path == Path::new("Cargo.lock")
+            && self.names.insert("Cargo.lock".into());
         // A save of ours makes one of these for a moment.
         let is_temporary = name.contains(".superedit-");
-        let is_not_ours = path.components().any(|part| NOT_OURS.iter().any(|name| part.as_os_str() == *name));
+        // Tests in several processes write `.coverage.` and a number.
+        let is_written_by_tools = |name| NOT_OURS.contains(&name) || name.starts_with(".coverage.");
+        let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
         was_never_there || is_from_cargo || is_temporary || is_not_ours
     }
 }
@@ -118,49 +152,75 @@ impl Workspace {
         let unsaved: Vec<_> =
             unsaved.filter_map(|document| document.path()).map(|path| self.path_inside(path)).collect();
         let question = match &unsaved[..] {
-            [] => return self.start_tests(runner, true, window, cx),
+            [] => return self.start_tests(runner, Vec::new(), window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
         let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
         let answers = ["Save all and run", "Run saved files", "Cancel"];
-        self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| {
-            if answer < 2 {
-                workspace.start_tests(runner, answer == 0, window, cx);
-            }
+        self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
+            0 => workspace.start_tests(runner, Vec::new(), window, cx),
+            1 => workspace.start_tests(runner, unsaved, window, cx),
+            _ => {}
         });
     }
 
-    fn start_tests(&mut self, runner: TestRunner, saves_all: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
+    /// Saves everything first, unless some files are to be left out.
+    fn start_tests(&mut self, runner: TestRunner, left_out: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
             let names = workspace.tree.names().map(String::from).collect();
-            workspace.debugger.tests =
-                Some(TestRun { runner, started: now, notes: Vec::new(), is_outdated: false, names });
+            let (command, exit, outdated) = (None, None, None);
+            workspace.debugger.tests = Some(TestRun { runner, started, left_out, command, exit, outdated, names });
         };
-        self.start_chosen(choose, saves_all, window, cx);
+        self.start_chosen(choose, window, cx);
+    }
+
+    /// Must be called when the backend was asked to run the tests. The result can be out of date from the start.
+    pub(crate) fn look_at_new_tests(&mut self, cx: &mut Context<Self>) {
+        if self.tools.has_stopped(FILE_WATCHER) {
+            self.watcher_has_stopped(cx);
+        }
+        if !self.leaves_out_some() {
+            // The user can have typed something while the files were being saved.
+            self.editors.clone().iter().for_each(|editor| self.look_at_edit(editor, cx));
+        }
+    }
+
+    /// Must be called after each edit.
+    pub(crate) fn look_at_edit(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let document = &editor.read(cx).document;
+        if let Some(path) = document.path().filter(|_| document.is_unsaved()) {
+            self.tests_are_outdated(&format!("{} has changed since the start.", self.path_inside(path)), cx);
+        }
+    }
+
+    pub(crate) fn watcher_has_stopped(&mut self, cx: &mut Context<Self>) {
+        self.tests_are_outdated("the file watcher has stopped, so changes may be missed.", cx);
     }
 
     /// Must be called for each file that has changed on disk.
     pub(crate) fn look_at_tests(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
-        let Some(tests) = &self.debugger.tests else { return };
         let inside = self.path_inside(path);
         // News of what was saved for the tests comes only after their start.
         let is_known = self.debugger.started.is_same(path, stamp) == Some(true);
-        if !is_known && !tests.may_ignore(Path::new(&inside), stamp, !self.debugger.is_active()) {
-            self.tests_are_outdated(&format!("{inside} has changed"), cx);
+        let is_over = !self.debugger.is_active();
+        if let Some(tests) = &mut self.debugger.tests
+            && !is_known
+            && !tests.may_ignore(Path::new(&inside), stamp, is_over)
+        {
+            self.tests_are_outdated(&format!("{inside} has changed since the start."), cx);
         }
     }
 
-    /// Something has changed since the tests were started, if they were.
+    /// The result says nothing any more about the project as it is now, if there are tests that were started.
     pub(crate) fn tests_are_outdated(&mut self, why: &str, cx: &mut Context<Self>) {
         let was_sent = self.debugger.was_sent();
         if let Some(tests) = &mut self.debugger.tests
-            && !tests.is_outdated
-            && (was_sent || !tests.notes.is_empty())
+            && tests.outdated.is_none()
+            && (was_sent || tests.command.is_some())
         {
-            tests.is_outdated = true;
-            tests.notes.push(format!("Out of date: {why} since the tests were started."));
+            tests.outdated = Some(why.into());
             cx.notify();
         }
     }

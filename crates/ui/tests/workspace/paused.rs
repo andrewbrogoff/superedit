@@ -915,7 +915,7 @@ fn when_the_program_ends_nothing_looks_paused() {
 
     let mut story = Story::stopped();
     story.screen.press("ctrl-f2");
-    assert!(story.sees("program is:Stopped"));
+    assert!(story.sees("program is:Stopping…"));
     story.is_not_paused();
     assert_eq!(story.asked(), [DebugRequest::Stop]);
 

@@ -2,13 +2,14 @@
 
 use crate::fake::{FOLDER, Fake, path, stamp};
 use crate::screen::{Screen, empty_folder};
-use protocol::{DebugRequest, Event, Failure, Response, TestRunner};
+use gpui::{px, size};
+use protocol::{DebugRequest, Event, Failure, Response, TestRunner, ToolState};
 
 const RUN: &str = "shift-f10";
 const STOP: &str = "ctrl-f2";
 const QUESTION: &str = "question:Which tests do you want to run?";
 const COMMAND: &str = "cargo test --workspace";
-const NOT_COUNTED: &str = "note:superedit does not count tests yet. The output says how many ran, or that none did.";
+const NOT_COUNTED: &str = "note:Tests are not counted. Look in the output for how many ran.";
 
 /// Opens a window for a project with these files, the last one in front.
 fn open(files: &[&str]) -> (Fake, Screen) {
@@ -26,7 +27,7 @@ fn open(files: &[&str]) -> (Fake, Screen) {
 fn runs(fake: &Fake, screen: &mut Screen) {
     fake.say(Event::DebugStarted { pid: Some(7) }, screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: COMMAND.into() }), screen);
-    assert!(screen.sees("program is:Tests: Running"));
+    assert!(screen.sees("program is:Tests: Running") || screen.sees("program is:Tests: Running, out of date"));
 }
 
 const CARGO: DebugRequest = DebugRequest::RunTests(TestRunner::Cargo);
@@ -89,9 +90,9 @@ fn the_result_is_the_command_the_exit_code_and_the_time_but_never_that_all_passe
         text
     };
     for (exit, wait, how) in [
-        (Some(0), 3_210, "Ended with exit code 0 after 3.2 s"),
-        (Some(101), 60_000, "Ended with exit code 101 after 1 min 0 s"),
-        (None, 125_900, "Ended without an exit code after 2 min 5 s"),
+        (Some(0), 3_210, "Exit code 0 after 3.2 s"),
+        (Some(101), 60_000, "Exit code 101 after 1 min 0 s"),
+        (None, 125_900, "No exit code after 2 min 5 s"),
     ] {
         screen.press(RUN);
         assert!(screen.sees("program is:Tests: Starting…"));
@@ -189,7 +190,7 @@ fn nothing_runs_if_a_text_cannot_be_saved() {
 fn makes_outdated(fake: &Fake, screen: &mut Screen, file: &str, text: Option<&str>) -> bool {
     fake.say(Event::FileChanged { path: path(file), stamp: text.map(stamp) }, screen);
     let shown = std::path::Path::new(file).components().collect::<std::path::PathBuf>();
-    let note = format!("note:Out of date: {} has changed since the tests were started.", shown.display());
+    let note = format!("note:Out of date: {} has changed since the start.", shown.display());
     let is_outdated = screen.sees(&note);
     assert_eq!(screen.sees("program is:Tests: Running, out of date"), is_outdated, "{file}");
     is_outdated
@@ -219,6 +220,13 @@ fn a_change_during_the_run_makes_the_result_out_of_date() {
         (".pytest_cache", None, false),
         (".hypothesis/a", Some(""), false),
         (".coverage", Some(""), false),
+        (".coverage.computer.7.Xa", Some(""), false),
+        (".coveragerc", Some(""), true),
+        ("htmlcov/index.html", Some(""), false),
+        ("coverage.xml", Some(""), false),
+        ("part/coverage.json", Some(""), false),
+        ("coverage.lcov", Some(""), false),
+        ("part/Cargo.lock", Some(""), true),
     ] {
         screen.press(RUN);
         runs(&fake, &mut screen);
@@ -233,7 +241,7 @@ fn a_change_during_the_run_makes_the_result_out_of_date() {
 #[test]
 fn a_change_after_the_run_makes_the_result_out_of_date_until_the_next_run() {
     let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
-    let ended = "program is:Tests: Ended with exit code 0 after 0.0 s";
+    let ended = "program is:Tests: Exit code 0 after 0.0 s";
     let outdated = format!("{ended}, out of date");
     let run = |screen: &mut Screen| {
         screen.press(RUN);
@@ -246,11 +254,6 @@ fn a_change_after_the_run_makes_the_result_out_of_date_until_the_next_run() {
     // What was saved for the tests is told only after their start.
     screen.type_text("x").press("ctrl-s");
     run(&mut screen);
-    screen.type_text("y");
-    assert!(screen.sees(ended), "the file is still the same");
-    screen.press("ctrl-s");
-    fake.work(&mut screen);
-    assert!(screen.sees(&outdated));
     fake.write("a.rs", Some("other"));
     fake.work(&mut screen);
     assert!(screen.sees(&outdated));
@@ -260,7 +263,7 @@ fn a_change_after_the_run_makes_the_result_out_of_date_until_the_next_run() {
     assert!(screen.sees(&outdated), "Cargo is over, so somebody else has written it");
     run(&mut screen);
     fake.say(Event::ChangesMissed, &mut screen);
-    let missed = "note:Out of date: some changes may have been missed since the tests were started.";
+    let missed = "note:Out of date: some changes may have been missed.";
     assert!(screen.sees(&outdated) && screen.sees(missed));
     run(&mut screen);
     fake.end(&mut screen);
@@ -313,9 +316,9 @@ fn the_tests_can_be_stopped_and_end_with_the_backend() {
     screen.press(RUN);
     runs(&fake, &mut screen);
     screen.click("button:Stop");
-    assert!(screen.sees("program is:Tests: Stopped"));
     assert_eq!(fake.debugging(), [DebugRequest::Stop]);
     fake.say(Event::DebugEnded { exit: None }, &mut screen);
+    assert!(screen.sees("program is:Tests: Stopping…"), "something that they have started can still run");
     fake.answer_debugging(Ok(Response::Done), &mut screen);
     assert!(screen.sees("program is:Tests: Stopped"));
 
@@ -329,4 +332,156 @@ fn the_tests_can_be_stopped_and_end_with_the_backend() {
     screen.press(RUN);
     assert!(screen.sees("notice:The tests were not started: the backend ended"));
     assert!(screen.sees("program is:Tests: Not started"));
+}
+
+/// Runs the tests of a project of Cargo until they have ended.
+fn run_once(fake: &Fake, screen: &mut Screen) {
+    screen.press(RUN);
+    runs(fake, screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, screen);
+}
+
+const ENDED: &str = "program is:Tests: Exit code 0 after 0.0 s";
+const OUTDATED: &str = "program is:Tests: Exit code 0 after 0.0 s, out of date";
+
+#[test]
+fn both_ways_to_start_wait_for_the_saves_that_are_under_way() {
+    for answer in ["Save all and run", "Run saved files"] {
+        let (fake, mut screen) = open(&["Cargo.toml", "a.rs", "b.rs"]);
+        screen.type_text("x").press("alt-left").type_text("y").press("ctrl-s").press(RUN);
+        assert!(screen.sees("question:b.rs has changes that are not saved."));
+        screen.click(&format!("button:{answer}"));
+        assert_eq!(fake.debugging(), [], "{answer}: the tests would read the old text of a.rs");
+        fake.work(&mut screen);
+        assert_eq!(fake.debugging(), [CARGO], "{answer}");
+        assert_eq!(fake.read("a.rs").unwrap(), "yone\n");
+        let left_out = answer == "Run saved files";
+        assert_eq!(fake.read("b.rs").unwrap(), if left_out { "one\n" } else { "xone\n" });
+        runs(&fake, &mut screen);
+        assert_eq!(screen.sees("note:Tested without what is not saved in b.rs."), left_out);
+        fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+        assert_eq!(screen.sees("note:Tested without what is not saved in b.rs."), left_out);
+        assert!(screen.sees(ENDED), "{answer}: what is left out is no change");
+    }
+}
+
+/// A conflict is one of the unsaved texts that the user can leave out. Without that choice, nothing would start.
+#[test]
+fn a_file_in_conflict_can_be_left_out() {
+    let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
+    screen.type_text("x");
+    fake.write("a.rs", Some("theirs"));
+    fake.work(&mut screen);
+    screen.press(RUN).click("button:Run saved files");
+    assert_eq!(fake.debugging(), [CARGO]);
+}
+
+#[test]
+fn what_is_typed_during_the_save_is_not_tested_and_makes_the_result_out_of_date() {
+    let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
+    screen.type_text("x").press(RUN).click("button:Save all and run");
+    screen.type_text("y");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), "xone\n");
+    assert_eq!(fake.debugging(), [CARGO]);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: COMMAND.into() }), &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    assert!(screen.sees("program is:Tests: Running, out of date"));
+    assert!(screen.sees("note:Out of date: a.rs has changed since the start."));
+}
+
+#[test]
+fn an_edit_makes_the_result_out_of_date() {
+    let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
+    run_once(&fake, &mut screen);
+    screen.press("alt-insert").type_text("no part of the project");
+    assert!(screen.sees(ENDED));
+    screen.press("alt-left").type_text("x");
+    assert!(screen.sees(OUTDATED) && screen.sees("note:Out of date: a.rs has changed since the start."));
+}
+
+/// The state is told only once, so it counts for all later runs too.
+#[test]
+fn without_a_file_watcher_every_result_is_out_of_date() {
+    let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
+    run_once(&fake, &mut screen);
+    let say = |name: &str, state, screen: &mut Screen| fake.say(Event::Tool { name: name.into(), state }, screen);
+    let stopped = || ToolState::Stopped { last_error: "too many folders".into() };
+    say("ty", stopped(), &mut screen);
+    say("file watcher", ToolState::Ready, &mut screen);
+    assert!(screen.sees(ENDED));
+    let reason = "note:Out of date: the file watcher has stopped, so changes may be missed.";
+    say("file watcher", stopped(), &mut screen);
+    assert!(screen.sees(OUTDATED) && screen.sees(reason));
+    run_once(&fake, &mut screen);
+    assert!(screen.sees(OUTDATED) && screen.sees(reason));
+    say("file watcher", ToolState::Ready, &mut screen);
+    run_once(&fake, &mut screen);
+    assert!(screen.sees(ENDED));
+}
+
+/// Cargo makes the lock file at most once in a run, and only if there is none.
+#[test]
+fn a_change_of_the_lock_file_by_somebody_else_counts() {
+    let (fake, mut screen) = open(&["Cargo.toml"]);
+    screen.press(RUN);
+    runs(&fake, &mut screen);
+    assert!(!makes_outdated(&fake, &mut screen, "Cargo.lock", Some("")));
+    assert!(makes_outdated(&fake, &mut screen, "Cargo.lock", Some("other")));
+
+    let (fake, mut screen) = open(&["Cargo.toml", "Cargo.lock"]);
+    screen.press(RUN);
+    runs(&fake, &mut screen);
+    assert!(makes_outdated(&fake, &mut screen, "Cargo.lock", Some("other")));
+}
+
+/// The output of the last run would look like that of this one.
+#[test]
+fn a_start_that_does_not_happen_leaves_no_old_output() {
+    let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
+    let output = |screen: &mut Screen| {
+        screen.wait(100).press("alt-5 ctrl-a ctrl-c");
+        let text = screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        screen.press("escape");
+        text
+    };
+    let print = |screen: &mut Screen| {
+        screen.press(RUN);
+        runs(&fake, screen);
+        fake.say(Event::Output { text: "1 passed".into() }, screen);
+        fake.say(Event::DebugEnded { exit: Some(0) }, screen);
+        assert_eq!(output(screen), "1 passed");
+    };
+    print(&mut screen);
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.type_text("x").press(RUN).click("button:Save all and run");
+    fake.work(&mut screen);
+    assert!(screen.sees("program is:Tests: Not started") && !screen.sees("note:"));
+    assert_eq!(output(&mut screen), "\n");
+}
+
+#[test]
+fn the_result_can_be_read_in_a_narrow_window() {
+    let (fake, mut screen) = open(&["Cargo.toml", "a-long-name-of-a-program.py"]);
+    screen.press(RUN).click("button:Rust: cargo test");
+    runs(&fake, &mut screen);
+    screen.wait(125_900);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    fake.say(Event::ChangesMissed, &mut screen);
+    let result = "program is:Tests: Exit code 0 after 2 min 5 s, out of date";
+    let bounds = |screen: &mut Screen, name: &str| screen.cx.debug_bounds(name.to_owned().leak()).unwrap();
+    let whole = bounds(&mut screen, result).size.width;
+    screen.cx.simulate_resize(size(px(480.0), px(400.0)));
+    assert_eq!(bounds(&mut screen, result).size.width, whole);
+    let notes = bounds(&mut screen, "notes");
+    let missed = "note:Out of date: some changes may have been missed.";
+    // In the font of the tests, the last one takes two rows.
+    for note in [missed, &format!("note:{COMMAND}"), NOT_COUNTED] {
+        let note = bounds(&mut screen, note);
+        assert!(notes.top() <= note.top() && note.bottom() <= notes.bottom(), "{note:?} in {notes:?}");
+    }
+    assert_eq!(bounds(&mut screen, missed).top(), notes.top(), "the reason comes first");
+
+    screen.cx.simulate_resize(ui::LEAST_SIZE);
+    assert!(bounds(&mut screen, "button:Stop").right() < ui::LEAST_SIZE.width);
 }

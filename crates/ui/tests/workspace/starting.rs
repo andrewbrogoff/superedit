@@ -327,10 +327,10 @@ fn stop_works_at_once_in_every_state() {
 
     // While it starts. Then the answers of both arrive, and it is not started again.
     screen.press(START).press(STOP);
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     assert_eq!(fake.debugging(), [launch_of("main.py", &[]), DebugRequest::Stop]);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
     fake.answer_debugging(Err(Failure::Failed("the program was stopped".into())), &mut screen);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
@@ -339,7 +339,7 @@ fn stop_works_at_once_in_every_state() {
     screen.press(START);
     runs(&fake, &mut screen);
     screen.press_exactly(if cfg!(target_os = "macos") { "cmd-f2" } else { "ctrl-2" });
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     assert_eq!(fake.debugging(), [DebugRequest::Stop]);
     // Again it does nothing.
     screen.press(STOP);

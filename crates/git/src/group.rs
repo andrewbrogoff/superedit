@@ -88,6 +88,8 @@ impl Group {
     pub fn kill(&mut self) {
         // It fails if none is left.
         let _ = self.0.start_kill();
+        // On Linux and macOS, the first one stays in the list of programs until somebody asks how it has ended.
+        let _ = self.wait_for_first();
     }
 }
 

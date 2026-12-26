@@ -454,13 +454,14 @@ The tests take the place of a debugged program, in the window and in the backend
 
 1. Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
-   `DebugRequest::RunTests`.
-2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node on `PATH`,
-   and asks `environment` for the Python. The answer is the command, or what is missing.
+   `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
+2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
+   the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
 4. `TestRun::end` in the window puts the exit code and the time into words. `look_at_tests` hears of each changed file, during the run and later. If it is neither as it was
-   at the start nor something that the tools write themselves, the result is out of date.
+   at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, and
+   `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.
 
 ## Inside the backend
 

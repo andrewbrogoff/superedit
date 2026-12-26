@@ -13,6 +13,7 @@ use crate::keys::{
 };
 use crate::paused::Row;
 use crate::printout::Printout;
+use crate::test_run::TestRun;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -285,7 +286,7 @@ impl Workspace {
     /// What the user has to know about the stop or the tests, each in a line of its own. An error can be long.
     fn render_notes(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut notes = self.paused.shown.notes.clone();
-        notes.extend(self.debugger.tests.iter().flat_map(|tests| tests.notes.clone()));
+        notes.extend(self.debugger.tests.iter().flat_map(TestRun::notes));
         let is_other = |editor: &&Entity<Editor>| {
             let editor = editor.read(cx);
             editor.is_code() && editor.has_changed_since_start()
@@ -298,8 +299,10 @@ impl Workspace {
         let note = |note: String| div().debug_selector(|| format!("note:{note}")).pb_1().child(note);
         div()
             .id("notes")
+            .debug_selector(|| "notes".into())
             .flex_none()
-            .max_h(px(66.0))
+            // Three notes, and one of them can take two rows.
+            .max_h(px(100.0))
             .overflow_y_scroll()
             .px(px(18.0))
             .children(notes.into_iter().map(note))

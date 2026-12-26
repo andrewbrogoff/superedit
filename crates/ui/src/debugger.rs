@@ -125,12 +125,13 @@ impl Debugger {
     /// What it does, in a few words.
     pub fn doing(&self) -> String {
         let doing = match &self.state {
+            State::Over(_) if self.unanswered_stops > 0 => "Stopping…",
             State::Over(how) => how,
             State::Saving | State::Checking(_) | State::Starting => "Starting…",
             State::Running => "Running",
             State::Paused { .. } => "Paused",
         };
-        let is_outdated = self.tests.as_ref().is_some_and(|tests| tests.is_outdated);
+        let is_outdated = self.tests.as_ref().is_some_and(TestRun::is_outdated);
         if is_outdated { format!("{doing}, out of date") } else { doing.into() }
     }
 
@@ -205,7 +206,7 @@ impl Workspace {
                 self.not_started(&format!(": {}", explain(failure)), cx);
             }
             Ok(Response::TestsStarted { command }) => {
-                self.debugger.tests.iter_mut().for_each(|tests| tests.notes.push(command.clone()));
+                self.debugger.tests.iter_mut().for_each(|tests| tests.command = Some(command.clone()));
             }
             Ok(_) => {}
         }
@@ -278,7 +279,7 @@ impl Workspace {
             let what = if self.debugger.tests.is_some() { "the tests" } else { "the program" };
             self.program_is_over(&format!("The backend ended, and {what} with it"), cx);
         } else {
-            self.tests_are_outdated("some changes may have been missed", cx);
+            self.tests_are_outdated("some changes may have been missed.", cx);
         }
         self.debugger.unanswered_stops = 0;
     }
