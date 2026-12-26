@@ -803,6 +803,24 @@ fn a_folder_that_was_opened_again_is_the_last_one() {
     assert_eq!(screen.text(), first.to_str().unwrap());
 }
 
+/// The clock of a computer can be years ahead for a while.
+#[test]
+fn a_folder_that_was_opened_in_the_future_does_not_stay_the_last_one() {
+    let state_dir = empty_folder("place");
+    let (fake, [first, last]) = two_folders(&state_dir);
+    let file = state_dir.join(FOLDERS);
+    let mut folders: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let wrong = folders.as_array_mut().unwrap().iter_mut().find(|folder| folder["path"] == first.to_str().unwrap());
+    wrong.unwrap()["opened"]["secs_since_epoch"] = 9_000_000_000_u64.into();
+    fs::write(&file, folders.to_string()).unwrap();
+    let mut screen = Screen::open(fake.connect(), &state_dir, last.to_str().unwrap());
+    fake.bring_back(&mut screen);
+    leave(screen, &state_dir);
+    let mut screen = open_last(&fake, &state_dir);
+    fake.bring_back(&mut screen);
+    assert_eq!(screen.text(), last.to_str().unwrap());
+}
+
 #[test]
 fn if_the_last_folder_is_gone_the_window_says_so_and_asks_for_one() {
     let state_dir = empty_folder("place");

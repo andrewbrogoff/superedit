@@ -175,6 +175,10 @@ impl OnDisk {
             return Ok(());
         }
         state_file::change(state_dir, FOLDERS, |folders: &mut Vec<Folder>| {
+            let now = SystemTime::now();
+            for known in &mut *folders {
+                known.opened.take_if(|opened| *opened > now); // The clock was wrong. The folder would be the first until then.
+            }
             let mut folder = folder.clone();
             for known in folders.extract_if(.., |known| known.path == folder.path) {
                 folder.opened = folder.opened.max(known.opened); // Another window can have opened it since.
