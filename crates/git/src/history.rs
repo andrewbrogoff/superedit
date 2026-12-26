@@ -264,23 +264,19 @@ impl History {
             && folders.any(|folder| fs::read_dir(folder).is_err_and(|error| !is_gone(&error)))
     }
 
-    /// Finishes what an interrupted Git has left, and once a day deletes recordings that are too old.
+    /// Once a day, deletes recordings that are too old, and what an interrupted Git has left.
     fn delete_old(&self) -> Result<(), Failure> {
-        // Until then the store looks larger than it is, and `make_room` would delete more.
-        if self.unfinished().exists() {
-            self.pack(None)?;
-        }
         // Its time says when old recordings were last looked for.
         let looked = self.store.join("info/looked");
         if age(&looked).is_none_or(|age| age >= DAY) {
             let start = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().saturating_sub(LONGEST).as_secs();
-            let mut recordings = self.recordings()?;
+            let recordings = self.recordings()?;
             // One more than those since the start, because that one was still the current one then. What it holds may have been changed
             // or deleted only yesterday. The clock may have been wrong once, so the dates need not be in order.
             let count = recordings.iter().rposition(|(time, _)| *time >= start).map_or(1, |last| last + 2);
-            let old = recordings.split_off(count.min(recordings.len()));
-            if !old.is_empty() {
-                self.pack(recordings.last())?;
+            if recordings.get(count).is_some() || self.unfinished().exists() {
+                // If it fails, such as because the disk is nearly full, it is tried again tomorrow. New versions can still be recorded.
+                let _ = self.pack(recordings.get(count - 1));
             }
             fs::write(looked, "once a day").map_err(failed)?;
         }
@@ -293,18 +289,27 @@ impl History {
         let needed: u64 = news.iter().map(size).sum();
         let is_too_much = |used| used + needed >= MOST_BYTES;
         let (loose, mut used) = self.weight()?;
-        // If nothing is loose, that was done already, and still there was no room.
-        if loose >= MOST_LOOSE || loose != 0 && is_too_much(used) {
+        if !is_too_much(used) {
+            if loose >= MOST_LOOSE {
+                // It only makes Git faster, so if it fails, that is no reason to record nothing.
+                let _ = self.pack(None);
+            }
+            return Ok(());
+        }
+        // If nothing is loose or unfinished, that was done already, and still there was no room. Here a failure must end the recording:
+        // the store looks larger than it is, and each further try would delete another half.
+        if loose != 0 || self.unfinished().exists() {
             self.pack(None)?;
             used = self.weight()?.1;
         }
-        if !is_too_much(used) {
-            return Ok(());
-        }
         // The last recording always stays. If there is no room beside that one, the others would be deleted for nothing.
         let last = self.git(&["rev-list", "--objects", "--disk-usage", "--max-count=1", "--branches"], b"")?;
-        if is_too_much(first_line(&last)?.parse().map_err(failed)?) {
-            return Err(self.refusal("the last and the new ones take more than 1 GB together"));
+        let last = first_line(&last)?.parse().map_err(failed)?;
+        if is_too_much(last) {
+            return Err(self.refusal(match last {
+                0 => "its files take more than 1 GB",
+                _ => "the last and the new ones take more than 1 GB together",
+            }));
         }
         let mut recordings = self.recordings()?;
         // Alone, the last one can take more than Git has said, because it may have been stored as a difference to another one. Then the
@@ -334,7 +339,8 @@ impl History {
         Ok(recordings.map(|(time, name)| (time.parse().unwrap_or_default(), name.into())).collect())
     }
 
-    /// This file is there while Git packs. If it is still there later, Git was interrupted.
+    /// This file is there while Git packs. If it is still there later, Git was interrupted or has failed, and the store can hold what
+    /// belongs to no recording. That matters once there is no room for new files, and to the daily deletion.
     fn unfinished(&self) -> PathBuf {
         self.store.join("info/unfinished")
     }
@@ -355,7 +361,10 @@ impl History {
             write().map_err(failed)?;
         }
         // The graph would name recordings that are deleted later, and with it Git fails to read those that are left.
-        self.git(&["-c", "gc.writeCommitGraph=false", "gc", "--quiet", "--force", "--prune=now"], b"")?;
+        let packed = self.git(&["-c", "gc.writeCommitGraph=false", "gc", "--quiet", "--force", "--prune=now"], b"");
+        // If the disk is full, half a pack is left, and takes the room that a small recording needs.
+        self.clean_up_after_killed_git();
+        packed?;
         fs::remove_file(self.unfinished()).map_err(failed)
     }
 

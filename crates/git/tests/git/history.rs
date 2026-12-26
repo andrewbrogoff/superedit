@@ -644,6 +644,18 @@ impl Sandbox {
         set_age(&self.store().join("info/looked"), 2);
     }
 
+    /// With `nonsense`, `gc` stops before it does anything, as if it had been killed or the disk was full. Without, it works again.
+    fn set_gc(&self, nonsense: bool) {
+        let how: &[&str] = if nonsense { &["gc.reflogExpire", "nonsense"] } else { &["--unset", "gc.reflogExpire"] };
+        self.store_git(&[&["config"], how].concat());
+    }
+
+    /// How many contents are in the store, also those that nothing leads to.
+    fn size(&self) -> usize {
+        let kinds = self.store_git(&["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"]);
+        kinds.matches("blob").count()
+    }
+
     /// Fails to record, and returns why.
     fn refusal(&self) -> String {
         match self.history().record() {
@@ -681,20 +693,14 @@ fn versions_that_were_replaced_more_than_thirty_days_ago_are_deleted() {
     isolated("", &[], |sandbox| {
         sandbox.write("b", "from the start\n");
         sandbox.record_versions(&[40, 32, 24, 16, 8, 0].map(|days| days * 24));
-        let size = || {
-            sandbox
-                .store_git(&["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"])
-                .matches("blob")
-                .count()
-        };
         fs::remove_file(sandbox.root.join("b")).unwrap();
         sandbox.record();
-        assert_eq!((sandbox.numbers().len(), size()), (6, 7), "it was looked for old ones today");
+        assert_eq!((sandbox.numbers().len(), sandbox.size()), (6, 7), "it was looked for old ones today");
         sandbox.begin_a_day();
         sandbox.record();
         // Thirty days ago, the version that was 32 days old by now was still the current one.
         assert_eq!(sandbox.numbers(), [5, 4, 3, 2, 1]);
-        assert_eq!(size(), 6);
+        assert_eq!(sandbox.size(), 6);
         assert_eq!(sandbox.contents("b"), [b"from the start\n"]);
         assert_eq!(sandbox.deleted(), [sandbox.path("b")]);
         assert_eq!(sandbox.store_git(&["fsck"]), "");
@@ -771,7 +777,7 @@ fn the_oldest_versions_make_room_for_new_files() {
         sandbox.record_versions(&[0; 8]);
         // They would not even fit alone.
         sandbox.write_holes(LIMIT);
-        sandbox.refusal();
+        assert!(sandbox.refusal().contains("the last and the new ones"));
         assert_eq!(sandbox.numbers(), [7, 6, 5, 4, 3, 2, 1, 0]);
         // There is room for them and two versions, but not for four.
         sandbox.write_holes(LIMIT - (3 << 20));
@@ -799,14 +805,56 @@ fn an_interrupted_git_does_not_cost_more_versions() {
         sandbox.store_git(&["gc", "--quiet", "--prune=now"]);
         // There is room for four versions.
         sandbox.write_holes(LIMIT - (9 << 19));
-        // With this, `gc` stops before it does anything.
-        sandbox.store_git(&["config", "gc.reflogExpire", "nonsense"]);
-        assert!(matches!(sandbox.history().record(), Err(Failure::Failed(_))));
-        assert_eq!(sandbox.numbers(), [7, 6, 5, 4]);
-        sandbox.store_git(&["config", "--unset", "gc.reflogExpire"]);
+        sandbox.set_gc(true);
+        for _ in 0..2 {
+            assert!(matches!(sandbox.history().record(), Err(Failure::Failed(_))));
+            assert_eq!(sandbox.numbers(), [7, 6, 5, 4]);
+        }
+        sandbox.set_gc(false);
         sandbox.record();
         assert_eq!(sandbox.numbers(), [7, 6, 5, 4]);
         assert_eq!(sandbox.recorded().len(), 120);
+    });
+}
+
+/// To pack, Git needs as much room on the disk again. New versions may need very little.
+#[test]
+fn recording_goes_on_if_old_versions_cannot_be_deleted() {
+    isolated("", &[], |sandbox| {
+        sandbox.record_versions(&[50, 40, 20, 0].map(|days| days * 24));
+        sandbox.set_gc(true);
+        sandbox.begin_a_day();
+        for number in [4, 5] {
+            sandbox.write("a", noise(number));
+            sandbox.record();
+        }
+        assert_eq!((sandbox.numbers(), sandbox.size()), (vec![5, 4, 3, 2, 1], 6));
+        // Another day it works.
+        sandbox.set_gc(false);
+        sandbox.begin_a_day();
+        sandbox.record();
+        assert_eq!((sandbox.numbers(), sandbox.size()), (vec![5, 4, 3, 2, 1], 5));
+    });
+}
+
+/// They could fill the disk, and then there is no room for the new versions either.
+#[cfg(unix)]
+#[test]
+fn a_git_that_fails_leaves_no_unfinished_files() {
+    let broken =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("history-a_git_that_fails_leaves_no_unfinished_files/work/bin");
+    let path = format!("{}:{}", broken.display(), std::env::var("PATH").unwrap());
+    isolated("", &[("PATH", &path)], |sandbox| {
+        sandbox.write(".gitignore", "bin\n");
+        sandbox.record_versions(&[90, 60, 0].map(|days| days * 24));
+        let script = "PATH=${PATH#*:}
+            case \"$*\" in *' gc '*) touch \"$0-has-failed\" \"$GIT_DIR/objects/pack/tmp_pack_abcdef\"; exit 1 ;; esac
+            exec git \"$@\"";
+        sandbox.script("bin/git", script);
+        sandbox.begin_a_day();
+        sandbox.record();
+        assert!(sandbox.root.join("bin/git-has-failed").exists());
+        assert!(!sandbox.store().join("objects/pack/tmp_pack_abcdef").exists());
     });
 }
 
@@ -836,6 +884,15 @@ fn a_folder_with_too_many_files_is_not_recorded() {
     });
 }
 
+#[test]
+fn a_folder_that_is_too_large_from_the_start_is_not_recorded() {
+    isolated("", &[], |sandbox| {
+        sandbox.write_holes(LIMIT);
+        let why = sandbox.refusal();
+        assert!(why.contains("its files take more than 1 GB"), "{why}");
+    });
+}
+
 /// Git needs a file for each object at first.
 #[test]
 fn many_small_files_are_packed() {
@@ -847,6 +904,11 @@ fn many_small_files_are_packed() {
         };
         sandbox.record();
         assert!(loose() > 10_000);
+        sandbox.set_gc(true);
+        sandbox.write("small", "small\n");
+        sandbox.record();
+        assert_eq!(sandbox.contents("small"), [b"small\n"]);
+        sandbox.set_gc(false);
         sandbox.record();
         assert_eq!(loose(), 0);
         assert_eq!(sandbox.contents("1/9901"), [b"9901"]);

@@ -430,7 +430,9 @@ What a recording does:
    Those and the new ones go to `git update-index`, without the ones that cannot be opened: Git would stop there.
    Before that, `make_room` looks at the size. If the new files do not fit into 1 GB, it deletes the older half of all recordings, again and again.
    If they do not even fit beside the last recording, or there are more than 100,000 files, it deletes nothing for them. Then nothing is recorded, and the window says why.
-   `pack` tells Git with which recording the history begins, and Git deletes the rest. If that was interrupted, the next recording finishes it first.
+   `pack` tells Git with which recording the history begins, and Git deletes the rest. If that fails, such as because the disk is nearly full,
+   recording goes on as long as there is room, and it is tried again the next day. Without room it is tried again first, so that nothing is deleted twice.
+   Once a history has reached 1 GB, this needs Git 2.31 or newer.
 4. `commit` makes a commit of that, unless everything is as it was.
 5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version. They refuse like `record` if a link has moved.
 
