@@ -91,6 +91,8 @@ pub(crate) enum DebugAsk {
     },
     /// The file of a function on the stack, see `source_was_read`.
     Source {
+        path: String,
+        also_open: bool,
         number: u64,
         frame: usize,
         by_user: bool,
@@ -172,8 +174,12 @@ impl Workspace {
                 }
             }
             DebugAsk::Stack { number } if self.is_about_this_stop(number) => self.stack_was_told(result, window, cx),
-            DebugAsk::Source { number, frame, by_user, acts } if self.is_about_this_stop(number) => {
-                self.source_was_read((frame, by_user, acts), result, window, cx);
+            DebugAsk::Source { path, also_open, number, frame, by_user, acts } => {
+                if self.is_about_this_stop(number) {
+                    self.source_was_read(path, (frame, by_user || also_open, acts), result, window, cx);
+                } else if also_open {
+                    self.show_file(path, result, window, cx);
+                }
             }
             DebugAsk::Inside { number, place } if self.is_about_this_stop(number) => {
                 self.inside_was_told(&place, result, cx);

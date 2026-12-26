@@ -338,7 +338,7 @@ fn a_new_document_is_compared_as_long_as_it_wants_that_place() {
     let fake = Fake::with_files(&[]);
     let mut screen = fake.open(&empty_folder("compare"));
     fake.write("b.txt", Some("theirs"));
-    screen.press("alt-insert").type_text("new").press("ctrl-s");
+    screen.press("shift-escape alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
     fake.work(&mut screen);
     screen.click("button:Compare");

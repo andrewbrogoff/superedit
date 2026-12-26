@@ -19,6 +19,7 @@ mod files;
 mod git;
 mod history;
 mod language;
+mod names;
 mod save;
 #[cfg(unix)]
 pub mod terminal;
@@ -131,6 +132,8 @@ struct Dispatcher {
     walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    /// Names in the tree are confined to this folder even without trust.
+    folder: Option<PathBuf>,
     /// Ends the recording of the open folder when dropped. `None` if it is not recorded.
     history: Option<history::Handle>,
     /// The recorder does not own a sender, so that the writer can end without it.
@@ -156,6 +159,7 @@ impl Dispatcher {
             watch: None,
             walk: None,
             trusted_folder: None,
+            folder: None,
             history: None,
             send: Arc::new(send),
         }
@@ -184,6 +188,15 @@ impl Dispatcher {
             #[cfg(windows)]
             Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
             Request::OpenFolder { path, trusted, history } => self.open_folder(id, path, trusted, history),
+            Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
+                let folder = self.folder.clone();
+                let send = SyncSender::clone(&self.send);
+                self.files.run(id, move || {
+                    names::change(folder.as_deref(), body, |identity| {
+                        let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
+                    })
+                });
+            }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
@@ -209,6 +222,7 @@ impl Dispatcher {
 
     fn open_folder(&mut self, id: u64, path: String, trusted: bool, history: Option<String>) {
         let folder = PathBuf::from(path);
+        self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
         self.debug.send(None).expect(WORKER_CRASHED);
         self.language.open_folder(&folder, trusted);

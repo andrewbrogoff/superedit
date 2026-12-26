@@ -1,0 +1,275 @@
+//! Names in the file tree. Even in an untrusted project these operations run no tools and ask the system for an unused name.
+
+use crate::files::failed;
+use protocol::{Failure, Request, Response};
+use std::io;
+use std::path::Path;
+
+pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)) -> Result<Response, Failure> {
+    let root = root.ok_or_else(|| Failure::Failed("Open a folder first".into()))?;
+    let place = |path: &str, create| Place::new(root, Path::new(path), create).map_err(|error| failed(path, error));
+    match request {
+        Request::Create { path, folder } => place(&path, true)?.create(folder).map_err(|error| failed(&path, error))?,
+        Request::Move { from, to, open } => {
+            let old = place(&from, false)?;
+            if from != to && Path::new(&to).starts_with(&from) {
+                return Err(Failure::Failed(format!("{from} cannot be moved into itself")));
+            }
+            let new = place(&to, false)?;
+            if Path::new(&from).parent() != Path::new(&to).parent()
+                && old.is_relative_link().map_err(|error| failed(&from, error))?
+            {
+                return Err(Failure::Failed(format!(
+                    "{from} is a relative link. Moving it to another folder could make it point to another file."
+                )));
+            }
+            // Even a link that ends inside can leave the folder and come back through its old name.
+            for path in open {
+                let mut entry = Path::new(&from).to_owned();
+                for part in protocol::tree_path(&entry, Path::new(&path)).map_err(|error| failed(&path, error))? {
+                    entry.push(part);
+                    let info = entry.symlink_metadata().map_err(|error| {
+                        Failure::Failed(format!(
+                            "{path} cannot be checked: {error}. Close its tab before moving the folder."
+                        ))
+                    })?;
+                    if info.is_symlink() {
+                        return Err(Failure::Failed(format!(
+                            "{path} is reached through a link. Close its tab before moving the folder."
+                        )));
+                    }
+                }
+            }
+            moving(old.identity().map_err(|error| failed(&from, error))?);
+            old.rename(&new).map_err(|error| failed(&to, error))?;
+        }
+        Request::Identity { path } => {
+            return place(&path, false)?.identity().map(Response::Identity).map_err(|error| failed(&path, error));
+        }
+        _ => unreachable!(),
+    }
+    Ok(Response::Done)
+}
+
+#[cfg(unix)]
+use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
+
+/// Keep the folder open. A link put in its place cannot redirect the final call.
+#[cfg(unix)]
+struct Place {
+    parent: std::os::fd::OwnedFd,
+    name: std::ffi::OsString,
+}
+
+#[cfg(unix)]
+impl Place {
+    fn new(root: &Path, path: &Path, create: bool) -> io::Result<Self> {
+        let relative = protocol::tree_path(root, path)?;
+        let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut parent = fs::open(root, flags, Mode::empty())?;
+        for part in relative.parent().unwrap() {
+            let open = || fs::openat(&parent, part, flags, Mode::empty());
+            parent = match open() {
+                Err(rustix::io::Errno::NOENT) if create => {
+                    fs::mkdirat(&parent, part, Mode::from_raw_mode(0o777))?;
+                    open()?
+                }
+                Err(_)
+                    if fs::statat(&parent, part, AtFlags::SYMLINK_NOFOLLOW)
+                        .is_ok_and(|info| fs::FileType::from_raw_mode(info.st_mode).is_symlink()) =>
+                {
+                    return Err(io::Error::other(format!("the folder {} is a link", part.to_string_lossy())));
+                }
+                result => result?,
+            };
+        }
+        Ok(Self { parent, name: relative.file_name().unwrap().into() })
+    }
+
+    fn create(&self, folder: bool) -> io::Result<()> {
+        let mode = Mode::from_raw_mode(if folder { 0o777 } else { 0o666 });
+        self.create_with_mode(folder, mode).map(drop)
+    }
+
+    fn create_with_mode(&self, folder: bool, mode: Mode) -> io::Result<Option<std::os::fd::OwnedFd>> {
+        if folder {
+            fs::mkdirat(&self.parent, &self.name, mode)?;
+            return Ok(None);
+        }
+        let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
+        Ok(Some(fs::openat(&self.parent, &self.name, flags, mode)?))
+    }
+
+    fn is_relative_link(&self) -> io::Result<bool> {
+        Ok(fs::FileType::from_raw_mode(self.stat()?.st_mode).is_symlink()
+            && !fs::readlinkat(&self.parent, &self.name, Vec::new())?.as_bytes().starts_with(b"/"))
+    }
+
+    fn stat(&self) -> rustix::io::Result<fs::Stat> {
+        fs::statat(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW)
+    }
+
+    fn identity(&self) -> io::Result<String> {
+        let info = self.stat()?;
+        Ok(format!("{}:{}", info.st_dev, info.st_ino))
+    }
+
+    fn rename(&self, new: &Self) -> io::Result<()> {
+        use rustix::io::Errno;
+        match fs::renameat_with(&self.parent, &self.name, &new.parent, &new.name, RenameFlags::NOREPLACE) {
+            Ok(()) => Ok(()),
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => self.rename_without_exclusive(new),
+            Err(Errno::EXIST) => self.change_case(new),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn listed(&self) -> io::Result<bool> {
+        use std::os::unix::ffi::OsStrExt;
+        for entry in fs::Dir::read_from(&self.parent)? {
+            if entry?.file_name().to_bytes() == self.name.as_bytes() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn change_case(&self, new: &Self) -> io::Result<()> {
+        // Two actual entries are hard links. Only another spelling of this very entry can change case.
+        if self.name.to_string_lossy().to_lowercase() != new.name.to_string_lossy().to_lowercase()
+            || self.identity()? != new.identity()?
+            || new.listed()?
+        {
+            return Err(rustix::io::Errno::EXIST.into());
+        }
+        fs::renameat(&self.parent, &self.name, &new.parent, &new.name)?;
+        if !new.listed()? {
+            return Err(io::Error::other(
+                "this disk does not change the case of a name. Rename it to another name first",
+            ));
+        }
+        Ok(())
+    }
+
+    // Some network disks have no exclusive rename. Reserve the name first, then move the source in one operation.
+    fn rename_without_exclusive(&self, new: &Self) -> io::Result<()> {
+        let folder = fs::FileType::from_raw_mode(self.stat()?.st_mode).is_dir();
+        // A writer that could open the reservation would silently lose later appends.
+        let file = match new.create_with_mode(folder, Mode::empty()) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return self.change_case(new),
+            result => result?,
+        };
+        let reserved = match &file {
+            Some(file) => fs::fstat(file)?,
+            None => new.stat()?,
+        };
+        let untouched = || {
+            new.stat().is_ok_and(|now| {
+                (now.st_dev, now.st_ino) == (reserved.st_dev, reserved.st_ino) && (folder || now.st_size == 0)
+            })
+        };
+        if !untouched() {
+            return Err(rustix::io::Errno::EXIST.into());
+        }
+        // SSHFS can forget the file number on close, but may need a rename even to remove an open file.
+        drop(file);
+        if let Err(error) = fs::renameat(&self.parent, &self.name, &new.parent, &new.name) {
+            use rustix::io::Errno;
+            if untouched() {
+                let flags = if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() };
+                fs::unlinkat(&new.parent, &new.name, flags)?;
+            }
+            if matches!(error, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP | Errno::EXIST) {
+                return Err(io::Error::other(
+                    "This disk cannot rename a file without the risk of replacing another one.",
+                ));
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+use winsafe::{HFILE, co, guard::CloseHandleGuard};
+
+#[cfg(windows)]
+struct Place {
+    path: String,
+    // Without sharing deletion, another program cannot swap in a junction after the check.
+    _parents: Vec<CloseHandleGuard<HFILE>>,
+}
+
+#[cfg(windows)]
+impl Place {
+    fn open(path: &str) -> io::Result<CloseHandleGuard<HFILE>> {
+        let flags = co::FILE_FLAG::BACKUP_SEMANTICS | co::FILE_FLAG::OPEN_REPARSE_POINT;
+        let share = co::FILE_SHARE::READ | co::FILE_SHARE::WRITE;
+        let (file, _) = HFILE::CreateFile(
+            path,
+            Default::default(),
+            Some(share),
+            None,
+            co::DISPOSITION::OPEN_EXISTING,
+            Default::default(),
+            Some(flags),
+            None,
+            None,
+        )
+        .map_err(io::Error::other)?;
+        Ok(file)
+    }
+
+    fn new(root: &Path, path: &Path, create: bool) -> io::Result<Self> {
+        let relative = protocol::tree_path(root, path)?;
+        let mut folder = root.to_owned();
+        let open_folder = |path: &Path| {
+            let handle = Self::open(path.to_str().unwrap())?;
+            // Name surrogates include junctions. Other reparse points, such as cloud folders, can stay.
+            if path.symlink_metadata()?.is_symlink() {
+                return Err(io::Error::other(format!("the folder {} is a link", path.display())));
+            }
+            Ok(handle)
+        };
+        let mut parents = vec![open_folder(&folder)?];
+        for part in relative.parent().unwrap() {
+            folder.push(part);
+            if create && !folder.try_exists()? {
+                std::fs::create_dir(&folder)?;
+            }
+            parents.push(open_folder(&folder)?);
+        }
+        Ok(Self { path: path.to_str().unwrap().into(), _parents: parents })
+    }
+
+    fn create(&self, folder: bool) -> io::Result<()> {
+        if folder { std::fs::create_dir(&self.path) } else { std::fs::File::create_new(&self.path).map(drop) }
+    }
+
+    fn is_relative_link(&self) -> io::Result<bool> {
+        let path = Path::new(&self.path);
+        Ok(path.symlink_metadata()?.is_symlink() && path.read_link()?.is_relative())
+    }
+
+    fn identity(&self) -> io::Result<String> {
+        let info = Self::open(&self.path)?.GetFileInformationByHandle().map_err(io::Error::other)?;
+        Ok(format!("{}:{}", info.dwVolumeSerialNumber, info.nFileIndex()))
+    }
+
+    fn rename(&self, new: &Self) -> io::Result<()> {
+        // MoveFileEx can remove the old name when the destination is another hard link to the same file.
+        let mut entry = winsafe::WIN32_FIND_DATA::default();
+        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&new.path, &mut entry).map_err(io::Error::other)?;
+        if exists {
+            let from = Path::new(&self.path);
+            let to = Path::new(&new.path);
+            if from == to
+                || self.path.to_lowercase() != new.path.to_lowercase()
+                || from != to.with_file_name(entry.cFileName())
+            {
+                return Err(io::Error::other(co::ERROR::ALREADY_EXISTS));
+            }
+        }
+        winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default()).map_err(io::Error::other)
+    }
+}
