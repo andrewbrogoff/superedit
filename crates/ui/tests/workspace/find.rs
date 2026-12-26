@@ -2,7 +2,9 @@
 
 use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder, on_this_system};
-use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
+use gpui::{
+    Bounds, ClipboardItem, Keystroke, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, point, px, size,
+};
 use proptest::prelude::*;
 use protocol::{Diagnostic, Event, Location, Response, Severity};
 use std::ops::Range;
@@ -529,6 +531,47 @@ fn a_search_ends_although_the_text_changes_again_and_again() {
         (2..=count).any(|count| screen.sees(&format!("find says:{count} matches")))
     });
     assert!(has_ended, "nothing new was found");
+}
+
+/// The places in the text that have a background or a caret, in pixels.
+fn boxes(screen: &mut Screen) -> Vec<Bounds<Pixels>> {
+    let text = screen.cx.debug_bounds("text").unwrap();
+    let (quads, scale) = screen.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let boxes = quads.iter().map(|quad| quad.bounds.map(|side| px(side.as_f32() / scale)));
+    boxes
+        .filter(|place| place.size.height == px(22.0) && place.left() > text.left() && text.contains(&place.origin))
+        .collect()
+}
+
+#[test]
+fn marks_are_behind_their_words_far_along_a_long_line() {
+    let start = "x ".repeat(100_000);
+    let (_fake, mut screen) = open(&format!("{start}one two one"));
+    screen.press("ctrl-f").type_text("one").click("text").press("end");
+    let caret = selected(&screen).start as f32;
+    let (carets, marks): (Vec<_>, Vec<_>) =
+        boxes(&mut screen).into_iter().partition(|place| place.size.width == px(2.0));
+    assert_eq!((carets.len(), marks.len()), (1, 2));
+    for (mark, word) in marks.iter().zip([start.len(), start.len() + 8]) {
+        let column = mark.size.width / 3.0;
+        assert_eq!(((mark.left() - carets[0].left()) / column).round(), word as f32 - caret);
+    }
+}
+
+/// Both matches are in one line that is in view, so there is no reason to move it up or down.
+#[test]
+fn going_along_a_long_line_does_not_move_it_up_or_down() {
+    let lines = "\n".repeat(40);
+    let (_fake, mut screen) = open(&format!("{lines}one{} one{lines}", " x".repeat(100_000)));
+    screen.press("ctrl-f").type_text("one").press("escape");
+    let position = screen.place("text").unwrap();
+    let delta = ScrollDelta::Lines(point(0.0, -3.0));
+    screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    let height = |screen: &mut Screen| boxes(screen).iter().find(|place| place.size.width == px(2.0)).unwrap().top();
+    let before = height(&mut screen);
+    screen.press("f3");
+    assert_eq!(selected(&screen).start, 40 + 3 + 200_000 + 1);
+    assert_eq!(height(&mut screen), before);
 }
 
 /// The mark of the selected match is always right there, also when a search ends that began before the last edit.

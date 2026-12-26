@@ -22,7 +22,7 @@ use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
-use crate::keys::{CloseTab, NewFile, Save};
+use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
 use crate::paused::Paused;
@@ -33,6 +33,7 @@ use crate::rename::LastRename;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
+use crate::terminal_panel::{Ending, TerminalPanel};
 use crate::test_panel::TestPanel;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
@@ -44,7 +45,7 @@ use gpui::{
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
-use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc};
+use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
@@ -85,6 +86,7 @@ pub struct Workspace {
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
     pub(crate) test_panel: TestPanel,
+    pub(crate) terminals: TerminalPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -127,7 +129,7 @@ pub struct Workspace {
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
-    quitting: bool,
+    pub(crate) quitting: bool,
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
@@ -209,6 +211,7 @@ impl Workspace {
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
             test_panel: TestPanel::new(cx),
+            terminals: TerminalPanel::new(cx),
             lower_height,
             editors: Vec::new(),
             active: 0,
@@ -320,12 +323,13 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, language servers, Git, debuggers and tests can run code from it. \
+            "If you do, terminals, language servers, Git, debuggers and tests can run code from it. \
             superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
             Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );
-        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
+        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, window, cx| {
+            let wants_terminal = mem::take(&mut workspace.terminals.is_wanted);
             let trusted = match answer {
                 0 => false,
                 1 => true,
@@ -336,6 +340,9 @@ impl Workspace {
             workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
             workspace.trusted = Some(trusted);
             workspace.tell_folder(cx);
+            if trusted && wants_terminal {
+                workspace.new_terminal(&NewTerminal, window, cx);
+            }
         });
     }
 
@@ -742,7 +749,7 @@ impl Workspace {
         if editor.read(cx).document.saving.is_some() {
             return; // Its answer must not be taken for one about another place.
         }
-        if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
+        if editor.update(cx, |editor, _| mem::replace(&mut editor.document.choosing_place, true)) {
             return; // The answer to the dialog that is open will do.
         }
         cx.notify(); // The line about a failed save says that the dialog is open.
@@ -1007,21 +1014,23 @@ impl Workspace {
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.note_window(window, cx);
         if self.commit.started.is_none() {
-            return self.may_lose_texts(window, cx);
+            return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }
         self.stop_closing();
         let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
         self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
-            if answer == 1 && workspace.may_lose_texts(window, cx) {
-                window.remove_window();
+            match answer {
+                1 => workspace.end(Ending::Window, window, cx),
+                _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
             }
         });
         false
     }
 
-    /// The same, when nothing else is in the way than texts that are not saved.
-    fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The same, when nothing else is in the way than texts that are not saved. This question is the last one. So nobody can lose a text that
+    /// changes while something else is asked.
+    pub(crate) fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             return true;
@@ -1037,19 +1046,31 @@ impl Workspace {
             _ => format!("Save the changes in {} files?", unsaved.len()),
         };
         let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
-        self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
-            0 => {
-                workspace.quitting = true;
-                workspace.save_and_quit(window, cx);
-            }
-            1 => {
-                for editor in workspace.unsaved(cx) {
-                    editor.update(cx, |editor, _| editor.document.discard());
+        self.ask_user(
+            &question,
+            detail,
+            SAVE_OR_DISCARD,
+            window,
+            cx,
+            move |workspace, answer, window, cx| match answer {
+                0 => {
+                    workspace.quitting = true;
+                    workspace.save_and_quit(window, cx);
                 }
-                window.remove_window();
-            }
-            _ => workspace.stop_closing(),
-        });
+                1 if workspace.unsaved(cx).iter().all(|editor| unsaved.contains(editor)) => {
+                    for editor in unsaved {
+                        editor.update(cx, |editor, _| editor.document.discard());
+                    }
+                    window.remove_window();
+                }
+                // Another text is only here by now, because its file has gone. The question was not about that one.
+                1 => {
+                    workspace.quitting = true;
+                    workspace.may_lose_texts(window, cx);
+                }
+                _ => workspace.stop_closing(),
+            },
+        );
         false
     }
 
@@ -1076,6 +1097,14 @@ impl Workspace {
     pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.terminals.check = None;
+    }
+
+    /// What the user types in a terminal can start a program, and the backend may not have seen it when it was asked. So it ends the wish to
+    /// close this terminal, by its tab or with the window, also while the window waits for a save.
+    pub(crate) fn keep_terminal(&mut self, id: u64) {
+        self.quitting = false;
+        self.terminals.check.take_if(|(ending, _)| [Ending::Window, Ending::Tab(id)].contains(ending));
     }
 }
 

@@ -38,7 +38,7 @@ pub(crate) const FADED: f32 = 0.7;
 
 const NO_PLACE: &str = "It is not known where this is in the code.";
 
-const ONLY_ALL: &str = "superedit can run only all tests of Cargo so far.";
+const ONLY_ALL: &str = "For Cargo and Node, superedit can only run all tests so far.";
 
 const NO_MESSAGE: &str = "There is no message here.\nThe first line shows the whole output.";
 
@@ -99,10 +99,8 @@ pub(crate) fn render_sign((name, lines, colour): Sign, before: &str) -> Div {
 }
 
 fn results_of(debugger: &Debugger) -> Option<&TestResults> {
-    // Node tells nothing yet. If the others are over without a word, such as after a failed build, the output needs the room.
-    let can_tell = |tests: &&TestRun| tests.how.is_empty() || tests.results.are_told();
-    let tests = debugger.tests.as_ref().filter(|tests| tests.runner != TestRunner::Node);
-    tests.filter(can_tell).map(|tests| &tests.results)
+    // Without a report, such as after a failed build, the output needs the room.
+    debugger.tests.as_ref().filter(|tests| tests.how.is_empty() || tests.results.are_told()).map(|tests| &tests.results)
 }
 
 /// Showing it, and going through it with the keyboard.
@@ -112,20 +110,21 @@ impl Workspace {
         if self.test_panel.is_shown && self.test_panel.focus.contains_focused(window, cx) {
             self.hide_test_panel(&HidePanel, window, cx);
         } else if self.store.is_some() {
-            self.show_test_panel(cx);
+            self.show_test_panel(window, cx);
             self.focus_tests(window, cx);
         }
     }
 
-    pub(crate) fn show_test_panel(&mut self, cx: &mut Context<Self>) {
-        self.clear_place_below();
+    pub(crate) fn show_test_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.clear_place_below(window, cx);
         self.test_panel.is_shown = true;
         cx.notify();
     }
 
     fn focus_tests(&self, window: &mut Window, cx: &mut Context<Self>) {
         let output = self.test_panel.shown_printout().read(cx).editor.focus_handle(cx);
-        window.focus(if results_of(&self.debugger).is_some() { &self.test_panel.list.focus } else { &output }, cx);
+        let focus = if results_of(&self.debugger).is_some() { &self.test_panel.list.focus } else { &output };
+        self.focus_panel(focus, window, cx);
     }
 
     /// Must be called when others were chosen. These can have a list for the first time, or none any more.
@@ -204,7 +203,7 @@ impl Workspace {
         self.choose_test_beside(|place| place + 1, cx);
     }
 
-    /// Goes to the chosen test in its file, or opens the chosen file. Cargo tells neither.
+    /// Goes to the chosen test in its file, or opens the chosen file.
     fn open_test(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         let Some(results) = results_of(&self.debugger) else { return };
         let place = match self.test_panel.chosen {

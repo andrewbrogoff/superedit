@@ -123,7 +123,9 @@ struct Dispatcher {
     /// Stops what `environments` does for a folder that is no longer open or trusted.
     stop_search: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
-    debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
+    debug: Sender<debug::Work>,
+    /// Stop and a change of folder must reach a version check while the debugger thread is busy.
+    tests_wanted: Arc<()>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -155,6 +157,7 @@ impl Dispatcher {
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
+            tests_wanted: Arc::default(),
             language: Arc::new(Language::start(&send, &chosen)),
             chosen,
             watch: None,
@@ -227,6 +230,7 @@ impl Dispatcher {
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
         mem::take(&mut self.stop_search).store(true, Relaxed);
+        self.tests_wanted = Arc::default();
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
@@ -267,7 +271,13 @@ impl Dispatcher {
                     self.files.run(id, || Err(failure));
                 }
             }
-            Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
+            Request::Debug(request) => {
+                if matches!(request, DebugRequest::Stop) {
+                    self.tests_wanted = Arc::default();
+                }
+                let work = (id, folder, request, Arc::downgrade(&self.tests_wanted));
+                self.debug.send(Some(work)).expect(WORKER_CRASHED);
+            }
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
                     self.files.run(id, || Err(failure));

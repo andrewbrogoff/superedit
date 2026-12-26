@@ -343,7 +343,10 @@ fn the_panel_runs_again_what_is_chosen() {
     screen.click("button:Run again: All tests");
     start(&mut screen);
     screen.click("test:right: passed, 12 ms").press(HERE);
-    assert!(fake.debugging().is_empty() && screen.sees("notice:superedit can run only all tests of Cargo so far."));
+    assert!(
+        fake.debugging().is_empty()
+            && screen.sees("notice:For Cargo and Node, superedit can only run all tests so far.")
+    );
 }
 
 #[test]

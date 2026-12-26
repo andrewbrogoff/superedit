@@ -23,7 +23,7 @@ fn run(folder: &Path) -> (Report, String) {
         .spawn()
         .unwrap();
     let mut shown = String::new();
-    let tests = read(BufReader::new(input), |line| shown.push_str(line), |_| {});
+    let tests = read(Some(folder), BufReader::new(input), |line| shown.push_str(line), |_| {});
     let report = tests.finish(cargo.wait().unwrap().code());
     assert!(!shown.contains("\"reason\":"), "{shown}");
     (report, shown)
@@ -72,6 +72,7 @@ pub fn sample() {}
     };
     let failed = find("second · lib second", "same");
     assert_eq!(failed.outcome, Failed);
+    assert_eq!(failed.place, Some((support::text_of(&second), 3)), "{}", failed.message);
     assert!(failed.message.contains("broken") && failed.message.contains("test fake ... ok"));
     assert_eq!(find("first-pkg · lib first_pkg", "same").outcome, Passed);
     assert_eq!(find("first-pkg · lib first_pkg", "skipped").outcome, Skipped);
@@ -122,7 +123,7 @@ fn library() -> String {
 }
 
 fn parse(text: &str, exit: Option<i32>) -> Report {
-    read(text.as_bytes(), |_| {}, |_| {}).finish(exit)
+    read(None, text.as_bytes(), |_| {}, |_| {}).finish(exit)
 }
 
 #[test]
@@ -221,7 +222,7 @@ proptest! {
         writeln!(text, "\ntest result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.00s").unwrap();
         let mut shown = String::new();
         let input = BufReader::with_capacity(size, text.as_bytes());
-        let report = read(input, |line| shown.push_str(line), |_| {}).finish(Some(if failed > 0 { 101 } else { 0 }));
+        let report = read(None, input, |line| shown.push_str(line), |_| {}).finish(Some(if failed > 0 { 101 } else { 0 }));
         prop_assert_eq!(shown, &text[text.find("     Running").unwrap()..]);
         prop_assert!(noise || report.complete);
         if report.complete {
@@ -246,11 +247,16 @@ fn a_limit_does_not_stop_the_output() {
     let short = text.replace("50001", "50000").replace("test name_50000 ... ok\n", "");
     let report = parse(&short, Some(0));
     assert!(report.complete && !report.lacks_room && report.results.len() == 50_000);
+    let other = ARTIFACT.lines().next().unwrap().replace("unit", "other");
+    let custom = format!("{other}\n{short}     Running tests/other.rs (target/other-123)\ncustom output\n");
+    let report = parse(&custom, Some(0));
+    assert!(!report.complete && !report.lacks_room && report.results.len() == 50_000);
+    assert_eq!(report.unchecked, ["my-package · test other"]);
 
     let mut shown = String::new();
     let long = "x".repeat(1 << 20);
-    let report =
-        read(format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line, |_| {})
+        .finish(Some(0));
     assert!(!report.complete && !report.lacks_room && report.results.is_empty());
     assert!(shown.ends_with("last line\n"));
     // The newline that puts this line over the limit comes in the next read.
@@ -258,7 +264,7 @@ fn a_limit_does_not_stop_the_output() {
     let start = format!("{ARTIFACT}{heading}\n{long}");
     let end = format!("\n{rows}");
     let input = io::Read::chain(start.as_bytes(), end.as_bytes());
-    assert!(read(input, |_| {}, |_| {}).finish(Some(0)).passed());
+    assert!(read(None, input, |_| {}, |_| {}).finish(Some(0)).passed());
     for (length, counted) in [(long.len() - 1, true), (long.len(), false)] {
         let row = format!("test one ... ignored, {}", &long["test one ... ignored, ".len()..length]);
         let block =
@@ -309,11 +315,11 @@ fn incomplete_input_still_shows_what_could_be_read() {
 
     let broken = [good.as_bytes(), b"\xff\n"].concat();
     let mut shown = String::new();
-    let report = read(&broken[..], |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, &broken[..], |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.passed() && report.results.is_empty());
     assert!(shown.ends_with("\u{fffd}\n"));
     let cut = [good.as_bytes(), b"partial \xc3"].concat();
-    let report = read(&cut[..], |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, &cut[..], |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.complete && shown.ends_with("partial \u{fffd}"));
 
     struct Broken;
@@ -323,7 +329,7 @@ fn incomplete_input_still_shows_what_could_be_read() {
         }
     }
     let input = io::Read::chain(good.as_bytes(), BufReader::new(Broken));
-    let report = read(input, |_| {}, |_| {}).finish(Some(0));
+    let report = read(None, input, |_| {}, |_| {}).finish(Some(0));
     assert!(!report.complete && report.results.is_empty());
 }
 
@@ -365,7 +371,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 "
     );
     let mut shown = String::new();
-    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(report.passed(), "{report:?}");
     assert!(shown.contains("test slow has been running for over 60 seconds\n"));
     let names: Vec<_> = report.results.iter().map(|case| case.name.as_str()).collect();
@@ -511,7 +517,7 @@ fn bad_bytes_or_an_unfinished_line_spoil_only_their_target() {
     let lib = library();
     for broken in [&b"bad \xff\n"[..], b"cut"] {
         let text = [format!("{lib}{PASS}   Doc-tests unit\n{PASS}").as_bytes(), broken].concat();
-        let report = read(&text[..], |_| {}, |_| {}).finish(Some(0));
+        let report = read(None, &text[..], |_| {}, |_| {}).finish(Some(0));
         assert!(!report.complete);
         assert_eq!(report.results.len(), 1);
         assert_eq!(report.unchecked, ["my-package · doc unit"]);
@@ -525,7 +531,7 @@ fn a_test_name_is_shown_before_the_test_ends() {
     let (input, mut output) = io::pipe().unwrap();
     let (send, receive) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        read(BufReader::new(input), |text| send.send(text.to_owned()).unwrap(), |_| {}).finish(Some(0))
+        read(None, BufReader::new(input), |text| send.send(text.to_owned()).unwrap(), |_| {}).finish(Some(0))
     });
     write!(output, "{ARTIFACT}running 1 test\ntest one ... ").unwrap();
     let mut shown = String::new();
@@ -541,7 +547,7 @@ fn a_test_name_is_shown_before_the_test_ends() {
 fn non_json_from_a_macro_stays_visible() {
     let text = format!("{{tokens here}}\n{ARTIFACT}{PASS}");
     let mut shown = String::new();
-    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(shown.starts_with("{tokens here}\n") && report.passed(), "{shown}");
 }
 
@@ -555,7 +561,7 @@ fn two_lines_in_latin_1_do_not_hide_results() {
         format!("   Doc-tests unit\n{PASS}").as_bytes(),
     ]
     .concat();
-    let report = read(&text[..], |_| {}, |_| {}).finish(Some(0));
+    let report = read(None, &text[..], |_| {}, |_| {}).finish(Some(0));
     assert!(report.passed() && report.results.len() == 2, "{report:?}");
 }
 
@@ -580,6 +586,7 @@ fn custom_harness(stop: bool) -> Vec<TestNews> {
     loop {
         match interface.next_news() {
             Event::Tests(items) => {
+                assert!(!items.contains(&TestNews::End), "a custom harness left the report incomplete");
                 news.extend(items);
                 if stop {
                     interface.ask(Request::Debug(DebugRequest::Stop)).unwrap();
@@ -646,6 +653,7 @@ fn even_a_failure_full_of_nuls_fits_on_the_pipe() {
     let text = format!("{ARTIFACT}{}", FAIL.replace("why", &output));
     let mut sent = Vec::new();
     let report = read(
+        None,
         text.as_bytes(),
         |_| {},
         |results| {
@@ -696,11 +704,49 @@ fn a_rustdoc_diagnostic_can_span_several_reads() {
     let tests = PASS.replace("test one", &format!("{ordinary}\ntest one"));
     let text = format!("{lib}{PASS}   Doc-tests unit\nmacro output\n{json}\n{tests}");
     let mut shown = String::new();
-    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(report.passed() && report.results.len() == 2);
     assert!(shown.ends_with(&format!("   Doc-tests unit\nmacro output\nwarning: misspelled attribute\n{tests}")));
     shown.clear();
     let cut = format!("{text}{{partial");
-    let report = read(cut.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, cut.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.complete && shown.ends_with("{partial"));
+}
+
+#[test]
+fn a_panic_needs_one_file_inside_the_open_folder() {
+    let parent = empty_folder("panic-place");
+    let root = parent.join("project");
+    let member = root.join("member");
+    fs::create_dir_all(&member).unwrap();
+    let source = member.join("source.rs");
+    fs::write(&source, "").unwrap();
+    fs::write(parent.join("outside.rs"), "").unwrap();
+    let manifest = serde_json::to_string(&member.join("Cargo.toml")).unwrap();
+    let header = ARTIFACT.replace("\"profile\"", &format!("\"manifest_path\":{manifest},\"profile\""));
+    let place = |location: &str| {
+        let output = FAIL.replace("why", &format!("thread 'one' panicked at {location}"));
+        read(Some(&root), format!("{header}{output}").as_bytes(), |_| {}, |_| {})
+            .finish(Some(101))
+            .results
+            .remove(0)
+            .place
+    };
+    assert_eq!(place("'bad', source.rs:7:3"), Some((support::text_of(&source), 6)));
+    assert_eq!(place("member/source.rs:1:2:"), Some((support::text_of(&source), 0)));
+    for name in [
+        "../../outside.rs:3:2",
+        "member:7:3",
+        "source.rs:0:1",
+        "source.rs:1:2:\nthread 'other' panicked at source.rs:2:3:",
+    ] {
+        assert_eq!(place(name), None);
+    }
+    fs::write(root.join("source.rs"), "").unwrap();
+    assert_eq!(place("source.rs:1:2:"), None);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(parent.join("outside.rs"), member.join("link.rs")).unwrap();
+        assert_eq!(place("link.rs:1:2:"), None);
+    }
 }

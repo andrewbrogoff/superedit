@@ -123,8 +123,8 @@ impl TestRun {
         }
         let sum = self.results.sum();
         let sum = if sum.is_empty() { sum } else { format!(": {sum}") };
-        // Cargo tells how many tests a program has only after they have run.
-        if self.runner == TestRunner::Cargo {
+        // Only pytest says in advance how many there are.
+        if self.runner != TestRunner::Pytest {
             return format!("{what}{sum}");
         }
         format!("{what}, {} of {}{sum}", self.results.count(), self.results.found())
@@ -144,7 +144,8 @@ impl TestRun {
         let left_out = (!self.left_out.is_empty())
             .then(|| format!("Tested without what is not saved in {}.", self.left_out.join(", ")));
         let uncounted = "Tests are not counted. Look in the output for how many ran.";
-        let uncounted = (self.exit == Some(0) && !self.results.are_told()).then(|| uncounted.into());
+        let show_uncounted = self.exit == Some(0) || self.runner == TestRunner::Node && self.exit.is_some();
+        let uncounted = (show_uncounted && !self.results.are_told()).then(|| uncounted.into());
         let cut_off = if self.results.lack_room {
             "There are too many results to show all of them. The output may have more."
         } else if self.results.count() > self.results.found() {

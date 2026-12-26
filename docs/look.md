@@ -21,7 +21,7 @@ From top to bottom:
   that comes before the answer is not held up. Without trust nothing is looked for, and the box says that. If the file of the choices
   cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
@@ -59,13 +59,14 @@ From top to bottom:
   takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen change,
   whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Tests**, **Debug** and **Problems** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
-  until it is closed or one of the three is opened.
+- **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the four is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
+  So the shortcut of another panel first shows what waits there, and the next press shows the panel.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
-  Beside them is how many tests failed, passed or were skipped, and the time. While they run, and after Stop, it also says how many there are.
-  With pytest and Cargo, a list shows each test with its state, and with pytest its time from 1 ms. Files with a failure come first, and in each
+  Beside them is how many tests failed, passed or were skipped, and the time. With pytest it also says how many there are while they run and after Stop.
+  A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. After a run of only a part, the first line has the name of that part,
   which also stands behind the result, here and in the bar. The list then holds only what this run told. For Cargo, only the first line can be run again so far.
@@ -73,19 +74,35 @@ From top to bottom:
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
-  number of tests to come, no time, and no way to the test in its file: Enter says that its place is not known. A program that does not report as Rust's own tests
+  number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
-  If the tests end without a word, such as when pytest is missing or a build has failed, there is only the output. For Node there is no list yet, only the output and the
-  exit code, and the panel says that nothing was counted.
-  A tick means that all is well: it was told exactly once what became of every test, at least one has passed, none has failed, everything
-  was counted, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  Node lists each test under its file, with the names of its parents. Suites do not count. If Node passes a file without reporting any tests,
+  the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
+  Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
+  A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
+  If a tool gives no report, such as when pytest is missing or a build has failed, there is only the output and exit code.
+  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
   and gets fainter, and the first line says why.
+  An edit in a file that was left out of the run counts only once it is saved.
   If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched, or if the backend has ended.
   What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
+- **Terminal**, which is not offered on Windows yet, starts the user's shell in the open folder when it is opened for the first time, and asks for trust in the folder before that. Nothing else starts one:
+  not a restart of superedit, and not one of its second process. Each shell has a tab, `bash`, `bash 2` and so on, at most eight, and "+" opens another one.
+  The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again",
+  and its tab says `bash (ended)`.
+  Closing the last tab closes the panel.
+  If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo and rustc in bash and node in bash 2?" Cancel is chosen.
+  "End" is about all that runs there, also what has started since.
+  A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about last, once nothing else keeps the window open,
+  and once more if another one is unsaved by the time of "Discard".
+  Typing in a terminal in the meantime means that it stays open, and the window with it.
+  If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
+  named and goes on running.
+  A helper of the prompt is named like a program of the user if it starts after the first key, or if it keeps starting programs itself.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
@@ -134,7 +151,9 @@ Rules for all of it:
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Tests, Debug, Problems | Alt+0, Alt+4, Alt+5, Alt+6 | Cmd+0, Cmd+4, Cmd+5, Cmd+6 | panels |
+| Changes, Tests, Debug, Problems, Terminal | Alt+0, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
+| New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
+| Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -171,6 +190,10 @@ Rules for all of it:
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 
+- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
+  Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
+  On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
+  Known limits: Alt with a key, paste, the mouse and scrolling back do nothing there yet, and text that an input method has not committed is not shown.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
   the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
@@ -185,10 +208,13 @@ Rules for all of it:
   and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. A case whose
   name has more than 1000 characters cannot be run alone. And pytest finds nothing in a folder with `[` in its name.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
-  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, and from the output of `cargo test`. With pytest, there is room for more than
+  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
+  Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and Node options from a config or env file
+  keep their output without counts. Without process isolation, only the final summary confirms the counts.
+  With pytest and Node there is room for more than
   100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.
-  If there are more tests, the panel says that there are too many. We never change how the tests of pytest run: if something goes wrong while we listen, such as a full
-  disk, the panel says that these are not all results.
+  If there are more tests, the panel says that there are too many. If a full disk interrupts the report from Node or pytest, the tests still run and the panel
+  cannot give a tick.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.
@@ -299,7 +325,7 @@ There are three themes, each dark and light:
 - The highlighter keeps what kind of code each piece is, not its colour. Otherwise a change of theme would leave the old colours in place.
 - Known limit: on Linux and Windows the title bar of the system keeps the colours of the desktop, also if the user chose another mode.
 
-**The terminal** comes in phase 2. Its colours are ready in each theme:
+**The terminal** has these colours in each theme:
 
 | Number | Colour |
 | --- | --- |
@@ -314,6 +340,8 @@ There are three themes, each dark and light:
   or the colour of its caret, whichever can be read better. On a few colours from 16 on, the better one has only about 4.
   The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour. Only black behind letters is another one, see above.
 - Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme. If that is reversed, the background becomes the letters, and these change if they cannot be read.
+- Lines, blocks and the arrows of some prompts are shapes and not letters, so they keep the colour that the program wants and have the same as the background beside them.
+  superedit draws them itself, up to the edge of their cell, because the lines of the font would leave gaps between rows that are 22 high.
 - Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
 - Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.
 

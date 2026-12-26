@@ -267,7 +267,7 @@ impl Workspace {
             .h(px(24.0))
             .px_2()
             .min_w_0()
-            .flex_shrink(1.0)
+            .flex_shrink(self.shrink_of_names())
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.choose_tools(&ChooseTools, window, cx)));
         Some(button)

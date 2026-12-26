@@ -438,3 +438,10 @@ fn boxes_stay_on_their_brackets_while_typing() {
     assert_eq!(boxes_right_after("fn a(|) {}\n", "delete"), []);
     assert_eq!(boxes_right_after("fn a[(b|) {}\n", "x"), [], "its other one was replaced");
 }
+
+#[test]
+fn the_boxes_are_beside_the_caret_far_along_a_long_line() {
+    let mut screen = open(Rust, &format!("fn a() {{{} b(c); }}|\n", " b();".repeat(20_000)));
+    let [(line, column)] = screen.press("left left left left").carets()[..] else { panic!("one caret") };
+    assert_eq!(screen.bracket_boxes(), [(line, column - 2), (line, column)]);
+}
