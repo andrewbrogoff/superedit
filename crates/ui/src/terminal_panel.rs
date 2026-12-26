@@ -117,6 +117,11 @@ impl Workspace {
         }
     }
 
+    /// What a commit has printed takes their place, but not while the user types there.
+    pub(crate) fn are_terminals_seen(&self, window: &Window) -> bool {
+        self.terminals.is_shown && (self.output.is_none() || self.terminals.takes_keys(window))
+    }
+
     fn hide_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals.is_shown = false;
         self.focus_document(window, cx);
@@ -129,7 +134,7 @@ impl Workspace {
         self.problems.is_shown = false;
         self.debug_panel.is_shown = false;
         self.output = None;
-        // Nobody took its pictures while it was hidden, so the one that waits is old. Without it, the next is ready before the window is drawn.
+        // Nobody took its pictures while it was hidden, so the one that waits is old. Once it is taken, a new one is made, and is there when the window is drawn.
         self.terminals.tabs[index].terminal.picture();
         window.focus(&self.terminals.focus, cx);
         cx.notify();
@@ -160,13 +165,8 @@ impl Workspace {
         let (terminal, mut pictures) = Terminal::new(id, size, colours, self.backend.outbox.clone()?);
         let drawing = cx.spawn(async move |workspace, cx| {
             while pictures.next().await.is_some() {
-                let draw = |workspace: &mut Self, cx: &mut Context<Self>| {
-                    let TerminalPanel { is_shown, tabs, active, .. } = &workspace.terminals;
-                    if *is_shown && tabs[*active].id == id {
-                        cx.notify();
-                    }
-                };
-                if workspace.update(cx, draw).is_err() {
+                // A hidden terminal comes here once at most, because nobody takes its picture.
+                if workspace.update(cx, |_, cx| cx.notify()).is_err() {
                     return; // The window was closed.
                 }
             }
@@ -348,10 +348,7 @@ impl Workspace {
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
-            .on_click(cx.listener(move |workspace, _, window, cx| {
-                cx.stop_propagation(); // Or the click would show the tab too.
-                workspace.close_terminal(id, window, cx);
-            }));
+            .on_click(cx.listener(move |workspace, _, window, cx| workspace.close_terminal(id, window, cx)));
         choosable(div().id(("terminal tab", id)), is_active, cx)
             .debug_selector(|| format!("terminal {}:{name}", if is_active { "front" } else { "behind" }))
             .role(Role::Tab)

@@ -98,10 +98,8 @@ impl Render for Workspace {
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         let mut context = KeyContext::default();
-        let takes_keys = self.terminals.takes_keys(window);
-        // What another program has to say must not take the place of a terminal while the user types there.
-        let is_output_shown = self.output.is_some() && !takes_keys;
-        context.add(if takes_keys { keys::TERMINAL } else { keys::WORKSPACE });
+        let are_terminals_seen = self.are_terminals_seen(window);
+        context.add(if self.terminals.takes_keys(window) { keys::TERMINAL } else { keys::WORKSPACE });
         if self.looks_paused() {
             context.add(keys::PAUSED);
         }
@@ -187,7 +185,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.store.is_some(), |row| row.child(self.render_stripe(cx)))
+                    .when(self.store.is_some(), |row| row.child(self.render_stripe(window, cx)))
                     .child(
                         div()
                             .flex_1()
@@ -205,12 +203,10 @@ impl Render for Workspace {
                             .children(
                                 self.output
                                     .as_ref()
-                                    .filter(|_| is_output_shown)
+                                    .filter(|_| !are_terminals_seen)
                                     .map(|output| self.render_output(output, window, cx)),
                             )
-                            .when(self.terminals.is_shown && !is_output_shown, |column| {
-                                column.child(self.render_terminals(window, cx))
-                            })
+                            .when(are_terminals_seen, |column| column.child(self.render_terminals(window, cx)))
                             .when(self.problems.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_problems(window, cx))
                             })

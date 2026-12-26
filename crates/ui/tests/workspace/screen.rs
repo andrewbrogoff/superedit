@@ -176,6 +176,22 @@ impl Screen {
 
     /// The same, as it is in the first drawing after a change.
     pub fn fields_after(&mut self, change: impl FnOnce(&mut Window, &mut App)) -> Vec<[String; 3]> {
+        let nodes = self.told_after(change, ["role", "label", "value"]).into_iter();
+        nodes.filter(|[role, ..]| role.contains("TextInput") || role == "Terminal").collect()
+    }
+
+    /// The names of the buttons that look pressed, such as those of the open panels.
+    pub fn pressed(&mut self) -> Vec<String> {
+        let nodes = self.told_after(|_, _| {}, ["toggled", "label"]).into_iter();
+        nodes.filter(|[toggled, _]| toggled == "True").map(|[_, label]| label).collect()
+    }
+
+    /// What a screen reader is told about everything in the window.
+    fn told_after<const N: usize>(
+        &mut self,
+        change: impl FnOnce(&mut Window, &mut App),
+        what: [&str; N],
+    ) -> Vec<[String; N]> {
         self.cx.simulate_accessibility_activation();
         let tree = self.cx.update(|window, cx| {
             change(window, cx);
@@ -184,8 +200,7 @@ impl Screen {
         });
         let tree: Value = serde_json::from_str(&tree).unwrap();
         let nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
-        let nodes = nodes.map(|node| ["role", "label", "value"].map(|key| node[key].as_str().unwrap_or("").to_owned()));
-        nodes.filter(|[role, ..]| role.contains("TextInput") || role == "Terminal").collect()
+        nodes.map(|node| what.map(|key| node[key].as_str().unwrap_or("").to_owned())).collect()
     }
 
     /// Clicks a second time before the window is drawn again.

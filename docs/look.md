@@ -10,7 +10,7 @@ From top to bottom:
   Between those two is "Run all tests".
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
@@ -48,8 +48,8 @@ From top to bottom:
   takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen change,
   whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
-  until it is closed or one of the two is opened.
+- **Problems**, **Debug** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the three is opened. It does not take the place of a terminal in which the user types, and is there once they leave it.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   For tests the same panel has the title "Tests", and only "Stop" and the output. Above the output are the command and, once they have ended, the exit code and the time.
@@ -58,6 +58,10 @@ From top to bottom:
   An edit in a file that was left out of the run counts only once it is saved.
   If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched. What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
+- **Terminal** starts the user's shell in the open folder when it is opened for the first time, and asks for trust in the folder before that. Nothing else starts one:
+  not a restart of superedit, and not one of its second process. Each shell has a tab, `bash`, `bash 2` and so on, at most eight, and "+" opens another one.
+  The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again".
+  Closing the last tab closes the panel. Known limit: closing a tab or superedit ends what still runs there without a question.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 Rules for all of it:
@@ -92,7 +96,8 @@ Rules for all of it:
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Debug, Problems | Alt+0, Alt+5, Alt+6 | Cmd+0, Cmd+5, Cmd+6 | panels |
+| Changes, Debug, Problems, Terminal | Alt+0, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+5, Cmd+6, Cmd+7 | panels |
+| New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -126,6 +131,9 @@ Rules for all of it:
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 
+- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new terminal,
+  Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
+  Known limits: Alt with a key, paste, the mouse and scrolling back do nothing there yet, and text that an input method has not committed is not shown.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
   the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
@@ -245,7 +253,7 @@ There are three themes, each dark and light:
 - The highlighter keeps what kind of code each piece is, not its colour. Otherwise a change of theme would leave the old colours in place.
 - Known limit: on Linux and Windows the title bar of the system keeps the colours of the desktop, also if the user chose another mode.
 
-**The terminal** comes in phase 2. Its colours are ready in each theme:
+**The terminal** has these colours in each theme:
 
 | Number | Colour |
 | --- | --- |
@@ -260,6 +268,8 @@ There are three themes, each dark and light:
   or the colour of its caret, whichever can be read better. On a few colours from 16 on, the better one has only about 4.
   The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour. Only black behind letters is another one, see above.
 - Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme. If that is reversed, the background becomes the letters, and these change if they cannot be read.
+- Lines, blocks and the arrows of some prompts are shapes and not letters, so they keep the colour that the program wants and have the same as the background beside them.
+  superedit draws them itself, up to the edge of their cell, because the lines of the font would leave gaps between rows that are 22 high.
 - Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
 - Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.
 

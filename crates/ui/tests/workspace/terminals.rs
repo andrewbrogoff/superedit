@@ -74,7 +74,10 @@ impl Story {
     /// Presses a key, and returns the text of the terminal in the very next drawing.
     fn first_look(&mut self, key: &str) -> String {
         let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
-        let fields = self.screen.fields_after(|window, cx| assert!(window.dispatch_keystroke(key, cx)));
+        let fields = self.screen.fields_after(|window, cx| {
+            assert!(window.dispatch_keystroke(key, cx));
+            thread::sleep(Duration::from_millis(5)); // A real window draws only when the screen shows its next frame.
+        });
         fields.into_iter().find(|[role, ..]| role == "Terminal").expect("the terminal is shown")[2].clone()
     }
 
@@ -174,7 +177,9 @@ fn each_tab_has_its_own_shell_and_name() {
     story.screen.click("button:New terminal");
     story.answer(started());
     assert!(story.sees("terminal front:bash"), "the name is free again");
-    story.screen.click("button:Close bash 3").click("button:Close bash");
+    story.screen.click("button:Close bash");
+    assert!(story.sees("terminal front:bash 3"), "the one beside it comes to the front");
+    story.screen.click("button:Close bash 3");
     assert!(!story.sees("lower panel"));
     story.screen.type_text("1").shows("1text");
 }
@@ -252,7 +257,7 @@ fn after_the_end_of_the_backend_nothing_starts_by_itself() {
     fake.end(&mut story.screen);
     fake.work(&mut story.screen);
     let lost = "terminal says:Connection lost. Output may be incomplete.";
-    assert!(story.sees(lost), "the one that was starting");
+    assert!(story.sees(lost) && !story.sees("terminal says:The shell is starting…"), "the one that was starting");
     story.screen.press("ctrl-tab");
     assert!(story.sees(lost), "the one that ran");
     assert_eq!(fake.terminals().len(), 2);
@@ -365,9 +370,12 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     story.fake.settle(&mut story.screen);
     story.screen.type_text("s");
     assert_eq!(story.typed(id), "ls");
-    assert!(!story.sees("output"));
+    assert!(!story.sees("output") && story.screen.pressed().contains(&"Terminal".into()));
     story.screen.press("alt-1");
     assert!(story.sees("output says:a hook says no") && !story.sees("terminal"));
+    assert!(!story.screen.pressed().contains(&"Terminal".into()));
+    story.screen.press("alt-7 alt-1");
+    assert!(!story.sees("output") && story.sees("terminal"));
 }
 
 /// The text of a composition is not for the program until the user has chosen.
@@ -391,7 +399,8 @@ fn an_input_method_sends_what_is_chosen() {
             assert_eq!(system.marked_text_range(window, cx), None);
         });
     });
-    assert_eq!(story.typed(id), "你");
+    let sent = story.fake.told(id).into_iter().filter(|action| matches!(action, TerminalAction::Input(_)));
+    assert_eq!(sent.collect::<Vec<_>>(), [TerminalAction::Input("你".into())]);
 }
 
 #[test]
@@ -422,6 +431,11 @@ fn a_terminal_has_as_many_whole_cells_as_there_is_room_for() {
     story.screen.press("ctrl-tab");
     story.until("the size of the one in front", |story| story.sizes(first).len() == 2);
     assert_eq!(story.sizes(first)[1], story.sizes(second)[0]);
+
+    // Room for 8 rows, but not for them and the 4 pixels above them.
+    story.screen.cx.simulate_resize(size(px(1000.0), px(407.0)));
+    assert_eq!(story.screen.cx.debug_bounds("terminal").unwrap().size.height, px(22.0 * 8.0 + 2.0));
+    story.until("7 rows", |story| story.sizes(first).last().unwrap().1 == 7);
 }
 
 #[test]
@@ -429,8 +443,8 @@ fn a_screen_reader_hears_the_name_and_the_text() {
     let (mut story, _) = Story::with_shell();
     story.screen.click("button:New terminal");
     let id = story.answer(started());
-    story.say(Event::TerminalOutput { id, bytes: "$ ls\r\n名前  \x1b[31mred\x1b[0m".into() });
-    let expected = ["Terminal", "Terminal, bash 2", "$ ls\n名前  red"].map(String::from);
+    story.say(Event::TerminalOutput { id, bytes: "$ ls\r\n名前  \x1b[31mred\x1b[9Cend\x1b[0m".into() });
+    let expected = ["Terminal", "Terminal, bash 2", "$ ls\n名前  red         end"].map(String::from);
     story.until("the text", |story| story.screen.fields().contains(&expected));
 }
 
@@ -442,13 +456,12 @@ fn what_was_hidden_is_shown_as_it_is_now() {
     let id = story.answer(started());
     story.screen.fields(); // From now on, a screen reader is there.
     for hides_and_shows in ["alt-7", "ctrl-tab"] {
-        // The new one comes from another thread and takes less than drawing the window does. If the machine is very busy, it may need
-        // another try. An old one would be there each time.
-        let is_new = (0..20).any(|_| {
+        // The new one comes from another thread. If the machine is very busy, that may need another try. But an old one would be there each time.
+        let is_new = (0..20).any(|round| {
             story.screen.press(hides_and_shows);
             story.print(id, "\x1b[2J\x1b[Hold");
-            story.print(id, "\x1b[2J\x1b[Hnew");
-            story.first_look(hides_and_shows) == "new"
+            story.print(id, &format!("\x1b[2J\x1b[Hnew {round}"));
+            story.first_look(hides_and_shows) == format!("new {round}")
         });
         assert!(is_new, "{hides_and_shows}");
     }
@@ -658,7 +671,7 @@ fn the_cursor_is_where_the_program_wants_it() {
     drawn.window.fake.send(Event::TerminalEnded { id: drawn.id, code: Some(0), reason: String::new() });
     drawn.window.settle();
     let left = drawn.window.picture().places;
-    assert!(!left.iter().any(|(place, colour)| number(*colour) == caret && place.size.height == CELL.height));
+    assert!(!left.iter().any(|(_, colour)| number(*colour) == caret), "nothing can be typed any more");
 }
 
 /// Lines and corners reach the edges of their cells, and go only to the sides where a neighbour goes on.

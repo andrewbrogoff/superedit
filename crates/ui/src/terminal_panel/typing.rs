@@ -68,7 +68,6 @@ impl Workspace {
     }
 
     fn type_in_terminal(&mut self, text: String) {
-        self.user_acted();
         let tab = &self.terminals.tabs[self.terminals.active];
         self.tell_terminal(tab.id, TerminalAction::Input(text.into()));
     }
