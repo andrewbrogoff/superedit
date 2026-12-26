@@ -48,7 +48,13 @@ patchelf --force-rpath --set-rpath '$ORIGIN/../lib/superedit' "$tree/bin/supered
 
 mkdir "$work/AppDir"
 cp -r "$tree" "$work/AppDir/usr"
-ln -s usr/bin/superedit "$work/AppDir/AppRun"
+# These are for us alone. With `ARGV0`, zsh would tell every program in our terminal that it is called superedit, and `cargo` fails then.
+install /dev/stdin "$work/AppDir/AppRun" <<'END'
+#!/bin/sh
+program=$APPDIR/usr/bin/superedit
+unset APPDIR APPIMAGE ARGV0 OWD
+exec "$program" "$@"
+END
 ln -s "usr/share/applications/$id.desktop" "usr/share/icons/hicolor/scalable/apps/$id.svg" "$work/AppDir"
 # The tool is an AppImage too. Unpacked, it needs no FUSE.
 ARCH=$architecture APPIMAGE_EXTRACT_AND_RUN=1 "$work/tool" --no-appstream --runtime-file "$work/runtime" \
@@ -59,8 +65,8 @@ flatpak build-init "$work/flatpak" "$id" org.freedesktop.Platform org.freedeskto
 cp -r "$tree/." "$work/flatpak/files"
 install "$here/flatpak-start" "$work/flatpak/files/bin/superedit-start"
 desktop-file-edit --set-key=Exec --set-value="superedit-start %f" "$work/flatpak/files/share/applications/$id.desktop"
-# With the files of the computer in view, it starts in the folder where the user is. `host` does not include /tmp.
-flatpak build-finish "$work/flatpak" --command=superedit-start --filesystem=host --filesystem=/tmp \
+# With the files of the computer in view, it starts in the folder where the user is. `host` lacks the other two.
+flatpak build-finish "$work/flatpak" --command=superedit-start --filesystem=host --filesystem=/tmp --filesystem=/var \
   --talk-name=org.freedesktop.Flatpak
 flatpak build-export "$work/repository" "$work/flatpak"
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \

@@ -24,6 +24,8 @@ defaults:
 jobs:
   # The same list for every package. It names a few libraries that only another system uses.
   licences:
+    # Packages of a stranger's branch must not stand beside ours. All other jobs need this one.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -72,7 +74,14 @@ jobs:
       - run: sudo apt-get remove -y libxkbcommon-x11-0 libxcb-xkb1
       - name: Try the AppImage
         timeout-minutes: 5
-        run: xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/picture.py packages/*.AppImage appimage.png
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/picture.py packages/*.AppImage appimage.png
+          # Nothing of the AppImage may reach the terminal of the user.
+          sleep 10 | packages/*.AppImage mcp . &
+          sleep 5
+          tr '\0' '\n' < "/proc/$(pgrep -nx superedit)/environ" > environ.txt
+          grep -q ^PATH= environ.txt
+          if grep -E '^(APPDIR|APPIMAGE|ARGV0|OWD)=' environ.txt; then exit 1; fi
       # It runs with the settings of the computer and not with those of a test, so it only gets these two.
       - name: Try the Flatpak
         timeout-minutes: 15
