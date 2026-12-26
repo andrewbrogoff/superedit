@@ -1,6 +1,6 @@
 //! Checks Zig before starting ZLS. A different release can give wrong answers, but the server can still be useful.
 
-use super::{Check, Environment, name_of, path_with, with_way_out};
+use super::{Check, Environment, chosen_path, name_of, path_with, with_way_out};
 use crate::files::read_start;
 use crate::tools::find_tool;
 use protocol::{Failure, Offer, ToolCommand};
@@ -14,7 +14,7 @@ pub(super) fn zig(
     check: &Check<'_>,
 ) -> Result<(Environment, Option<String>), Failure> {
     let mut environment = Environment::default();
-    let compiler = match choice.map_or_else(|| find_tool("zig", &[]), chosen) {
+    let compiler = match choice.map_or_else(|| find_tool("zig", &[]), |choice| chosen(choice, check.folder)) {
         Ok(compiler) => compiler,
         Err(Failure::Unsupported(_)) => return Ok((environment, None)),
         Err(error) => return Err(error),
@@ -37,32 +37,40 @@ pub(super) fn zig(
     }
     let warning = match versions(&compiler, server, check) {
         Ok(warning) => warning,
-        Err(Failure::Failed(reason)) => Some(reason),
-        Err(other) => return Err(other),
+        // ZLS finds a Zig by itself then. One that it is told to use must answer.
+        Err(Failure::Failed(reason)) if environment.options.is_none() => Some(reason),
+        Err(other) => return Err(if choice.is_some() { with_way_out(other) } else { other }),
     };
     Ok((environment, warning))
 }
 
 /// The Zig that the user chose. If it is gone, nothing else takes its place.
-fn chosen(program: &str) -> Result<ToolCommand, Failure> {
-    if !Path::new(program).is_file() {
-        return Err(with_way_out(Failure::Failed(format!("{program} is not there.")), program));
+fn chosen(choice: &str, folder: &Path) -> Result<ToolCommand, Failure> {
+    let path = chosen_path(choice, folder);
+    let program = path.to_string_lossy().into_owned();
+    let wrong = |what| Err(with_way_out(Failure::Failed(format!("{program} {what}."))));
+    match () {
+        () if path.is_dir() => wrong("is a folder, and not the program zig"),
+        () if !path.is_file() => wrong("is not there"),
+        () => Ok(ToolCommand { program, args: Vec::new() }),
     }
-    Ok(ToolCommand { program: program.into(), args: Vec::new() })
 }
 
 pub(super) fn offers(check: &Check<'_>, choice: Option<&str>) -> (&'static str, Result<String, Failure>, Vec<Offer>) {
     let rule = "The zig that tools.json names, or else the one on PATH.";
-    let version = |compiler: &ToolCommand| check.run(compiler, &["version"]);
+    let version = |compiler: ToolCommand| check.run(&compiler, &["version"]).map_err(with_way_out);
     let automatic = find_tool("zig", &[]);
+    let of_automatic = automatic.clone().and_then(|compiler| check.run(&compiler, &["version"]));
     let offer = |compiler: &ToolCommand| Offer {
         choice: Some(compiler.program.clone()),
         name: name_of(Path::new(&compiler.program)),
-        detail: version(compiler).unwrap_or_default(),
+        detail: of_automatic.clone().unwrap_or_default(),
         about: format!("{} · named in tools.json, or found on PATH", compiler.program),
     };
     let found = automatic.iter().map(offer).collect();
-    let used = choice.map_or(automatic, chosen).and_then(|compiler| version(&compiler));
+    // The one that is found anyway was asked already.
+    let other = choice.filter(|choice| automatic.is_ok_and(|compiler| compiler.program != *choice));
+    let used = other.map_or(of_automatic, |choice| chosen(choice, check.folder).and_then(version));
     (rule, used, found)
 }
 

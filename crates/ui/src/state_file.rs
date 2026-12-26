@@ -1,4 +1,4 @@
-//! Small files in the state folder, which keep what the user answered or chose. What is missing or damaged counts as never written.
+//! Small files in the state folder, which keep what the user answered or chose. What is missing counts as never written.
 //!
 //! While the user works, the window does not wait for the disk: [`StateWriter`] has a thread that writes, one thing after the other. The
 //! window only waits for [`read`] when it opens, and for [`StateWriter::finish`] at its end. [`change`] writes a whole new file beside the
@@ -46,13 +46,14 @@ impl StateWriter {
     }
 }
 
-pub(crate) fn read<T: DeserializeOwned + Default>(state_dir: &Path, name: &str) -> T {
-    fs::read(state_dir.join(name)).map(|content| parse(&content)).unwrap_or_default()
-}
-
-/// Whether a file is there and holds something that nobody can read. [`change`] would begin it again.
-pub(crate) fn is_damaged<T: DeserializeOwned>(state_dir: &Path, name: &str) -> bool {
-    fs::read(state_dir.join(name)).is_ok_and(|content| serde_json::from_slice::<T>(&content).is_err())
+/// A file that is not there holds nothing. One that cannot be read or is damaged is an error, which says which of the two.
+pub(crate) fn read<T: DeserializeOwned + Default>(state_dir: &Path, name: &str) -> io::Result<T> {
+    match fs::read(state_dir.join(name)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(T::default()),
+        content => {
+            serde_json::from_slice(&content?).map_err(|error| io::Error::other(format!("it is damaged ({error})")))
+        }
+    }
 }
 
 /// Changes what a file holds. This waits for the disk and for other windows.

@@ -246,6 +246,8 @@ impl Dispatcher {
                 }
             }
             Request::Environment { language } => {
+                // Only the newest search counts. An older one may wait for a tool that hangs, and nobody reads its answer.
+                mem::take(&mut self.stop_search).store(true, Relaxed);
                 let (chosen, stop, send) = (Arc::clone(&self.chosen), Arc::clone(&self.stop_search), self.send.clone());
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 let search = move || environment::offers(&language, &folder, &chosen, &|| stop.load(Relaxed), &tell);
@@ -269,6 +271,7 @@ impl Dispatcher {
     fn stop(self) {
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
         self.stop_commit.store(true, Relaxed);
+        self.stop_search.store(true, Relaxed);
         self.language.stop();
     }
 }

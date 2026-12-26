@@ -1,7 +1,7 @@
 //! Lets rustup decide which Rust belongs to the open folder, including overrides and pins above it.
 //! A server can run Cargo in a different folder. Give it the same choice there too.
 
-use super::{Check, Environment, with_way_out};
+use super::{Check, Environment, WAY_OUT, with_way_out};
 use crate::tools::find_tool;
 use protocol::{Failure, Offer, ToolCommand};
 use std::env::consts::EXE_SUFFIX;
@@ -42,7 +42,7 @@ pub(super) fn rust(server: &ToolCommand, check: &Check<'_>) -> Result<(Environme
     let selected = &active(&rustup, check)?;
     // A failed proxy launch counts as a server crash. Check first so that installing the component fixes it at once.
     if proxy && let Err(failure) = check.run(&rustup, &["which", "rust-analyzer"]) {
-        return Err(if Path::new(selected).is_absolute() { failure } else { explained(failure, check) });
+        return Err(if Path::new(selected).is_absolute() { failure } else { advice(failure, check) });
     }
     environment.variables.push(("RUSTUP_TOOLCHAIN", selected.into()));
     Ok((environment, None))
@@ -50,23 +50,12 @@ pub(super) fn rust(server: &ToolCommand, check: &Check<'_>) -> Result<(Environme
 
 /// Asks rustup which toolchain counts: the one that the user chose, or else the one of the open folder.
 fn active(rustup: &ToolCommand, check: &Check<'_>) -> Result<String, Failure> {
-    let answer = check.run(rustup, &["show", "active-toolchain"]).map_err(|failure| explained(failure, check))?;
+    let answer = check.run(rustup, &["show", "active-toolchain"]).map_err(|failure| advice(failure, check))?;
     Ok(toolchain(&answer).into())
 }
 
-/// What rustup said, and what to do about it. Our advice is about the toolchain of the project, which a choice has replaced.
-fn explained(failure: Failure, check: &Check<'_>) -> Failure {
-    match check.toolchain {
-        Some(chosen) => with_way_out(failure, chosen),
-        None => advice(failure),
-    }
-}
-
 fn needs_rustup(chosen: &str) -> Failure {
-    with_way_out(
-        Failure::Failed("rustup was not found, and only rustup can start a toolchain by its name.".into()),
-        chosen,
-    )
+    with_way_out(Failure::Failed(format!("rustup was not found, and only rustup can start the toolchain {chosen}.")))
 }
 
 /// The toolchains that rustup has, each with the version of its compiler.
@@ -118,20 +107,23 @@ fn ignored_pin(folder: &Path) -> Option<String> {
     Some(format!("{} is not followed because superedit could not find rustup.", pin.display()))
 }
 
-fn advice(failure: Failure) -> Failure {
+/// What rustup said, with what to do about it: in the project folder, or for the toolchain that the user chose.
+fn advice(failure: Failure, check: &Check<'_>) -> Failure {
     let Failure::Failed(reason) = failure else { return failure };
-    let command = if reason.contains("is not installed") {
-        "rustup toolchain install"
-    } else if reason.contains("no active toolchain") {
-        "rustup default stable"
-    } else if reason.contains("'rust-analyzer'") {
-        return Failure::Failed(format!(
-            "{reason}\nIf rustup installed this toolchain, run `rustup component add rust-analyzer` in the project folder."
-        ));
-    } else {
-        return Failure::Failed(reason);
-    };
-    Failure::Failed(format!("{reason}\nRun `{command}` in the project folder."))
+    let add = "If rustup installed this toolchain, run `rustup component add rust-analyzer";
+    let lacks_server = reason.contains("'rust-analyzer'");
+    Failure::Failed(match check.toolchain {
+        Some(chosen) if lacks_server => format!("{reason}\n{add} --toolchain {chosen}`.{WAY_OUT}"),
+        Some(_) => reason + WAY_OUT,
+        None if lacks_server => format!("{reason}\n{add}` in the project folder."),
+        None if reason.contains("is not installed") => {
+            format!("{reason}\nRun `rustup toolchain install` in the project folder.")
+        }
+        None if reason.contains("no active toolchain") => {
+            format!("{reason}\nRun `rustup default stable` in the project folder.")
+        }
+        None => reason,
+    })
 }
 
 /// The active toolchain can be a path with spaces. The reason follows in parentheses.

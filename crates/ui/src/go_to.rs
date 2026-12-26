@@ -163,7 +163,7 @@ impl Workspace {
         cx.subscribe_in(&view, window, move |workspace, _, picked, window, cx| match picked {
             Picked::Typed => {
                 workspace.search_files(window, cx);
-                workspace.show_offers(cx);
+                workspace.show_offers(window, cx);
             }
             Picked::Taken => match purpose {
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),

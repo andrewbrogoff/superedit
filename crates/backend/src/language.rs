@@ -179,10 +179,11 @@ impl Inbox {
         self.arrived.notify_one();
     }
 
-    /// Whether the thread must end, or another folder was opened or the trust taken away, and the thread has not taken that news yet.
-    fn has_new_folder_or_end(&self) -> bool {
+    /// Whether the thread must end, or another folder was opened, the trust taken away or other tools chosen, and the thread has not
+    /// taken that news yet. A start that is under way is no longer wanted then.
+    fn wants_another_start(&self) -> bool {
         let news = self.news.lock().expect(NEVER_POISONED);
-        news.is_over || news.folder.is_some()
+        news.is_over || news.folder.is_some() || news.chose
     }
 
     /// Waits until there is news, and takes all of it. Returns `None` once the thread must end.

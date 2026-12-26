@@ -66,10 +66,10 @@ fn main() {
             std::process::exit(1);
         }
         // Each says the version that stands in a file beside its folder.
-        "rustc" | "python" | "python3" => {
+        "rustc" => {
             assert_eq!(arguments, ["--version"]);
             let version = fs::read_to_string(Path::new(&program).parent().unwrap().with_file_name("version")).unwrap();
-            println!("{} {version}", if name == "rustc" { "rustc" } else { "Python" });
+            println!("rustc {version}");
             return;
         }
         "zig" | "zig-custom" => {

@@ -85,7 +85,7 @@ pub fn offers(
     let choice = choice(chosen, language);
     let check = Check { folder, cancelled, tell, toolchain: None };
     let (rule, used, found) = match language {
-        "Python" => python_offers(&check, chosen),
+        "Python" => python_offers(folder, chosen),
         "Rust" => rust::offers(&Check { toolchain: choice.as_deref(), ..check }),
         "Zig" => zig::offers(&check, choice.as_deref()),
         _ => return Err(Failure::Unsupported(format!("superedit chooses no tools for {language}"))),
@@ -96,7 +96,8 @@ pub fn offers(
     }
     let used = match used {
         Ok(name) => Ok(name),
-        Err(Failure::Failed(reason) | Failure::Unsupported(reason)) => Err(reason),
+        // The way out is this very box.
+        Err(Failure::Failed(reason) | Failure::Unsupported(reason)) => Err(reason.trim_end_matches(WAY_OUT).to_owned()),
         Err(other) => return Err(other),
     };
     let automatic = Offer { choice: None, name: "Automatic".into(), detail: String::new(), about: rule.into() };
@@ -107,21 +108,26 @@ pub fn offers(
         let (name, about) = (name_of(Path::new(typed)), format!("{typed} · you chose it for this folder"));
         offers.push(Offer { choice: choice.clone(), name, detail: String::new(), about });
     }
-    for current in offers.iter_mut().filter(|offer| is_current(offer)) {
-        current.detail = format!("{} · current", current.detail).trim_start_matches(" · ").into();
-        if let Err(reason) = &used {
-            current.about = reason.clone();
-        }
+    if let Err(reason) = &used {
+        offers.iter_mut().filter(|offer| is_current(offer)).for_each(|current| current.about = reason.clone());
     }
     Ok(Response::Environment { used, offers })
 }
 
+const WAY_OUT: &str =
+    "\nYou chose this for the open folder. To choose again, click the name of the language in the bar on top.";
+
 /// What the user chose is never replaced by something else. They hear why it cannot be used, and where to choose again.
-fn with_way_out(failure: Failure, choice: &str) -> Failure {
+fn with_way_out(failure: Failure) -> Failure {
     let Failure::Failed(reason) = failure else { return failure };
-    Failure::Failed(format!(
-        "{reason}\nYou chose {choice} for this folder. To choose again, click the name of the language in the bar on top."
-    ))
+    Failure::Failed(reason + WAY_OUT)
+}
+
+/// The path that the user chose. A part of one counts from the open folder, wherever superedit was started, and `~` is their own
+/// folder.
+fn chosen_path(choice: &str, folder: &Path) -> PathBuf {
+    let in_home = choice.strip_prefix("~/").and_then(|rest| Some(env::home_dir()?.join(rest)));
+    in_home.unwrap_or_else(|| folder.join(choice))
 }
 
 fn name_of(path: &Path) -> String {
@@ -223,15 +229,20 @@ fn read_pipe(pipe: impl Read + Send + 'static, too_long: Arc<AtomicBool>) -> thr
 /// started to find out, because a slow one would hold up the user's `Stop`.
 pub fn python(folder: &Path, chosen: &Chosen) -> Result<Environment, Failure> {
     if let Some(choice) = &choice(chosen, "Python") {
-        let typed = Path::new(choice);
+        let typed = &*chosen_path(choice, folder);
         let is_environment = |place: &&Path| place.join("pyvenv.cfg").is_file() || place.join("conda-meta").is_dir();
-        // `which python` names the Python of an environment, which is two folders further in.
-        let place = typed.ancestors().take(3).find(is_environment).ok_or_else(|| {
+        // `which python` names the Python of an environment, which is two folders further in. Then that very program runs.
+        let place = if typed.is_file() { typed.ancestors().nth(2) } else { Some(typed) };
+        let place = place.filter(is_environment).ok_or_else(|| {
             let what =
-                if typed.exists() { "is not a Python environment: it has no pyvenv.cfg" } else { "is not there" };
-            Failure::Failed(format!("{choice} {what}."))
+                if typed.exists() { "is neither a Python environment nor the Python of one" } else { "is not there" };
+            Failure::Failed(format!("{} {what}.", typed.display()))
         });
-        return place.and_then(|place| python_at(place.to_owned())).map_err(|failure| with_way_out(failure, choice));
+        let mut environment = place.and_then(|place| python_at(place.to_owned())).map_err(with_way_out)?;
+        if typed.is_file() {
+            environment.interpreter = Some(typed.to_string_lossy().into_owned());
+        }
+        return Ok(environment);
     }
     let [active, local] = python_places(folder);
     if let Some(gone) = active.as_ref().filter(|path| !path.exists()) {
@@ -254,7 +265,7 @@ fn python_places(folder: &Path) -> [Option<PathBuf>; 2] {
     [active, local]
 }
 
-fn python_offers(check: &Check<'_>, chosen: &Chosen) -> (&'static str, Result<String, Failure>, Vec<Offer>) {
+fn python_offers(folder: &Path, chosen: &Chosen) -> (&'static str, Result<String, Failure>, Vec<Offer>) {
     let rule = "The environment that VIRTUAL_ENV named when superedit was started, or else .venv in the open folder, \
                 or else your own Python.";
     let reasons = ["VIRTUAL_ENV named it when superedit was started", "in the open folder"];
@@ -271,15 +282,13 @@ fn python_offers(check: &Check<'_>, chosen: &Chosen) -> (&'static str, Result<St
             about: format!("{path} · {reason}"),
         }
     };
-    let places = python_places(check.folder).into_iter().zip(reasons);
+    let places = python_places(folder).into_iter().zip(reasons);
     let found = places.filter_map(|(place, reason)| Some((place?, reason))).map(offer).collect();
-    let used = python(check.folder, chosen).and_then(|environment| match environment.variables.first() {
+    let used = python(folder, chosen).map(|environment| match environment.variables.first() {
         // The first variable names the environment.
-        Some((_, place)) => Ok(name_of(Path::new(place))),
-        None => {
-            let answer = check.run(&crate::tools::find_tool(PYTHON, &[])?, &["--version"])?;
-            Ok(answer.trim_start_matches("Python ").into())
-        }
+        Some((_, place)) => name_of(Path::new(place)),
+        // ty and the debugger each find a Python of their own then, so no version would be true for both.
+        None => "no environment".into(),
     });
     (rule, used, found)
 }

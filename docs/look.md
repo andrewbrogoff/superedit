@@ -8,11 +8,14 @@ All three council members approved this plan. [design.md](design.md) says how ev
 From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
-  Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv" or
-  "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was found, each with its version.
-  Below the list stand the whole path of the chosen line and why it would be taken. A path can be typed or pasted instead.
-  A choice counts at once and is kept for the folder, outside the project. If it cannot be used later, the bar says so with a mark and
-  the box says why. Nothing else is taken in its place. Without trust nothing is looked for, and the box says that.
+  Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
+  "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
+  found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
+  name and version, and the line with exactly the typed name comes first. A path can be typed or pasted instead: a whole one, one
+  from the open folder, or one that begins with `~`. A choice counts at once and is kept for the folder, outside the project. Taking
+  the one that is used already changes nothing. If a choice cannot be used later, the bar says so with a mark and the box says why.
+  Nothing else is taken in its place. Without trust nothing is looked for, and the box says that. If the file of the choices cannot be
+  read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.

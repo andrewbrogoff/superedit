@@ -114,7 +114,7 @@ fn first_line(message: &str) -> String {
 
 /// The message that an earlier window left for this folder.
 pub(crate) fn kept_message(state_dir: &Path, folder: &str) -> String {
-    state_file::read::<BTreeMap<String, String>>(state_dir, FILE).remove(folder).unwrap_or_default()
+    state_file::read::<BTreeMap<String, String>>(state_dir, FILE).unwrap_or_default().remove(folder).unwrap_or_default()
 }
 
 /// The message.

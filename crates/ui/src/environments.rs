@@ -29,7 +29,7 @@ type Kept = BTreeMap<String, BTreeMap<String, String>>;
 
 /// The languages whose tools can be chosen, each with the names of the files and folders in which a project says what it wants.
 const LANGUAGES: [(Language, &str, &[&str]); 3] = [
-    (Language::Python, "Python", &[".venv", "pyvenv.cfg"]),
+    (Language::Python, "Python", &[".venv", "pyvenv.cfg", "python", "python.exe"]),
     (Language::Rust, "Rust", &["rust-toolchain", "rust-toolchain.toml"]),
     (Language::Zig, "Zig", &[]),
 ];
@@ -39,15 +39,15 @@ const UNTRUSTED: &str = "Tools are neither looked for nor started until you trus
 #[derive(Default)]
 pub(crate) struct Environments {
     /// What the user chose for the open folder, by language.
-    chosen: BTreeMap<String, String>,
-    /// What the backend said last, by language.
-    found: BTreeMap<&'static str, Found>,
+    pub chosen: BTreeMap<String, String>,
+    /// What the backend said last, by language. It is forgotten when the folder is told to a backend, which finds everything again.
+    pub found: BTreeMap<&'static str, Found>,
     /// What each line of the open box chooses.
     offered: Vec<Option<String>>,
 }
 
 #[derive(Default)]
-struct Found {
+pub(crate) struct Found {
     /// The number of the newest request. The answer to an older one may not know the newest choice.
     asked: u64,
     /// What the bar shows, or why nothing can be used. `None` until the first answer.
@@ -55,20 +55,7 @@ struct Found {
     offers: Vec<Offer>,
 }
 
-impl Environments {
-    /// What the backend must hear with the open folder. A new backend, or one for a folder with other trust, finds everything again.
-    pub fn for_backend(&mut self) -> Vec<(String, String)> {
-        self.found.clear();
-        self.chosen.clone().into_iter().collect()
-    }
-}
-
 fn keep(state_dir: &Path, folder: String, language: &str, choice: Option<String>) -> io::Result<()> {
-    // Writing would throw away what the file holds for other folders.
-    if state_file::is_damaged::<Kept>(state_dir, FILE) {
-        let file = state_dir.join(FILE);
-        return Err(io::Error::other(format!("{} is damaged. Delete it and choose again", file.display())));
-    }
     state_file::change(state_dir, FILE, |kept: &mut Kept| {
         let of_folder = kept.entry(folder).or_default();
         match choice {
@@ -83,16 +70,15 @@ fn keep(state_dir: &Path, folder: String, language: &str, choice: Option<String>
 impl Workspace {
     /// Takes over what the user chose for the folder that is being opened.
     pub(crate) fn recall_environments(&mut self, cx: &mut Context<Self>) {
-        let chosen = state_file::read::<Kept>(&self.state_dir, FILE).remove(&self.tree.root).unwrap_or_default();
-        self.environments = Environments { chosen, ..Environments::default() };
-        if state_file::is_damaged::<Kept>(&self.state_dir, FILE) {
+        let kept = state_file::read::<Kept>(&self.state_dir, FILE);
+        if let Err(error) = &kept {
+            // The next choice writes a damaged file anew, so this is the word about that.
             let file = self.state_dir.join(FILE);
-            let file = file.display();
-            self.tell(
-                format!("{file} is damaged, so the tools that you chose for folders are found automatically again"),
-                cx,
-            );
+            let found = "Until you choose again, the tools of each folder are found automatically";
+            self.tell(format!("{} cannot be used: {error}. {found}", file.display()), cx);
         }
+        let chosen = kept.unwrap_or_default().remove(&self.tree.root).unwrap_or_default();
+        self.environments = Environments { chosen, ..Environments::default() };
     }
 
     /// The language of the document in front, if its tools can be chosen.
@@ -119,21 +105,39 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn environment_came(&mut self, id: u64, result: Result<Response, Failure>, cx: &mut Context<Self>) {
+    pub(crate) fn environment_came(
+        &mut self,
+        id: u64,
+        result: Result<Response, Failure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if result == Err(Failure::Stale) {
+            // A newer search ended this one. If its language is in front, the next drawing asks again.
+            self.environments.found.retain(|_, found| found.asked != id);
+            return cx.notify();
+        }
         let Some(found) = self.environments.found.values_mut().find(|found| found.asked == id) else { return };
         let (used, offers) = match result {
             Ok(Response::Environment { used, offers }) => (used, offers),
             other => (Err(other.err().map_or(String::new(), explain)), Vec::new()),
         };
         (found.used, found.offers) = (Some(used), offers);
-        self.show_offers(cx);
+        self.show_offers(window, cx);
         cx.notify();
     }
 
-    /// A project says in a few files which tools it wants. If one of them is new, changed or gone, what was found can be out of date.
+    /// A project says in a few files which tools it wants. If one of them is new, changed or gone, or the program that the user
+    /// chose, what was found can be out of date.
     pub(crate) fn environment_file_changed(&mut self, path: &str, cx: &mut Context<Self>) {
         let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        let Some((_, language, _)) = LANGUAGES.iter().find(|(.., files)| files.contains(&name)) else { return };
+        // A part of a path counts from the open folder.
+        let is_chosen = |language: &str| {
+            let chosen = self.environments.chosen.get(language);
+            chosen.is_some_and(|choice| Path::new(&self.tree.root).join(choice) == Path::new(path))
+        };
+        let concerns = |(_, language, files): &&(Language, &str, &[&str])| files.contains(&name) || is_chosen(language);
+        let Some((_, language, _)) = LANGUAGES.iter().find(concerns) else { return };
         if self.tools_language(cx) == Some(language) {
             self.ask_environment(language, cx); // What the bar shows stays until the answer is there.
         } else {
@@ -149,12 +153,19 @@ impl Workspace {
         let hint = "A part of a name, or a whole path".into();
         self.open_picker(Purpose::Tools(language), "Choose the tools", hint, window, cx);
         self.ask_environment(language, cx);
-        self.show_offers(cx);
+        self.show_offers(window, cx);
+    }
+
+    /// Whether the first answer about a language is still to come.
+    fn is_looking(&self, language: &str) -> bool {
+        let is_known = self.environments.found.get(language).is_some_and(|found| found.used.is_some());
+        self.trusted == Some(true) && !is_known
     }
 
     /// Shows what fits the text of the field, if the box for tools is open.
-    pub(crate) fn show_offers(&mut self, cx: &mut Context<Self>) {
-        let Some((view, Purpose::Tools(language))) = self.picking.as_ref().map(|open| (&open.view, open.purpose))
+    pub(crate) fn show_offers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((view, Purpose::Tools(language))) =
+            self.picking.as_ref().map(|open| (open.view.clone(), open.purpose))
         else {
             return;
         };
@@ -163,10 +174,13 @@ impl Workspace {
         // An answer from before a new choice is shown until the next one is there.
         let found = self.environments.found.get(language).filter(|found| is_trusted && found.used.is_some());
         let known = found.map_or(&[][..], |found| &found.offers);
+        // A whole path means that path, so what is said about a line, which has its path, is not searched.
         let fits = |offer: &&Offer| {
-            [&offer.name, &offer.about].iter().any(|text| text.to_lowercase().contains(&typed.to_lowercase()))
+            let has = |text: &String| text.to_lowercase().contains(&typed.to_lowercase());
+            has(&offer.name) || has(&offer.detail) || offer.choice.as_ref() == Some(&typed)
         };
         let mut offers: Vec<Offer> = known.iter().filter(fits).cloned().collect();
+        offers.sort_by_key(|offer| offer.name != typed); // The exact name before those that only have it in them.
         if found.is_some() && !typed.is_empty() && !known.iter().any(|offer| offer.choice.as_ref() == Some(&typed)) {
             let about = "Enter takes what you typed. Give a whole path, or a name that the tools of the language know.";
             offers.push(Offer {
@@ -182,15 +196,30 @@ impl Workspace {
             Some(_) => None,
         };
         self.environments.offered = offers.iter().map(|offer| offer.choice.clone()).collect();
-        let rows = offers.into_iter().map(|offer| Row { label: offer.name, detail: offer.detail, about: offer.about });
-        view.clone().update(cx, |view, cx| view.show(rows.collect(), news, false, cx));
+        // The choice is marked here, because it counts before the backend has answered.
+        let chosen = self.environments.chosen.get(language);
+        let mark = |offer: &Offer| if offer.choice.as_ref() == chosen { " · current" } else { "" };
+        let rows = offers.into_iter().map(|offer| Row {
+            detail: format!("{}{}", offer.detail, mark(&offer)).trim_start_matches(" · ").into(),
+            label: offer.name,
+            about: offer.about,
+        });
+        let more_come = self.is_looking(language);
+        if view.update(cx, |view, cx| view.show(rows.collect(), news, more_come, cx)) {
+            self.take_offer(language, window, cx); // Enter was pressed before the lines were there.
+        }
     }
 
     /// Takes the chosen line of the box.
     pub(crate) fn take_offer(&mut self, language: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let taken = self.picking.as_ref().and_then(|open| open.view.update(cx, |view, _| view.take(false)));
+        let one_comes = self.is_looking(language);
+        let taken = self.picking.as_ref().and_then(|open| open.view.update(cx, |view, _| view.take(one_comes)));
         let Some(choice) = taken.and_then(|index| self.environments.offered.get(index).cloned()) else { return };
         self.close_picker(window, cx);
+        let works = self.environments.found.get(language).is_some_and(|found| matches!(found.used, Some(Ok(_))));
+        if works && self.environments.chosen.get(language) == choice.as_ref() {
+            return; // Taking it again would only stop the language server, which then reads the whole project anew.
+        }
         match &choice {
             Some(choice) => self.environments.chosen.insert(language.into(), choice.clone()),
             None => self.environments.chosen.remove(language),

@@ -176,7 +176,8 @@ impl Workspace {
 
     /// Says which folder is open, and whether tools may run its code.
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
-        let (path, chosen) = (self.tree.root.clone(), self.environments.for_backend());
+        self.environments.found.clear();
+        let (path, chosen) = (self.tree.root.clone(), self.environments.chosen.clone().into_iter().collect());
         let request = Request::OpenFolder { path, trusted: self.trusted == Some(true), chosen };
         self.ask(request, Asked::OpenFolder, cx);
         self.git_changed(cx);
@@ -313,7 +314,7 @@ impl Workspace {
                 self.go_on_starting(window, cx);
             }
             Asked::Files => self.files_are_complete(id, result, window, cx),
-            Asked::Environment => self.environment_came(id, result, cx),
+            Asked::Environment => self.environment_came(id, result, window, cx),
             Asked::Save(id) => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);

@@ -16,12 +16,19 @@ use std::ops::Range;
 use text::{Edit, Group};
 
 /// A line of the list: its name, and more about it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct Row {
     pub label: String,
     pub detail: String,
     /// Stands below the list while the line is chosen, where it has room for more than one line.
     pub about: String,
+}
+
+/// A line that the user chose stays chosen when more is known about it.
+impl PartialEq for Row {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.label, &self.detail) == (&other.label, &other.detail)
+    }
 }
 
 /// What the user did in the box.

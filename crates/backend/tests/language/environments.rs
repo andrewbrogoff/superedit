@@ -6,8 +6,6 @@ use protocol::{Event, Failure, LanguageAsk, Offer, Request, Response, ToolState}
 use std::path::Path;
 use std::{env, fs};
 
-const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
-
 fn choose(editor: &mut Editor, language: &str, choice: Option<&str>) {
     let request = Request::ChooseEnvironment { language: language.into(), choice: choice.map(String::from) };
     assert_eq!(editor.interface.ask(request), Ok(Response::Done));
@@ -21,13 +19,12 @@ fn offers(editor: &mut Editor, language: &str) -> (Result<String, String>, Vec<[
     (used, offers.into_iter().map(|Offer { name, detail, about, .. }| [name, detail, about]).collect())
 }
 
-/// Waits until the user is told why a server does not start, which must name the choice and the way out. A fake server that the
-/// test dropped a moment before may also have ended by itself, which is told too.
-fn refusal(editor: &mut Editor, server: &str, choice: &str) -> String {
-    let way_out = format!("\nYou chose {choice} for this folder. To choose again");
+/// Waits until the user is told why a server does not start, which must end with the way out. A fake server that the test dropped
+/// a moment before may also have ended by itself, which is told too.
+fn refusal(editor: &mut Editor, server: &str) -> String {
     let is_refusal = |event: &Event| {
         matches!(event, Event::Tool { name, state: ToolState::Stopped { last_error } }
-            if name == server && last_error.contains(&way_out))
+            if name == server && last_error.ends_with(WAY_OUT))
     };
     let Event::Tool { state: ToolState::Stopped { last_error }, .. } = editor.interface.wait_for(is_refusal) else {
         unreachable!()
@@ -35,10 +32,13 @@ fn refusal(editor: &mut Editor, server: &str, choice: &str) -> String {
     last_error
 }
 
+const WAY_OUT: &str =
+    "\nYou chose this for the open folder. To choose again, click the name of the language in the bar on top.";
+
 /// The line of a choice that is not among what was found: the end of its path, and below the list the whole of it.
 fn chosen_row(choice: &str) -> [String; 3] {
     let name = Path::new(choice).file_name().unwrap().to_str().unwrap();
-    row(name, "current", &format!("{choice} · you chose it for this folder"))
+    row(name, "", &format!("{choice} · you chose it for this folder"))
 }
 
 /// Waits for the server to be started with the open document.
@@ -54,8 +54,7 @@ fn row(name: &str, detail: &str, about: &str) -> [String; 3] {
 
 #[test]
 fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_it_is_gone() {
-    let mut editor = Editor::start("chosen python", &["ty", PYTHON]);
-    editor.write("../version", "3.14.2");
+    let mut editor = Editor::start("chosen python", &["ty"]);
     let other = editor.place.join("other one");
     let python = other.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
     fs::create_dir_all(python.parent().unwrap()).unwrap();
@@ -79,14 +78,30 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
     ty.expect_stop();
     ty = started(&mut editor, "ty");
     assert_eq!(ty.variables[0].as_deref(), Some("relative"));
-    assert_eq!(offers(&mut editor, "Python"), (Ok("3.14.2".into()), vec![row("Automatic", "current", rule)]));
+    // The debugger that we recommend for tools.json is no Python to ask for a version, and ty finds a Python by itself.
+    assert_eq!(offers(&mut editor, "Python"), (Ok("no environment".into()), vec![row("Automatic", "", rule)]));
     editor.make_environment("3.13");
     ty.expect_stop();
     ty = started(&mut editor, "ty");
     let found = row(".venv", "3.13", &format!("{local} · in the open folder"));
-    assert_eq!(offers(&mut editor, "Python"), (Ok(".venv".into()), vec![row("Automatic", "current", rule), found]));
+    assert_eq!(offers(&mut editor, "Python"), (Ok(".venv".into()), vec![row("Automatic", "", rule), found]));
 
-    // `which python` names the Python of an environment.
+    // A part of a path counts from the open folder, wherever superedit was started, and `~` is the user's own folder.
+    let home = editor.program("ty").parent().unwrap().to_owned();
+    for (typed, place) in [(".venv", editor.folder.join(".venv")), ("~/../other one", home.join("../other one"))] {
+        choose(&mut editor, "Python", Some(typed));
+        ty.expect_stop();
+        ty = started(&mut editor, "ty");
+        assert_eq!(ty.variables[0], Some(text_of(&place)), "{typed}");
+    }
+
+    // `which python` names the Python of an environment. A program that is not there is not that one.
+    let missing = format!("{}3.99", text_of(&python));
+    choose(&mut editor, "Python", Some(&missing));
+    ty.expect_stop();
+    assert!(refusal(&mut editor, "ty").starts_with(&format!("{missing} is not there.")));
+    choose(&mut editor, "Python", None);
+    ty = started(&mut editor, "ty");
     let python = text_of(&python);
     choose(&mut editor, "Python", Some(&python));
     ty.expect_stop();
@@ -98,23 +113,26 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
         (Ok("other one".into()), &[row(".venv", "3.13", &rows[1][2]), chosen_row(&python)][..])
     );
 
-    for (choice, reason) in [(&*other, "is not there."), (&*text_of(&editor.folder), "is not a Python environment")] {
+    let no_environment = "is neither a Python environment nor the Python of one.";
+    for (choice, reason) in [(&*other, "is not there."), (&*text_of(&editor.folder), no_environment)] {
         if choice == other {
             fs::remove_dir_all(&other).unwrap();
         }
         choose(&mut editor, "Python", Some(choice));
         ty.expect_stop();
-        let told = refusal(&mut editor, "ty", choice);
-        assert!(told.starts_with(&format!("{choice} {reason}")), "{told}");
+        let told = refusal(&mut editor, "ty");
         assert_eq!(editor.ask("a.py", LanguageAsk::Complete), Err(Failure::Failed(told.clone())));
+        // The box is the way out, so it says only what is wrong, and the path once.
+        let wrong = format!("{choice} {reason}");
+        assert_eq!(told, format!("{wrong}{WAY_OUT}"));
         let (used, rows) = offers(&mut editor, "Python");
-        assert_eq!((used, &rows.last().unwrap()[1..]), (Err(told.clone()), &["current".to_owned(), told.clone()][..]));
+        assert_eq!((used, &rows.last().unwrap()[1..]), (Err(wrong.clone()), &[String::new(), wrong][..]));
         choose(&mut editor, "Python", None);
         ty = started(&mut editor, "ty");
         assert_eq!(ty.variables[0].as_ref(), Some(&local));
     }
     drop(ty);
-    assert_eq!(editor.end(), ["ty"; 6]);
+    assert_eq!(editor.end(), ["ty"; 9]);
 }
 
 #[test]
@@ -136,26 +154,29 @@ fn a_chosen_rust_toolchain_reaches_rustup_and_the_server() {
     let (used, rows) = offers(&mut editor, "Rust");
     let stable = row("stable", "1.95.0", &format!("{} · active, default", folders[0]));
     assert_eq!((used, &rows[1..]), (Ok("1.95.0".into()), &[stable.clone(), row("nightly", "1.96.0", &folders[1])][..]));
-    assert_eq!(rows[0][..2], ["Automatic", "current"]);
+    assert_eq!(rows[0][..2], ["Automatic", ""]);
 
     choose(&mut editor, "Rust", Some("nightly"));
     server.expect_stop();
     server = started(&mut editor, "rust-analyzer");
     assert_eq!(server.variables[2].as_deref(), Some("nightly"));
     let (used, rows) = offers(&mut editor, "Rust");
-    assert_eq!((used, &rows[2]), (Ok("1.96.0".into()), &row("nightly", "1.96.0 · current", &folders[1])));
+    assert_eq!((used, &rows[2]), (Ok("1.96.0".into()), &row("nightly", "1.96.0", &folders[1])));
 
     // What rustup says about a choice is passed on. Our advice about the toolchain of the project would be wrong here.
     fs::write(editor.place.join("missing-component"), "").unwrap();
-    choose(&mut editor, "Rust", Some("nightly"));
+    choose(&mut editor, "Rust", None);
     server.expect_stop();
-    let told = refusal(&mut editor, "rust-analyzer", "nightly");
-    assert!(told.contains("unknown binary 'rust-analyzer'") && !told.contains("in the project folder"), "{told}");
+    choose(&mut editor, "Rust", Some("nightly"));
+    let told = refusal(&mut editor, "rust-analyzer");
+    let advice = "\nIf rustup installed this toolchain, run `rustup component add rust-analyzer --toolchain nightly`.";
+    assert!(told.contains("unknown binary 'rust-analyzer'") && told.ends_with(&format!("{advice}{WAY_OUT}")), "{told}");
     choose(&mut editor, "Rust", Some("gone"));
-    let told = refusal(&mut editor, "rust-analyzer", "gone");
+    let told = refusal(&mut editor, "rust-analyzer");
     assert!(told.contains("'gone' is not installed") && !told.contains("rustup toolchain install"), "{told}");
+    let told = told.trim_end_matches(WAY_OUT).to_owned();
     let (used, rows) = offers(&mut editor, "Rust");
-    assert_eq!((used, &rows[1..]), (Err(told.clone()), &[stable, rows[2].clone(), row("gone", "current", &told)][..]));
+    assert_eq!((used, &rows[1..]), (Err(told.clone()), &[stable, rows[2].clone(), row("gone", "", &told)][..]));
     assert_eq!(editor.end(), ["rust-analyzer"; 2]);
 }
 
@@ -171,9 +192,9 @@ fn a_toolchain_chosen_by_name_needs_rustup_and_gives_way_to_one_named_in_tools_j
     assert_eq!(offers(&mut editor, "Rust").0, Ok("1.90.0".into()));
     choose(&mut editor, "Rust", Some("nightly"));
     editor.sync("main.rs", 1, "text");
-    let told = refusal(&mut editor, "rust-analyzer", "nightly");
-    assert!(told.starts_with("rustup was not found"), "{told}");
-    assert_eq!(offers(&mut editor, "Rust").0, Err(told));
+    let told = refusal(&mut editor, "rust-analyzer");
+    let wrong = "rustup was not found, and only rustup can start the toolchain nightly.";
+    assert_eq!((told, offers(&mut editor, "Rust").0), (format!("{wrong}{WAY_OUT}"), Err(wrong.into())));
 
     editor.install("rustup");
     let command = serde_json::json!({ "rust-analyzer": ["rustup", "run", "stable", "rust-analyzer"] });
@@ -210,17 +231,59 @@ fn a_chosen_zig_is_the_one_that_zls_is_told() {
     drop(zls);
     zls = editor.silent_server();
     assert_eq!(zls.expect("initialize")["params"]["initializationOptions"]["zig_exe_path"], usual.as_str());
+    // A part of a path counts from the open folder.
+    let name = Path::new(&custom).file_name().unwrap();
+    choose(&mut editor, "Zig", Some(Path::new("..").join(name).to_str().unwrap()));
+    drop(zls);
+    zls = editor.silent_server();
+    let from_folder = text_of(&editor.folder.join("..").join(name));
+    assert_eq!(zls.expect("initialize")["params"]["initializationOptions"]["zig_exe_path"], from_folder.as_str());
     choose(&mut editor, "Zig", None);
     drop(zls);
     zls = editor.silent_server();
     assert!(zls.expect("initialize")["params"]["initializationOptions"].is_null());
     assert_eq!(first(&zls), Path::new(&usual).parent().unwrap());
 
+    // Nor is ZLS told to use a file that cannot be run, one that is gone, or a folder.
+    drop(zls);
     fs::remove_file(&custom).unwrap();
-    choose(&mut editor, "Zig", Some(&custom));
-    let told = refusal(&mut editor, "zls", &custom);
-    assert!(told.starts_with(&format!("{custom} is not there.")), "{told}");
-    assert_eq!(offers(&mut editor, "Zig").0, Err(told));
+    fs::write(&custom, "no program").unwrap();
+    let folder = text_of(&editor.place);
+    let wrong = [
+        (&custom, format!("Cannot check {custom}: ")),
+        (&custom, format!("{custom} is not there.")),
+        (&folder, format!("{folder} is a folder, and not the program zig.")),
+    ];
+    for (choice, wrong) in wrong {
+        choose(&mut editor, "Zig", Some(choice));
+        let told = refusal(&mut editor, "zls");
+        assert!(told.starts_with(&wrong), "{told}");
+        assert_eq!(offers(&mut editor, "Zig").0, Err(told.trim_end_matches(WAY_OUT).into()));
+        let _ = fs::remove_file(&custom);
+    }
+    assert_eq!(editor.end(), ["zls"; 4]);
+}
+
+#[test]
+fn a_start_that_another_choice_overtook_answers_no_question() {
+    let mut editor = Editor::trusted("overtaken", &["rustup", "rust-analyzer"]);
+    // This rustup never answers. Without the new choice, the start would fail after some seconds, and the question with it.
+    editor.write("hang", "");
+    editor.sync("main.rs", 1, "text");
+    let rustup = editor.silent_server();
+    fs::remove_file(editor.folder.join("hang")).unwrap();
+    choose(&mut editor, "Rust", Some("nightly"));
+    let completion = editor.request("main.rs", LanguageAsk::Complete);
+    rustup.wait_until_killed();
+    let mut server = started(&mut editor, "rust-analyzer");
+    assert_eq!(server.variables[2].as_deref(), Some("nightly"));
+    let question = server.expect("textDocument/completion");
+    server.reply(&question, serde_json::Value::Null);
+    assert_eq!(editor.interface.answer(completion), Ok(Response::Completions(vec![])));
+    // Nor is the user told that the start for the old choice took too long.
+    let of_server = |event: &Event| matches!(event, Event::Tool { name, .. } if name == "rust-analyzer");
+    let first = editor.interface.wait_for(of_server);
+    assert!(!matches!(first, Event::Tool { state: ToolState::Stopped { .. }, .. }), "{first:?}");
 }
 
 #[test]
@@ -233,9 +296,19 @@ fn nothing_is_looked_for_without_trust_and_a_search_ends_with_its_folder() {
     let choose = Request::ChooseEnvironment { language: "Rust".into(), choice: None };
     assert_eq!(editor.interface.ask(choose), Err(Failure::Untrusted));
 
-    // This rustup never answers. Without the end, the answer would come after some seconds and name what failed.
+    // This rustup never answers. Only the newest search counts, so the next one does not wait behind it.
     editor.write("hang", "");
     editor.interface.open(&folder, true);
+    let old = editor.interface.request(ask.clone());
+    let rustup = editor.silent_server();
+    fs::remove_file(folder.join("hang")).unwrap();
+    let new = editor.interface.request(ask.clone());
+    assert_eq!(editor.interface.answer(old), Err(Failure::Stale));
+    rustup.wait_until_killed();
+    assert!(matches!(editor.interface.answer(new), Ok(Response::Environment { used: Ok(_), .. })));
+
+    // Without the end, the answer would come after some seconds and name what failed.
+    editor.write("hang", "");
     let id = editor.interface.request(ask);
     let rustup = editor.silent_server();
     editor.interface.open(&folder, true);
@@ -243,4 +316,23 @@ fn nothing_is_looked_for_without_trust_and_a_search_ends_with_its_folder() {
     rustup.wait_until_killed();
     let unknown = editor.interface.ask(Request::Environment { language: "Lisp".into() });
     assert!(matches!(unknown, Err(Failure::Unsupported(_))), "{unknown:?}");
+}
+
+/// A server that ended three times before it answered anything is not started again, until the user chooses other tools.
+#[test]
+fn a_choice_gives_a_server_that_ended_too_often_all_its_chances_again() {
+    let mut editor = Editor::trusted("chances", &["ty"]);
+    for version in 1..=3 {
+        editor.sync("a.py", version, "text");
+        drop(editor.silent_server());
+        editor.wait_for_end_of("ty");
+    }
+    let refused = editor.ask("a.py", LanguageAsk::Complete);
+    assert!(matches!(&refused, Err(Failure::Failed(reason)) if reason.contains("ty is not running")), "{refused:?}");
+    choose(&mut editor, "Python", None);
+    drop(editor.silent_server());
+    editor.wait_for_end_of("ty");
+    editor.sync("a.py", 4, "text");
+    drop(editor.silent_server());
+    assert_eq!(editor.end().len(), 5);
 }

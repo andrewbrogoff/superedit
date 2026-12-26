@@ -4,12 +4,12 @@ use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::OperatingSystem;
-use protocol::{Event, Offer, Request, Response, ToBackend};
+use protocol::{Event, Failure, Offer, Request, Response, ToBackend};
 use std::fs;
 use std::path::Path;
 
 const FILE: &str = "environments.json";
-const RULE: &str = "The first one that is there.";
+const RULE: &str = "The first one that is there, such as .venv or /envs/other.";
 const OTHER: &str = "/envs/other";
 
 /// The numbers of the requests about tools, with their languages, in the order asked.
@@ -44,8 +44,12 @@ fn told_with_folder(fake: &Fake) -> Vec<Vec<(String, String)>> {
     fake.state().received.iter().filter_map(of_folder).collect()
 }
 
-/// Answers a request: this is used, and there are `.venv` and another one to choose.
+/// Answers a request: this is used, and there are `.venv` and two others to choose.
 fn answer(id: u64, used: &str, fake: &Fake, screen: &mut Screen) {
+    fake.respond(id, Ok(Response::Environment { used: Ok(used.into()), offers: offers() }), screen);
+}
+
+fn offers() -> Vec<Offer> {
     let local = path(".venv");
     let offer = |choice: Option<&str>, name: &str, detail: &str, about: String| Offer {
         choice: choice.map(String::from),
@@ -53,12 +57,12 @@ fn answer(id: u64, used: &str, fake: &Fake, screen: &mut Screen) {
         detail: detail.into(),
         about,
     };
-    let offers = vec![
-        offer(None, "Automatic", "current", RULE.into()),
+    vec![
+        offer(None, "Automatic", "", RULE.into()),
         offer(Some(&local), ".venv", "3.13.1", format!("{local} · in the open folder")),
         offer(Some(OTHER), "other", "3.12.0", format!("{OTHER} · named at the start")),
-    ];
-    fake.respond(id, Ok(Response::Environment { used: Ok(used.into()), offers }), screen);
+        offer(Some("/envs/venv"), "venv", "3.11.0", "/envs/venv".into()),
+    ]
 }
 
 fn answer_newest(used: &str, fake: &Fake, screen: &mut Screen) {
@@ -103,7 +107,7 @@ fn the_bar_names_what_the_language_in_front_uses() {
     screen.click("behind:a.py");
     assert!(screen.sees("environment:Python · .venv"));
     assert_eq!(asked(&fake).len(), 2);
-    for (file, count) in [("src/pyvenv.cfg.txt", 2), (".venv", 3), (".venv/pyvenv.cfg", 4)] {
+    for (file, count) in [("src/pyvenv.cfg.txt", 2), (".venv", 3), (".venv/pyvenv.cfg", 4), (".venv/bin/python", 5)] {
         fake.say(Event::FileChanged { path: path(file), stamp: None }, &mut screen);
         assert_eq!(asked(&fake).len(), count, "{file}");
         assert!(screen.sees("environment:Python · .venv"), "it stays until the answer is there");
@@ -112,10 +116,14 @@ fn the_bar_names_what_the_language_in_front_uses() {
     assert!(screen.sees("environment:Python · 3.14.2"));
     // The file of another language. Its tools are asked for when they are needed.
     fake.say(Event::FileChanged { path: path("rust-toolchain.toml"), stamp: None }, &mut screen);
-    assert_eq!(asked(&fake).len(), 4);
+    assert_eq!(asked(&fake).len(), 5);
     screen.click("behind:main.rs");
-    assert_eq!(asked(&fake)[4].1, "Rust");
+    assert_eq!(asked(&fake)[5].1, "Rust");
     assert!(screen.sees("environment:Rust"));
+    // A search that a newer one ended says nothing about the tools. It is asked for again.
+    fake.respond(asked(&fake)[5].0, Err(Failure::Stale), &mut screen);
+    assert_eq!(asked(&fake)[6].1, "Rust");
+    assert!(screen.sees("environment:Rust") && !screen.sees("environment:Rust · cannot be used"));
 }
 
 #[test]
@@ -141,12 +149,22 @@ fn a_choice_counts_at_once_and_is_kept_for_the_folder() {
     answer(new.0, "other", &fake, &mut screen);
     assert!(screen.sees("environment:Python · other"));
 
+    // A line that the user went to stays chosen when more is known about it, so that Enter takes it.
+    screen.press("ctrl-alt-s down down");
+    assert!(screen.sees("chosen:other:3.12.0 · current") && screen.sees("choice:Automatic:"));
+    let mut known = offers();
+    known[2].about = "It is broken.".into();
+    let (id, _) = *asked(&fake).last().unwrap();
+    fake.respond(id, Ok(Response::Environment { used: Ok("other".into()), offers: known }), &mut screen);
+    assert!(screen.sees("chosen:other:3.12.0 · current") && screen.sees("news:It is broken."));
+    screen.press("escape");
+
     // A new backend hears it with the folder, and so does the next window.
     fake.end(&mut screen);
     fake.work(&mut screen);
     let chosen = vec![("Python".to_owned(), OTHER.to_owned())];
     assert_eq!(told_with_folder(&fake), [vec![], vec![], chosen.clone()]);
-    assert_eq!(asked(&fake).len(), 4);
+    assert_eq!(asked(&fake).len(), 5);
     let (next_fake, mut next) = open(&state_dir);
     assert_eq!(told_with_folder(&next_fake), [chosen]);
 
@@ -158,9 +176,34 @@ fn a_choice_counts_at_once_and_is_kept_for_the_folder() {
     next.press("ctrl-alt-s enter");
     assert_eq!(choices(&next_fake)[1], ("Python".into(), None));
     wait_for_file(&state_dir.join(FILE), "{}");
+    assert_eq!(fs::read_to_string(state_dir.join(FILE)).unwrap(), "{}", "a folder without a choice is not kept");
     next_fake.end(&mut next);
     next_fake.work(&mut next);
     assert_eq!(told_with_folder(&next_fake)[1], []);
+
+    // Another folder in the same window has choices of its own.
+    next.press("ctrl-alt-s");
+    answer_newest(".venv", &next_fake, &mut next);
+    next.press("down enter");
+    assert_eq!(choices(&next_fake).len(), 3);
+    next.open_folder(path("src"));
+    next_fake.work(&mut next);
+    assert_eq!(told_with_folder(&next_fake)[2..], [vec![]]);
+}
+
+#[test]
+fn taking_what_counts_already_starts_nothing_again() {
+    let (fake, mut screen) = open(&empty_folder("environments"));
+    screen.press("ctrl-alt-s enter");
+    assert!(!screen.sees("picker") && choices(&fake).is_empty());
+    screen.click("button:Tools: Python · .venv").click("chosen:Automatic:current");
+    assert!(!screen.sees("picker") && choices(&fake).is_empty());
+
+    // What cannot be used is tried again.
+    let (id, _) = *asked(&fake).last().unwrap();
+    fake.respond(id, Ok(Response::Environment { used: Err("It is broken.".into()), offers: offers() }), &mut screen);
+    screen.press("ctrl-alt-s enter");
+    assert_eq!(choices(&fake), [("Python".into(), None)]);
 }
 
 #[test]
@@ -169,13 +212,29 @@ fn a_part_of_a_name_filters_and_a_typed_path_can_be_taken() {
     screen.press("ctrl-alt-s").type_text("OTH");
     assert!(screen.sees("chosen:other:3.12.0") && screen.sees("choice:OTH:typed"));
     assert!(!screen.sees("choice:Automatic:current") && !screen.sees("choice:.venv:3.13.1"));
+    screen.press("ctrl-a").type_text("3.12");
+    assert!(screen.sees("chosen:other:3.12.0") && !screen.sees("choice:.venv:3.13.1"), "a version finds its line");
     // The whole path of one that is offered is that one.
     screen.press("ctrl-a").type_text(&format!(" {OTHER} "));
     assert!(screen.sees("chosen:other:3.12.0") && !screen.sees(&format!("choice:{OTHER}:typed")));
-    screen.press("ctrl-a").type_text("/new/place");
-    assert!(screen.sees("chosen:/new/place:typed"));
-    screen.press("enter");
-    assert_eq!(choices(&fake), [("Python".into(), Some("/new/place".into()))]);
+    // A part of that path is another path. What is said about a line is not searched, or Automatic would be taken here.
+    for typed in ["/envs/oth", "/envs/other/bin"] {
+        screen.press("ctrl-a").type_text(typed);
+        assert!(screen.sees(&format!("chosen:{typed}:typed")) && !screen.sees("choice:Automatic:current"), "{typed}");
+    }
+    // An exact name comes before one that only has it in it.
+    screen.press("ctrl-a").type_text("venv");
+    assert!(screen.sees("chosen:venv:3.11.0") && screen.sees("choice:.venv:3.13.1"));
+    screen.press("ctrl-a").type_text(".venv");
+    assert!(screen.sees("chosen:.venv:3.13.1") && !screen.sees("choice:venv:3.11.0"));
+
+    let python = path("tools/python3");
+    screen.press("ctrl-a").type_text(&python).press("enter");
+    assert_eq!(choices(&fake), [("Python".into(), Some(python.clone()))]);
+    // If the program that was chosen changes or goes away, the bar has to look again.
+    let before = asked(&fake).len();
+    fake.say(Event::FileChanged { path: python, stamp: None }, &mut screen);
+    assert_eq!(asked(&fake).len(), before + 1);
 }
 
 #[test]
@@ -193,34 +252,43 @@ fn without_trust_the_box_says_why_and_nothing_is_asked() {
 
     screen.press("escape").click("button:Trust…").click("button:Trust");
     fake.work(&mut screen);
-    screen.press("ctrl-alt-s");
-    assert!(screen.sees("news:Looking…"));
+    // Enter before the lines are there takes the first one that fits, once they are.
+    screen.press("ctrl-alt-s").type_text("oth").press("enter");
+    assert!(screen.sees("news:Looking…") && choices(&fake).is_empty());
     answer_newest(".venv", &fake, &mut screen);
-    assert!(screen.sees("chosen:Automatic:current") && !screen.sees("news:Looking…"));
+    assert!(!screen.sees("picker"));
+    assert_eq!(choices(&fake), [("Python".into(), Some(OTHER.into()))]);
 }
 
+/// The next choice writes a damaged file anew, after the user has heard of it. One that cannot be read stays as it is.
 #[test]
-fn a_damaged_file_is_said_and_left_alone() {
+fn a_file_that_cannot_be_used_is_said() {
     let state_dir = empty_folder("environments");
-    fs::write(state_dir.join(FILE), "damaged").unwrap();
+    let file = state_dir.join(FILE);
+    fs::write(&file, "damaged").unwrap();
     let (fake, mut screen) = open(&state_dir);
-    let file = state_dir.join(FILE).display().to_string();
-    let found_again =
-        format!("notice:{file} is damaged, so the tools that you chose for folders are found automatically again");
-    assert!(screen.sees(&found_again));
+    let said = |error: &str| {
+        let found = "Until you choose again, the tools of each folder are found automatically";
+        format!("notice:{} cannot be used: {error}. {found}", file.display())
+    };
+    assert!(screen.sees(&said("it is damaged (expected value at line 1 column 1)")));
     assert_eq!(told_with_folder(&fake), [vec![], vec![]]);
-
     screen.press("ctrl-alt-s down enter");
-    assert_eq!(choices(&fake).len(), 1);
-    let not_kept = format!(
-        "notice:Used until you close this folder, because your choice could not be kept: {file} is damaged. \
-         Delete it and choose again"
-    );
-    screen.wait_until_sees(&not_kept, true);
-    assert_eq!(fs::read_to_string(state_dir.join(FILE)).unwrap(), "damaged");
-    fake.end(&mut screen);
-    fake.work(&mut screen);
-    assert_eq!(told_with_folder(&fake)[2], [("Python".to_owned(), path(".venv"))]);
+    wait_for_file(&file, &serde_json::json!({ FOLDER: { "Python": path(".venv") } }).to_string());
+
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        let error = fs::read(&file).unwrap_err().to_string();
+        let (fake, mut screen) = open(&state_dir);
+        assert!(screen.sees(&said(&error)), "this is not the same as no choice");
+        screen.press("ctrl-alt-s down down enter");
+        let not_kept = "Used until you close this folder, because your choice could not be kept";
+        screen.wait_until_sees(&format!("notice:{not_kept}: {error}"), true);
+        fake.end(&mut screen);
+        fake.work(&mut screen);
+        assert_eq!(told_with_folder(&fake).last().unwrap(), &[("Python".to_owned(), OTHER.to_owned())]);
+    }
 }
 
 #[test]

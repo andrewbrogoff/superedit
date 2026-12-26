@@ -166,7 +166,7 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
         })
         .detach();
-        choose(state_file::read(&state_dir, theme::FILE), cx);
+        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();

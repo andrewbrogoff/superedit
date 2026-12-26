@@ -118,7 +118,7 @@ impl Server {
         if !news.changed.is_empty()
             && let Some(running) = &self.running
             && let Some(folder) = &self.folder
-            && !self.inbox.has_new_folder_or_end()
+            && !self.inbox.wants_another_start()
             && running.environment.changed(self.tool.name, folder, &news.changed, &self.chosen)
         {
             self.stop();
@@ -149,7 +149,7 @@ impl Server {
         };
         // What the user just chose is tried at once, so that they hear at once if it cannot be used.
         let may_start =
-            || was_opened || news.chose || self.running.is_none() && !self.inbox.has_new_folder_or_end() && ready();
+            || was_opened || news.chose || self.running.is_none() && !self.inbox.wants_another_start() && ready();
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
@@ -241,10 +241,10 @@ impl Server {
             // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
-        // Questions that arrived during this start get its answer too, unless they belong to another folder.
+        // Questions that arrived during this start get its answer too, unless they belong to another folder or to other tools.
         let waiting = {
             let mut news = self.inbox.news.lock().expect(NEVER_POISONED);
-            if news.folder.is_none() { std::mem::take(&mut news.questions) } else { Vec::new() }
+            if news.folder.is_none() && !news.chose { std::mem::take(&mut news.questions) } else { Vec::new() }
         };
         if self.missing.as_ref() != Some(&failure) {
             self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
@@ -258,7 +258,7 @@ impl Server {
     /// The failure is `Unsupported` if installing the server would help, and `Stale` if the folder may no longer be the open one.
     fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
-        let cancelled = || self.inbox.has_new_folder_or_end();
+        let cancelled = || self.inbox.wants_another_start();
         if cancelled() {
             return Err(Failure::Stale);
         }
@@ -272,7 +272,7 @@ impl Server {
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         // Only now, because a large folder takes a while.
-        if self.inbox.has_new_folder_or_end() {
+        if self.inbox.wants_another_start() {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
