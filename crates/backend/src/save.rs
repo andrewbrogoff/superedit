@@ -9,6 +9,8 @@
 //!   Rights are looked at earlier: if they change while the text is being written, that is not noticed.
 //! - A link is followed once, before anything is read. If it turns later, this save still changes the file that the user has
 //!   seen, and the stamp of the save names that file. So the next save finds another file and is a conflict.
+//!   If a link takes the place of that file or of a folder above it meanwhile, the save is a conflict: each look finds the
+//!   place again. Only a link that comes in the instant between the last look and the swap is not noticed.
 //! - A file in a folder where we may not create files cannot be saved, even if the file itself is writable.
 //! - Access lists and extended attributes are not kept. On Windows the new file takes the access list of its folder.
 //! - A file that belongs to someone else belongs to the user who saved it afterwards.
@@ -100,15 +102,19 @@ fn look(place: &RealPlace, text: &[u8], expected: Option<Stamp>) -> io::Result<O
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         result => Some(result?),
     };
-    if disk.as_deref() == Some(text) {
-        return Ok(Some(true));
-    }
-    // Its stamp covers only the start, so a change further back would be lost.
-    if disk.as_ref().is_some_and(|disk| disk.len() > MAX_BYTES) {
+    let answer = if disk.as_deref() == Some(text) {
+        Some(true)
+    } else if disk.as_ref().is_some_and(|disk| disk.len() > MAX_BYTES) {
+        // Its stamp covers only the start, so a change further back would be lost.
         return Err(io::Error::other("the file has grown past the size superedit can change"));
-    }
-    // The stamp says where the file really was when it was read. If it is elsewhere now, it is not the file that the user has seen.
-    Ok((disk.as_deref().map(|disk| Stamp::of_file(place, disk)) != expected).then_some(false))
+    } else {
+        // The stamp says where the file really was when it was read. If it is elsewhere now, it is not the file that the user
+        // has seen.
+        (disk.as_deref().map(|disk| Stamp::of_file(place, disk)) != expected).then_some(false)
+    };
+    // A link can take the place of the file, or of a folder above it, while the text is written. Then this was read from
+    // another file, and the swap would take the link away or go through it. This comes last, so that only the swap follows.
+    Ok(if RealPlace::of(&place.path)?.path == place.path { answer } else { Some(false) })
 }
 
 /// Creates an empty file beside `target`, under the first name that nobody uses.

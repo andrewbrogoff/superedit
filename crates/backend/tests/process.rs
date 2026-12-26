@@ -66,6 +66,10 @@ fn run_tests() {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }
     #[cfg(unix)]
+    tests.push(("a_link_that_takes_the_place_of_a_file_during_its_save_stays", link_while_saving));
+    #[cfg(target_os = "linux")]
+    tests.push(("a_link_that_takes_the_place_of_a_folder_during_a_save_is_not_followed", folder_link_while_saving));
+    #[cfg(unix)]
     tests.push(("the_tests_run_the_same_if_nothing_can_be_reported", test_run::unwritable_reports));
     #[cfg(unix)]
     tests.push(("killed_tests_leave_the_list_of_programs", test_run::killed_tests));
@@ -300,6 +304,87 @@ fn changed_while_saving() {
         assert!(fs::read_to_string(&file).unwrap() == change);
         assert_eq!(names_in(&folder), ["file.txt"]);
     }
+    end(child, interface);
+}
+
+/// Freezes the backend while it writes the text, and puts a link where the file is or will be. The save would take the link
+/// away. It has found the real place of the file before, so it would not even notice.
+#[cfg(unix)]
+fn link_while_saving() {
+    let folder = empty_folder("slow-link");
+    let (file, other) = (folder.join("file.txt"), empty_folder("slow-link-other").join("other.txt"));
+    let ours = "x".repeat(text::MAX_BYTES);
+    let (child, mut interface) = start_backend();
+    let gone = "it is a link to a file that is gone";
+    for (old, right) in [(Some("old"), Err(Failure::Conflict)), (None, Err(Failure::Failed(gone.into())))] {
+        // Sometimes the save is over before it freezes. That cannot happen every time.
+        let was_right = (0..100).any(|_| {
+            for name in [&file, &other] {
+                let _ = fs::remove_file(name);
+                if let Some(old) = old {
+                    fs::write(name, old).unwrap();
+                }
+            }
+            let id = interface.request(save_request(&file, &ours, old.map(stamp)));
+            let is_writing = || names_in(&folder).iter().any(|name| name.contains(".superedit-"));
+            while !is_writing() && !interface.is_answered(id) {}
+            signal(&child, "-STOP");
+            let is_frozen = is_writing();
+            if is_frozen {
+                let _ = fs::remove_file(&file);
+                std::os::unix::fs::symlink(&other, &file).unwrap();
+            }
+            signal(&child, "-CONT");
+            let answer = interface.answer(id);
+            let is_right = match (&answer, &right) {
+                (Err(Failure::Failed(why)), Err(Failure::Failed(reason))) => why.contains(reason),
+                _ => answer == right,
+            };
+            is_frozen && is_right && file.is_symlink() && names_in(&folder) == ["file.txt"]
+        });
+        assert!(was_right, "{old:?}");
+        assert_eq!(fs::read_to_string(&other).ok().as_deref(), old);
+    }
+    end(child, interface);
+}
+
+/// Freezes the backend while it reads the file that it is about to replace, moves the folder away and puts a link to another
+/// folder there, with a file that holds the same. The save would replace that file.
+#[cfg(target_os = "linux")]
+fn folder_link_while_saving() {
+    let folder = empty_folder("slow-folder");
+    let [real, aside, other] = ["real", "aside", "other"].map(|name| folder.join(name));
+    let (old, ours) = ("o".repeat(text::MAX_BYTES), "x".repeat(text::MAX_BYTES));
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("file.txt"), &old).unwrap();
+    let (child, mut interface) = start_backend();
+    let files = format!("/proc/{}/fd", child.id());
+    let is_open = || {
+        let is_it = |open: fs::DirEntry| fs::read_link(open.path()).is_ok_and(|path| path.ends_with("real/file.txt"));
+        fs::read_dir(&files).unwrap().flatten().any(is_it)
+    };
+    // Sometimes it freezes too early or too late. That cannot happen every time.
+    let was_refused = (0..100).any(|_| {
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("file.txt"), &old).unwrap();
+        let id = interface.request(save_request(&real.join("file.txt"), &ours, Some(stamp(&old))));
+        while !is_open() && !interface.is_answered(id) {}
+        signal(&child, "-STOP");
+        let is_frozen = is_open() && names_in(&real).len() == 1;
+        if is_frozen {
+            fs::rename(&real, &aside).unwrap();
+            std::os::unix::fs::symlink(&other, &real).unwrap();
+        }
+        signal(&child, "-CONT");
+        let answer = interface.answer(id);
+        let is_untouched = fs::read_to_string(other.join("file.txt")).unwrap() == old;
+        let _ = fs::remove_file(&real);
+        for made in [&real, &aside] {
+            let _ = fs::remove_dir_all(made);
+        }
+        is_frozen && answer == Err(Failure::Conflict) && is_untouched && names_in(&other) == ["file.txt"]
+    });
+    assert!(was_refused);
     end(child, interface);
 }
 

@@ -180,6 +180,7 @@ impl Place {
     }
 
     // Some network disks have no exclusive rename. Reserve the name first, then move the source in one operation.
+    // A backend that is killed in between leaves the empty file that reserves the name.
     fn rename_without_exclusive(&self, new: &Self) -> io::Result<()> {
         let folder = fs::FileType::from_raw_mode(self.stat()?.st_mode).is_dir();
         // A writer that could open the reservation would silently lose later appends.

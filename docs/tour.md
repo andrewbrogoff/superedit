@@ -765,6 +765,9 @@ This part is in the window's process.
    Every reader finds the real place first, reads there and makes the stamp of that place, and the save does the same with what it
    writes. Nobody looks up the path a second time, so a link that turns in that moment cannot give a file the stamp of another one:
    the next save finds another place than its stamp names, and is a conflict.
+   The real place can itself get a link while the save runs: where the file was, or where a folder above it was. So each look ends
+   by finding the place of the real file again, and a place that is another one by now is a `Conflict` too. Otherwise the swap
+   would take the link away, or go through it to another file.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
 5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
    new one, never a mix.
