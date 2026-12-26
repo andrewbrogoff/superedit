@@ -69,6 +69,7 @@ From top to bottom:
   Typing in a terminal in the meantime means that it stays open, and the window with it.
   If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
   named and goes on running.
+  A helper of the prompt is named like a program of the user if it starts after the first key, or if it keeps starting programs itself.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 Rules for all of it:

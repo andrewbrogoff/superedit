@@ -1,11 +1,11 @@
 //! The question before a program in a terminal ends because a tab or the window closes.
 
 use crate::closing::has_journals;
-use crate::fake::Fake;
+use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder};
 use crate::terminals::started;
 use gpui::{App, EntityInputHandler, Window};
-use protocol::{Event, Request, Response, TerminalAction, ToBackend};
+use protocol::{ChangeKind, Event, FileStatus, Request, Response, TerminalAction, ToBackend};
 use std::path::Path;
 
 const STUCK: &str = "question:Programs may still run in the terminal";
@@ -190,6 +190,17 @@ fn a_backend_that_is_lost_does_not_keep_the_window_open() {
 }
 
 #[test]
+fn a_backend_that_is_stuck_does_not_keep_a_tab_open() {
+    let mut story = Story::new();
+    story.fake.state().is_stuck = true;
+    assert!(!story.close(Some("button:Close bash 2")));
+    story.screen.wait(2000);
+    assert!(story.screen.sees(STUCK) && !story.was_stopped(1));
+    story.screen.click("button:End anyway");
+    assert!(story.was_stopped(1) && !story.was_stopped(0) && story.screen.sees("terminal front:bash"));
+}
+
+#[test]
 fn a_backend_that_is_stuck_does_not_keep_the_window_open() {
     let mut story = Story::new();
     story.fake.state().is_stuck = true;
@@ -262,6 +273,23 @@ fn unsaved_texts_come_last() {
 }
 
 #[test]
+fn a_commit_comes_first() {
+    let mut story = Story::new();
+    story.run(&[(0, "node")]);
+    let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
+    story.fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
+    story.fake.say(Event::GitChanged, &mut story.screen);
+    story.fake.settle(&mut story.screen);
+    story.fake.state().git_waits = true;
+    story.screen.press("alt-1 ctrl-k").type_text("message").press("ctrl-enter");
+    assert!(story.close(None) && story.screen.sees("question:A commit is still running"));
+    story.screen.click("button:Close");
+    assert!(story.work() && story.screen.sees("question:End node in bash?"));
+    story.screen.click("button:End");
+    assert!(!story.screen.is_open());
+}
+
+#[test]
 fn a_copy_for_after_a_crash_stays_until_the_window_closes() {
     for (answers, count) in [(&["Cancel"][..], 1), (&["End", "Cancel"], 1), (&["End", "Discard"], 0)] {
         let state_dir = empty_folder("ending");
@@ -289,6 +317,8 @@ fn a_save_does_not_close_the_window_under_the_question() {
     story.answer_check(&[(0, "node")]);
     assert!(story.work() && story.screen.sees("question:End node in bash?"));
     assert_eq!(story.fake.read("a").unwrap(), "1text");
+    story.screen.click("button:Cancel").click("tab:a").press("ctrl-s");
+    assert!(!story.work() && story.screen.is_open(), "nor does a later one");
 }
 
 /// The program was started after the backend was asked, so its answer knows nothing of it.
@@ -364,9 +394,10 @@ fn a_tab_that_closes_late_does_not_take_the_keyboard() {
     assert!(story.was_stopped(1) && !story.screen.sees("lower panel"));
     story.screen.press("alt-7");
     assert!(!story.close(Some("button:Close bash")));
-    story.screen.click("tab:a");
+    story.screen.press("alt-1");
     story.answer_check(&[]);
-    assert!(!story.screen.sees("lower panel"));
+    story.screen.type_text("x");
+    assert!(!story.screen.sees("lower panel") && story.screen.text() == "text", "the files have the keyboard");
 }
 
 /// The user goes on writing while the backend takes its time.

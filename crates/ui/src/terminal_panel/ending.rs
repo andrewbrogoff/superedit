@@ -66,15 +66,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.terminals.check = None;
+        // The shells can be gone by now, also because the backend is.
+        if self.shells_in(ending).is_empty() {
+            return self.end_now(ending, window, cx);
+        }
         let (question, detail, answers): (_, _, &[_]) = match answer {
-            // The shells can be gone by now, also because the backend is.
-            _ if self.shells_in(ending).is_empty() => return self.end_now(ending, window, cx),
             Ok(Response::Running { programs }) => {
                 let Some(programs) = self.in_words(programs) else { return self.end_now(ending, window, cx) };
                 let detail = "This also ends background jobs, even with nohup.";
                 (format!("End {programs}?"), detail.into(), &["Cancel", "End"])
             }
-            Ok(_) => return,
+            Ok(_) => return self.stop_closing(),
             Err(failure) => {
                 let detail = format!("{}. If you go on, all of them end.", explain(failure));
                 ("Programs may still run in the terminal".into(), detail, &["Cancel", "End anyway", "Retry"])
@@ -84,7 +86,7 @@ impl Workspace {
         self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| match answer {
             1 => workspace.end_now(ending, window, cx),
             2 => workspace.end(ending, window, cx),
-            _ => workspace.stop_closing(),
+            _ => {}
         });
     }
 
