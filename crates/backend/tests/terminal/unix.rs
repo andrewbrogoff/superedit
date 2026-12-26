@@ -27,6 +27,7 @@ pub fn run() {
         wrong_identity(&root);
         only_our_leaders(&root);
         job_without_a_leader(&root);
+        stubborn_program(&root);
         replaced_shell(&root);
         startup_exec(&root);
         #[cfg(target_os = "linux")]
@@ -563,9 +564,29 @@ fn wrong_identity(root: &Path) {
     }
     let mut old = backend::terminal::Session::record(session.terminal.leader(), std::process::id()).unwrap();
     old.start = "an earlier process".into();
-    assert!(backend::terminal::end_sessions(&[old], thread::sleep).unwrap().is_empty());
+    let mut pauses = 0;
+    assert!(backend::terminal::end_sessions(&[old], |_| pauses += 1).unwrap().is_empty());
+    assert_eq!(pauses, 1, "two looks that find nothing are enough");
     session.finish(b"\n", 0);
     assert!(session.output.ends_with(b"saved"));
+}
+
+/// It hears once that it should end, and what is said about it is only said when it has gone.
+fn stubborn_program(root: &Path) {
+    let mut session = Session::open(root, "trap 'printf x >> heard' HUP; printf R; while :; do :; done");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    let leader = session.terminal.leader();
+    let record = backend::terminal::Session::record(leader, std::process::id()).unwrap();
+    let mut was_gone = false;
+    let pause = |time| {
+        was_gone |= is_gone(&leader.to_string());
+        thread::sleep(time);
+    };
+    assert!(backend::terminal::end_sessions(&[record], pause).unwrap().is_empty());
+    assert!(was_gone);
+    assert_eq!(fs::read_to_string(root.join("heard")).unwrap(), "x");
 }
 
 /// A session that we did not start must never be ended, so none is recorded.
