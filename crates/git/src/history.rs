@@ -193,14 +193,12 @@ impl History {
         let last = self.git(&["rev-parse", "--revs-only", "HEAD", "HEAD^{tree}"], b"")?;
         let last = String::from_utf8_lossy(&last);
         let mut last = last.lines();
-        let parent = last.next();
+        let parents: Vec<_> = last.next().iter().flat_map(|parent| ["-p", parent]).collect();
         if last.next() == Some(&tree) {
             return Ok(());
         }
-        let parents: Vec<_> = parent.iter().flat_map(|parent| ["-p", parent]).collect();
         let commit = first_line(&self.git(&[&["commit-tree", &tree], &parents[..]].concat(), b"")?)?;
-        // Git compares the last value with what it finds. So if the branch is damaged, this fails, and does not start all over.
-        self.git(&["update-ref", "HEAD", &commit, parent.unwrap_or_default()], b"").map(drop)
+        self.git(&["update-ref", "HEAD", &commit], b"").map(drop)
     }
 
     /// Lists changes, the newest first. `at` is Git's letter for the recording to name: `%H` is the one with the change, `%P` the one before.

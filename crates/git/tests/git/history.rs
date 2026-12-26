@@ -97,6 +97,15 @@ fn earlier_versions_and_deleted_files_come_back() {
         sandbox.record();
         assert_eq!(sandbox.deleted(), [sandbox.path("a"), sandbox.path("folder/b")]);
         assert_eq!(history.read(&history.deleted().unwrap()[0].at, path).unwrap(), b"again\n");
+
+        // A folder takes the place of one file, and a file that of the other one's folder.
+        sandbox.write("a/inside", "not a version of the file\n");
+        fs::remove_dir(sandbox.root.join("folder")).unwrap();
+        sandbox.write("folder", "a file\n");
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), ["a/inside", "folder"]);
+        assert_eq!(sandbox.deleted(), [sandbox.path("a"), sandbox.path("folder/b")]);
+        assert_eq!(sandbox.contents("a"), [&b"again\n"[..], b"other\n", b"first\n"]);
     });
 }
 
@@ -190,7 +199,8 @@ fn only_the_opened_folder_is_recorded_and_never_what_git_ignores() {
 
 #[test]
 fn what_is_ignored_later_is_not_read_again() {
-    isolated("", &[], |sandbox| {
+    isolated("[core]\n    excludesFile = ~/ignored-everywhere\n", &[], |sandbox| {
+        fs::write(sandbox.home.join("ignored-everywhere"), "*.log\n").unwrap();
         sandbox.commit("settings", "harmless\n");
         let plain = sandbox.home.join("plain-folder");
         for opened in [sandbox.root.clone(), plain] {
@@ -199,6 +209,7 @@ fn what_is_ignored_later_is_not_read_again() {
             let _ = fs::remove_dir_all(sandbox.state());
             fs::write(sandbox.home.join("plain"), "").unwrap();
             sandbox.write("settings", "harmless\n");
+            sandbox.write("my.log", "a secret\n");
             sandbox.record();
             assert_eq!(sandbox.contents("settings"), [b"harmless\n"]);
             if sandbox.root.join(".git").exists() {
@@ -249,11 +260,12 @@ fn one_file_that_cannot_be_recorded_does_not_stop_the_others() {
             use std::os::windows::fs::OpenOptionsExt;
             fs::OpenOptions::new().read(true).share_mode(0).open(sandbox.root.join(name)).unwrap()
         });
-        sandbox.record();
+        let result = sandbox.history().record();
         let deleted = sandbox.deleted();
-        // Otherwise nobody could delete the folder.
+        // Before anything can fail, or the next run could not delete the folder.
         #[cfg(unix)]
         set_rights(0o700);
+        assert_eq!(result, Ok(()));
         assert_eq!(deleted, [""; 0]);
         assert_eq!(sandbox.recorded(), ["closed", "just-fits", "new", "shut/file"]);
         assert_eq!(sandbox.contents("closed"), [b"before\n"]);
@@ -332,6 +344,7 @@ fn the_projects_git_is_not_touched_and_none_of_its_programs_run() {
         assert_eq!(sandbox.contents("a"), [b"changed\n"]);
         assert!(all_files() == before);
         assert!(!sandbox.home.join("marker").exists());
+        assert!(!sandbox.store().join("hooks").exists());
     });
 }
 
@@ -459,7 +472,7 @@ fn every_recorded_state_comes_back() {
     isolated("", &[], |sandbox| {
         let sandbox = Sandbox { root: sandbox.home.join("random"), opened: sandbox.home.join("random"), ..sandbox };
         let mut runner = TestRunner::new(Config {
-            cases: 10,
+            cases: 16,
             max_shrink_iters: 200,
             failure_persistence: None,
             ..Config::default()
