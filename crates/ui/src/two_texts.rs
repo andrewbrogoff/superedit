@@ -69,22 +69,12 @@ impl Workspace {
         Some(self.editors[index].clone())
     }
 
-    /// Closes the view. If it was in front, the document that it compared is there now.
-    pub(crate) fn stop_comparing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.difference_in_front().and_then(|open| self.position(&open.path, cx)) {
-            self.active = index;
-        }
-        self.close_difference(window, cx);
-    }
-
-    /// The document to save when the user presses the key for that in the view. With a conflict, saving asks. Without one, the view must
-    /// show the file that would be replaced.
+    /// The document to save when the user presses the key for that in the view. That must show the file that would be replaced.
     pub(crate) fn compared_to_save(&self, cx: &Context<Self>) -> Option<Entity<Editor>> {
         let editor = self.compared_in_front(cx)?;
         let Source::Disk(OnDisk { shown, .. }) = &self.difference.as_ref()?.source else { return None };
-        let document = &editor.read(cx).document;
-        let is_shown = shown.as_ref().is_some_and(|shown| document.has_file(&shown.file));
-        (is_shown || document.conflict().is_some()).then_some(editor)
+        let is_shown = shown.as_ref().is_some_and(|shown| editor.read(cx).document.has_file(&shown.file));
+        is_shown.then_some(editor)
     }
 
     /// Must be called whenever the view comes to the front, and when a text was edited or saved. If the file changes, it is read anyway.
@@ -108,7 +98,7 @@ impl Workspace {
         let (theirs, file) = match file {
             Ok(Response::File { text, stamp }) => (Ok(text), Conflict::Changed(stamp)),
             Err(Failure::Failed(reason)) => (Err(reason.clone()), Conflict::Unreadable(Failure::Failed(reason))),
-            _ => return self.stop_comparing(window, cx),
+            _ => return self.close_difference(window, cx),
         };
         let version = editor.read(cx).document.version();
         let Some(Difference { view, path, source: Source::Disk(disk) }) = &self.difference else { return };
@@ -164,10 +154,11 @@ impl Workspace {
                 self.stop_closing();
                 self.use_theirs(&editor, cx);
             }
-            _ => {
+            Wish::Whole(SAVE_MINE) => {
                 let seen = shown.file.clone();
                 self.save_mine(&editor, &seen, window, cx);
             }
+            _ => {}
         }
     }
 }

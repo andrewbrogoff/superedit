@@ -108,13 +108,16 @@ impl Workspace {
         self.difference = Some(Difference { view, path, source });
     }
 
+    /// Closes the view. If it was in front, the document that it compared comes next, or else the last one.
     pub(crate) fn close_difference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_in_front = self.difference_in_front().is_some();
+        let compared = self.compared_in_front(cx);
         let Some(Difference { view, .. }) = self.difference.take() else { return };
         let had_keyboard =
             [&view.read(cx).focus, &view.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         if was_in_front {
-            self.active = self.active.saturating_sub(1);
+            let compared = self.editors.iter().position(|editor| Some(editor) == compared.as_ref());
+            self.active = compared.unwrap_or(self.active.saturating_sub(1));
             self.git_changed(cx);
         }
         if had_keyboard {

@@ -300,6 +300,21 @@ fn the_shortcut_saves_the_text_that_is_compared() {
     sees(&mut screen, &["front:a.rs (on disk)", SAME]);
 }
 
+#[test]
+fn closing_the_comparison_leads_to_its_document() {
+    let closes: [fn(&mut Screen); 2] =
+        [|screen| _ = screen.press("ctrl-f4"), |screen| _ = screen.click("close:a.rs (on disk)")];
+    for close in closes {
+        let (fake, mut screen) = compare(THEIRS, MINE);
+        screen.double_click("tree:b.rs");
+        fake.work(&mut screen);
+        screen.click("tab:a.rs (on disk)");
+        close(&mut screen);
+        assert!(screen.sees("front:a.rs") && !screen.sees("behind:a.rs (on disk)"));
+        screen.check_keyboard();
+    }
+}
+
 /// The place of a new document can be taken. It can be compared with what is there, until the user takes another place.
 #[test]
 fn a_new_document_is_compared_as_long_as_it_wants_that_place() {
@@ -386,6 +401,26 @@ fn my_text_replaces_only_the_file_that_is_shown() {
     screen.click("button:Save mine");
     fake.work(&mut screen);
     assert_eq!(fake.read("a.rs").unwrap(), MINE);
+}
+
+/// The view was behind when a third version arrived, and the user saves before it shows that one.
+#[test]
+fn my_text_does_not_replace_a_version_that_was_never_shown() {
+    let saves: [fn(&mut Screen); 2] =
+        [|screen| _ = screen.click("button:Save mine"), |screen| _ = screen.press("ctrl-s")];
+    for save in saves {
+        let (fake, mut screen) = compare(THEIRS, MINE);
+        screen.click("tab:a.rs");
+        fake.write("a.rs", Some("third"));
+        fake.work(&mut screen);
+        screen.click("tab:a.rs (on disk)");
+        sees(&mut screen, &["row:their line 2: TWO"]);
+        save(&mut screen);
+        assert!(!screen.sees("question:Another program changed a.rs"), "it would be about what the view does not show");
+        fake.work(&mut screen);
+        assert_eq!((fake.read("a.rs").unwrap(), fake.saves().len()), ("third".into(), 0));
+        sees(&mut screen, &["row:their line 1: third", "changed on disk:a.rs"]);
+    }
 }
 
 /// Without the file, "Save mine" takes the place of the button that has the keyboard.

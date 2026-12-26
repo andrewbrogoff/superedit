@@ -935,7 +935,7 @@ impl Workspace {
     fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let path = editor.read(cx).document.path().map(String::from);
         if path.as_ref().is_some_and(|path| self.is_compared(path)) {
-            self.stop_comparing(window, cx);
+            self.close_difference(window, cx);
         }
         self.tell_closed(path);
     }
