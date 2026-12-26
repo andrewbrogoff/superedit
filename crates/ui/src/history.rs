@@ -228,6 +228,7 @@ impl Workspace {
         }
         let path = |file: &Option<(String, u64)>| file.as_ref().map(|(path, _)| path.clone());
         let is_same_file = path(&front) == path(&history.asked);
+        // While a question is on its way, this one waits: it is asked after that answer.
         (history.asked, history.is_outdated) = (front.clone(), history.is_asking);
         if !is_same_file {
             // Nothing of another file stays on the screen. Its question is still on the way, and the list waits for that.

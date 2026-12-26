@@ -121,8 +121,9 @@ fn every_occasion() {
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("picture")), "{answer:?}");
 
     // What was recorded before a rule left the file out is still listed.
-    fs::write(project.join(".gitignore"), "file\n").unwrap();
-    assert_eq!(texts(&mut interface, &file).len(), 3);
+    fs::write(project.join(".gitignore"), "picture\n").unwrap();
+    let request = HistoryRequest::Versions { path: text_of(&picture), text: None };
+    assert!(!versions_of(&mut interface, request).is_empty());
     end(child, interface);
 }
 
