@@ -116,6 +116,8 @@ fn this_program(role: &str, home: &Path, name: &str) -> Command {
         .arg(role)
         .env_clear()
         .envs(coverage)
+        // The zsh of Ubuntu can ask something at its start, for example on GitHub's computers. The answer would be the first typed key.
+        .env("skip_global_compinit", "1")
         .env("HOME", home)
         .env("XDG_RUNTIME_DIR", empty_folder(&format!("{name}.run")));
     program
@@ -147,8 +149,6 @@ impl Window {
         command
             .env("SHELL", shell)
             .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
-            // The zsh of Ubuntu can ask something at its start, for example on GitHub's computers. The answer would be the first typed key.
-            .env("skip_global_compinit", "1")
             .envs(zdotdir.map(|folder| ("ZDOTDIR", home.join(folder))));
         Self::with(folder, &mut command)
     }
