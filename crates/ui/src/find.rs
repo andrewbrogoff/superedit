@@ -362,7 +362,10 @@ impl Workspace {
         if self.find.is_shown {
             self.find.news = Some((news, self.acts));
         } else if let Some(spot) = self.spot(cx) {
-            self.note(spot, news, cx);
+            match self.is_busy_with(spot.editor) {
+                true => self.tell(news, cx), // A note would take the place of the box.
+                false => self.note(spot, news, cx),
+            }
         }
         cx.notify();
     }
@@ -461,6 +464,10 @@ impl Workspace {
                 if shown.document.version() != version || shown.document.selections() != selected {
                     return workspace
                         .say("Nothing was replaced, because the text or the selection has changed".into(), cx);
+                }
+                if workspace.is_busy_with(editor.entity_id()) {
+                    return workspace
+                        .say("Nothing was replaced, because a rename or a list of choices came first".into(), cx);
                 }
                 let Some((edits, count)) = edits else {
                     return editor.update(cx, |editor, cx| editor.finish_single_edit(None, window, cx));

@@ -403,6 +403,20 @@ fn a_late_replacement_leaves_the_keyboard_to_the_next_search() {
     assert!(screen.sees("Find:z"));
 }
 
+/// Otherwise the rest of the new name would go into the text.
+#[test]
+fn a_late_replacement_does_not_close_the_box_for_a_new_name() {
+    let (_fake, mut screen) = open("cat cat\n");
+    screen.press("ctrl-r").type_text("cat").press("tab").type_text("dog");
+    for key in ["enter", "escape", "shift-f6"] {
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
+        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    }
+    screen.type_text("x").shows("cat cat\n");
+    assert!(screen.sees("new name"));
+    assert!(screen.sees("notice:Nothing was replaced, because a rename or a list of choices came first"));
+}
+
 #[test]
 fn a_closed_document_is_not_changed_any_more() {
     let fake = Fake::with_files(&[("a.py", "cat cat\n")]);
@@ -480,13 +494,13 @@ fn a_search_ends_although_the_text_changes_again_and_again() {
     let (_fake, mut screen) = open("x\n");
     screen.press("ctrl-f").type_text("x");
     screen.click("text").press("ctrl-home");
-    let mut has_ended = false;
-    for count in 2..40 {
+    // Each step does one task by chance, and most of those are not for the search. So it can take a while until its turn has come twice.
+    let has_ended = (2..500).any(|count| {
         let key = Keystroke::parse("x").unwrap();
         screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
         screen.cx.executor().tick(); // Too little for a search from its start to its end.
-        has_ended |= (2..=count).any(|count| screen.sees(&format!("find says:{count} matches")));
-    }
+        (2..=count).any(|count| screen.sees(&format!("find says:{count} matches")))
+    });
     assert!(has_ended, "nothing new was found");
 }
 
