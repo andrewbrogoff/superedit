@@ -6,7 +6,9 @@ mod screen;
 
 use screen::{Screen, empty_folder};
 use serde_json::{Value, json};
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -49,6 +51,12 @@ impl Project {
         let mut screen = Screen::open(no_backend, &self.state(), self.folder.to_str().unwrap());
         screen.click("button:Trust");
         screen.kill();
+        // The window does not wait for a slow disk for ever, but the answer is written all the same.
+        let start = Instant::now();
+        while !self.answers().exists() {
+            assert!(start.elapsed() < LIMIT, "the answer was not written");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn superedit(&self) -> Command {
@@ -97,6 +105,7 @@ impl Agent {
         self.send(json!({ "jsonrpc": "2.0", "id": id.into(), "method": "tools/call", "params": { "name": "folder" } }));
     }
 
+    #[cfg(unix)]
     fn cancel(&mut self, id: impl Into<Value>) {
         let params = json!({ "requestId": id.into(), "reason": "not needed any more" });
         self.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params }));
@@ -116,6 +125,7 @@ impl Agent {
     }
 
     /// Messages are read in their order, so everything that was sent before has been read after this.
+    #[cfg(unix)]
     #[track_caller]
     fn is_read(&mut self) {
         assert_eq!(self.ask("ping", json!({})), json!({}));
@@ -210,13 +220,41 @@ fn the_folder_can_be_an_argument() {
     assert!(agent.end().is_empty());
 }
 
-/// While the file with the user's answers is locked, no call can be answered. So the test knows which ones wait.
+/// The answers of the user behind a pipe that is still silent. So no call can be answered, and the test knows which ones wait.
+#[cfg(unix)]
+struct Held {
+    pipe: File,
+    answers: PathBuf,
+    aside: PathBuf,
+}
+
+#[cfg(unix)]
+impl Project {
+    fn hold_answers(&self) -> Held {
+        let (answers, aside) = (self.answers(), self.state().join("aside"));
+        fs::rename(&answers, &aside).unwrap();
+        assert!(Command::new("mkfifo").arg(&answers).status().unwrap().success());
+        // Open for both, so that neither this nor superedit waits for the other one here.
+        let pipe = File::options().read(true).write(true).open(&answers).unwrap();
+        Held { pipe, answers, aside }
+    }
+}
+
+#[cfg(unix)]
+impl Held {
+    fn release(mut self) {
+        let content = fs::read(&self.aside).unwrap();
+        fs::rename(&self.aside, &self.answers).unwrap(); // For all but the first call, which reads the pipe already.
+        self.pipe.write_all(&content).unwrap();
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn waiting_calls_are_answered_in_order_unless_they_are_cancelled() {
     let project = Project::new("mcp-order");
     project.trust();
-    let lock = File::open(project.answers()).unwrap();
-    lock.lock().unwrap();
+    let held = project.hold_answers();
     let mut agent = project.agent();
     for id in 1..=5 {
         agent.call(id);
@@ -234,7 +272,7 @@ fn waiting_calls_are_answered_in_order_unless_they_are_cancelled() {
         assert_eq!((&refusal["error"]["code"], refusal.get("id")), (&json!(-32600), None), "{refusal}");
     }
     agent.is_read();
-    lock.unlock().unwrap();
+    held.release();
 
     // The end of the input is no reason to drop them.
     let folder = project.folder.to_str().unwrap();
@@ -242,12 +280,12 @@ fn waiting_calls_are_answered_in_order_unless_they_are_cancelled() {
     assert_eq!(agent.end(), expected);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_flood_of_calls_is_refused_and_each_gets_one_answer() {
     let project = Project::new("mcp-flood");
     project.trust();
-    let lock = File::open(project.answers()).unwrap();
-    lock.lock().unwrap();
+    let held = project.hold_answers();
     let mut agent = project.agent();
     // A cancelled call takes no place from the others.
     for id in 0..200 {
@@ -259,7 +297,7 @@ fn a_flood_of_calls_is_refused_and_each_gets_one_answer() {
     }
     let refusal = agent.next();
     assert_eq!(refusal["error"]["code"], -32000, "{refusal}");
-    lock.unlock().unwrap();
+    held.release();
     assert_eq!(refusal["id"], 128);
     for id in 0..128 {
         assert_eq!(agent.next()["id"], id);

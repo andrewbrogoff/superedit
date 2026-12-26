@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs, process, thread};
 
-pub const TESTS: [(&str, fn()); 8] = [
+pub const TESTS: [(&str, fn()); 9] = [
     ("git_answers_for_the_open_folder_and_for_the_repository_of_each_file", places),
     ("the_interface_hears_what_git_does_elsewhere", news_of_every_kind_of_repository),
     ("a_folder_can_become_a_repository_while_it_is_open", new_repository),
     ("a_repository_that_git_makes_slowly_is_noticed", slowly_made_repository),
     ("git_does_not_run_in_a_folder_that_is_not_trusted", untrusted_repository),
     ("a_slow_hook_holds_up_only_git", slow_hook),
+    ("a_commit_can_be_stopped_while_git_is_busy_with_it", stopped_commit),
     ("a_missing_git_is_explained", missing_git),
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
 ];
@@ -407,6 +408,32 @@ fn slow_hook() {
     assert_eq!(answer, Ok(Response::Done));
     // It was asked before the commit was made, and answered after it.
     assert_eq!(lines_of(interface.answer(lines)), marks(&[]));
+    end(child, interface);
+}
+
+fn stopped_commit() {
+    let home = Home::new("git-stop", "");
+    let folder = home.repository("project");
+    make_hook_slow(&folder);
+    fs::write(folder.join("file"), "changed\n").unwrap();
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    stage(&mut interface, &folder.join("file"));
+    // It is too early, and must not reach the commit that comes later.
+    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    let body = commit_request(&mut interface);
+    let commit = interface.request(body.clone());
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    // Whoever takes back their trust can still stop it.
+    interface.open(&folder, false);
+    assert!(!interface.is_answered(commit));
+    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    let answer = interface.answer(commit);
+    assert!(matches!(answer, Ok(Response::CommitStopped { made: Some(false), .. })), "{answer:?}");
+
+    interface.open(&folder, true);
+    fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.ask(body), Ok(Response::Done));
     end(child, interface);
 }
 

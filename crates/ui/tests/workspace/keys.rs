@@ -179,7 +179,7 @@ type Step = fn(&mut Screen);
 #[test]
 fn the_answer_to_a_question_that_replaced_another_gives_the_keyboard_back() {
     let open_question: [(&str, Step); 4] = [
-        ("Do you trust the files in this folder?", |screen| {
+        ("Do you trust this folder?", |screen| {
             screen.click("button:Trust…");
         }),
         ("Another program changed a", |screen| {

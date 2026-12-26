@@ -247,6 +247,20 @@ fn nothing_starts_if_a_text_cannot_be_saved() {
     assert_eq!(fake.read("b.py").unwrap(), "theirs");
 }
 
+/// The file still has the old text.
+#[test]
+fn nothing_starts_while_another_place_is_chosen_for_a_text() {
+    let (fake, mut screen) = open(&["a.py", "b.py"]);
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.type_text("x").press("ctrl-s");
+    fake.work(&mut screen);
+    fake.state().save_failure = None;
+    screen.click("button:Save as").press("alt-left").press(START);
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:a.py was not started, because b.py is not saved"));
+    assert_eq!(fake.debugging(), []);
+}
+
 #[test]
 fn closing_the_tab_ends_the_wait_for_its_save() {
     let (fake, mut screen) = open(&["a.py", "b.py"]);
@@ -271,7 +285,7 @@ fn a_folder_without_trust_starts_nothing() {
             "button" => screen.click("button:Debug"),
             _ => screen.click("program:main.py"),
         };
-        assert!(screen.sees("question:Do you trust the files in this folder?"), "{how}");
+        assert!(screen.sees("question:Do you trust this folder?"), "{how}");
         screen.click("button:Do not trust");
     }
     screen.press(STOP);

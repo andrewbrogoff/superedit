@@ -12,7 +12,7 @@
 //! - A file that belongs to someone else belongs to the user who saved it afterwards.
 //! - A backend that is killed while it saves leaves its temporary file behind, such as `.main.rs.superedit-0`. Only Unix hides it.
 
-use crate::files::{failed, open_regular, read_start};
+use crate::files::{open_regular, read_start};
 use protocol::{Failure, Response, Snapshot, Stamp};
 use std::fs::{self, File, OpenOptions};
 #[cfg(unix)]
@@ -37,10 +37,29 @@ pub fn save(snapshot: &Snapshot, expected: Option<Stamp>) -> Result<Response, Fa
         match write(Path::new(&snapshot.path), text, expected) {
             Ok(true) => return Ok(Response::Saved { version: snapshot.version, stamp: Stamp::of(text) }),
             Ok(false) => return Err(Failure::Conflict),
-            Err(error) if start.elapsed().as_secs() > 0 => return Err(failed(&snapshot.path, error)),
+            Err(error) if start.elapsed().as_secs() > 0 => {
+                return Err(Failure::Failed(reason(&error, Path::new(&snapshot.path))));
+            }
             Err(_) => thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// What the user can do something about, in plain words. The interface puts the name of the file before it.
+const REASONS: [(ErrorKind, &str); 5] = [
+    (ErrorKind::PermissionDenied, "you may not change it, or may not make files in its folder"),
+    (ErrorKind::StorageFull, "the disk is full"),
+    (ErrorKind::ReadOnlyFilesystem, "its disk can only be read"),
+    (ErrorKind::NotFound, "its folder is gone"),
+    (ErrorKind::NotADirectory, "its folder is gone"),
+];
+
+fn reason(error: &io::Error, path: &Path) -> String {
+    if error.kind() == ErrorKind::NotFound && path.is_symlink() {
+        return "it is a link to a file that is gone".into();
+    }
+    let known = REASONS.iter().find(|(kind, _)| *kind == error.kind());
+    known.map_or_else(|| error.to_string(), |(_, words)| (*words).into())
 }
 
 /// Makes the file hold `text`. Returns `false` if the file is not the one we expected.
@@ -80,7 +99,7 @@ fn look(target: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<Optio
     }
     // Its stamp covers only the start, so a change further back would be lost.
     if disk.as_ref().is_some_and(|disk| disk.len() > MAX_BYTES) {
-        return Err(io::Error::other("the file has grown past the size superedit can open"));
+        return Err(io::Error::other("the file has grown past the size superedit can change"));
     }
     Ok((disk.as_deref().map(Stamp::of) != expected).then_some(false))
 }

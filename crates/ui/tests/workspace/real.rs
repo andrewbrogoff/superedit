@@ -2,6 +2,7 @@
 
 use crate::screen::{Screen, empty_folder};
 use futures::{SinkExt, channel::mpsc, executor::block_on};
+use gpui::{ScrollDelta, ScrollEvent, point, px};
 use protocol::{Outbox, frame};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -132,6 +133,25 @@ fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
     story.end();
 }
 
+#[test]
+fn a_file_that_grows_very_large_is_shown_in_part_and_stays_whole() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE);
+    let line = "x".repeat(1023) + "\n";
+    let [shown, whole] = [0, 9].map(|more| line.repeat(text::MAX_BYTES / line.len() + more));
+    fs::write(story.folder.join("main.rs"), &whole).unwrap();
+    let reason = "it is larger than 8 MiB, and only the first 8 MiB are shown";
+    story.sees(&format!("notice:main.rs cannot be changed here: {reason}."));
+    // The caret comes back into sight with the reason.
+    let (position, delta) = (point(px(600.0), px(300.0)), ScrollDelta::Lines(point(0.0, -500.0)));
+    story.screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    story.screen.type_text("1").press("ctrl-s");
+    story.sees(&format!("note:This cannot be changed: {reason}."));
+    assert!(story.screen.text() == shown && story.read("main.rs") == whole);
+    story.end();
+}
+
 /// Tools name files by their real place, and must mean the same files as we do.
 #[cfg(unix)]
 #[test]
@@ -143,6 +163,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     let state_dir = empty_folder("state");
     let mut story = Story::open(link.join("sub/.."), state_dir.clone(), "Do not trust");
     story.screen.press("alt-insert").type_text("unsaved");
+    crate::state_files::wait_for_file(&state_dir.join("trusted-folders.json"), "false");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
     let mut screen = Screen::open(connect(Last::default()), &state_dir, &format!("{}/", real.display()));
@@ -216,6 +237,26 @@ fn a_change_by_another_program_is_not_overwritten() {
     story.screen.click("button:Save mine");
     story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
     assert_eq!(story.read("main.rs"), format!("mine {CODE}"));
+    story.end();
+}
+
+/// The text is safe all the while, and in the end it has a file again.
+#[test]
+fn a_text_whose_folder_is_gone_finds_another_place() {
+    let mut story = Story::begin();
+    let folder = story.folder.join("sub");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inner.txt"), "text").unwrap();
+    story.sees("tree:sub").screen.double_click("tree:sub");
+    story.sees("tree:inner.txt").screen.double_click("tree:inner.txt");
+    story.shows("text").screen.type_text("my ");
+    fs::remove_dir_all(&folder).unwrap();
+    story.sees("not on disk:inner.txt").screen.press("ctrl-s").click("button:Save mine");
+    story.sees("notice:inner.txt was not saved: its folder is gone").screen.click("button:Save as");
+    let new = story.folder.join("saved.txt");
+    story.screen.cx.simulate_new_path_selection(|_| Some(new));
+    story.until("saved", |screen| screen.sees("tab:saved.txt") && !screen.sees("●:saved.txt"));
+    assert_eq!(story.read("saved.txt"), "my text");
     story.end();
 }
 

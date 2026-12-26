@@ -8,7 +8,7 @@
 //! user can look at everything first, and saving is the normal save, which never overwrites the work of another program.
 
 use crate::completion::{is_in_name, last_name};
-use crate::document::{Document, edit_of, explain};
+use crate::document::{Document, edit_of, explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{Rename, Undo};
 use crate::popup::{Content, Popup};
@@ -38,6 +38,9 @@ pub(crate) struct LastRename {
 /// The box for the new name.
 impl Workspace {
     pub(crate) fn start_rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor() {
+            editor.update(cx, Editor::say_if_read_only);
+        }
         let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx) && self.can_ask(cx)) else { return };
         if self.renaming.is_some() {
             return self.note(spot, "The last rename is still going on.".into(), cx);
@@ -146,6 +149,7 @@ async fn change_files(
         let answer = workspace.update(cx, |workspace, cx| workspace.request(request, cx)).map_err(closed)?;
         match answer.await? {
             Response::File { text, stamp } if stamp == expected => read.insert(file.path.clone(), (text, stamp)),
+            Response::Start { .. } => return Err(Failure::TooLarge),
             _ => return Err(Failure::Stale),
         };
     }
@@ -184,6 +188,10 @@ impl Workspace {
         for FileEdits { path, base, edits } in files {
             let open = self.position(&path, cx).map(|index| self.editors[index].clone());
             let edits = match (&open, base, read.get(&path)) {
+                (Some(editor), ..) if let Some(reason) = editor.read(cx).document.read_only() => {
+                    let name = name_of(Some(&path));
+                    return Err(Failure::Failed(format!("{name} cannot be changed here: {reason}")));
+                }
                 // The same tab as before. One that was closed and opened again can have another text with the same version.
                 (Some(editor), Base::Version(version), _) if before.contains(&(editor.clone(), version)) => {
                     check(&editor.read(cx).document.text(), edits)?
@@ -202,7 +210,7 @@ impl Workspace {
         for (path, open, edits) in checked {
             let editor = match (open, read.remove(&path)) {
                 (Some(editor), _) => editor,
-                (None, Some((text, stamp))) => self.add_file(path, &text, stamp, window, cx),
+                (None, Some((text, stamp))) => self.add_file(path, &text, stamp, true, window, cx),
                 (None, None) => unreachable!("a file without a tab was read"),
             };
             editor.update(cx, |editor, cx| {

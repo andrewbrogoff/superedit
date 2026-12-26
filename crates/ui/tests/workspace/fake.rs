@@ -1,7 +1,8 @@
 //! A backend whose every step is taken by the test, so that it can take them in any order.
 //!
-//! It keeps the rules of the real one. One worker reads and writes files in the order asked. Another looks at what changed. Each
-//! sends its own messages in order, but nothing is said about the order between the two. Its disk is a list of texts.
+//! It keeps the rules of the real one. One worker reads files, one saves them, and one looks at what changed. Each does its work and
+//! sends its messages in order, but nothing is said about the order between them. Its disk is a list of texts. Reading and saving
+//! are done in the order asked, unless the test lets a save [overtake](Fake::let_save_overtake).
 //!
 //! A third worker is Git. It answers what the test has put into a [`Repo`].
 
@@ -199,6 +200,8 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
+                } else if *body == Request::StopCommit {
+                    let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
                     running.file_work.push_back((*id, body.clone()));
                 }
@@ -238,6 +241,31 @@ impl Fake {
         };
         let _ = running.send.try_send(ToUi::Response { id, result });
         true
+    }
+
+    /// Whether the interface has asked for the end of a commit.
+    pub fn is_told_to_stop(&self) -> bool {
+        self.take_messages();
+        let is_stop = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::StopCommit, .. });
+        self.state().received.iter().any(is_stop)
+    }
+
+    /// Ends the commit that Git is busy with, because the user has stopped it.
+    pub fn stop_commit(&self, made: Option<bool>, said: &str, screen: &mut Screen) {
+        assert!(self.is_told_to_stop());
+        {
+            let state = &mut *self.state();
+            let running = state.running.as_mut().unwrap();
+            let (id, commit) = running.git_work.pop_front().unwrap();
+            assert!(matches!(commit, GitRequest::Commit { .. }));
+            if made == Some(true) {
+                state.repo.as_mut().unwrap().answer(commit, &state.disk).unwrap();
+            }
+            let result = Ok(Response::CommitStopped { made, said: said.into() });
+            running.send.try_send(ToUi::Response { id, result }).unwrap();
+            state.git_waits = false;
+        }
+        self.settle(screen);
     }
 
     /// Changes what Git says, and lets the window know that something has changed.
@@ -289,6 +317,21 @@ impl Fake {
         // It fails if the window was closed.
         let _ = running.send.try_send(message);
         true
+    }
+
+    /// Lets the next save be done, or the last one be answered, before everything that was to be read. Returns whether there was any.
+    pub fn let_save_overtake(&self) -> bool {
+        fn overtake<T>(queue: &mut VecDeque<T>, is_save: impl Fn(&T) -> bool) -> bool {
+            let Some(index) = queue.iter().position(is_save).filter(|index| *index > 0) else { return false };
+            let save = queue.remove(index).unwrap();
+            queue.push_front(save);
+            true
+        }
+        let mut state = self.state();
+        let Some(running) = &mut state.running else { return false };
+        let is_answer = |message: &ToUi| matches!(message, ToUi::Response { result: Ok(Response::Saved { .. }), .. });
+        overtake(&mut running.file_work, |(_, request)| matches!(request, Request::Save { .. }))
+            | overtake(&mut running.from_files, |(_, message)| is_answer(message))
     }
 
     /// What the file worker is about to say comes in the opposite order. The real one never does this, but nothing promises that.
@@ -392,6 +435,7 @@ impl Fake {
 impl State {
     fn read(&self, path: &str) -> Result<Response, Failure> {
         match self.disk.get(path) {
+            Some(text) if is_large(text) => Ok(Response::Start { text: LARGE.into(), stamp: stamp(text) }),
             Some(text) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
             Some(text) => Ok(Response::File { text: text.clone(), stamp: stamp(text) }),
             None => Err(Failure::Failed(format!("{path}: no such file"))),
@@ -404,6 +448,9 @@ impl State {
             return Err(failure.clone());
         }
         let old = self.disk.get(&path).cloned();
+        if old.as_deref().is_some_and(is_large) {
+            return Err(Failure::Failed("the file has grown past the size".into()));
+        }
         let saved = Ok(Response::Saved { version, stamp: stamp(&text) });
         if old.as_ref() != Some(&text) && old.as_deref().map(stamp) != expected {
             return Err(Failure::Conflict);
@@ -540,6 +587,13 @@ impl Repo {
 
 /// The content of a file that the backend refuses to open.
 pub const NOT_TEXT: &str = "not text";
+
+/// This has exactly the size of the largest document. If a file has more behind it, only this much of it is read.
+pub const LARGE: &str = "large file\n";
+
+fn is_large(text: &str) -> bool {
+    text.starts_with(LARGE) && text != LARGE
+}
 
 /// Folders first, then files, each by name. A folder without files does not exist, except the open one.
 fn list(disk: &BTreeMap<String, String>, folder: &str) -> Result<Response, Failure> {

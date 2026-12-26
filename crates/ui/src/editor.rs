@@ -101,6 +101,11 @@ pub(crate) enum Typed {
 
 impl EventEmitter<Typed> for Editor {}
 
+/// Tells the workspace that the user wanted to change a text that can only be read.
+pub(crate) struct Refused;
+
+impl EventEmitter<Refused> for Editor {}
+
 /// Where and when the user has edited a text last, whether that is a document or a field.
 #[derive(Default)]
 pub(crate) struct LastEdit(pub Option<(WeakFocusHandle, Instant)>);
@@ -210,9 +215,10 @@ impl Editor {
             self.document.outdated = true;
             return;
         }
+        let is_whole = matches!(result, Ok(Response::File { .. }));
         match result {
-            Ok(Response::File { text, stamp }) => {
-                if let Some(change) = self.document.file_was_read(&text, stamp)
+            Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
+                if let Some(change) = self.document.file_was_read(&text, stamp, is_whole)
                     && !change.edits.is_empty()
                 {
                     let reveal = self.reveal;
@@ -226,7 +232,7 @@ impl Editor {
         cx.notify();
     }
 
-    /// Gives a new document its place on disk, and its colours.
+    /// Gives a document without a place its place on disk, and its colours.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
         self.highlighter = Language::of(&path).map(Highlighter::new);
         self.parse(cx);
@@ -420,7 +426,7 @@ impl Editor {
             Motion::Left => self.backspace(group),
             motion => self.document.edit(|buffer| Some(buffer.delete(motion, group))),
         };
-        let Some(change) = change else { return };
+        let Some(change) = change else { return self.say_if_read_only(cx) };
         if change.edits.is_empty() {
             self.burst = None;
         }
@@ -429,14 +435,25 @@ impl Editor {
     }
 
     pub(crate) fn undo(&mut self, _: &keys::Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(change) = self.document.edit(Buffer::undo) {
-            self.changed(change, cx);
+        match self.document.edit(Buffer::undo) {
+            Some(change) => self.changed(change, cx),
+            None => self.say_if_read_only(cx),
         }
     }
 
     fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(change) = self.document.edit(Buffer::redo) {
-            self.changed(change, cx);
+        match self.document.edit(Buffer::redo) {
+            Some(change) => self.changed(change, cx),
+            None => self.say_if_read_only(cx),
+        }
+    }
+
+    /// Must be called when the user wanted an edit and there was none. Tells them why if the text can only be read.
+    pub(crate) fn say_if_read_only(&mut self, cx: &mut Context<Self>) {
+        if self.document.read_only().is_some() {
+            self.reveal = true; // The reason is shown at the caret.
+            cx.emit(Refused);
+            cx.notify();
         }
     }
 
@@ -459,6 +476,7 @@ impl Editor {
     pub(crate) fn finish_edit(&mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>) {
         match change {
             Some(change) => self.changed(change, cx),
+            None if self.document.read_only().is_some() => self.say_if_read_only(cx),
             // Every place comes from the document itself, so size is the only possible reason.
             None => {
                 self.burst = None;
@@ -480,6 +498,9 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &keys::Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.read_only().is_some() {
+            return self.say_if_read_only(cx); // What is on the clipboard stays there.
+        }
         let edits = self.copy_places(cx).into_iter().map(|range| Edit { range, insert: String::new() }).collect();
         let change = self.document.edit(|buffer| buffer.edit(edits, Group::New).ok());
         self.finish_single_edit(change, window, cx);

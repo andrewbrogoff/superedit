@@ -97,7 +97,9 @@ dependencies = [
 name = "git"
 version = "0.1.0"
 dependencies = [
+ "process-wrap",
  "protocol",
+ "rustix",
  "text",
 ]
 

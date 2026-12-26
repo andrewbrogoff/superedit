@@ -2,10 +2,11 @@
 
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
+use crate::starting::REFUSED;
 use gpui::{EntityInputHandler, Modifiers, px, size};
 use protocol::{
     ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
-    Step, Variable,
+    Step, ToBackend, Variable,
 };
 use std::path::Path;
 
@@ -420,6 +421,20 @@ fn choosing_a_function_shows_its_line_and_its_variables() {
 }
 
 #[test]
+fn a_function_in_a_very_large_file_shows_its_line_too() {
+    let mut story = Story::new();
+    story.fake.write("b.py", Some("large file\nmore"));
+    story.stop("breakpoint");
+    story.describe(vec![frame(1, "main", Some(("b.py", 0)))], vec![]);
+    assert!(story.sees("front:b.py"));
+    assert_eq!(story.screen.paused_line(), Some(0));
+    story.screen.type_text("x").shows(crate::fake::LARGE);
+    let is_start = |message: &ToBackend| matches!(message, ToBackend::Sync(text) if text.path == path("b.py"));
+    let is_sent = story.fake.state().received.iter().any(is_start);
+    assert!(!is_sent, "language servers would find problems at the cut");
+}
+
+#[test]
 fn a_chosen_function_whose_file_is_gone_says_so() {
     let mut story = Story::new();
     story.stop("breakpoint");
@@ -571,6 +586,39 @@ fn the_panel_says_that_lines_may_be_wrong_after_a_change() {
     assert_eq!(story.screen.paused_line(), None);
     story.screen.press("ctrl-z");
     assert_eq!(story.screen.paused_line(), Some(1));
+}
+
+/// The program still runs the old file, and its breakpoints are in that one. Whatever the debugger says about those of the new file, and
+/// whatever is undone there, is not about them.
+#[test]
+fn a_text_that_goes_to_another_file_leaves_the_program_with_the_old_one() {
+    let mut story = Story::stopped();
+    // The breakpoint in the last line goes away with it, and Undo would bring it back.
+    story.screen.press("ctrl-f8 ctrl-end up ctrl-f8").type_text("#").press("ctrl-y ctrl-home down");
+    assert_eq!(story.screen.breakpoints(), [1]);
+    story.fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    story.screen.press("ctrl-s");
+    story.fake.work(&mut story.screen);
+    story.fake.state().save_failure = None;
+    story.screen.click("button:Save as");
+    story.screen.cx.simulate_new_path_selection(|_| Some(path("c.py").into()));
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("tab:c.py") && !story.sees("tab:a.py"));
+    assert_eq!((story.screen.paused_line(), story.screen.breakpoints()), (None, vec![]));
+    story.screen.press("ctrl-z");
+    assert!(story.screen.breakpoints().is_empty());
+    story.screen.press("ctrl-f8");
+    story.screen.double_click("tree:a.py");
+    story.fake.work(&mut story.screen);
+    assert_eq!((story.screen.paused_line(), story.screen.breakpoints()), (Some(1), vec![1]));
+    while !story.asked().is_empty() {
+        story.answer(Response::Done);
+    }
+    story.say(Event::Breakpoints { path: path("c.py"), lines: vec![None] });
+    story.screen.press("ctrl-home down");
+    assert!(!story.sees(REFUSED));
+    story.screen.click("tab:c.py");
+    assert!(story.sees(REFUSED));
 }
 
 /// What they type next would go into another file.

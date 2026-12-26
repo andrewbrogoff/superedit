@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::wait_for_file;
 use protocol::{Request, ToBackend};
 use std::fs;
 
@@ -31,6 +32,7 @@ fn a_folder_is_asked_about_once() {
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
     screen.press_button();
     assert!(!is_trusted(&fake) && screen.sees(NOT_TRUSTED));
+    wait_for_file(&state_dir.join("trusted-folders.json"), "false");
     screen.kill();
 
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
@@ -43,6 +45,7 @@ fn a_folder_is_asked_about_once() {
     assert_eq!(fake.read("a").unwrap(), "1a", "without trust, only tools are off");
     screen.click("button:Trust…").click("button:Trust");
     assert!(is_trusted(&fake) && !screen.sees(NOT_TRUSTED));
+    wait_for_file(&state_dir.join("trusted-folders.json"), "true");
     screen.kill();
 
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
@@ -96,7 +99,8 @@ fn an_answer_that_cannot_be_kept_still_counts_for_now() {
     let fake = Fake::default();
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
     screen.click("button:Trust");
-    assert!(is_trusted(&fake) && screen.sees("button:Dismiss"));
+    assert!(is_trusted(&fake));
+    screen.wait_until_sees("button:Dismiss", true);
 }
 
 #[test]
@@ -112,6 +116,7 @@ fn windows_that_answer_at_the_same_moment_keep_all_answers() {
                     screen.open_folder(&folder);
                     screen.click("button:Trust");
                 }
+                wait_for_file(&state_dir.join("trusted-folders.json"), &format!("{window}-24"));
             });
         }
     });

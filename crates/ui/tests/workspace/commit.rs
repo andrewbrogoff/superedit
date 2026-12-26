@@ -3,6 +3,7 @@
 use crate::buttons::hears;
 use crate::fake::{Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::wait_for_file;
 use gpui::{px, size};
 use protocol::ChangeKind::{Added, Modified};
 use protocol::{Event, Failure, FileStatus, Side};
@@ -126,6 +127,7 @@ fn a_long_message_from_last_time_can_be_read_after_the_next_frame() {
     let words = "Words that go on in the next row. ".repeat(6);
     let mut screen = fake.open(&state_dir);
     screen.press("ctrl-k").type_text(&words);
+    wait_for_file(&state_dir.join("commit-messages.json"), &words);
     screen.kill();
     let mut screen = fake.open(&state_dir);
     screen.press("alt-0");
@@ -442,7 +444,9 @@ fn a_window_takes_away_only_its_own_message() {
     let mut second = other.open(&state_dir);
     fake.settle(&mut first);
     first.press("ctrl-k").type_text("first");
+    wait_for_file(&state_dir.join("commit-messages.json"), "first"); // Whoever writes last has the place.
     second.press("ctrl-k").type_text("second");
+    wait_for_file(&state_dir.join("commit-messages.json"), "second");
     second.kill();
     first.press("ctrl-enter");
     fake.settle(&mut first);
@@ -453,6 +457,7 @@ fn a_window_takes_away_only_its_own_message() {
     message(second.press("alt-0"), "second");
     // It came from there, so it is this window's own now.
     second.press("ctrl-k ctrl-a backspace");
+    wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     second.kill();
     message(other.open(&state_dir).press("alt-0"), "");
 }
@@ -465,15 +470,14 @@ fn a_message_that_could_not_be_kept_does_not_leave_an_old_one_behind() {
     fake.state().repo = Some(repo());
     let mut screen = fake.open(&state_dir);
     screen.press("ctrl-k").type_text("old");
-    let file = state_dir.join("commit-messages.json");
-    let writable = fs::metadata(&file).unwrap().permissions();
-    let mut locked = writable.clone();
-    locked.set_readonly(true);
-    fs::set_permissions(&file, locked).unwrap();
+    wait_for_file(&state_dir.join("commit-messages.json"), "old");
+    let in_the_way = state_dir.join("commit-messages.json.new");
+    fs::create_dir(&in_the_way).unwrap();
     screen.type_text("er");
-    assert!(screen.sees("button:Dismiss"));
-    fs::set_permissions(&file, writable).unwrap();
+    screen.wait_until_sees("button:Dismiss", true);
+    fs::remove_dir(&in_the_way).unwrap();
     screen.press("ctrl-a backspace");
+    wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     screen.kill();
     message(fake.open(&state_dir).press("alt-0"), "");
 }
@@ -499,6 +503,89 @@ fn while_a_commit_is_under_way_the_window_works_on_and_says_how_long() {
     assert_eq!(commits(&fake), ["first"], "once, and with the text from then");
     screen.press("alt-0");
     message(&mut screen, "first and next");
+}
+
+/// Starts a commit that waits for a hook, and presses "Stop" after a second.
+fn stop() -> (Fake, Screen) {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    screen.wait(990);
+    assert!(!screen.sees("button:Stop the commit"), "most commits are over before anybody can read it");
+    screen.wait(1010);
+    assert!(!fake.is_told_to_stop());
+    screen.click("button:Stop the commit");
+    // It takes a moment, and there is nothing more to press.
+    screen.wait(6000);
+    assert!(screen.sees("work:Stopping the commit…") && screen.sees("commit says:Stopping the commit…"));
+    assert!(!screen.sees("button:Stop the commit") && !screen.sees("button:Commit"));
+    (fake, screen)
+}
+
+#[test]
+fn a_commit_can_be_stopped_and_the_message_stays() {
+    let (fake, mut screen) = stop();
+    fake.stop_commit(Some(false), "linting…", &mut screen);
+    assert!(
+        screen.sees("output:The commit was stopped, and there is no new one") && screen.sees("output says:linting…")
+    );
+    assert!(commits(&fake).is_empty() && !screen.sees("button:Dismiss"));
+    message(&mut screen, "message");
+    // The next one is a new one.
+    fake.state().git_waits = true;
+    screen.press("ctrl-k ctrl-enter").wait(2000);
+    assert!(screen.sees("work:Committing… 2 s") && screen.sees("button:Stop the commit"));
+    fake.state().git_waits = false;
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+}
+
+/// The hook after a commit can hang too.
+#[test]
+fn a_commit_that_was_made_before_it_was_stopped_is_shown_as_made() {
+    let (fake, mut screen) = stop();
+    fake.stop_commit(Some(true), "", &mut screen);
+    assert!(screen.sees("output:The commit was made, and what ran after it was stopped"));
+    assert!(screen.sees("output says:Nothing was printed.") && screen.sees("work:Committed: message"));
+    assert!(!screen.sees("button:Dismiss"));
+    message(&mut screen, "");
+}
+
+#[test]
+fn a_stopped_commit_of_which_nobody_knows_whether_it_was_made_says_so() {
+    let (fake, mut screen) = stop();
+    fake.stop_commit(None, "", &mut screen);
+    let text = "Nobody knows whether the commit was made. Look at the last commit before you try again.";
+    assert!(screen.sees(&format!("notice:{text}")) && screen.sees("output:The commit was stopped, but maybe too late"));
+    assert!(!screen.sees("work:Committed: message"));
+    message(&mut screen, "message");
+}
+
+/// People double-click, or click again if nothing seems to happen.
+#[test]
+fn a_second_click_on_commit_does_not_stop_it() {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message");
+    let button = screen.cx.debug_bounds("button:Commit").unwrap();
+    let height = height_of_message(&mut screen, "message");
+    screen.click("button:Commit").wait(2000);
+    let stop = screen.cx.debug_bounds("button:Stop the commit").unwrap();
+    assert!(hears(&mut screen, "Button").iter().any(|button| button["label"] == "Stop the commit"));
+    assert!(!stop.intersects(&button), "{stop:?} {button:?}");
+    assert_eq!(height_of_message(&mut screen, "message"), height);
+}
+
+#[test]
+fn a_commit_is_stopped_with_the_keyboard_too() {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter").wait(1000);
+    screen.press("tab").press_button();
+    assert!(fake.is_told_to_stop());
+    screen.check_keyboard();
+    fake.stop_commit(Some(false), "", &mut screen);
+    screen.check_keyboard();
 }
 
 #[test]
@@ -665,6 +752,7 @@ fn the_message_is_there_after_the_panel_the_window_or_the_program_was_closed() {
     let mut screen = fake.open(&state_dir);
     screen.press("ctrl-k").type_text("half a mess").press("shift-escape alt-0 alt-0 alt-1 ctrl-k").type_text("age");
     message(&mut screen, "half a message");
+    wait_for_file(&state_dir.join("commit-messages.json"), "half a message");
     screen.kill();
     let mut other = Screen::open(fake.connect(), &state_dir, &path("folder"));
     other.click("button:Trust").press("ctrl-k");
@@ -678,6 +766,7 @@ fn the_message_is_there_after_the_panel_the_window_or_the_program_was_closed() {
     screen.press("ctrl-k ctrl-end").type_text("!").press("ctrl-enter");
     fake.settle(&mut screen);
     assert_eq!(commits(&fake), ["half a message!"]);
+    wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     screen.kill();
     message(fake.open(&state_dir).press("alt-0"), "");
 }
@@ -689,7 +778,7 @@ fn it_is_said_if_a_message_cannot_be_kept() {
     let mut screen = fake.open(&state_dir);
     fs::create_dir(state_dir.join("commit-messages.json")).unwrap();
     screen.press("ctrl-k").type_text("a");
-    assert!(screen.sees("button:Dismiss"));
+    screen.wait_until_sees("button:Dismiss", true);
     message(&mut screen, "a");
 }
 

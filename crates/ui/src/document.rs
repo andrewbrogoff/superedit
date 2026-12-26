@@ -9,11 +9,14 @@
 use crate::wrap::Wrap;
 use journal::{Journal, Journals, Recovery};
 use protocol::{Failure, Request, Snapshot, Stamp, TextEdit};
-use std::{io, ops::Deref, path::Path, rc::Rc};
+use std::{io, ops::Deref, path::Path, rc::Rc, time::Instant};
 use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
 
 /// The version of no text at all. Marking it as saved says that the text is not on disk, whatever is undone.
 const NEVER: u64 = u64::MAX;
+
+/// Why a text cannot be changed if its file is larger than [`text::MAX_BYTES`].
+const ONLY_THE_START: &str = "it is larger than 8 MiB, and only the first 8 MiB are shown";
 
 /// Where the journals of the documents of one window are kept.
 pub struct Store {
@@ -48,10 +51,16 @@ pub struct Document {
     conflict: Option<Conflict>,
     /// The version of the text that the user wants to be replaced by what is in the file.
     given_up: Option<u64>,
+    /// Why the text cannot be changed or saved, for the user.
+    read_only: Option<String>,
     /// Whether the dialog is open in which the user chooses a place for it.
     pub(crate) choosing_place: bool,
     /// The save that the backend has not answered yet.
     pub(crate) saving: Option<Saving>,
+    /// How many saves were sent so far. A file that was read meanwhile may be the one from before a save or from after it.
+    pub(crate) saves: u64,
+    /// Why the last save failed, until there is another one.
+    pub(crate) save_error: Option<String>,
     /// Whether the backend is reading the file for this document.
     pub(crate) reading: bool,
     /// Whether the file may have changed since the backend was last asked to read it.
@@ -68,14 +77,16 @@ pub struct Document {
 pub(crate) enum Conflict {
     /// Another program wrote the file, which now has this stamp.
     Changed(Stamp),
-    /// The file cannot be read any more, most often because it was deleted. This is the reason.
-    Unreadable(String),
+    /// The file cannot be read any more, most often because it was deleted.
+    Unreadable(Failure),
 }
 
 /// A save on its way. It is kept so that a new backend can be sent exactly the same one.
 pub(crate) struct Saving {
     snapshot: Snapshot,
     expected: Option<Stamp>,
+    /// When it was sent.
+    pub since: Instant,
     /// The text that the user asked to save in the meantime.
     next: Option<Snapshot>,
 }
@@ -115,8 +126,11 @@ impl Document {
             base: None,
             conflict: None,
             given_up: None,
+            read_only: None,
             choosing_place: false,
             saving: None,
+            saves: 0,
+            save_error: None,
             reading: false,
             outdated: false,
             synced: None,
@@ -125,10 +139,11 @@ impl Document {
         }
     }
 
-    /// A document that was just read from its file.
-    pub(crate) fn opened(path: String, text: &str, stamp: Stamp, store: Rc<Store>) -> Self {
-        let buffer = Buffer::new(text).expect("the backend refuses larger files");
-        Self { path: Some(path), is_new: false, base: Some(stamp), ..Self::untitled(buffer, store) }
+    /// A document that was just read from its file. If `is_whole` is false, this is only the start of the file.
+    pub(crate) fn opened(path: String, text: &str, stamp: Stamp, is_whole: bool, store: Rc<Store>) -> Self {
+        let buffer = Buffer::new(text).expect("the backend sends no larger text");
+        let read_only = (!is_whole).then(|| ONLY_THE_START.into());
+        Self { path: Some(path), is_new: false, base: Some(stamp), read_only, ..Self::untitled(buffer, store) }
     }
 
     /// The unsaved text of an earlier window.
@@ -178,6 +193,11 @@ impl Document {
         self.conflict.as_ref()
     }
 
+    /// Why the text cannot be changed, if so.
+    pub(crate) fn read_only(&self) -> Option<&str> {
+        self.read_only.as_deref()
+    }
+
     /// Says in plain words what a conflict is about.
     pub(crate) fn describe(&self, conflict: &Conflict) -> String {
         let name = name_of(self.path());
@@ -207,7 +227,11 @@ impl Document {
 /// Changing the text.
 impl Document {
     /// Changes the text, and gives the change to the journal, which writes it within moments. `make` returns the change it made.
+    /// If the text can only be read, nothing happens.
     pub(crate) fn edit(&mut self, make: impl FnOnce(&mut Buffer) -> Option<Change>) -> Option<Change> {
+        if self.read_only.is_some() {
+            return None;
+        }
         let change = make(&mut self.buffer)?;
         if !change.edits.is_empty() {
             self.record(&change);
@@ -269,20 +293,21 @@ impl Document {
 
 /// Saving, and what other programs do to the file.
 impl Document {
-    /// Gives a new document its place.
+    /// Gives a document without a place its place.
     pub(crate) fn set_path(&mut self, path: String) {
         self.path = Some(path);
         self.buffer.mark_saved(NEVER); // Even an empty document is not on disk yet.
         self.restart_journal();
     }
 
-    /// Takes back the place of a document that is not in it yet, so that the next save asks for another one.
-    /// Returns the path if there was such a place.
+    /// Makes it a new document, whatever file it belonged to. So the next save asks for a place. Returns the path that it had.
     pub(crate) fn forget_place(&mut self) -> Option<String> {
-        let path = self.path.take_if(|_| self.is_new)?;
+        let path = self.path.take()?;
+        self.is_new = true;
         self.base = None;
         self.conflict = None;
         self.given_up = None;
+        self.save_error = None;
         self.reading = false;
         self.outdated = false;
         self.synced = None;
@@ -292,32 +317,34 @@ impl Document {
 
     /// Starts to save the current text, and returns what to send. During another save, it keeps the text until that is answered.
     /// A document without a path cannot be saved. The text is named by its state, so that Undo can come back to it.
-    pub(crate) fn start_save(&mut self) -> Option<Request> {
+    pub(crate) fn start_save(&mut self, now: Instant) -> Option<Request> {
         let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.state(), text: self.buffer.text() };
         if let Some(saving) = &mut self.saving {
             saving.next = (snapshot.version != saving.snapshot.version).then_some(snapshot);
             self.buffer.mark_saved(NEVER); // So Undo stops at this text too, as at that of the first save.
             return None;
         }
-        Some(self.send(snapshot))
+        Some(self.send(snapshot, now))
     }
 
     /// Until the save is answered, nobody knows what the file holds. So no version counts as saved, not even one that Undo
     /// brings back. If the save fails, it stays like that until the file is saved or read.
-    fn send(&mut self, snapshot: Snapshot) -> Request {
+    fn send(&mut self, snapshot: Snapshot, now: Instant) -> Request {
         self.buffer.mark_saved(NEVER);
-        self.saving.insert(Saving { snapshot, expected: self.base, next: None }).request()
+        self.saves += 1;
+        self.save_error = None;
+        self.saving.insert(Saving { snapshot, expected: self.base, since: now, next: None }).request()
     }
 
     /// The backend has answered the save. `saved` is the state of the text and the stamp of the file, if it worked.
     /// If it did, the text that the user asked to save in the meantime is next, and this returns what to send.
-    pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> Option<Request> {
+    pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>, now: Instant) -> Option<Request> {
         let next = self.saving.take().and_then(|saving| saving.next);
         let request = saved.and_then(|(state, stamp)| {
             self.is_new = false;
             self.base = Some(stamp);
             self.buffer.mark_saved(state);
-            next.map(|snapshot| self.send(snapshot))
+            next.map(|snapshot| self.send(snapshot, now))
         });
         if !self.is_unsaved() {
             self.discard();
@@ -333,13 +360,30 @@ impl Document {
     }
 
     /// Takes in what the file holds now. If no unsaved text is lost by it, the document follows the file, and the change is returned.
-    pub(crate) fn file_was_read(&mut self, text: &str, stamp: Stamp) -> Option<Change> {
+    /// If `is_whole` is false, `text` is only the start of the file.
+    pub(crate) fn file_was_read(&mut self, text: &str, stamp: Stamp, is_whole: bool) -> Option<Change> {
+        if self.base == Some(stamp) && !self.is_unsaved() {
+            return None; // Nothing is new, and the carets keep the column that they aim for.
+        }
+        if !is_whole && self.is_unsaved() {
+            // Neither text can take the place of the other: this one is not whole, and a save would cut the file.
+            self.file_is_unreadable(Failure::TooLarge);
+            return None;
+        }
+        let was_read_only = self.read_only.is_some();
+        self.read_only = (!is_whole).then(|| ONLY_THE_START.into());
         let is_given_up = self.given_up.take() == Some(self.buffer.version());
         if is_given_up || !self.buffer.is_dirty() || self.buffer.text() == text {
             let change = follow_file(&mut self.buffer, text);
+            if was_read_only || !is_whole {
+                // Undo must never bring back a text that is only the start of a file. And of a growing log, each start would stay in
+                // memory.
+                self.buffer.forget_history();
+            }
             self.is_new = false;
             self.base = Some(stamp);
             self.conflict = None;
+            self.save_error = None;
             self.buffer.mark_saved(self.buffer.state());
             self.discard();
             return Some(change);
@@ -351,11 +395,17 @@ impl Document {
     /// Takes in that the file cannot be read.
     pub(crate) fn file_is_unreadable(&mut self, failure: Failure) {
         self.given_up = None;
+        if self.read_only.is_some() {
+            // There is nothing to save, and so nothing to decide.
+            self.read_only = Some(format!("its file cannot be read any more: {}", explain(failure)));
+            self.base = None; // The next news of the file is news, even if it is the same one again.
+            return;
+        }
         if self.base.is_none() && matches!(failure, Failure::Failed(_)) {
             self.conflict = None; // It is a new document, so there should be no file.
             return;
         }
-        self.conflict = Some(Conflict::Unreadable(explain(failure)));
+        self.conflict = Some(Conflict::Unreadable(failure));
         // The text may have been safe in the file until now.
         if self.journal.is_none() {
             self.restart_journal();
@@ -424,7 +474,7 @@ pub(crate) fn name_of(path: Option<&str>) -> &str {
 pub(crate) fn explain(failure: Failure) -> String {
     match failure {
         Failure::Failed(reason) | Failure::Unsupported(reason) => reason,
-        Failure::TooLarge => "the file is larger than 8 MiB, which is the most superedit can open".into(),
+        Failure::TooLarge => "the file is larger than 8 MiB, which is the most superedit can change".into(),
         Failure::Stale => "a text was changed in the meantime".into(),
         // Nobody gets these: a conflict becomes a question, and nothing is asked in a folder without trust.
         Failure::Conflict | Failure::Untrusted => "this is not possible at the moment".into(),
