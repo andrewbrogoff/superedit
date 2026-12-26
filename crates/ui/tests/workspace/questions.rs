@@ -73,6 +73,22 @@ fn a_notice_that_is_dismissed_twice_takes_no_other_along() {
     assert_eq!(count(&mut screen), 2);
 }
 
+/// The user was asked about a folder, and not about what a link in its place leads to.
+#[cfg(unix)]
+#[test]
+fn a_link_that_replaces_a_trusted_folder_is_not_trusted() {
+    let home = ui::real_folder(&empty_folder("trust-link"));
+    let (folder, other) = (home.join("folder"), home.join("other"));
+    let answers = std::collections::BTreeMap::from([(&folder, true), (&other, true)]);
+    fs::write(home.join("trusted-folders.json"), serde_json::to_vec(&answers).unwrap()).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(&other).unwrap();
+    assert!(ui::is_trusted(&home, &folder));
+    fs::remove_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&other, &folder).unwrap();
+    assert!(!ui::is_trusted(&home, &folder) && ui::is_trusted(&home, &other));
+}
+
 #[test]
 fn an_answer_that_cannot_be_kept_still_counts_for_now() {
     let state_dir = empty_folder("trust").join("file");

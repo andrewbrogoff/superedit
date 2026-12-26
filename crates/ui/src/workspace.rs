@@ -32,7 +32,7 @@ use crate::tabs::TabsInView;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
-use crate::{Link, state_file, trust};
+use crate::{Link, real_folder, state_file, trust};
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Task, Window,
     prelude::*,
@@ -726,14 +726,6 @@ impl Workspace {
             },
         );
     }
-}
-
-/// The name by which tools know a folder. They follow links, and we must mean the same files.
-fn real_folder(folder: &Path) -> PathBuf {
-    // Windows writes real places in a form that tools do not understand. Links are rare there.
-    let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
-    // Taking the path apart removes a slash at its end.
-    real.unwrap_or_else(|| folder.components().collect())
 }
 
 /// Following changes by other programs.

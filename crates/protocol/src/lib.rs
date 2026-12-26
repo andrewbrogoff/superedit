@@ -5,6 +5,7 @@
 //!
 //! - [`frame`] writes and reads one message on the pipe between the two processes.
 //! - [`content_length`] does the same for language servers and debug adapters, which use a different format.
+//! - [`line`](mod@line) reads messages that are one line each, from the program of an AI agent.
 //! - [`Outbox`] holds messages waiting to be sent, and drops text that has already been replaced by newer text.
 //!
 //! Both processes are the same program file, so they always agree on these types and need no version check.
@@ -13,6 +14,7 @@
 
 pub mod content_length;
 pub mod frame;
+pub mod line;
 mod messages;
 mod outbox;
 mod servers;

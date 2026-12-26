@@ -16,7 +16,7 @@ and [docs/plan.md](docs/plan.md) says what comes in which phase and which promis
 | `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol`, `git`, `lsp`, `dap` |
 | `lsp` | Runs one language server: tells it about the open documents, asks it questions and checks its answers | `text`, `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `journal`, `protocol` |
-| `app` | The `superedit` program: startup, the second process, and cleaning up after both | `ui`, `backend`, `protocol` |
+| `app` | The `superedit` program: startup, the second process, cleaning up after both, and the answers to AI agents | `ui`, `backend`, `protocol` |
 
 ## Setup
 

@@ -5293,6 +5293,8 @@ dependencies = [
  "process-wrap",
  "protocol",
  "rustix",
+ "serde",
+ "serde_json",
  "text",
  "ui",
 ]
