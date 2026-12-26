@@ -6,7 +6,7 @@ use protocol::{Event, Failure, Response, TerminalAction, ToUi};
 use std::collections::HashMap;
 use std::io::{self, Error, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 type Question = Sender<io::Result<Vec<String>>>;
@@ -74,10 +74,13 @@ impl Terminals {
             let end = Instant::now() + Duration::from_secs(2);
             let mut programs = Vec::new();
             for (id, reply) in replies {
-                let names = reply
-                    .recv_timeout(end.saturating_duration_since(Instant::now()))
-                    .map_err(|_| Failure::Stale)?
-                    .map_err(|error| Failure::Failed(error.to_string()))?;
+                let names = match reply.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    Ok(names) => names.map_err(|error| Failure::Failed(error.to_string()))?,
+                    Err(RecvTimeoutError::Disconnected) => continue,
+                    Err(RecvTimeoutError::Timeout) => {
+                        return Err(Failure::Failed("the terminal took too long to answer".into()));
+                    }
+                };
                 programs.extend(names.into_iter().map(|name| (id, name)));
             }
             Ok(Response::Running { programs })
@@ -91,8 +94,7 @@ impl Control {
         send(&ToUi::Event(Event::TerminalSession { id: self.id, leader }))?;
         self.socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut byte = [0];
-        self.socket.read_exact(&mut byte)?;
-        if byte != *b"R" {
+        if self.socket.read(&mut byte)? == 0 || byte != *b"R" {
             return Err(Error::other("the terminal start was cancelled"));
         }
         Ok(())

@@ -58,6 +58,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 2. In the new process, `main` calls [`run_backend`](../crates/app/src/cleanup.rs), and that calls `backend::run`. "Inside the backend" below goes on from here.
 3. `connect` starts three threads. One writes what the interface puts into the `Outbox`, and one reads what the backend says. The third, `Guard`,
    waits for the end. If the backend was asked to end and has not done so after four seconds, `Guard` kills it.
+   The last two seconds of that wait also serve to end terminal jobs if the backend is frozen.
 4. The interface gets a `Link`: the outbox, and the backend's messages. If it does not take them, the reading thread waits, then the pipe is full, and
    then the backend waits. So nothing piles up.
 
@@ -473,9 +474,9 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 4. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
    the program. It can still read the last output after exit.
    Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
-   The system keeps the process number reserved until
-   the worker lets go of the terminal. Before writing the first key it remembers the numbers and start times of the
-   prompt's helpers. `Running` skips those and the shell. A helper started later counts as a running program.
+   The system keeps the process number reserved until the worker lets go of the terminal. Before writing the first
+   key it remembers the shell's name and the numbers and start times of the prompt's helpers. `Running` skips these.
+   It names a replacement for the shell, a helper started later and a program launched directly.
 5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
    even those in other groups. It sends HUP and CONT so a suspended editor can save. After a second it kills what
    remains, looks again for new children and reports any survivors by name. `TerminalEnded` removes the record.

@@ -8,7 +8,7 @@ mod unix;
 
 pub use alacritty_terminal::event::WindowSize;
 pub use control::{Control, Terminals};
-pub use session::{Session, end_sessions};
+pub use session::{SWEEP, Session, end_sessions};
 pub use unix::{Activity, Terminal};
 
 use alacritty_terminal::tty;
@@ -46,16 +46,28 @@ pub fn shell() -> io::Result<ToolCommand> {
     Ok(ToolCommand { program, args })
 }
 
+/// Only a shell can have idle prompt helpers.
+pub enum Launch {
+    /// A prompt waiting for commands.
+    Shell(ToolCommand),
+    /// A program that counts as work even before the first key.
+    Program(ToolCommand),
+}
+
 /// Starts on a worker. `register` gets the session leader and must return success only after the interface
 /// records it and the caller rechecks trust and cancellation. An error or a lost connection cancels the start.
 pub fn start(
     root: &Path,
     folder: &Path,
-    command: ToolCommand,
+    launch: Launch,
     mut changes: HashMap<String, Option<String>>,
     size: WindowSize,
     register: impl FnOnce(u32) -> io::Result<()>,
 ) -> io::Result<Terminal> {
+    let (command, shell) = match launch {
+        Launch::Shell(command) => (command, true),
+        Launch::Program(command) => (command, false),
+    };
     if !Path::new(&command.program).is_absolute() {
         return Err(Error::other("the terminal needs the full path to the program"));
     }
@@ -83,7 +95,7 @@ pub fn start(
         env: HashMap::from([(CHANGES.into(), serde_json::to_string(&changes)?)]),
         ..Default::default()
     };
-    let mut terminal = Terminal::open(&options, size)?;
+    let mut terminal = Terminal::open(&options, size, shell)?;
     terminal.ready()?;
     register(terminal.leader())?;
     if root.canonicalize()? != project

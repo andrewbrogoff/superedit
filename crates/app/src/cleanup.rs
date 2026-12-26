@@ -99,11 +99,18 @@ impl Groups {
 
     /// Kills all of them. `backend` is the number of the backend that started them.
     pub fn kill(&self, backend: u32) {
-        let running = std::mem::take(&mut *self.0.lock().expect(NEVER_POISONED));
+        let running = self.0.lock().expect(NEVER_POISONED);
         let groups = running.debugged.iter().chain(&running.others);
         groups.filter(|group| !is_stranger(**group, backend)).for_each(|group| kill_group(*group));
+        drop(running);
         #[cfg(unix)]
-        match backend::terminal::end_sessions(&running.terminals.into_values().collect::<Vec<_>>()) {
+        self.end_terminals();
+    }
+
+    #[cfg(unix)]
+    pub fn end_terminals(&self) {
+        let sessions = std::mem::take(&mut self.0.lock().expect(NEVER_POISONED).terminals);
+        match backend::terminal::end_sessions(&sessions.into_values().collect::<Vec<_>>()) {
             Ok(left) if left.is_empty() => {}
             Ok(left) => drop(writeln!(io::stderr(), "Still running in the terminal: {}", left.join(", "))),
             Err(error) => drop(writeln!(io::stderr(), "Cannot check the terminal: {error}")),

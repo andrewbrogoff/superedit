@@ -1,6 +1,6 @@
 //! Read a program's name and identity from the system. Neither format needs its arguments.
 
-#[derive(Debug)]
+#[derive(Clone)]
 pub struct Program {
     pub number: i32,
     pub parent: i32,
@@ -17,7 +17,10 @@ pub fn stat(line: &str) -> Option<Program> {
     let mut fields = rest.split_ascii_whitespace();
     let zombie = fields.next()? == "Z";
     let parent = fields.next()?.parse().ok()?;
-    let start = fields.nth(17)?.parse::<u64>().ok()?; // Field 22, in clock ticks from boot.
+    // The main thread can have exited while the others are still working.
+    let threads = fields.nth(15)?.parse::<u32>().ok()?;
+    let zombie = zombie && threads <= 1;
+    let start = fields.nth(1)?.parse::<u64>().ok()?; // Field 22, in clock ticks from boot.
     Some(Program { number: number.parse().ok()?, parent, start: start.to_string(), zombie, name: name.into() })
 }
 

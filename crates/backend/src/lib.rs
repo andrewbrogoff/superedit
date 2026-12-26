@@ -108,6 +108,8 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 struct Dispatcher {
     #[cfg(unix)]
     terminals: terminal::Terminals,
+    #[cfg(unix)]
+    questions: Option<Worker>,
     files: Worker,
     saves: Worker,
     git: Worker,
@@ -131,6 +133,8 @@ impl Dispatcher {
         Self {
             #[cfg(unix)]
             terminals,
+            #[cfg(unix)]
+            questions: None,
             files: Worker::start(send.clone()),
             saves: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
@@ -159,7 +163,10 @@ impl Dispatcher {
     fn request(&mut self, id: u64, body: Request) {
         match body {
             #[cfg(unix)]
-            Request::Running { terminals } => self.files.run(id, self.terminals.running(terminals)),
+            Request::Running { terminals } => {
+                let worker = self.questions.get_or_insert_with(|| Worker::start(self.send.clone()));
+                worker.run(id, self.terminals.running(terminals));
+            }
             #[cfg(windows)]
             Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
             Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),

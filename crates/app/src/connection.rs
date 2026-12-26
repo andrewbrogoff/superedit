@@ -151,7 +151,13 @@ impl Guard {
         if was_let_go {
             // The backend was asked to end, and ends everything else before itself. So there is nothing more to wait for then.
             let asked = Instant::now();
-            while !self.ends_soon() && asked.elapsed() <= PATIENCE {}
+            while asked.elapsed() < PATIENCE && !self.ends_soon() {
+                // A frozen backend must leave time for a whole sweep within the same wait.
+                #[cfg(unix)]
+                if asked.elapsed() + backend::terminal::SWEEP >= PATIENCE {
+                    self.groups.end_terminals();
+                }
+            }
             self.groups.kill(self.backend.id());
         } else {
             // The debugged program and a commit must go in any case. Soon their numbers could belong to strangers.

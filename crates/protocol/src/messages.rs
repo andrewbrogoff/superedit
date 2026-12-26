@@ -281,7 +281,7 @@ pub enum Event {
     TerminalEnded {
         /// The start request number.
         id: u64,
-        /// Empty on success. Otherwise names any programs left running.
+        /// Empty on success. Otherwise the error or the names of programs left running.
         reason: String,
     },
     /// Where the debugger really put the breakpoints of one file.

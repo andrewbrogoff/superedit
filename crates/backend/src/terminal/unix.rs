@@ -17,7 +17,7 @@ use std::thread;
 pub struct Terminal {
     device: Option<tty::Pty>,
     session: Option<Session>,
-    helpers: Option<HashMap<i32, String>>,
+    prompt: Option<HashMap<i32, (String, String)>>,
     exit: Option<OwnedFd>,
     remaining: PollFlags,
 }
@@ -36,14 +36,14 @@ pub struct Activity {
 }
 
 impl Terminal {
-    pub(super) fn open(options: &tty::Options, size: WindowSize) -> io::Result<Self> {
+    pub(super) fn open(options: &tty::Options, size: WindowSize, shell: bool) -> io::Result<Self> {
         check_size(size)?;
         let device = tty::new(options, size, 0)?;
         let leader = Pid::from_child(device.child());
         let mut terminal = Self {
             device: Some(device),
             session: None,
-            helpers: None,
+            prompt: (!shell).then(HashMap::new),
             exit: None,
             remaining: PollFlags::IN.union(PollFlags::OUT),
         };
@@ -61,15 +61,22 @@ impl Terminal {
         Ok(())
     }
 
-    /// Programs to name before closing. Until the first input, only the prompt has started anything.
+    /// Programs to name before closing. A shell replaced by exec keeps its process number and start time.
     pub fn programs(&self) -> io::Result<Vec<String>> {
-        let (Some(session), Some(helpers)) = (&self.session, &self.helpers) else { return Ok(Vec::new()) };
-        Ok(session
-            .members()?
-            .into_iter()
-            .filter(|p| p.number as u32 != self.leader() && helpers.get(&p.number) != Some(&p.start))
-            .map(|p| p.name)
-            .collect())
+        let (Some(session), Some(prompt)) = (&self.session, &self.prompt) else { return Ok(Vec::new()) };
+        let mut names = Vec::new();
+        for member in session.members()? {
+            if let Some((start, name)) = prompt.get(&member.number)
+                && *start == member.start
+                && (member.number as u32 != self.leader() || *name == member.name)
+            {
+                continue;
+            }
+            names.push(member.name);
+        }
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
     }
 
     /// End all jobs before reporting that the terminal ended. Keep the device for any last output.
@@ -132,10 +139,10 @@ impl Terminal {
             }
         }
         if events.contains(PollFlags::OUT) {
-            if self.helpers.is_none()
+            if self.prompt.is_none()
                 && let Some(session) = &self.session
             {
-                self.helpers = Some(session.members()?.into_iter().map(|p| (p.number, p.start)).collect());
+                self.prompt = Some(session.members()?.into_iter().map(|p| (p.number, (p.start, p.name))).collect());
             }
             match rustix::io::write(self.device().file(), input) {
                 Ok(count) => activity.written = count,
