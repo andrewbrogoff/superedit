@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -75,7 +75,7 @@ impl Search {
     fn run(&mut self, folder: &str, query: &Query, only: &str, unsaved: &[String]) -> Result<Response, Failure> {
         let (mut left_out, mut more) = (BTreeMap::new(), false);
         if query.text.is_empty() {
-            return Ok(Response::Searched { left_out: Vec::new(), more });
+            return Ok(Response::Searched { left_out: Vec::new(), unread: 0, more });
         }
         let pattern = Pattern::new(query).map_err(Failure::Unsupported)?;
         let only = only_in(folder, only)?;
@@ -85,11 +85,16 @@ impl Search {
         let is_over = AtomicBool::new(false);
         let wanted = self.wanted.clone();
         let goes_on = || wanted.strong_count() > 0 && !is_over.load(Relaxed);
+        let unread = AtomicU32::new(0);
         let files = walker(folder.into()).take_while(|_| goes_on()).filter_map(|entry| {
-            // What the walk does not read has no path here, so it counts as not read.
-            let Some(entry) = entry else { return Some(Default::default()) };
+            // An error that names no folder counts, like a folder that holds everything.
+            let count = |unread_folder: PathBuf| {
+                let inside = unread_folder.strip_prefix(folder).unwrap_or(Path::new(""));
+                unread.fetch_add(u32::from(only.may_take_below(inside)), Relaxed);
+            };
+            let entry = entry.map_err(count).ok()?;
             let name = file_in(Path::new(folder), &entry)?;
-            (!only.matched(&name, false).is_ignore()).then(|| (name, entry.into_path()))
+            only.takes(&name).then(|| (name, entry.into_path()))
         });
         thread::scope(|scope| {
             let (mut jobs, mut answers) = (Vec::new(), Vec::new());
@@ -140,6 +145,7 @@ impl Search {
         self.send_part();
         Ok(Response::Searched {
             left_out: left_out.into_iter().map(|(reason, count)| (reason.into(), count)).collect(),
+            unread: unread.into_inner(),
             more,
         })
     }
@@ -196,12 +202,34 @@ fn size(json: serde_json::Result<String>) -> usize {
     json.map_or(0, |json| json.len() + 1)
 }
 
+/// What "Only in" lets in.
+struct Only {
+    patterns: Override,
+    /// The paths that were meant letter for letter, if nothing else lets files in. Then no other folder holds what is wanted.
+    places: Option<Vec<String>>,
+}
+
+impl Only {
+    fn takes(&self, file: &str) -> bool {
+        !self.patterns.matched(file, false).is_ignore()
+    }
+
+    /// Whether files below this folder would be searched. A pattern such as `*.rs` can fit a file anywhere.
+    fn may_take_below(&self, folder: &Path) -> bool {
+        let is_near = |place: &String| folder.starts_with(place) || Path::new(place).starts_with(folder);
+        let is_left_out = self.patterns.matched(folder, true).is_ignore();
+        !is_left_out && self.places.as_ref().is_none_or(|places| places.iter().any(is_near))
+    }
+}
+
 /// Reads "Only in" as the `ignore` crate reads the patterns of a command line: those with `!` leave paths out, and if there are
-/// others, only what fits one of them is searched. A typed `\` is a `/`, and a name also stands for all that is in a folder of that name.
+/// others, only what fits one of them is searched. A typed `\` is a `/`, and a name also stands for all that is in a folder of that
+/// name: `src` and `src/` are folders. But as with `rg -g '*.rs'`, a `*` in the last part names files and no folder `lit.rs`, unless
+/// a `/` ends the pattern, which then names folders only.
 ///
 /// What starts with `/` and is there below the folder is meant letter for letter. The tree gives such a path, and a folder can be
 /// named `[id]`, `{x}`, `!top` or `a, b`.
-fn only_in(folder: &str, only: &str) -> Result<Override, Failure> {
+fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
     let is_there = |typed: &str| typed.strip_prefix('/').is_some_and(|path| Path::new(folder).join(path).exists());
     // A comma in `*.{ts,tsx}` is part of the pattern.
     let mut depth = 0;
@@ -215,22 +243,46 @@ fn only_in(folder: &str, only: &str) -> Result<Override, Failure> {
     // The last pattern that fits a path decides, and what is left out stays out wherever it was typed.
     typed.sort_by_key(|(leaves_out, _)| *leaves_out);
     let mut patterns = OverrideBuilder::new(folder);
+    let (mut places, mut fits_anywhere) = (Vec::new(), false);
     for (leaves_out, typed) in typed {
         let (not, typed) = if leaves_out { ("!", &typed[1..]) } else { ("", typed) };
         // As a shell completes it.
         let typed = typed.strip_prefix("./").map_or(typed.into(), |rest| format!("/{rest}"));
-        let path =
-            if is_there(&typed) { literal(&typed.replace(MAIN_SEPARATOR, "/")) } else { typed.replace('\\', "/") };
-        let path = path.trim_end_matches('/');
+        let is_literal = is_there(&typed);
+        let typed = typed.replace(if is_literal { MAIN_SEPARATOR } else { '\\' }, "/");
+        let names_files = !is_literal && typed.rsplit('/').next().is_some_and(|last| last.contains('*'));
+        let path = typed.trim_end_matches('/');
+        if path.is_empty() {
+            continue;
+        }
+        match is_literal {
+            true if !leaves_out => {
+                let place = Path::new(folder).join(path.trim_start_matches('/'));
+                let is_link = |above: &Path| above.is_symlink() && above.is_dir();
+                if place.ancestors().take_while(|above| *above != Path::new(folder)).any(is_link) {
+                    return Err(Failure::Unsupported(BEHIND_LINK.into()));
+                }
+                places.push(path.trim_start_matches('/').to_string());
+            }
+            _ => fits_anywhere |= !leaves_out,
+        }
+        let path = if is_literal { literal(path) } else { path.into() };
         // With a `/` in it, a pattern counts from the searched folder on, and otherwise in every folder.
         let inside = if path.contains('/') { format!("{not}{path}/**") } else { format!("{not}**/{path}/**") };
-        for pattern in [format!("{not}{path}"), inside].iter().filter(|_| !path.is_empty()) {
+        let name = (!typed.ends_with('/')).then(|| format!("{not}{path}"));
+        for pattern in name.into_iter().chain((!names_files).then_some(inside)) {
             let wrong = |error| Failure::Unsupported(format!("\u{201c}Only in\u{201d} cannot be read: {error}"));
-            patterns.add(pattern).map_err(wrong)?;
+            patterns.add(&pattern).map_err(wrong)?;
         }
     }
-    patterns.build().map_err(|error| Failure::Unsupported(error.to_string()))
+    let patterns = patterns.build().map_err(|error| Failure::Unsupported(error.to_string()))?;
+    Ok(Only { patterns, places: (!fits_anywhere && !places.is_empty()).then_some(places) })
 }
+
+/// The walk follows no link to a folder, so that it finds no file twice and never goes in a circle. Without this, the user
+/// who chose such a folder in the tree would only see that nothing was found.
+const BEHIND_LINK: &str =
+    "\u{201c}Only in\u{201d} names a link to a folder, and what is behind such a link is not searched.";
 
 /// A pattern that fits this path and nothing else.
 fn literal(path: &str) -> String {

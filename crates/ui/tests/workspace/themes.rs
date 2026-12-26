@@ -269,7 +269,10 @@ impl Window {
         let place = |utf16| text::Point { line: 1, utf16 };
         let line = text::Match { start: place(6), end: place(11), text: "it is found here".into(), cut: 0 };
         self.fake.send(Event::Found { id, files: vec![FileMatches { path: "a.rs".into(), lines: vec![line] }] });
-        self.fake.respond(id, Ok(Response::Searched { left_out: vec![("not text in UTF-8".into(), 1)], more: false }));
+        self.fake.respond(
+            id,
+            Ok(Response::Searched { left_out: vec![("not text in UTF-8".into(), 1)], unread: 0, more: false }),
+        );
         self.settle();
     }
 

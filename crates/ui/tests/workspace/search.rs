@@ -66,7 +66,7 @@ fn found_one() -> Vec<FileMatches> {
 }
 
 fn all_searched() -> Result<Response, Failure> {
-    Ok(Response::Searched { left_out: Vec::new(), more: false })
+    Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: false })
 }
 
 /// Opens the panel, looks for `one`, and lets the backend find it in two files.
@@ -235,6 +235,75 @@ fn a_document_with_unsaved_text_is_searched_as_it_is() {
     assert_eq!(unsaved, ["a.rs", "src/b.rs"]);
 }
 
+/// The rows of the search before are still in the list when the first lines of the next one come.
+#[test]
+fn the_rows_of_the_search_before_take_no_room_from_the_next_one() {
+    let lines = |count: u32| (0..count).map(|number| line(number, "o", "o")).collect::<Vec<_>>();
+    let (fake, mut screen) = open();
+    screen.type_text("x ").press("ctrl-shift-f").type_text("o").press("enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::Found { id, files: vec![file("c", lines(10_000))] }, &mut screen);
+    fake.respond(id, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true }));
+    screen.cx.run_until_parked();
+    says(&mut screen, "More than 10,000 lines. Narrow the search.");
+
+    // The same again: the document with unsaved text comes first, and both of its lines have room.
+    screen.press("enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::Found { id, files: vec![file("a.rs", Vec::new()), file("c", lines(9_998))] }, &mut screen);
+    fake.respond(id, all_searched());
+    screen.cx.run_until_parked();
+    says(&mut screen, "10,000 lines in 2 files");
+
+    // And with more letters, after a full list.
+    screen.type_text("ne").press("enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::Found { id, files: vec![file("a.rs", Vec::new()), found_one().remove(1)] }, &mut screen);
+    fake.respond(id, all_searched());
+    screen.cx.run_until_parked();
+    says(&mut screen, "3 lines in 2 files");
+    assert!(screen.sees("found:a.rs:2:one:let two = one();"));
+}
+
+/// The first has to wait until the text of a document is searched, and the second waits behind it.
+#[test]
+fn messages_that_arrive_together_are_added_in_their_order() {
+    let (fake, mut screen) = open();
+    screen.type_text("x ").press("ctrl-shift-f").type_text("one").press("enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.send(Event::Found { id, files: vec![file("a.rs", Vec::new())] });
+    fake.send(Event::Found { id, files: found_one()[1..].to_vec() });
+    fake.respond(id, all_searched());
+    screen.cx.run_until_parked();
+    says(&mut screen, "3 lines in 2 files");
+    let (first, last) = ("found:a.rs:1:one:x fn one() {}", format!("found:{}:1:one:one more", inside("src/b.rs")));
+    assert!(screen.place(first).unwrap().y < screen.place(&last).unwrap().y);
+}
+
+/// The window still searches the text of a document for the search before, and the user asks for the next one. However far that
+/// work has come by then, it adds nothing more: the list keeps what it shows until the first lines of the new search arrive.
+#[test]
+fn a_new_search_takes_no_lines_of_the_one_before() {
+    for steps in 0..12 {
+        let (fake, mut screen) = open();
+        screen.type_text("x ").press("ctrl-shift-f").type_text("one").press("enter");
+        let (id, _) = last(&fake, &mut screen);
+        fake.send(Event::Found { id, files: vec![file("a.rs", Vec::new()), found_one().remove(1)] });
+        for _ in 0..steps {
+            screen.cx.executor().tick();
+        }
+        screen.press("enter");
+        let (next, _) = last(&fake, &mut screen);
+        assert_ne!(next, id);
+        // With a line of the search before, it would count the lines here.
+        assert!(screen.sees("search says:Searching…"), "after {steps} steps");
+        fake.say(Event::Found { id: next, files: found_one()[..1].to_vec() }, &mut screen);
+        fake.respond(next, all_searched());
+        screen.cx.run_until_parked();
+        assert!(screen.sees("search says:2 lines in 1 file"), "after {steps} steps");
+    }
+}
+
 #[test]
 fn the_list_ends_at_10_000_lines_or_4_mib() {
     let lines = |count: u32, text: &str| (0..count).map(|number| line(number, text, "o")).collect::<Vec<_>>();
@@ -242,7 +311,7 @@ fn the_list_ends_at_10_000_lines_or_4_mib() {
     screen.press("ctrl-shift-f").type_text("o").press("enter");
     let (id, _) = last(&fake, &mut screen);
     fake.say(Event::Found { id, files: vec![file("c", lines(10_000, "o"))] }, &mut screen);
-    fake.respond(id, Ok(Response::Searched { left_out: Vec::new(), more: true }));
+    fake.respond(id, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true }));
     screen.cx.run_until_parked();
     says(&mut screen, "More than 10,000 lines. Narrow the search.");
 
@@ -254,8 +323,10 @@ fn the_list_ends_at_10_000_lines_or_4_mib() {
     // Only the first of its two lines fits, and the second says that there are more.
     let files = vec![file("0", lines(9_999, "o")), file("a.rs", Vec::new())];
     fake.say(Event::Found { id, files }, &mut screen);
-    says(&mut screen, "Searching… 10,000 lines in 2 files");
-    fake.respond(id, Ok(Response::Searched { left_out: vec![("could not be read".into(), 1)], more: false }));
+    // A full list says so at once, and not only when the backend is through.
+    says(&mut screen, "More than 10,000 lines. Narrow the search.");
+    let left_out = vec![("could not be read".into(), 1)];
+    fake.respond(id, Ok(Response::Searched { left_out, unread: 0, more: false }));
     screen.cx.run_until_parked();
     says(&mut screen, "More than 10,000 lines. Narrow the search.");
     assert!(screen.sees("left out:1 file was not searched:1 could not be read"));
@@ -282,7 +353,7 @@ fn the_list_ends_at_10_000_lines_or_4_mib() {
     fitting.push(line(8_405, &rest, "o"));
     fake.say(Event::Found { id, files: vec![file("c", fitting)] }, &mut screen);
     fake.say(Event::Found { id, files: vec![file("c", vec![line(8_406, "o", "o")])] }, &mut screen);
-    says(&mut screen, "Searching… 8,406 lines in 1 file");
+    says(&mut screen, "More than 4 MiB of lines. Narrow the search.");
     fake.respond(id, all_searched());
     screen.cx.run_until_parked();
     says(&mut screen, "More than 4 MiB of lines. Narrow the search.");
@@ -306,13 +377,16 @@ fn the_head_says_what_became_of_the_search() {
     screen.press("ctrl-shift-f").type_text("(a");
     answer(&mut screen, all_searched());
     says(&mut screen, "No file has this text. Ignored files are not searched.");
-    assert!(!screen.sees("button:Search again"));
+    assert!(!screen.sees("button:Search again") && !screen.sees("unread:0 folders were not read"));
 
     let left_out = vec![("larger than 8 MiB".into(), 2), ("not text in UTF-8".into(), 1)];
-    answer(&mut screen, Ok(Response::Searched { left_out, more: false }));
+    answer(&mut screen, Ok(Response::Searched { left_out, unread: 2, more: false }));
     assert!(screen.sees("left out:3 files were not searched:2 larger than 8 MiB, 1 not text in UTF-8"));
-    answer(&mut screen, Ok(Response::Searched { left_out: vec![("could not be read".into(), 1)], more: false }));
+    assert!(screen.sees("unread:2 folders were not read"));
+    let left_out = vec![("could not be read".into(), 1)];
+    answer(&mut screen, Ok(Response::Searched { left_out, unread: 1, more: false }));
     assert!(screen.sees("left out:1 file was not searched:1 could not be read"));
+    assert!(screen.sees("unread:1 folder was not read") && !screen.sees("unread:2 folders were not read"));
 
     // What is wrong with an expression is under the field, as in the bar that finds text in one document.
     let wrong = "This is not a valid regular expression: unclosed group";
@@ -324,6 +398,7 @@ fn the_head_says_what_became_of_the_search() {
     assert!(
         screen.sees(&format!("mistake:{wrong}"))
             && !screen.sees("left out:1 file was not searched:1 could not be read")
+            && !screen.sees("unread:1 folder was not read")
     );
     says(&mut screen, "");
 
@@ -399,6 +474,42 @@ fn search_again_is_offered_when_a_file_of_the_list_has_changed() {
     assert!(!screen.sees("●:a.rs") && !changed(&mut screen));
     screen.press("ctrl-f4");
     assert!(!screen.sees("front:a.rs") && !changed(&mut screen), "its file is as the tab was");
+}
+
+/// Another program gives `src` another name. The watcher names the folder alone, and the row of `src/b.rs` leads nowhere.
+#[test]
+fn search_again_is_offered_when_a_folder_above_a_file_has_changed() {
+    let (fake, mut screen, _) = search_one();
+    let changed = |screen: &mut Screen| screen.sees("files have changed");
+    // A folder that begins with the same letters is another one, and so is a file beside the one in the list.
+    for other in ["sr", "src/b", "src/b.rs/deeper", "a.rs2"] {
+        fake.say(Event::FileChanged { path: path(other), stamp: None }, &mut screen);
+        assert!(!changed(&mut screen), "{other}");
+    }
+    fake.say(Event::FileChanged { path: path("src"), stamp: None }, &mut screen);
+    assert!(changed(&mut screen));
+
+    // Also when it changes before the lines of its files arrive.
+    screen.click("button:Search again");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::FileChanged { path: path("src"), stamp: None }, &mut screen);
+    fake.say(Event::Found { id, files: found_one()[..1].to_vec() }, &mut screen);
+    assert!(!changed(&mut screen), "only a.rs is in the list");
+    fake.say(Event::Found { id, files: found_one()[1..].to_vec() }, &mut screen);
+    assert!(changed(&mut screen));
+    // The next search forgets it with the rows.
+    screen.click("button:Search again");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::Found { id, files: found_one() }, &mut screen);
+    assert!(!changed(&mut screen));
+    // And a folder counts for the files that the list has now.
+    screen.press("escape alt-3 enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::Found { id, files: found_one()[..1].to_vec() }, &mut screen);
+    fake.respond(id, all_searched());
+    fake.say(Event::FileChanged { path: path("src"), stamp: None }, &mut screen);
+    says(&mut screen, "2 lines in 1 file");
+    assert!(!changed(&mut screen));
 }
 
 /// The backend has read a file, or the window has taken a text, and the lines come later. What changes in between is not in them.
@@ -529,7 +640,16 @@ fn the_bar_that_finds_text_searches_the_same_in_all_files() {
     assert_eq!(asked(&fake, &mut screen).len(), count + 1);
     screen.press("ctrl-shift-f");
     assert!(screen.sees("Search:n"));
-    assert_eq!(asked(&fake, &mut screen).pop().unwrap().1, Query { text: "n".into(), ..case });
+    let (id, query, ..) = asked(&fake, &mut screen).pop().unwrap();
+    assert_eq!(query, Query { text: "n".into(), ..case });
+
+    // An empty bar brings nothing along: the field and the list stay as they were.
+    fake.say(Event::Found { id, files: found_one() }, &mut screen);
+    fake.respond(id, all_searched());
+    let (count, ends) = (asked(&fake, &mut screen).len(), ended(&fake, &mut screen));
+    screen.press("escape ctrl-f ctrl-a backspace").wait(250).press("ctrl-shift-f");
+    assert!(screen.sees("Find:") && screen.sees("Search:n") && screen.sees("found:a.rs:1:one:fn one() {}"));
+    assert_eq!((asked(&fake, &mut screen).len(), ended(&fake, &mut screen)), (count, ends));
 }
 
 /// The backend takes a path with `/` at its start letter for letter, if it is there. Its tests say what is found.

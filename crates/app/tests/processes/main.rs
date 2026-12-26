@@ -449,7 +449,7 @@ fn search_in_all_files() {
             ToUi::Event(_) => {}
         }
     };
-    assert_eq!(answer, Ok(Response::Searched { left_out: Vec::new(), more: false }));
+    assert_eq!(answer, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: false }));
     let places: Vec<_> = found.iter().map(|file| (&*file.path, file.lines[0].start, &*file.lines[0].text)).collect();
     assert_eq!(places, [("inside/words.txt", text::Point { line: 1, utf16: 4 }, "two needles")]);
     superedit.end();

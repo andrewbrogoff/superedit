@@ -217,7 +217,7 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
     Done, Entries(Vec<Entry>), Paths { more: bool, left_out: u32 }, // left_out: folders that were not read
-    Searched { left_out: Vec<(String, u32)>, more: bool },       // left_out: how many files were not searched, for each reason
+    Searched { left_out: Vec<(String, u32)>, unread: u32, more: bool }, // files not searched for each reason, and folders not read
     File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed

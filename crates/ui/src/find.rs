@@ -115,9 +115,9 @@ impl Find {
         }
     }
 
-    /// What the bar looks for, if the keyboard is in it.
+    /// What the bar looks for, if the keyboard is in it and something was typed.
     pub(crate) fn typed(&self, window: &Window, cx: &App) -> Option<Query> {
-        self.focus.contains_focused(window, cx).then(|| self.query.clone())
+        (self.focus.contains_focused(window, cx) && !self.query.text.is_empty()).then(|| self.query.clone())
     }
 }
 

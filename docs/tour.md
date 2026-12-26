@@ -267,11 +267,11 @@ small window lists them. Each edit moves the places on the way back along with t
 1. When a folder is opened, and each time the box opens, `list_files` in [`go_to`](../crates/ui/src/go_to.rs) asks the backend for all files.
    [`walk`](../crates/backend/src/walk.rs) finds them on a thread of its own, so a save never waits for it. It sends them in `Paths` events of at most 256 KiB,
    because all of them can be too large for one message, and other answers get their turn in between. A new request ends the walk before.
-   `walker` does not read a folder of another user, or one whose rules never end or are longer than 256 KiB. It counts them, and the answer says how many.
+   `walker` does not read a folder of another user, or one whose rules never end or are longer than 256 KiB. It names them, and the answer says how many there are.
 2. `files_came` collects the parts. The old list serves until `files_are_complete` puts the new one in its place.
    If the box was opened while the first list was still coming, that asks once more, because a file made meanwhile can be missing.
 3. The box is a [`Picker`](../crates/ui/src/picker.rs): a field, a list and a line of news. It knows nothing about files, and reports what the user does as `Picked`.
-   If folders were not read, the news say so in the words of the Search panel, because the file may be in one of them.
+   If folders were not read, the news say so in the words of the Search panel, also beside "No file fits", because the file may be in one of them.
    Going to a line uses the same box without a list.
 4. With each letter, `search_files` has [`best`](../crates/ui/src/fit.rs) find the files that fit, on another thread. A newer search ends the one before.
    Without a letter, the list has the files that were in front lately, which `note_front` collects before each drawing.
@@ -291,15 +291,16 @@ small window lists them. Each edit moves the places on the way back along with t
 4. In the backend, [`search`](../crates/backend/src/search.rs) goes through the files of [`walk`](../crates/backend/src/walk.rs), which gives the names of each folder in order.
    One thread deals the files out to four that read and search them, and `run` takes their answers in the same turn. So the lines come in the order of the paths.
    `only_in` reads "Only in" with the `ignore` crate, and takes a path that starts with `/` and is there letter for letter. `look_in` says why a file is left out.
-   A file with unsaved text is not read: it comes without lines.
+   A file with unsaved text is not read: it comes without lines. A folder that `walker` does not read is counted if `Only::may_take_below` says that
+   files in it were wanted.
 5. `next` and `add` send the lines in `Found` events of at most 256 KiB: the first at once, and then one when it is full or 100 ms have passed.
    At 10,000 lines or 4 MiB the search ends.
    The next `Search` drops the `Handle` of the one before, which then ends at the next file, line or match and answers `Stale`. A `Search` for nothing only ends it.
 6. `lines_were_found` drops lines of an older request, and the others wait their turn. For a file without lines, `search_unsaved` searches the text that was taken,
-   on another thread, with `Pattern::lines` of [`text`](../crates/text/src/search.rs) and for as many lines as the list still takes. `add_found` counts them against
-   the same limits and adds the rows at the end of the list. `files_were_searched` takes the answer: what was left out, and whether there were more lines.
-7. Enter on a row calls `open_found`, which calls `open_file` with the place of the match. `search_saw_edit` and `search_saw_change` note each file that changes
-   from the moment when the search took its texts. If such a file has rows, the head offers "Search again".
+   on another thread, with `Pattern::lines` of [`text`](../crates/text/src/search.rs) and for as many lines as the list still takes, once the rows of the search before are gone. `add_found` counts them against
+   the same limits and adds the rows at the end of the list. `files_were_searched` takes the answer: which files were left out, how many folders were not read, and whether there were more lines.
+7. Enter on a row calls `open_found`, which calls `open_file` with the place of the match. `search_saw_edit` and `search_saw_change` note each file and folder that changes
+   from the moment when the search took its texts. If such a file has rows, or a file below such a folder, the head offers "Search again".
 
 ## Renaming something
 

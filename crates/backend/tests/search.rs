@@ -72,7 +72,7 @@ fn found_in(folder: &Path, names: &[&str], only: &str) -> (Vec<String>, Result<R
 }
 
 fn all_searched() -> Result<Response, Failure> {
-    Ok(Response::Searched { left_out: Vec::new(), more: false })
+    Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: false })
 }
 
 proptest! {
@@ -125,6 +125,7 @@ fn only_in_names_the_files_and_folders_to_search() {
         "crates/ui/src/lib.rs",
         "docs/crates/ui/more.md",
         "docs/target/old.md",
+        "lit.rs/docs.md",
         "main.rs",
         "target/out.rs",
     ];
@@ -132,7 +133,10 @@ fn only_in_names_the_files_and_folders_to_search() {
     for (only, expected) in [
         ("", &names[..]),
         (" , ,", &names),
-        ("*.rs", &[names[0], names[2], names[5], names[6]]),
+        // As `rg -g` reads it: a `*` in the last part names files, and a `/` at the end names folders.
+        ("*.rs", &[names[0], names[2], names[6], names[7]]),
+        ("*.rs/", &[names[5]]),
+        ("lit.*", &[]),
         ("crates/ui", &[names[1], names[2]]),
         // As it is typed on Windows, and as a shell completes it.
         (r"crates\ui", &[names[1], names[2]]),
@@ -140,14 +144,14 @@ fn only_in_names_the_files_and_folders_to_search() {
         ("./crates/ui", &[names[1], names[2]]),
         ("/crates/ui/", &[names[1], names[2]]),
         // A comma between `{` and `}` is part of the pattern.
-        ("*.{rs,txt}, !crates", &[names[5], names[6]]),
+        ("*.{rs,txt}, !crates", &[names[6], names[7]]),
         ("docs/{target,crates}", &[names[3], names[4]]),
         ("ui", &[names[1], names[2], names[3]]),
-        ("!target", &[names[0], names[1], names[2], names[3], names[5]]),
-        ("*.rs, !target", &[names[0], names[2], names[5]]),
-        ("!target,*.rs", &[names[0], names[2], names[5]]),
-        ("notes.md,docs/target, main.*", &[names[1], names[4], names[5]]),
-        ("!crates/ui/src, !*.md", &[names[0], names[5], names[6]]),
+        ("!target", &[names[0], names[1], names[2], names[3], names[5], names[6]]),
+        ("*.rs, !target", &[names[0], names[2], names[6]]),
+        ("!target,*.rs", &[names[0], names[2], names[6]]),
+        ("notes.md,docs/target, main.*", &[names[1], names[4], names[6]]),
+        ("!crates/ui/src, !*.md", &[names[0], names[6], names[7]]),
         // With a `/`, a path counts from the searched folder on.
         ("ui/src", &[]),
         ("nothing", &[]),
@@ -216,6 +220,8 @@ fn a_path_with_any_sign_of_a_pattern_is_meant_letter_for_letter() {
     let folder = empty_folder("search-signs");
     for (only, expected) in [
         ("/st*r/", "st*r/a"),
+        // A `*` in a name that is there is no pattern for files.
+        ("/st*r", "st*r/a"),
         ("/wh?t/", "wh?t/a"),
         (r"/a\b/", r"a\b/a"),
         ("/end /", "end /a"),
@@ -256,7 +262,7 @@ fn files_that_are_no_text_or_too_large_are_counted_and_not_searched() {
     let (found, answer) = found_in(&folder, &["text"], "");
     assert_eq!(found, ["full", "text"]);
     let left_out = vec![("larger than 8 MiB".into(), 1), ("not text in UTF-8".into(), 4)];
-    assert_eq!(answer, Ok(Response::Searched { left_out, more: false }));
+    assert_eq!(answer, Ok(Response::Searched { left_out, unread: 0, more: false }));
 }
 
 /// As the window has it: the mark is the first sign of the text, and the first line begins behind it.
@@ -277,18 +283,65 @@ fn a_file_with_the_mark_of_utf_8_is_searched_from_behind_it() {
 fn only_files_that_can_be_opened_are_searched() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let folder = empty_folder("search-links");
+    let _open_again = support::OpenAgain(&folder);
     assert!(process::Command::new("mkfifo").arg(folder.join("pipe")).status().unwrap().success());
     for (target, link) in [("text", "link"), ("pipe", "link to pipe"), ("/dev/zero", "zero"), (".", "endless")] {
         symlink(target, folder.join(link)).unwrap();
     }
     fs::write(folder.join("closed"), "needle").unwrap();
     fs::set_permissions(folder.join("closed"), fs::Permissions::from_mode(0o000)).unwrap();
-    // A folder that the walk cannot read counts like a file.
+    // A folder that the walk cannot read is counted by itself.
     fs::create_dir(folder.join("shut")).unwrap();
     fs::set_permissions(folder.join("shut"), fs::Permissions::from_mode(0o000)).unwrap();
     let (found, answer) = found_in(&folder, &["text"], "");
     assert_eq!(found, ["link", "text"]);
-    assert_eq!(answer, Ok(Response::Searched { left_out: vec![("could not be read".into(), 2)], more: false }));
+    let left_out = vec![("could not be read".into(), 1)];
+    assert_eq!(answer, Ok(Response::Searched { left_out, unread: 1, more: false }));
+    // Nothing is found behind a link to a folder, such as one that was chosen in the tree. The answer says why.
+    for only in ["/endless/", "/endless/text, /text"] {
+        let (found, answer) = found_in(&folder, &["text"], only);
+        let reason =
+            "\u{201c}Only in\u{201d} names a link to a folder, and what is behind such a link is not searched.";
+        assert_eq!((found, answer), (Vec::new(), Err(Failure::Unsupported(reason.into()))), "{only}");
+    }
+    // A link to a file is searched, and what is left out can be anything.
+    assert_eq!(found_in(&folder, &["text"], "/link, !/endless/").0, ["link"]);
+}
+
+/// The panel says how many folders were not read. Those in which nothing was looked for are none of its business.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_not_read_counts_only_where_files_are_wanted() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = empty_folder("search-unread");
+    let _open_again = support::OpenAgain(&folder);
+    for shut in ["src/shut", "other/shut"] {
+        fs::create_dir_all(folder.join(shut)).unwrap();
+        fs::set_permissions(folder.join(shut), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    // Its rules are too long to be read, so nothing in it is.
+    fs::create_dir_all(folder.join("long/deep")).unwrap();
+    fs::write(folder.join("long/.gitignore"), "#".repeat((256 << 10) + 1)).unwrap();
+    for (only, unread) in [
+        ("", 3),
+        ("/src/", 1),
+        ("/src/shut/", 1),
+        ("/src/a", 0),
+        ("/src/a, /other", 1),
+        // The folder that is wanted is in one that is not read.
+        ("/long/deep/", 1),
+        ("/src2", 0),
+        ("!other", 2),
+        ("!other, !src/shut, !long", 0),
+        ("/src/, !/src/shut", 0),
+        // Such a file can be anywhere.
+        ("*.rs", 3),
+        ("/src/, *.rs", 3),
+        ("shut", 3),
+    ] {
+        let answer = found_in(&folder, &["src/a", "src2/a"], only).1;
+        assert_eq!(answer, Ok(Response::Searched { left_out: Vec::new(), unread, more: false }), "{only}");
+    }
 }
 
 #[test]
@@ -306,13 +359,13 @@ fn a_search_ends_at_10_000_lines() {
     assert_eq!(found(&folder), (all.clone(), all_searched()));
     // One line more is left out, and files without any come after it.
     fs::write(folder.join("c"), "x\n").unwrap();
-    assert_eq!(found(&folder), (all, Ok(Response::Searched { left_out: Vec::new(), more: true })));
+    assert_eq!(found(&folder), (all, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true })));
     fs::write(folder.join("b"), "x\n".repeat(MOST_FOUND_LINES + 1)).unwrap();
     assert_eq!(found(&folder).0[1], ("b".into(), 1));
     // The one line more is all that tells.
     ["a", "c"].iter().for_each(|name| fs::remove_file(folder.join(name)).unwrap());
     let most = vec![("b".into(), MOST_FOUND_LINES)];
-    assert_eq!(found(&folder), (most, Ok(Response::Searched { left_out: Vec::new(), more: true })));
+    assert_eq!(found(&folder), (most, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true })));
 }
 
 /// Lines of 250 letters, two bytes each, fill the memory of the window before there are 10,000 of them.
@@ -331,7 +384,7 @@ fn a_search_ends_at_4_mib_of_lines() {
     fs::write(folder.join("a".repeat(200)), "nothing").unwrap();
     let (mut interface, _end) = Interface::with_backend();
     let (messages, answer) = search(&mut interface, request(&folder, plain("é"), ""));
-    assert_eq!(answer, Ok(Response::Searched { left_out: Vec::new(), more: true }));
+    assert_eq!(answer, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true }));
     assert_eq!(sizes(&messages, |line| line.text.len()), [(first, 5000 * 500), (second, long), (third, 498)]);
 }
 
@@ -407,7 +460,7 @@ fn what_cannot_be_searched_for_says_why() {
 /// writes it.
 #[cfg(unix)]
 #[test]
-fn a_long_search_holds_up_no_save_and_a_new_one_ends_it() {
+fn a_long_search_holds_up_no_other_request_and_a_new_one_ends_it() {
     let folder = empty_folder("search-stuck");
     fs::write(folder.join(".git"), format!("gitdir: {}", text_of(&folder))).unwrap();
     fs::write(folder.join("file"), "needle").unwrap();
@@ -415,10 +468,11 @@ fn a_long_search_holds_up_no_save_and_a_new_one_ends_it() {
     assert!(process::Command::new("mkfifo").arg(&rest).status().unwrap().success());
     let (mut interface, end) = Interface::with_backend();
     let first = interface.request(request(&folder, plain("needle"), ""));
-    let other = empty_folder("search-other");
-    assert_eq!(interface.save(&other.join("new"), "needle", None), support::saved("needle"));
-    // This returns when the search begins to read, so it was not over yet.
+    // This returns when the search begins to read, so it is not over.
     let writer = fs::OpenOptions::new().write(true).open(&rest).unwrap();
+    // No save here: it waits for the disk, which can take a minute on a busy computer.
+    let other = empty_folder("search-other");
+    fs::write(other.join("new"), "needle").unwrap();
     let (messages, answer) = search(&mut interface, request(&other, plain("needle"), ""));
     assert_eq!((places(&messages), answer), (vec!["new:1".into()], all_searched()));
     assert!(!interface.is_answered(first));

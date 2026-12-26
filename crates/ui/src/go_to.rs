@@ -11,7 +11,7 @@ use crate::find::with_commas;
 use crate::fit::best;
 use crate::keys::{GoToFile, GoToLine, ShiftTwice};
 use crate::picker::{Picked, Picker, Row};
-use crate::search::not_searched;
+use crate::search::not_read;
 use crate::tree::is_temporary;
 use crate::workspace::{Goal, Workspace};
 use gpui::{Context, Entity, FocusHandle, Task, Window, prelude::*};
@@ -257,9 +257,11 @@ impl Workspace {
         };
         let count = || listed.iter().map(|part| part.len()).sum::<usize>();
         let limit = || format!("Only the first {} files of this folder are listed.", with_commas(count()));
-        let nothing = || "No file fits. Those that Git ignores are not listed.".into();
-        let unread = || (files.left_out > 0).then(|| not_searched(files.left_out as usize));
-        files.problem.clone().or_else(|| files.more.then(limit)).or_else(unread).or_else(|| (!has_found).then(nothing))
+        let nothing = || (!has_found).then(|| "No file fits. Those that Git ignores are not listed.".to_string());
+        let unread = || (files.left_out > 0).then(|| format!("{}.", not_read(files.left_out)));
+        // Nothing may fit because the file is in a folder that was not read, so both are said.
+        let rest = || Some(nothing().into_iter().chain(unread()).collect::<Vec<_>>().join(" "));
+        files.problem.clone().or_else(|| files.more.then(limit)).or_else(rest).filter(|news| !news.is_empty())
     }
 
     /// Goes to the chosen file or the typed line.

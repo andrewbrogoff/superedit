@@ -9,8 +9,7 @@ use ignore::{DirEntry, WalkBuilder};
 use protocol::{Event, Failure, Response, ToUi};
 use std::fs::{self, Metadata};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::{iter, mem};
@@ -62,7 +61,7 @@ impl Walk {
             if self.wanted.strong_count() == 0 {
                 return Err(Failure::Stale);
             }
-            let Some(entry) = entry else {
+            let Ok(entry) = entry else {
                 left_out += 1;
                 continue;
             };
@@ -102,9 +101,9 @@ impl Walk {
 
 /// Goes through everything that is not left out, each folder by its names. So whoever shows what is found need not sort it.
 ///
-/// `None` stands for a folder that is not read: one of another user, or one whose rules never end or need too much memory. Those
-/// with such rules come at the end.
-pub fn walker(folder: PathBuf) -> impl Iterator<Item = Option<DirEntry>> {
+/// `Err` names a folder that is not read: one of another user, or one whose rules never end or need too much memory. Those with
+/// such rules come at the end.
+pub fn walker(folder: PathBuf) -> impl Iterator<Item = Result<DirEntry, PathBuf>> {
     let mut builder = WalkBuilder::new(&folder);
     builder.sort_by_file_name(Ord::cmp);
     // Outside a repository, the `.gitignore` files in the folder still say what is not worth finding. But one above it, such as in the
@@ -115,18 +114,26 @@ pub fn walker(folder: PathBuf) -> impl Iterator<Item = Option<DirEntry>> {
     builder.hidden(false).ignore(false);
     let has_rules = !folder.ancestors().any(has_too_many_rules);
     builder.git_ignore(has_rules).git_exclude(has_rules);
-    let unread = Arc::new(AtomicUsize::new(0));
-    let count = unread.clone();
+    let (unread, rest) = mpsc::channel();
     builder.filter_entry(move |entry| {
         let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
         let is_wanted = !is_ignored(&folder, entry.path()) && !(is_folder && is_another_copy(entry.path()));
         let is_unread = is_wanted && is_folder && has_too_many_rules(entry.path());
-        count.fetch_add(usize::from(is_unread), Relaxed);
+        if is_unread {
+            let _ = unread.send(entry.path().to_owned());
+        }
         is_wanted && !is_unread
     });
-    let rest =
-        iter::from_fn(move || unread.try_update(Relaxed, Relaxed, |count| count.checked_sub(1)).ok().map(|_| None));
-    builder.build().map(Result::ok).chain(rest)
+    let rest = iter::from_fn(move || rest.try_recv().ok().map(Err));
+    builder.build().map(|entry| entry.map_err(folder_of)).chain(rest)
+}
+
+/// The folder that the walk could not read, or no path if the error does not say.
+fn folder_of(error: ignore::Error) -> PathBuf {
+    match error {
+        ignore::Error::WithPath { path, .. } => path,
+        _ => PathBuf::new(),
+    }
 }
 
 /// Whether the rules of this folder could use up the memory, or reading them might never end. The `ignore` crate reads whatever is there,

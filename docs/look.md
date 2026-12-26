@@ -211,6 +211,7 @@ Rules for all of it:
   other, start words or are in its name. A path that is typed as it is comes before all others, and then a whole name, with or without its ending.
   The list has at most 100 files.
   An empty box lists the last files, so Ctrl+E and Enter switch between two. If Enter comes before the list does, the box waits for it.
+  If folders could not be read, the line below the list says how many, also beside "No file fits", because the file may be in one of them.
   A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the document in front.
   `\` counts as `/`. Shift twice does not count if the mouse was used with it, and does nothing in the open box.
   Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.
@@ -282,21 +283,23 @@ Rules for all of it:
 - Ctrl+Shift+F opens the **Search** panel below the text, with the selection or the word at the caret in its field, and searches all files of the folder.
   With the keyboard on a folder in the tree, it searches only in that folder: "Only in" gets its path with `/` at both ends, such as `/app/[id]/`.
   The button "In all files" of the bar does the same with the text and the switches of the bar, because some input methods keep the key,
-  and so does the key while the keyboard is in the bar. Alt+3 and the icon show the panel as it was, and take the word at the caret only into an empty field.
+  and so does the key while the keyboard is in the bar, if something is typed there. Alt+3 and the icon show the panel as it was, and take the word at the caret only into an empty field.
 - It searches a quarter of a second after the last letter, and at once on Enter or when a switch is turned. The switches and their keys are those of the bar.
   The second field, "Only in", takes names and paths with commas between them: `*.rs` is every file with that ending, `crates/ui` that folder from the open one on,
   `ui` every folder or file of that name, and `!target` leaves a folder out wherever it is typed. `*.{ts,tsx}` is both endings, `./src` is `src` in the open folder,
   and a `\` counts as `/`. What starts with `/` and is there is meant letter for letter, so `/app/[id]/` is that folder and no pattern.
-  A path with a comma in a name can only stand alone. What is wrong with a field is said under it.
+  A path with a comma in a name can only stand alone. As with `rg -g`, a `*` in the last part names files only: `*.rs` does not search a folder `lit.rs`,
+  and `*.rs/` means such folders alone. What is wrong with a field is said under it, also that it names a link to a folder, behind which nothing is searched.
 - The list has a row for each file and below it one for each line, with the number of the line and the first match marked. Files come in the order of their names,
   folder by folder, so new rows only come at the end and the chosen row stays where it is. A line shows at most 250 characters around the match,
   and in a narrow window it starts shortly before the match. Down goes from a field to the first line of the list and Up at its top goes back. Enter or a click opens the file
   with the caret at the match. Escape goes back to the text and leaves the panel open.
 - The head says "Searching… 12 lines in 3 files", then "214 lines in 37 files" or "No file has this text. Ignored files are not searched."
-  The list ends at 10,000 lines or 4 MiB of lines and paths, and the head then says to narrow the search. Files that are larger than 8 MiB, are not text
-  in UTF-8 or cannot be read are left out and counted, and so are folders that cannot be read: "3 files were not searched", with the reasons when the mouse rests there.
+  The list ends at 10,000 lines or 4 MiB of lines and paths, and the head says to narrow the search as soon as it is full. Files that are larger than 8 MiB,
+  are not text in UTF-8 or cannot be read are left out and counted: "3 files were not searched", with the reasons when the mouse rests there.
+  Folders that may not be opened, or whose rules for Git are too long, are counted by themselves, unless "Only in" leaves them out: "2 folders were not read".
   The files are those that "go to file" lists, so it works without Git and in a folder that is not trusted.
-- A document with unsaved text is searched as it is in the window when the search begins, not as it is on disk. When a file of the list changes after that,
+- A document with unsaved text is searched as it is in the window when the search begins, not as it is on disk. When a file of the list or a folder above it changes after that,
   also before its lines are there, or a tab is closed without saving its text, the lines stay as they are, and the head says "Some of these files have changed"
   with a button "Search again". In a narrow window the words of the head are cut short, and the button stays in sight.
   Known limits: there is no replacing in all files, and no key that goes from the text to the next found line. "Only in" still walks the whole folder.

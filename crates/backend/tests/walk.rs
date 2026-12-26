@@ -63,6 +63,7 @@ fn only_files_that_can_be_opened_are_found() {
 #[test]
 fn rules_that_never_end_or_need_too_much_memory_are_not_read() {
     let folder = empty_folder("walk-endless");
+    let _open_again = support::OpenAgain(&folder);
     for name in ["pipe", "huge"] {
         fs::create_dir(folder.join(name)).unwrap();
         fs::write(folder.join(name).join("left out"), "").unwrap();
@@ -85,9 +86,8 @@ fn rules_that_never_end_or_need_too_much_memory_are_not_read() {
         let search = Request::Search { path: text_of(&folder), query, only: String::new(), unsaved: Vec::new() };
         (listed, interface.ask(search))
     };
-    let unread = |count| vec![("could not be read".to_string(), count)];
     let both = |count| {
-        let searched = Response::Searched { left_out: unread(count), more: false };
+        let searched = Response::Searched { left_out: Vec::new(), unread: count, more: false };
         (Ok(Response::Paths { more: false, left_out: count }), Ok(searched))
     };
     assert_eq!(left_out(&mut interface), both(2));

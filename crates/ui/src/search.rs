@@ -57,7 +57,9 @@ pub(crate) struct SearchPanel {
     is_full: bool,
     /// The documents with unsaved text as they were when the search began, by their paths from the folder on.
     texts: HashMap<String, Text>,
-    /// The files that have changed since then, if they have rows or may still get some.
+    /// The folders above those files, so that a change of one of them is known as fast.
+    above: HashSet<String>,
+    /// The files and folders that have changed since then, if they have rows below them or may still get some.
     changed: HashSet<String>,
     /// Whether changes of files were missed since then, so any of them may have changed.
     missed: bool,
@@ -76,9 +78,11 @@ enum State {
     /// Nothing is looked for.
     Idle,
     Searching,
-    /// How many files were left out for which reason, and whether there are more lines than the list takes.
+    /// How many files were left out for which reason, how many folders were not read, and whether there are more lines than the
+    /// list takes.
     Done {
         left_out: Vec<(String, u32)>,
+        unread: u32,
         more: bool,
     },
     Failed(String),
@@ -109,6 +113,7 @@ impl SearchPanel {
             are_old: false,
             is_full: false,
             texts: HashMap::new(),
+            above: HashSet::new(),
             changed: HashSet::new(),
             missed: false,
             task: Task::ready(()),
@@ -122,6 +127,7 @@ impl SearchPanel {
         if mem::take(&mut self.are_old) {
             self.rows.clear();
             self.files.clear();
+            self.above.clear();
             (self.bytes, self.chosen, self.is_full) = (0, 0, false);
             self.list.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -129,8 +135,13 @@ impl SearchPanel {
 
     /// Whether a file with rows is not what was searched any more.
     fn has_changed(&self) -> bool {
-        let is_in_list = |path: &String| self.files.contains(path.as_str());
+        let is_in_list = |path: &String| self.holds(path);
         !self.are_old && (self.missed && !self.files.is_empty() || self.changed.iter().any(is_in_list))
+    }
+
+    /// Whether this is a file with rows, or a folder above one: `src` for `src/lib.rs`, which is gone when `src` gets another name.
+    fn holds(&self, path: &str) -> bool {
+        self.files.contains(path) || self.above.contains(path)
     }
 
     fn line_count(&self) -> usize {
@@ -310,8 +321,10 @@ impl Workspace {
     /// Searches one document on another thread, for as many lines as the list still takes and one more.
     fn search_unsaved(&mut self, path: &str, cx: &mut Context<Self>) -> Task<Vec<Match>> {
         let panel = &mut self.search_panel;
-        // The backend also names a document that was closed in the meantime.
-        let Some(text) = panel.texts.remove(path) else { return Task::ready(Vec::new()) };
+        // The rows of the search before take no room from this one.
+        panel.forget_old();
+        // The backend also names a document that was closed in the meantime. And a full list takes no more lines.
+        let Some(text) = panel.texts.remove(path).filter(|_| !panel.is_full) else { return Task::ready(Vec::new()) };
         let (query, wanted) = (panel.query.clone(), Arc::downgrade(&panel.wanted));
         let room = MOST_FOUND_LINES + 1 - panel.line_count();
         cx.background_spawn(async move {
@@ -341,6 +354,12 @@ impl Workspace {
             if is_new {
                 panel.files.insert(path.clone());
                 panel.rows.push(Row { path: path.clone(), line: None });
+                // All that is above a folder which is known is known too.
+                for folder in Path::new(&*path).ancestors().skip(1) {
+                    if !panel.above.insert(folder.to_string_lossy().into_owned()) {
+                        break;
+                    }
+                }
             }
             panel.bytes = bytes;
             panel.rows.push(Row { path: path.clone(), line: Some(line) });
@@ -352,8 +371,8 @@ impl Workspace {
         panel.forget_old();
         (panel.id, panel.texts) = (None, HashMap::new());
         match result {
-            Ok(Response::Searched { left_out, more }) => {
-                panel.state = State::Done { left_out, more: more || panel.is_full };
+            Ok(Response::Searched { left_out, unread, more }) => {
+                panel.state = State::Done { left_out, unread, more: more || panel.is_full };
             }
             Err(failure) => panel.state = State::Failed(explain(failure)),
             Ok(_) => {}
@@ -368,7 +387,7 @@ impl Workspace {
         }
     }
 
-    /// Another program has changed a file. An open document follows its file, and then says so itself.
+    /// Another program has changed a file or a folder. An open document follows its file, and then says so itself.
     pub(crate) fn search_saw_change(&mut self, path: &str, cx: &mut Context<Self>) {
         if self.position(path, cx).is_none() {
             self.search_saw(path.into(), cx);
@@ -384,7 +403,7 @@ impl Workspace {
     /// Notes that the lines of a file are not what is there now. A running search may have read it before, and shows its lines later.
     fn search_saw(&mut self, path: String, cx: &mut Context<Self>) {
         let panel = &mut self.search_panel;
-        if panel.files.contains(path.as_str()) || matches!(panel.state, State::Searching) {
+        if panel.holds(&path) || matches!(panel.state, State::Searching) {
             panel.changed.insert(path);
             cx.notify();
         }
@@ -427,10 +446,18 @@ fn counted(count: usize, what: &str) -> String {
     format!("{} {what}{}", with_commas(count), if count == 1 { "" } else { "s" })
 }
 
-/// What the Search panel and the box that goes to a file say about what was not read.
-pub(crate) fn not_searched(count: usize) -> String {
-    format!("{} {} not searched", counted(count, "file"), if count == 1 { "was" } else { "were" })
+/// Such as `1 file was not searched` and `2 folders were not read`.
+fn were_not(count: usize, what: &str, done: &str) -> String {
+    format!("{} {} not {done}", counted(count, what), if count == 1 { "was" } else { "were" })
 }
+
+/// What the Search panel and the box that goes to a file say about the folders that the walk has left out.
+pub(crate) fn not_read(count: u32) -> String {
+    were_not(count as usize, "folder", "read")
+}
+
+/// Why a folder is not read, for whoever asks.
+const UNREAD: &str = "Folders that may not be opened, and folders whose rules for Git are too long";
 
 /// The part of a line that a row shows, and where the match is in it. Space at the start is left out. If the match would be
 /// further right than there is `room` for, in characters, what comes long before it is left out too.
@@ -466,23 +493,32 @@ impl Workspace {
         let says = match &panel.state {
             State::Idle | State::Failed(_) => String::new(),
             State::Searching if panel.are_old => "Searching…".into(),
-            State::Searching => format!("Searching… {found}"),
-            State::Done { more: true, .. } if lines < MOST_FOUND_LINES => {
-                "More than 4 MiB of lines. Narrow the search.".into()
+            State::Searching if !panel.is_full => format!("Searching… {found}"),
+            State::Done { more: false, .. } if lines == 0 => {
+                "No file has this text. Ignored files are not searched.".into()
             }
-            State::Done { more: true, .. } => "More than 10,000 lines. Narrow the search.".into(),
-            State::Done { .. } if lines == 0 => "No file has this text. Ignored files are not searched.".into(),
-            State::Done { .. } => found,
+            State::Done { more: false, .. } => found,
+            // A full list says so at once. The backend goes on, to say at its end what it has left out.
+            _ if lines < MOST_FOUND_LINES => "More than 4 MiB of lines. Narrow the search.".into(),
+            _ => "More than 10,000 lines. Narrow the search.".into(),
         };
         // In a narrow window the words get shorter, and the button stays in sight.
         let faint = || div().min_w_0().truncate().text_color(rgb(theme.faint_text));
         let left_out = match &panel.state {
             State::Done { left_out, .. } if !left_out.is_empty() => {
-                let says = not_searched(left_out.iter().map(|(_, count)| *count as usize).sum());
+                let says = were_not(left_out.iter().map(|(_, count)| *count as usize).sum(), "file", "searched");
                 let reasons: Vec<_> = left_out.iter().map(|(reason, count)| format!("{count} {reason}")).collect();
                 let reasons = reasons.join(", ");
                 let words = faint().id("left out").debug_selector(|| format!("left out:{says}:{reasons}"));
                 Some(words.tooltip(move |_, cx| tooltip(reasons.clone(), cx)).child(says))
+            }
+            _ => None,
+        };
+        let unread = match panel.state {
+            State::Done { unread, .. } if unread > 0 => {
+                let says = not_read(unread);
+                let words = faint().id("unread").debug_selector(|| format!("unread:{says}"));
+                Some(words.tooltip(|_, cx| tooltip(UNREAD.into(), cx)).child(says))
             }
             _ => None,
         };
@@ -509,6 +545,7 @@ impl Workspace {
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Search"))
             .child(faint().debug_selector(|| format!("search says:{says}")).child(says))
             .children(left_out)
+            .children(unread)
             .children(changed);
 
         let turn = |switch: fn(&mut Query) -> &mut bool| {

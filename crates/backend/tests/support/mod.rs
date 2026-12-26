@@ -206,6 +206,18 @@ pub fn empty_folder(name: &str) -> PathBuf {
     folder
 }
 
+/// Gives back the right to open every folder in this one when the test ends, also if it fails. Otherwise `cargo clean` could not
+/// delete them.
+#[cfg(unix)]
+pub struct OpenAgain<'a>(pub &'a Path);
+
+#[cfg(unix)]
+impl Drop for OpenAgain<'_> {
+    fn drop(&mut self) {
+        open_folders(self.0);
+    }
+}
+
 /// Some tests take away the right to change a folder, and then nobody can delete what is in it.
 #[cfg(unix)]
 fn open_folders(folder: &Path) {

@@ -238,6 +238,8 @@ pub enum Response {
     Searched {
         /// Why files were not searched, and how many for each reason.
         left_out: Vec<(String, u32)>,
+        /// How many folders were not read, as in `Paths`. Those that the request leaves out do not count.
+        unread: u32,
         /// Whether it ended at [`MOST_FOUND_LINES`] or [`MOST_FOUND_BYTES`], and there may be more.
         more: bool,
     },

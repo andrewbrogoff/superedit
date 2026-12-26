@@ -594,9 +594,10 @@ fn the_box_says_how_many_folders_were_not_read() {
     let walk = fake.state().walks.clone().unwrap()[0];
     fake.list(walk, &["a1b"], Ok(Response::Paths { more: false, left_out: 2 }), &mut screen);
     assert!(screen.sees("choice:a1b:") || screen.sees("chosen:a1b:"));
-    assert!(screen.sees("news:2 files were not searched"));
+    assert!(screen.sees("news:2 folders were not read."));
     screen.type_text("zzz");
-    assert!(screen.sees("news:2 files were not searched"), "nothing fits, and this may be why");
+    // Nothing fits, and this may be why.
+    assert!(screen.sees("news:No file fits. Those that Git ignores are not listed. 2 folders were not read."));
 }
 
 /// The list comes from the backend whenever it has it.
