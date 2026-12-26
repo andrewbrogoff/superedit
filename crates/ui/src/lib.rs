@@ -53,6 +53,7 @@ mod state_file;
 mod status;
 mod tabs;
 pub mod terminal;
+mod terminal_panel;
 mod test_panel;
 mod test_results;
 mod test_run;
@@ -73,6 +74,7 @@ pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
 pub use place::{LEAST_SIZE, Monitor, was_moved, window_options};
+pub use terminal_panel::NoTerminals;
 pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance, terminal_colours};
 pub use trust::{is_trusted, real_folder};
 pub use workspace::Workspace;
@@ -118,6 +120,9 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         // By default a Mac program stays open without windows. This one has a single window, so closing it is quitting.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
+        if !terminal_panel::ARE_OFFERED {
+            cx.set_global(NoTerminals);
+        }
         load_fonts(fonts, cx);
         let place = window_options(&Monitor::all(cx), &options.state_dir);
         let window = cx.open_window(place, move |window, cx| {

@@ -22,7 +22,7 @@ use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
-use crate::keys::{CloseTab, NewFile, Save};
+use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
 use crate::paused::Paused;
@@ -33,6 +33,7 @@ use crate::rename::LastRename;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
+use crate::terminal_panel::TerminalPanel;
 use crate::test_panel::TestPanel;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
@@ -44,7 +45,7 @@ use gpui::{
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
-use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc};
+use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
@@ -85,6 +86,7 @@ pub struct Workspace {
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
     pub(crate) test_panel: TestPanel,
+    pub(crate) terminals: TerminalPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -209,6 +211,7 @@ impl Workspace {
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
             test_panel: TestPanel::new(cx),
+            terminals: TerminalPanel::new(cx),
             lower_height,
             editors: Vec::new(),
             active: 0,
@@ -320,12 +323,13 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, language servers, Git, debuggers and tests can run code from it. \
+            "If you do, terminals, language servers, Git, debuggers and tests can run code from it. \
             superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
             Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );
-        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
+        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, window, cx| {
+            let wants_terminal = mem::take(&mut workspace.terminals.is_wanted);
             let trusted = match answer {
                 0 => false,
                 1 => true,
@@ -336,6 +340,9 @@ impl Workspace {
             workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
             workspace.trusted = Some(trusted);
             workspace.tell_folder(cx);
+            if trusted && wants_terminal {
+                workspace.new_terminal(&NewTerminal, window, cx);
+            }
         });
     }
 
@@ -742,7 +749,7 @@ impl Workspace {
         if editor.read(cx).document.saving.is_some() {
             return; // Its answer must not be taken for one about another place.
         }
-        if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
+        if editor.update(cx, |editor, _| mem::replace(&mut editor.document.choosing_place, true)) {
             return; // The answer to the dialog that is open will do.
         }
         cx.notify(); // The line about a failed save says that the dialog is open.

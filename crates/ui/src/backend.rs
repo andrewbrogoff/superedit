@@ -6,6 +6,7 @@
 use crate::Link;
 use crate::debugger::DebugAsk;
 use crate::document::explain;
+use crate::terminal::End;
 use crate::workspace::Workspace;
 use futures::{FutureExt, StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
@@ -120,6 +121,7 @@ pub(crate) enum Asked {
         path: String,
     },
     Debug(DebugAsk),
+    Terminal,
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
 }
@@ -139,6 +141,7 @@ impl Asked {
             | Self::Move
             | Self::CheckMove
             | Self::Closed { .. }
+            | Self::Terminal
             | Self::Debug(
                 DebugAsk::Launch { .. }
                 | DebugAsk::Breakpoints { .. }
@@ -266,6 +269,7 @@ impl Workspace {
             self.has_no_answer(asked, cx);
         }
         self.debugger_is_gone(cx);
+        self.terminals_are_gone();
         self.tools.clear();
         self.forget_problems(cx); // The tools that found them ended too, and the next ones do not know what to take back.
         let now = cx.background_executor().now();
@@ -310,6 +314,7 @@ impl Workspace {
             | Asked::Save { .. }
             | Asked::Closed { .. }
             | Asked::Tab { .. }
+            | Asked::Terminal
             | Asked::Once(_) => {}
         }
     }
@@ -337,6 +342,11 @@ impl Workspace {
             ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
             ToUi::Event(Event::Moving { id, identity }) => self.moving(id, identity),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
+            ToUi::Event(Event::TerminalOutput { id, bytes }) => self.terminal_has_printed(id, bytes),
+            ToUi::Event(Event::InputRefused { id }) => self.input_was_refused(id, cx),
+            ToUi::Event(Event::TerminalEnded { id, code, reason }) => {
+                self.terminal_has_ended(id, End::Exited { code, reason }, cx);
+            }
             ToUi::Event(event) => self.debugger_said(event, cx),
         }
     }
@@ -424,6 +434,7 @@ impl Workspace {
                 self.go_on_starting(window, cx);
             }
             Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),
+            Asked::Terminal => self.terminal_was_started(id, result, cx),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
     }

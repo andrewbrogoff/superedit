@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,
-    FontWeight, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
+    FontWeight, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, PathCurve, Pixels, PlatformAtlas,
     PlatformHeadlessRenderer, PlatformTextSystem, Point, Quad, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene,
     ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
 };
@@ -48,6 +48,12 @@ pub struct Picture {
     pub glyphs: Vec<Glyph>,
     /// The colours of each box and of its border, from the lowest to the highest. An invisible one is left out.
     pub boxes: Vec<Hsla>,
+    /// Where each filled box can be seen, and its colour. A frame is four of them.
+    #[allow(dead_code, reason = "only the tests of the workspace need it")]
+    pub places: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Where the lines around each icon begin and end.
+    #[allow(dead_code, reason = "only the tests of the workspace need it")]
+    pub corners: Vec<Point<Pixels>>,
 }
 
 impl Studio {
@@ -163,13 +169,19 @@ impl PlatformHeadlessRenderer for Recorder {
                 behind: opaque.next_back().unwrap().into(),
             });
         }
-        let mut boxes = Vec::new();
+        let corner = |place: Point<f32>| point(px(place.x / SCALE), px(place.y / SCALE));
+        let corners = curves.iter().flat_map(|curve: &PathCurve| [curve.p0, curve.p1]).map(corner).collect();
+        let (mut boxes, mut places) = (Vec::new(), Vec::new());
         for quad in &scene.quads {
             let has_border = quad.border_widths.any(|width| width.as_f32() > 0.0);
-            boxes.extend(quad.background.as_solid().filter(|colour| colour.a > 0.0));
+            let background = quad.background.as_solid().filter(|colour| colour.a > 0.0);
+            boxes.extend(background);
+            let seen = quad.bounds.intersect(&quad.content_mask.bounds);
+            let corners = [seen.origin, seen.bottom_right()].map(in_our_pixels);
+            places.extend(background.map(|colour| (Bounds::from_corners(corners[0], corners[1]), colour)));
             boxes.extend(Some(quad.border_color).filter(|colour| has_border && colour.a > 0.0));
         }
-        *self.0.borrow_mut() = Picture { glyphs, boxes };
+        *self.0.borrow_mut() = Picture { glyphs, boxes, places, corners };
         Ok(RgbaImage::new(1, 1))
     }
 

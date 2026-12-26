@@ -169,17 +169,46 @@ impl Screen {
         self.cx.run_until_parked();
     }
 
-    /// What a screen reader is told about each field: its role, its name and its text.
+    /// What a screen reader is told about each field and the terminal: its role, its name and its text.
     pub fn fields(&mut self) -> Vec<[String; 3]> {
+        self.fields_after(|_, _| {})
+    }
+
+    /// The same, as it is in the first drawing after a change.
+    pub fn fields_after(&mut self, change: impl FnOnce(&mut Window, &mut App)) -> Vec<[String; 3]> {
         self.cx.simulate_accessibility_activation();
-        let tree = self.cx.update(|window, cx| {
+        self.cx.update(|window, cx| {
+            change(window, cx);
             window.draw(cx).clear(cx);
-            window.debug_a11y_tree_json().expect("a screen reader is there")
         });
+        self.drawn_fields()
+    }
+
+    /// The same, as it was when the window was drawn last. A screen reader must be there already.
+    pub fn drawn_fields(&mut self) -> Vec<[String; 3]> {
+        let nodes = self.told(["role", "label", "value"]).into_iter();
+        nodes.filter(|[role, ..]| role.contains("TextInput") || role == "Terminal").collect()
+    }
+
+    /// What a screen reader says for each tab.
+    pub fn tab_names(&mut self) -> Vec<String> {
+        self.fields(); // It has the window drawn for a screen reader.
+        let nodes = self.told(["role", "label"]).into_iter();
+        nodes.filter(|[role, _]| role == "Tab").map(|[_, label]| label).collect()
+    }
+
+    /// The names of the buttons that look pressed, such as those of the open panels.
+    pub fn pressed(&mut self) -> Vec<String> {
+        self.fields(); // It has the window drawn for a screen reader.
+        let nodes = self.told(["toggled", "label"]).into_iter();
+        nodes.filter(|[toggled, _]| toggled == "True").map(|[_, label]| label).collect()
+    }
+
+    fn told<const N: usize>(&mut self, what: [&str; N]) -> Vec<[String; N]> {
+        let tree = self.cx.update(|window, _| window.debug_a11y_tree_json().expect("a screen reader is there"));
         let tree: Value = serde_json::from_str(&tree).unwrap();
         let nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
-        let nodes = nodes.map(|node| ["role", "label", "value"].map(|key| node[key].as_str().unwrap_or("").to_owned()));
-        nodes.filter(|[role, ..]| role.contains("TextInput")).collect()
+        nodes.map(|node| what.map(|key| node[key].as_str().unwrap_or("").to_owned())).collect()
     }
 
     /// Clicks a second time before the window is drawn again.
@@ -319,6 +348,7 @@ fn on_mac(key: &str) -> String {
         "alt-4" => "cmd-4".into(),
         "alt-5" => "cmd-5".into(),
         "alt-6" => "cmd-6".into(),
+        "alt-7" => "cmd-7".into(),
         "alt-0" => "cmd-0".into(),
         "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),

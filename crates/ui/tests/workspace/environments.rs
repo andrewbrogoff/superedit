@@ -46,7 +46,12 @@ fn told_with_folder(fake: &Fake) -> Vec<Vec<(String, String)>> {
 
 /// Answers a request: this is used, and there are `.venv` and two others to choose.
 fn answer(id: u64, used: &str, fake: &Fake, screen: &mut Screen) {
-    fake.respond(id, Ok(Response::Environment { used: Ok(used.into()), offers: offers() }), screen);
+    respond(fake, id, Ok(Response::Environment { used: Ok(used.into()), offers: offers() }), screen);
+}
+
+fn respond(fake: &Fake, id: u64, result: Result<Response, Failure>, screen: &mut Screen) {
+    fake.respond(id, result);
+    screen.cx.run_until_parked();
 }
 
 fn offers() -> Vec<Offer> {
@@ -96,7 +101,8 @@ fn the_bar_names_what_the_language_in_front_uses() {
     show("main.rs", &fake, &mut screen);
     assert_eq!(asked(&fake)[1].1, "Rust");
     let (id, _) = asked(&fake)[1];
-    fake.respond(
+    respond(
+        &fake,
         id,
         Ok(Response::Environment { used: Err("rustup is broken".into()), offers: Vec::new() }),
         &mut screen,
@@ -121,7 +127,7 @@ fn the_bar_names_what_the_language_in_front_uses() {
     assert_eq!(asked(&fake)[5].1, "Rust");
     assert!(screen.sees("environment:Rust"));
     // A search that a newer one ended says nothing about the tools. It is asked for again.
-    fake.respond(asked(&fake)[5].0, Err(Failure::Stale), &mut screen);
+    respond(&fake, asked(&fake)[5].0, Err(Failure::Stale), &mut screen);
     assert_eq!(asked(&fake)[6].1, "Rust");
     assert!(screen.sees("environment:Rust") && !screen.sees("environment:Rust · cannot be used"));
     // Only this choice ends at the language server, and the box says so.
@@ -158,7 +164,7 @@ fn a_choice_counts_at_once_and_is_kept_for_the_folder() {
     let mut known = offers();
     known[2].about = "It is broken.".into();
     let (id, _) = *asked(&fake).last().unwrap();
-    fake.respond(id, Ok(Response::Environment { used: Ok("other".into()), offers: known }), &mut screen);
+    respond(&fake, id, Ok(Response::Environment { used: Ok("other".into()), offers: known }), &mut screen);
     assert!(screen.sees("chosen:other:3.12.0 · current") && screen.sees("news:It is broken."));
     screen.press("escape");
 
@@ -201,17 +207,17 @@ fn environments_of_one_name_are_told_apart_and_the_chosen_one_stays() {
     let (fake, mut screen) = open(&empty_folder("environments-one-name"));
     let mut known = offers();
     (known[2].name, known[2].detail) = (".venv".into(), "3.13.1".into());
-    let respond = |known: &[Offer], screen: &mut Screen| {
+    let offer = |known: &[Offer], screen: &mut Screen| {
         let (id, _) = *asked(&fake).last().unwrap();
-        fake.respond(id, Ok(Response::Environment { used: Ok(".venv".into()), offers: known.to_vec() }), screen);
+        respond(&fake, id, Ok(Response::Environment { used: Ok(".venv".into()), offers: known.to_vec() }), screen);
     };
     screen.press("ctrl-alt-s");
-    respond(&known, &mut screen);
+    offer(&known, &mut screen);
     screen.press("down down");
     assert!(screen.sees(&format!("chosen:{OTHER}:3.13.1")) && screen.sees(&format!("choice:{}:3.13.1", path(".venv"))));
     fake.say(Event::FileChanged { path: path(".venv"), stamp: None }, &mut screen);
     known[2].detail = "3.13.2".into();
-    respond(&known, &mut screen);
+    offer(&known, &mut screen);
     assert!(screen.sees(&format!("chosen:{OTHER}:3.13.2")));
     screen.press("enter");
     assert_eq!(choices(&fake), [("Python".into(), Some(OTHER.into()))]);
@@ -228,7 +234,7 @@ fn nothing_starts_with_a_chosen_python_that_cannot_be_used() {
     screen.press("ctrl-alt-s down down enter");
     for (key, what) in [("shift-f10", "The tests were"), ("shift-f9", "a.py was")] {
         let (id, _) = *asked(&fake).last().unwrap();
-        fake.respond(id, Ok(Response::Environment { used: Err(reason.into()), offers: offers() }), &mut screen);
+        respond(&fake, id, Ok(Response::Environment { used: Err(reason.into()), offers: offers() }), &mut screen);
         screen.press(key);
         fake.work(&mut screen); // The open file is saved first.
         assert!(screen.sees(&format!("notice:{what} {told}")), "{key}");
@@ -249,7 +255,7 @@ fn taking_what_counts_already_starts_nothing_again() {
 
     // What cannot be used is tried again.
     let (id, _) = *asked(&fake).last().unwrap();
-    fake.respond(id, Ok(Response::Environment { used: Err("It is broken.".into()), offers: offers() }), &mut screen);
+    respond(&fake, id, Ok(Response::Environment { used: Err("It is broken.".into()), offers: offers() }), &mut screen);
     screen.press("ctrl-alt-s enter");
     assert_eq!(choices(&fake), [("Python".into(), None)]);
 }

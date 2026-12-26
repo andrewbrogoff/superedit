@@ -110,20 +110,21 @@ impl Workspace {
         if self.test_panel.is_shown && self.test_panel.focus.contains_focused(window, cx) {
             self.hide_test_panel(&HidePanel, window, cx);
         } else if self.store.is_some() {
-            self.show_test_panel(cx);
+            self.show_test_panel(window, cx);
             self.focus_tests(window, cx);
         }
     }
 
-    pub(crate) fn show_test_panel(&mut self, cx: &mut Context<Self>) {
-        self.clear_place_below();
+    pub(crate) fn show_test_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.clear_place_below(window, cx);
         self.test_panel.is_shown = true;
         cx.notify();
     }
 
     fn focus_tests(&self, window: &mut Window, cx: &mut Context<Self>) {
         let output = self.test_panel.shown_printout().read(cx).editor.focus_handle(cx);
-        window.focus(if results_of(&self.debugger).is_some() { &self.test_panel.list.focus } else { &output }, cx);
+        let focus = if results_of(&self.debugger).is_some() { &self.test_panel.list.focus } else { &output };
+        self.focus_panel(focus, window, cx);
     }
 
     /// Must be called when others were chosen. These can have a list for the first time, or none any more.

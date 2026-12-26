@@ -568,7 +568,8 @@ The tests take the place of a debugged program, in the window and in the backend
 
 ## Starting a terminal
 
-The window does not offer a terminal yet. The tests talk to the backend over the same pipe that the window uses.
+`terminal_panel` in [`terminal_panel`](../crates/ui/src/terminal_panel.rs) opens the panel. If it has no tab yet, `new_terminal` asks for trust in the folder
+and then for a shell. Nothing else does, so no shell starts by itself. The answer, `TerminalStarted`, gives the tab its name.
 
 `StartTerminal` asks for the user's shell in the open folder. `Dispatcher::tool_request` refuses it without trust. Otherwise
 [`Terminals::start`](../crates/backend/src/terminal/control.rs) gives it a worker, a thread of its own, and the number of the request names the terminal from then on.
@@ -651,6 +652,10 @@ If the settings make `PATH` or one of the two names read-only, all of them stay 
 
 ## Typing into a terminal and reading from it
 
+While a program takes the keys, `takes_keys` gives the whole window the name `Terminal` in place of `Workspace`, so [`keys`](../crates/ui/src/keys.rs) finds only the few
+shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter or a sign such as `[`, into what xterm
+sends for them. Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
+
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
 then wait for the next thing. The dispatcher queues commands and wakes the worker through a Unix socket or a Windows channel.
 One wakeup is enough for all waiting commands. Closing the connection cancels the start or wakes a running terminal.
@@ -671,7 +676,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 
 ## From the output of a program to a picture of it
 
-This part is in the window's process. No panel shows it yet, so only tests use it.
+This part is in the window's process.
 
 1. Each [`Terminal`](../crates/ui/src/terminal.rs) has a thread. `Terminal::print` hands it the bytes of a `TerminalOutput` and returns at once, so the window
    never waits, however much is printed. The thread confirms each piece with `Parsed` when it is done with it, also if nobody looks at the terminal.
@@ -687,6 +692,11 @@ This part is in the window's process. No panel shows it yet, so only tests use i
    It says each size only once, so the backend keeps one that comes while the shell still starts, in the queue of the worker. `Screen::resize` halves the width at most, again and
    again, because alacritty_terminal splits all rows before it drops the oldest.
 7. `Terminal::finish` notes whether the shell has exited or the backend is gone. The last picture stays, and it still follows the size and the theme.
+8. A signal has the window draw again. `draw_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) paints first what is behind the
+   characters, then the characters, and the cursor last. Plain text is drawn a run at a time. Any other character is drawn alone in its own cell, since another font may have other widths.
+   `paint_shape` draws lines, blocks and the arrows of some prompts itself. `LINES` says for each sign what line goes to each side. While drawing, `fit_terminal` sees how many cells fit and tells `Terminal::resize`.
+9. `show_terminal` takes the old picture of a terminal that was hidden, so that a new one is made before the window is drawn. On a very busy computer the old one
+   can still show for a moment, until the thread has made the new one.
 
 ## Saving a file
 
