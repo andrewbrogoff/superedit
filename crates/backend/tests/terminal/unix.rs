@@ -25,6 +25,7 @@ pub fn run() {
         shell_choice();
         cancelled_or_replaced(&root);
         command_and_environment(&root);
+        after_an_update(&root);
         slow_reader(&root);
         full_in_both_directions(&root);
         dropping_does_not_wait(&root);
@@ -210,6 +211,23 @@ fn command_and_environment(root: &Path) {
     let mut session = Session::new(start(root, root, command.clone(), HashMap::new(), SIZE, |_| Ok(())).unwrap());
     session.finish(&[], 1);
     assert!(String::from_utf8(session.output).unwrap().contains(&format!("Cannot start {}:", command.program)));
+}
+
+/// An update can replace the file of a running program. On a Mac, there is no other way to the old one.
+fn after_an_update(root: &Path) {
+    if cfg!(target_os = "linux") {
+        let program = root.join("old");
+        fs::hard_link(env::current_exe().unwrap(), &program).unwrap();
+        let output = Command::new(&program).arg("--deleted").arg(root).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+pub fn deleted(root: &Path) {
+    fs::remove_file(root.join("old")).unwrap();
+    let mut session = Session::open(root, "printf done");
+    session.finish(&[], 0);
+    assert_eq!(session.output, b"done");
 }
 
 fn slow_reader(root: &Path) {

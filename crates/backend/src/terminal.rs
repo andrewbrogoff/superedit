@@ -66,8 +66,10 @@ pub fn start(
     for name in ["WINDOWID", "ALACRITTY_WINDOW_ID", CHANGES] {
         changes.entry(name.into()).or_insert_with(|| env::var(name).ok());
     }
+    // On Linux an update can delete or replace the file of a running program. This still leads to the old one.
+    let starter = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { text(&env::current_exe()?)? };
     let options = tty::Options {
-        shell: Some(tty::Shell::new(text(&env::current_exe()?)?, args)),
+        shell: Some(tty::Shell::new(starter, args)),
         env: HashMap::from([(CHANGES.into(), serde_json::to_string(&changes)?)]),
         ..Default::default()
     };
