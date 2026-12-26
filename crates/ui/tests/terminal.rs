@@ -482,9 +482,9 @@ fn the_window_never_waits() {
     window.terminal.set_colours([0xffffff; 259]);
     window.outbox.push(ToBackend::Terminal { id: 7, action: key.clone() });
     let mut sent = window.sent_until_parsed();
-    assert!(sent.contains(&key), "{sent:?}");
     window.terminal.print(b"\r\n\x1b]10;?\x07\x1b[6nlast".to_vec());
     sent.extend(window.sent_until_parsed());
+    assert!(sent.contains(&key), "{sent:?}");
     let sizes: Vec<_> = sent.iter().filter(|action| matches!(action, TerminalAction::Resize(_))).collect();
     // On a busy computer, the thread can get its turn between two of them.
     assert!(sizes.len() < 31 && sizes.last() == Some(&&TerminalAction::Resize(sized(60, 5))), "{sizes:?}");

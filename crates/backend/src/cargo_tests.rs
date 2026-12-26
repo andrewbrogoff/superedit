@@ -93,7 +93,8 @@ pub fn read(
                     }
                 }
                 Some("build-finished") => tests.built = value["success"].as_bool(),
-                _ => {}
+                Some("build-script-executed" | "compiler-message") => {}
+                _ => show(&text),
             }
         } else {
             show(&text);
@@ -220,13 +221,7 @@ impl CargoTests {
             self.expected_docs.remove(name);
             self.docs.remove(name).flatten()
         } else if let Some(heading) = line.strip_prefix("     Running ") {
-            let path = heading.strip_suffix(')').and_then(|heading| heading.rsplit_once(" ("));
-            path.and_then(|(_, path)| {
-                let path = Path::new(path);
-                let file = path.file_name()?.to_str()?;
-                let (program, group) = self.programs.remove(file)?;
-                program.ends_with(path).then_some(group)
-            })
+            self.running(heading)
         } else {
             if let Some(target) = &mut self.current {
                 target.text.push_str(text);
@@ -245,6 +240,20 @@ impl CargoTests {
         } else {
             self.report.unchecked.push(line.trim_start().into());
         }
+    }
+
+    fn running(&mut self, heading: &str) -> Option<String> {
+        let heading = heading.strip_suffix(')')?;
+        // Both the source and the executable can have parentheses in their paths.
+        heading.match_indices(" (").find_map(|(start, separator)| {
+            let path = Path::new(&heading[start + separator.len()..]);
+            let file = path.file_name()?.to_str()?;
+            let (program, _) = self.programs.get(file)?;
+            if !program.ends_with(path) {
+                return None;
+            }
+            self.programs.remove(file).map(|(_, group)| group)
+        })
     }
 
     fn end_target(&mut self, completed: &mut impl FnMut(&[TestResult])) {
