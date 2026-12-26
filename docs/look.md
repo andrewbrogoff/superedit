@@ -9,6 +9,18 @@ From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
   Between those two is "Run all tests".
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
+  Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
+  "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
+  found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
+  name and version, and the line with exactly the typed name comes first. A path can be typed or pasted instead: a whole one, one
+  from the open folder, or one that begins with `~`. A choice counts at once, also for the next tests, program and terminal, and is
+  kept for the folder, outside the project. Rust is the exception: Cargo's tests and the terminal get the toolchain that rustup
+  finds for the folder, because a name given to a shell would go with it into the next project, and a Cargo that is not rustup's
+  would ignore it without a word. Taking the one that is used already changes nothing. If a choice cannot be used later, the bar
+  says so with a mark and the box says why. Nothing else is taken in its place. While the bar says that of a chosen Python, neither
+  the tests nor a Python program start: the message gives the reason, and the Python is asked again for the next try. A start
+  that comes before the answer is not held up. Without trust nothing is looked for, and the box says that. If the file of the choices
+  cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
@@ -137,6 +149,7 @@ Rules for all of it:
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
+| Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
@@ -236,6 +249,7 @@ Rules for all of it:
 - Known limits of other keyboards: where a digit needs Shift, as on a French one, Alt+1, Ctrl+4 and Cmd+1 need it too.
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
   On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
+  Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard.
 - Alt codes on Windows, such as Alt+130 for `é`, are no shortcuts. Known limit: while Num Lock is off, a code fails if 4, 6 or 0 is its first
   digit, or follows a 5 at the start. GPUI does not say that these keys are on the number pad.
   And after Alt+Up, Down, Home, End, PageUp or PageDown, the shortcuts Alt+Left, Alt+Right and Alt+Insert wait until Alt is let go.
@@ -294,6 +308,7 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 | commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
 | find: in the open file and in what a program has printed | look | It finds what `git grep` finds. Replacing everything is one step to undo. No key waits for a search, also in the largest file |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
+| environments | go to file | The bar names what the language in front uses. A choice reaches the server and the next debugging at once, holds after a restart, and is never replaced when it is gone |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
 worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files or 32 MiB of paths and says so.

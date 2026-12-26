@@ -225,6 +225,8 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
+                } else if matches!(body, Request::Environment { .. } | Request::ChooseEnvironment { .. }) {
+                    // The test answers with `respond`.
                 } else if *body == Request::StopCommit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
@@ -455,6 +457,12 @@ impl Fake {
         self.take_messages();
         let id = self.state().running.as_mut().unwrap().debugging.pop_front().expect("nothing was asked").0;
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
+    }
+
+    /// Answers a request about the tools of a language.
+    pub fn respond(&self, id: u64, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
+        screen.cx.run_until_parked();
     }
 
     /// Another program writes a file, or deletes it.

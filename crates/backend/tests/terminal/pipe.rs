@@ -600,16 +600,31 @@ fn environment() {
     fs::create_dir(window.home(".config")).unwrap();
     fs::create_dir(window.home(".config/superedit")).unwrap();
     fs::write(window.home(".config/superedit/tools.json"), format!("{{\"zig\": [\"{}\"]}}", zig.display())).unwrap();
-    let mut show = || {
+    let show = |window: &mut Window| {
         let id = window
             .start("echo \"<${RUSTUP_TOOLCHAIN-none}><$VIRTUAL_ENV>\"; command -v python; command -v zig; exit 0");
         assert_eq!(window.finish(id), ended(0));
         String::from_utf8(window.shells[&id].output.clone()).unwrap().replace("\r\n", "\n")
     };
     // It is broken without its settings, and the user needs a terminal to repair it.
-    assert_eq!(show(), format!("<none><>\n{}\n{}\n", zig.with_file_name("python").display(), zig.display()));
+    assert_eq!(show(&mut window), format!("<none><>\n{}\n{}\n", zig.with_file_name("python").display(), zig.display()));
     fs::write(place.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-    assert_eq!(show(), format!("<none><{}>\n{}\n{}\n", place.display(), python.display(), zig.display()));
+    assert_eq!(show(&mut window), format!("<none><{}>\n{}\n{}\n", place.display(), python.display(), zig.display()));
+
+    // What the user chose for the folder comes before both.
+    let (other, chosen_zig) = (window.folder.join("other"), window.home("chosen/zig"));
+    install(&other.join("bin/python"), "");
+    install(&chosen_zig, "");
+    fs::write(other.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    for (language, choice) in [("Python", "other"), ("Zig", chosen_zig.to_str().unwrap())] {
+        let choice = Request::ChooseEnvironment { language: language.into(), choice: Some(choice.into()) };
+        assert_eq!(window.interface.ask(choice), Ok(Response::Done));
+    }
+    let python = other.join("bin/python");
+    assert_eq!(
+        show(&mut window),
+        format!("<none><{}>\n{}\n{}\n", other.display(), python.display(), chosen_zig.display())
+    );
     window.close();
 }
 

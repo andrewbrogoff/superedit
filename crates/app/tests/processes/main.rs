@@ -315,7 +315,9 @@ fn commit_with_hook(name: &str, script: &str) -> Superedit {
     let mut superedit = Superedit::prepare();
     superedit.run_with("interface", &folder, "", |command| without_settings(command, &folder));
     let path = |path: &Path| path.to_str().unwrap().to_owned();
-    superedit.ask(Request::OpenFolder { path: path(&folder), trusted: true, history: None }).unwrap();
+    superedit
+        .ask(Request::OpenFolder { path: path(&folder), trusted: true, chosen: Vec::new(), history: None })
+        .unwrap();
     let paths = vec![path(&folder.join("file"))];
     superedit.ask(Request::Git(GitRequest::ApplyFiles { paths, side: Staged::Unstaged, solved: false })).unwrap();
     let Ok(Response::Status { stamp: seen, .. }) = superedit.ask(Request::Git(GitRequest::Status)) else {
@@ -378,7 +380,12 @@ fn stuck_recording() {
             command.env("PATH", format!("{}:{}", programs.display(), env::var("PATH").unwrap()));
         });
         let path = |path: &Path| path.to_str().unwrap().to_owned();
-        let open = Request::OpenFolder { path: path(&project), trusted: true, history: Some(path(&state)) };
+        let open = Request::OpenFolder {
+            path: path(&project),
+            trusted: true,
+            chosen: Vec::new(),
+            history: Some(path(&state)),
+        };
         superedit.ask(open).unwrap();
         let tools = ["stubborn", "child-of-stubborn"].map(|name| superedit.meet(name));
         kill_and_check(side, superedit, tools.into())

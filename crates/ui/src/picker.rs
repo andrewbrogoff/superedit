@@ -16,10 +16,14 @@ use std::ops::Range;
 use text::{Edit, Group};
 
 /// A line of the list: its name, and more about it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct Row {
+    /// What the line stands for. The chosen line stays chosen while a new list has one for the same, whatever else is new about it.
+    pub key: String,
     pub label: String,
     pub detail: String,
+    /// Stands below the list while the line is chosen, where it has room for more than one line.
+    pub about: String,
 }
 
 /// What the user did in the box.
@@ -84,7 +88,7 @@ impl Picker {
     /// still be missing.
     pub fn show(&mut self, rows: Vec<Row>, news: Option<String>, more_come: bool, cx: &mut Context<Self>) -> bool {
         let chosen = if self.next == Next::Keeps && !self.rows.is_empty() {
-            self.chosen.and_then(|old| rows.iter().position(|row| *row == self.rows[old]))
+            self.chosen.and_then(|old| rows.iter().position(|row| row.key == self.rows[old].key))
         } else {
             (!rows.is_empty()).then_some(0)
         };
@@ -134,7 +138,7 @@ impl Picker {
         list_row(id, &drawn.label, &drawn.detail, self.chosen == Some(index), cx).on_click(cx.listener(
             move |picker, _, _, cx| {
                 // Another list can have come since the last drawing.
-                if picker.rows.get(index) == Some(&drawn) {
+                if picker.rows.get(index).is_some_and(|row| row.key == drawn.key) {
                     picker.next = Next::Keeps;
                     picker.choose(Some(index), cx);
                     cx.emit(Picked::Taken);
@@ -157,7 +161,8 @@ impl Render for Picker {
         let count = self.rows.len();
         let list = uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll);
         let list = div().id("list").role(Role::ListBox).min_h_0().h(ROW * count.min(MOST_ROWS) as f32).child(list);
-        let news = self.news.clone().map(|news| {
+        let about = || self.chosen.map(|chosen| self.rows[chosen].about.clone()).filter(|about| !about.is_empty());
+        let news = self.news.clone().or_else(about).map(|news| {
             div().debug_selector(|| format!("news:{news}")).flex_none().px_2().py_1().text_color(faint).child(news)
         });
         let above = title_bar::height(window) + px(8.0);

@@ -5,7 +5,7 @@
 
 use super::known_files::KnownFiles;
 use super::{Inbox, NEVER_POISONED, News, Tool};
-use crate::environment::{self, Environment};
+use crate::environment::{self, Chosen, Environment};
 use crate::tools::find_tool;
 use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
 use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState};
@@ -28,6 +28,7 @@ pub struct Server {
     tool: &'static Tool,
     inbox: Arc<Inbox>,
     send: SyncSender<ToUi>,
+    chosen: Chosen,
     /// The open folder, if the user trusts it.
     folder: Option<PathBuf>,
     /// The newest text of each open document, for a server that is started later.
@@ -69,11 +70,12 @@ struct Health {
 }
 
 impl Server {
-    pub fn new(tool: &'static Tool, inbox: Arc<Inbox>, send: SyncSender<ToUi>) -> Self {
+    pub fn new(tool: &'static Tool, inbox: Arc<Inbox>, send: SyncSender<ToUi>, chosen: Chosen) -> Self {
         Self {
             tool,
             inbox,
             send,
+            chosen,
             folder: None,
             documents: BTreeMap::new(),
             files: None,
@@ -102,6 +104,10 @@ impl Server {
             self.files = None;
             self.failures = 0;
         }
+        if news.chose {
+            self.stop();
+            self.failures = 0;
+        }
         if news.changes_were_lost {
             self.files = None;
             if self.alive().is_some() {
@@ -112,8 +118,8 @@ impl Server {
         if !news.changed.is_empty()
             && let Some(running) = &self.running
             && let Some(folder) = &self.folder
-            && !self.inbox.has_new_folder_or_end()
-            && running.environment.changed(self.tool.name, folder, &news.changed)
+            && !self.inbox.wants_another_start()
+            && running.environment.changed(self.tool.name, folder, &news.changed, &self.chosen)
         {
             self.stop();
         }
@@ -137,9 +143,13 @@ impl Server {
         // A server that was stopped above is started again. One that ended by itself waits until it is needed.
         // While somebody makes or deletes an environment, it is broken for a moment, and each step is news from the disk.
         // Whether it stays broken shows, and is told, once a text or a question needs it.
-        let ready =
-            || self.tool.name != "ty" || self.folder.as_ref().is_some_and(|folder| environment::python(folder).is_ok());
-        let may_start = || was_opened || self.running.is_none() && !self.inbox.has_new_folder_or_end() && ready();
+        let ready = || {
+            self.tool.name != "ty"
+                || self.folder.as_ref().is_some_and(|folder| environment::python(folder, &self.chosen).is_ok())
+        };
+        // What the user just chose is tried at once, so that they hear at once if it cannot be used.
+        let may_start =
+            || was_opened || news.chose || self.running.is_none() && !self.inbox.wants_another_start() && ready();
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
@@ -231,10 +241,10 @@ impl Server {
             // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
-        // Questions that arrived during this start get its answer too, unless they belong to another folder.
+        // Questions that arrived during this start get its answer too, unless they belong to another folder or to other tools.
         let waiting = {
             let mut news = self.inbox.news.lock().expect(NEVER_POISONED);
-            if news.folder.is_none() { std::mem::take(&mut news.questions) } else { Vec::new() }
+            if news.folder.is_none() && !news.chose { std::mem::take(&mut news.questions) } else { Vec::new() }
         };
         if self.missing.as_ref() != Some(&failure) {
             self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
@@ -248,12 +258,12 @@ impl Server {
     /// The failure is `Unsupported` if installing the server would help, and `Stale` if the folder may no longer be the open one.
     fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
-        let cancelled = || self.inbox.has_new_folder_or_end();
+        let cancelled = || self.inbox.wants_another_start();
         if cancelled() {
             return Err(Failure::Stale);
         }
         let tell = |event| self.tell(ToUi::Event(event));
-        let result = environment::for_server(self.tool.name, folder, &command, &cancelled, &tell);
+        let result = environment::for_server(self.tool.name, folder, &command, &self.chosen, &cancelled, &tell);
         if cancelled() {
             return Err(Failure::Stale);
         }
@@ -262,7 +272,7 @@ impl Server {
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         // Only now, because a large folder takes a while.
-        if self.inbox.has_new_folder_or_end() {
+        if self.inbox.wants_another_start() {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);

@@ -17,6 +17,7 @@ use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Refused, Typed};
+use crate::environments::Environments;
 use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
@@ -113,8 +114,9 @@ pub struct Workspace {
     /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
     pub(crate) presses: u8,
     pub(crate) files: Files,
-    /// The box for going to a file or a line.
+    /// The box for going to a file or a line, or for choosing tools.
     pub(crate) picking: Option<Picking>,
+    pub(crate) environments: Environments,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,
@@ -165,7 +167,7 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
         })
         .detach();
-        choose(state_file::read(&state_dir, theme::FILE), cx);
+        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
@@ -223,6 +225,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            environments: Environments::default(),
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
@@ -278,6 +281,7 @@ impl Workspace {
         self.keep_looking(window, cx);
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
+        self.recall_environments(cx);
         self.start_backend(window, cx);
     }
 
@@ -863,6 +867,7 @@ impl Workspace {
     /// Something happened to a file, or to the folder that holds it.
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         self.git_changed(cx);
+        self.environment_file_changed(path, cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         self.look_at_closed(path, cx);
         for editor in self.editors.clone() {

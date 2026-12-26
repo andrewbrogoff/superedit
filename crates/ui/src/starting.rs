@@ -15,7 +15,7 @@ use crate::keys::{RunAllTests, StartDebugging, StopDebugging};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Entity, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
-use protocol::{DebugRequest, Launch};
+use protocol::{DebugRequest, Launch, TestRunner};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -237,6 +237,13 @@ impl Workspace {
 
     /// Asks the backend to start the program or the tests.
     fn launch(&mut self, cx: &mut Context<Self>) {
+        let needs_python = match &self.debugger.tests {
+            Some(tests) => tests.runner == TestRunner::Pytest,
+            None => self.debugger.last.as_ref().is_some_and(|program| program.ends_with(".py")),
+        };
+        if needs_python && let Some(reason) = self.unusable_python(cx) {
+            return self.not_started(&format!(": {reason}\nIt is asked again now."), cx);
+        }
         self.debugger.state = State::Starting;
         self.show_debug_panel(cx);
         let is_debugged = self.debugger.tests.is_none();
@@ -385,6 +392,7 @@ impl Workspace {
             .items_center()
             .gap_1();
         row.text_color(rgb(theme.faint_text))
+            .children(self.render_environment(cx))
             .child(doing)
             .child(choose)
             .child(start)

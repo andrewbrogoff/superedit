@@ -151,7 +151,8 @@ fn without_pytest() {
     let interpreter = command.strip_suffix(" -m pytest").unwrap();
     assert!(Path::new(interpreter).starts_with(project.join(".venv")), "{command}");
     let (output, exit) = result(&mut interface);
-    let explanation = format!("pytest is missing in the Python that was used, {interpreter}.\nInstall pytest there");
+    let explanation =
+        format!("pytest is missing in the Python that was used, {interpreter}.\nInstall pytest there, or choose");
     assert!(output.contains(&explanation), "{output}");
     assert_eq!(exit, Some(1));
 
@@ -162,6 +163,17 @@ fn without_pytest() {
     let (output, exit) = result(&mut interface);
     assert!(output.starts_with(&format!("Testing {}", text_of(&project.join(".venv")))), "{output}");
     assert!(!output.contains("pytest is missing"), "{output}");
+    assert_eq!(exit, Some(0));
+
+    // The tests follow what the user chose for the folder.
+    let made =
+        Command::new(PYTHON).args(["-m", "venv", "--without-pip", "other"]).current_dir(&project).status().unwrap();
+    assert!(made.success());
+    let choice = Request::ChooseEnvironment { language: "Python".into(), choice: Some("other".into()) };
+    assert_eq!(interface.ask(choice), Ok(Response::Done));
+    start(&mut interface, TestRunner::Pytest);
+    let (output, exit) = result(&mut interface);
+    assert!(output.starts_with(&format!("Testing {}", text_of(&project.join("other")))), "{output}");
     assert_eq!(exit, Some(0));
     end(child, interface);
 }

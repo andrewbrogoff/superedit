@@ -325,6 +325,7 @@ fn on_mac(key: &str) -> String {
         "shift-f3" => "cmd-shift-g".into(),
         "alt-c" | "alt-w" | "alt-x" => format!("cmd-{key}"),
         "ctrl-alt-left" => "cmd-[".into(),
+        "ctrl-alt-s" => "cmd-,".into(),
         "ctrl-home" => "cmd-up".into(),
         "ctrl-end" => "cmd-down".into(),
         "ctrl-right" => "alt-right".into(),

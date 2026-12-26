@@ -33,7 +33,7 @@ pub(crate) struct Backend {
     /// Takes in what the backend says.
     listening: Task<()>,
     /// The requests that were not answered yet, by their number.
-    asked: HashMap<u64, Asked>,
+    pub(crate) asked: HashMap<u64, Asked>,
     last_id: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
@@ -101,6 +101,8 @@ pub(crate) enum Asked {
     },
     /// All files of the open folder.
     Files,
+    /// The tools of a language.
+    Environment,
     Save {
         id: EntityId,
         path: String,
@@ -131,6 +133,7 @@ impl Asked {
             | Self::List { .. }
             | Self::Look { .. }
             | Self::Files
+            | Self::Environment
             | Self::Save { .. }
             | Self::Create { .. }
             | Self::Move
@@ -244,10 +247,11 @@ impl Workspace {
 
     /// Says which folder is open, and whether tools may run its code.
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
+        self.environments.found.clear();
         // A folder of ours whose name is not Unicode cannot be told. Then there is no local history.
         let history = self.state_dir.to_str().map(String::from);
-        let request =
-            Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true), history };
+        let (path, chosen) = (self.tree.root.clone(), self.environments.chosen.clone().into_iter().collect());
+        let request = Request::OpenFolder { path, trusted: self.trusted == Some(true), chosen, history };
         self.ask(request, Asked::OpenFolder, cx);
         self.git_changed(cx);
         cx.notify();
@@ -300,6 +304,7 @@ impl Workspace {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
             Asked::Debug(_)
+            | Asked::Environment
             | Asked::OpenFolder
             | Asked::List { .. }
             | Asked::Save { .. }
@@ -407,6 +412,7 @@ impl Workspace {
                 self.go_on_starting(window, cx);
             }
             Asked::Files => self.files_are_complete(id, result, window, cx),
+            Asked::Environment => self.environment_came(id, result, window, cx),
             Asked::Save { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);

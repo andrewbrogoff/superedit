@@ -119,7 +119,7 @@ impl Default for Frame {
 
 impl Frame {
     fn read(state_dir: &Path) -> Self {
-        let mut frame: Self = state_file::read(state_dir, WINDOW);
+        let mut frame: Self = state_file::read(state_dir, WINDOW).unwrap_or_default();
         frame.bounds = frame.bounds.filter(|Bounds { origin, size }| {
             let sizes = [(LEAST_SIZE.width, size.width), (LEAST_SIZE.height, size.height)];
             let places = [(-MOST_SIZE, origin.x), (-MOST_SIZE, origin.y)];
@@ -327,7 +327,7 @@ fn moved_into(visible: Bounds<Pixels>, place: Bounds<Pixels>) -> Bounds<Pixels> 
 }
 
 fn folders(state_dir: &Path) -> Vec<Folder> {
-    state_file::read(state_dir, FOLDERS)
+    state_file::read(state_dir, FOLDERS).unwrap_or_default()
 }
 
 /// Coming back.

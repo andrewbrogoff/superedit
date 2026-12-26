@@ -23,6 +23,7 @@ mod differences;
 mod document;
 mod drawing;
 mod editor;
+mod environments;
 mod file_commands;
 mod find;
 mod fit;

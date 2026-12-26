@@ -5,7 +5,7 @@
 use super::can_read;
 use super::flow::{Flow, MOST_IN_PIECE};
 use super::{Activity, Launch, Terminal, WindowSize, shell, start};
-use crate::environment;
+use crate::environment::{self, Chosen};
 use protocol::{Event, Failure, MOST_TERMINAL_INPUT, Response, TerminalAction, TerminalSize, ToUi};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Error};
@@ -80,11 +80,12 @@ impl Terminals {
         id: u64,
         folder: PathBuf,
         size: TerminalSize,
+        chosen: Chosen,
         send: SyncSender<ToUi>,
     ) -> Result<(), Failure> {
         let mut control = self.add(id, send).map_err(|error| Failure::Failed(error.to_string()))?;
         thread::spawn(move || {
-            let started = control.start_shell(&folder, size);
+            let started = control.start_shell(&folder, &chosen, size);
             let result = match &started {
                 Ok((shell, _)) => {
                     #[cfg(windows)]
@@ -212,10 +213,10 @@ impl Worker {
 }
 
 impl Control {
-    fn start_shell(&mut self, folder: &Path, size: TerminalSize) -> io::Result<(String, Terminal)> {
+    fn start_shell(&mut self, folder: &Path, chosen: &Chosen, size: TerminalSize) -> io::Result<(String, Terminal)> {
         let shell = shell()?;
         let program = shell.program.clone();
-        let changes = environment::for_terminal(folder)
+        let changes = environment::for_terminal(folder, chosen)
             .into_iter()
             .filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
         let cancelled = self.cancelled();

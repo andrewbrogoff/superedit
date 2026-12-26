@@ -72,7 +72,10 @@ exit 4
 
         let size = TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 16 };
         let path = folder.canonicalize().unwrap().into_os_string().into_string().unwrap();
-        outbox.push(ToBackend::Request { id: 1, body: Request::OpenFolder { path, trusted: true, history: None } });
+        outbox.push(ToBackend::Request {
+            id: 1,
+            body: Request::OpenFolder { path, trusted: true, chosen: Vec::new(), history: None },
+        });
         outbox.push(ToBackend::Request { id: 2, body: Request::StartTerminal { size } });
         let (mut terminal, _signals) = Terminal::new(2, size, [0; 259], outbox.clone());
         let texts = |terminal: &Terminal| -> Vec<String> {
