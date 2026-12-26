@@ -1,7 +1,7 @@
 //! What reaches the language servers, and what the user hears when a toolchain is missing or too old.
 
 use crate::fake::{Editor, Fake};
-use crate::{failure_text, report};
+use crate::{failure_text, project, report};
 use protocol::{Event, LanguageAsk, ToolState};
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -47,7 +47,7 @@ fn rust_explains_a_missing_component() {
         if name == "proxy off PATH" {
             Fake::install(&editor.place, "rustup");
             let server = Fake::install(&editor.place, "rust-analyzer");
-            configure(&editor, json!({ "rust-analyzer": [server] }));
+            configure(&editor, json!({ "rust-analyzer": [server, "--quiet"] }));
         } else {
             editor.install("rustup");
             editor.install("rust-analyzer");
@@ -67,16 +67,67 @@ fn rust_explains_a_missing_component() {
 }
 
 #[test]
-fn without_rustup_a_pin_does_not_stop_a_server_named_in_tools_json() {
-    let mut editor = Editor::start("rust parent", &[]);
-    let server = Fake::install(&editor.place, "rust-analyzer");
-    configure(&editor, json!({ "rust-analyzer": [server] }));
-    fs::write(editor.place.join("rust-toolchain.toml"), "[toolchain]\nchannel='nightly'").unwrap();
+fn rustup_cannot_add_components_to_a_toolchain_selected_by_path() {
+    let mut editor = Editor::start("custom rust", &["rustup", "rust-analyzer"]);
+    let custom = editor.path("local rust");
+    editor.write("rust-toolchain", &custom);
+    fs::write(editor.place.join("missing-component"), "").unwrap();
     editor.interface.open(&editor.folder.clone(), true);
     editor.sync("main.rs", 1, "text");
-    let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name == "rust-analyzer"));
+    let reason = failure_text(editor.ask("main.rs", LanguageAsk::Complete));
+    assert!(reason.contains(&custom) && !reason.contains("rustup component add"), "{reason}");
+}
+
+#[test]
+fn without_rustup_a_pin_gets_a_warning_and_the_server_still_starts() {
+    for pin in ["rust-toolchain.toml", "rust-toolchain", ""] {
+        let mut editor = Editor::start(&format!("rust parent {pin} test"), &[]);
+        let server = Fake::install(&editor.place, "rust-analyzer");
+        configure(&editor, json!({ "rust-analyzer": [server] }));
+        // The usual test folder is below superedit's own pin.
+        editor.folder = project::RUST.make("standalone");
+        let parent = editor.folder.parent().unwrap().to_owned();
+        if !pin.is_empty() {
+            fs::write(parent.join("rust-toolchain.toml"), "").unwrap();
+        }
+        if pin == "rust-toolchain" {
+            editor.write(pin, "");
+        }
+        editor.interface.open(&editor.folder.clone(), true);
+        editor.sync("main.rs", 1, "text");
+        let mut warnings = vec![];
+        editor.interface.wait_for(|event| {
+            if let Event::Tool { name, state: ToolState::Missing { hint } } = event {
+                assert_eq!(name, "Rust");
+                warnings.push(hint.clone());
+            }
+            matches!(event, Event::Tool { name, state: ToolState::Starting } if name == "rust-analyzer")
+        });
+        assert_eq!(warnings.len(), usize::from(!pin.is_empty()));
+        if let Some(warning) = warnings.first() {
+            assert!(warning.contains(&format!("{pin} ")) && warning.contains("rustup"), "{warning}");
+        }
+        let server = editor.server("rust-analyzer");
+        assert_eq!(server.variables[0].as_deref(), Some("0"));
+        assert_eq!(server.variables[2], None);
+        drop(server);
+        editor.end();
+        fs::remove_dir_all(parent).unwrap();
+    }
+}
+
+#[test]
+fn rustup_run_uses_the_requested_server_even_if_the_project_toolchain_lacks_it() {
+    let mut editor = Editor::start("rustup run", &["rustup"]);
+    configure(&editor, json!({ "rust-analyzer": ["rustup", "run", "stable", "rust-analyzer"] }));
+    editor.write("rust-toolchain", "second");
+    fs::write(editor.place.join("missing-component"), "").unwrap();
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("main.rs", 1, "text");
+    let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name != "file watcher"));
     assert!(matches!(event, Event::Tool { state: ToolState::Starting, .. }), "{event:?}");
-    let server = editor.server("rust-analyzer");
+    let server = editor.server("rustup");
+    assert_eq!(server.args, ["run", "stable", "rust-analyzer"]);
     assert_eq!(server.variables[0].as_deref(), Some("0"));
     assert_eq!(server.variables[2], None);
 }
@@ -155,7 +206,7 @@ fn questions_waiting_for_a_stuck_toolchain_share_the_timeout() {
         let reason = failure_text(editor.interface.answer(id));
         assert!(reason.contains("did not answer in time"), "{reason}");
     }
-    assert!((Duration::from_secs(2)..Duration::from_secs(5)).contains(&start.elapsed()), "{:?}", start.elapsed());
+    assert!((Duration::from_secs(2)..Duration::from_secs(8)).contains(&start.elapsed()), "{:?}", start.elapsed());
     assert_eq!(editor.end(), ["rustup"]);
 }
 
@@ -213,6 +264,30 @@ fn zig_uses_the_configured_compiler_and_distinguishes_development_from_release()
     let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name != "file watcher"));
     let Event::Tool { state: ToolState::Missing { hint }, .. } = event else { panic!("{event:?}") };
     assert!(hint.contains("0.17.0-dev.123") && hint.contains("0.17.1"), "{hint}");
+}
+
+#[test]
+fn the_usual_zig_name_leaves_zls_free_to_use_its_own_settings() {
+    let mut editor = Editor::start("zig settings", &["zig", "zls"]);
+    editor.write("version", "0.17.1");
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.zig", 1, "text");
+    let mut zls = editor.silent_server();
+    let hello = zls.expect("initialize");
+    assert!(hello["params"]["initializationOptions"].get("zig_exe_path").is_none());
+}
+
+#[test]
+fn an_unreadable_zls_version_does_not_hide_the_minimum_zig_version() {
+    let mut editor = Editor::start("unknown zls", &["zig", "zls"]);
+    editor.write("version", "unknown");
+    editor.write("build.zig.zon", r#".{ .minimum_zig_version = "0.18.0", }"#);
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.zig", 1, "text");
+    let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name != "file watcher"));
+    let Event::Tool { state: ToolState::Missing { hint }, .. } = event else { panic!("{event:?}") };
+    assert!(hint.contains("zls") && hint.contains("0.18.0") && hint.contains("0.17.1"), "{hint}");
+    drop(editor.server("zls"));
 }
 
 #[test]

@@ -19,13 +19,16 @@ pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environmen
             "ZLS needs the path to Zig alone. Remove the arguments for zig in tools.json.".into(),
         ));
     }
-    if let Some(directory) = Path::new(&compiler.program).parent()
+    let program = Path::new(&compiler.program);
+    if let Some(directory) = program.parent()
         && let Some(path) = path_with(vec![directory.to_owned()])
     {
         environment.variables.push(("PATH", path));
     }
     // A name such as zig-0.16 would never be found by searching PATH for zig.
-    environment.options = Some(serde_json::json!({ "zig_exe_path": compiler.program }));
+    if program.file_stem().is_none_or(|name| name != "zig") {
+        environment.options = Some(serde_json::json!({ "zig_exe_path": compiler.program }));
+    }
     let warning = match versions(&compiler, server, check) {
         Ok(warning) => warning,
         Err(Failure::Failed(reason)) => Some(reason),
@@ -40,13 +43,15 @@ fn versions(compiler: &ToolCommand, server: &ToolCommand, check: &Check<'_>) -> 
         Version::parse(&answer).map_err(|_| Failure::Failed(format!("Cannot read the version of {}.", tool.program)))
     };
     let zig = version(compiler, "version")?;
-    let zls = version(server, "--version")?;
     let release = |version: &Version| (version.major, version.minor, version.pre.is_empty());
     let mut warnings = Vec::new();
-    if release(&zig) != release(&zls) {
-        warnings.push(format!(
+    match version(server, "--version") {
+        Ok(zls) if release(&zig) != release(&zls) => warnings.push(format!(
             "ZLS {zls} may give wrong answers with Zig {zig}. Use a matching ZLS from https://zigtools.org/zls/install."
-        ));
+        )),
+        Ok(_) => {}
+        Err(Failure::Failed(reason)) => warnings.push(reason),
+        Err(other) => return Err(other),
     }
     if let Ok(bytes) = read_start(&check.folder.join("build.zig.zon"))
         && let Some(minimum) = minimum_zig_version(&String::from_utf8_lossy(&bytes))

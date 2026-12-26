@@ -23,7 +23,7 @@
 //!    ```ignore
 //!    if client.must_restart_before_rename() {
 //!        client.stop();
-//!        client = Client::start("clangd", &command, &folder, &variables, send.clone())?;
+//!        client = Client::start("clangd", &command, &folder, &variables, None, send.clone())?;
 //!        for snapshot in open_documents.values() {
 //!            client.sync(snapshot);
 //!        }
@@ -73,19 +73,9 @@ impl Client {
     ///
     /// The name is given, because the program can be another one that only starts the server, as in `uv run ty server`.
     ///
+    /// The first message carries `options` as `initializationOptions` when provided.
     /// The failure is `Unsupported` if the program itself is at fault, so that it may help to install it again.
     pub fn start(
-        name: &str,
-        command: &ToolCommand,
-        root: &Path,
-        variables: &Variables,
-        send: SyncSender<ToUi>,
-    ) -> Result<Self, Failure> {
-        Self::start_with_options(name, command, root, variables, None, send)
-    }
-
-    /// Like [`start`](Self::start), with settings for this server in the first message.
-    pub fn start_with_options(
         name: &str,
         command: &ToolCommand,
         root: &Path,

@@ -18,21 +18,22 @@ fn main() {
         return backend::run(io::stdin(), |message| frame::write_frame(&mut io::stdout(), message)).unwrap();
     }
     let arguments: Vec<_> = arguments.collect();
+    let explicit = name == "rustup" && arguments == ["run", "stable", "rust-analyzer"];
     match name {
-        "rustup" if !Path::new("hang").exists() => {
+        "rustup" if !explicit && !Path::new("hang").exists() => {
             assert_eq!(env::var("RUSTUP_AUTO_INSTALL").unwrap(), "0");
+            let channel = fs::read_to_string("rust-toolchain")
+                .or_else(|_| fs::read_to_string("rust-toolchain.toml"))
+                .unwrap_or("stable".into());
             if arguments == ["which", "rust-analyzer"] {
                 if Path::new("../missing-component").exists() {
-                    eprintln!("error: unknown binary 'rust-analyzer' in toolchain 'stable'\nmore details");
+                    eprintln!("error: unknown binary 'rust-analyzer' in toolchain '{channel}'\nmore details");
                     std::process::exit(1);
                 }
                 println!("installed");
                 return;
             }
             assert_eq!(arguments, ["show", "active-toolchain"]);
-            let channel = fs::read_to_string("rust-toolchain")
-                .or_else(|_| fs::read_to_string("rust-toolchain.toml"))
-                .unwrap_or("stable".into());
             if channel == "none" {
                 eprintln!("error: no active toolchain");
                 std::process::exit(1);
@@ -72,13 +73,13 @@ fn main() {
     let port: u16 = env::var("FAKE_SERVER_PORT").unwrap().parse().unwrap();
     let mut from_test = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut to_test = from_test.try_clone().unwrap();
-    let mut variables = if name == "rust-analyzer" {
+    let mut variables = if name == "rust-analyzer" || explicit {
         ["RUSTUP_AUTO_INSTALL", "PATH", "RUSTUP_TOOLCHAIN"]
     } else {
         ["VIRTUAL_ENV", "PATH", "CONDA_PREFIX"]
     }
     .map(|name| env::var(name).ok());
-    if name == "rustup" {
+    if name == "rustup" && !explicit {
         #[cfg(unix)]
         let group = rustix::process::getpgrp();
         #[cfg(windows)]

@@ -545,7 +545,7 @@ As an example, someone renames a function in a Rust file.
    that the file is Rust, and puts the text into the `Inbox` of `rust-analyzer`. If older text of the same document is still there, this replaces it.
    A Python text goes into two.
 2. Each server has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
-   The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start_with_options`](../crates/lsp/src/lib.rs).
+   The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start`](../crates/lsp/src/lib.rs).
    If the program is not there, the user is told once how to install it.
 3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
    without answering or reporting anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
@@ -566,10 +566,12 @@ As an example, someone renames a function in a Rust file.
 Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
 For [Rust](../crates/backend/src/environment/rust.rs) it asks rustup which toolchain is active there. The server and the Cargo it runs
 get that choice in `RUSTUP_TOOLCHAIN`, with automatic installation turned off. If rust-analyzer is a link to rustup, it checks the
-component before starting the server. A proxy can also find rustup beside it. A standalone server works without rustup.
+component before starting the server. An explicit `rustup run` keeps the toolchain the user chose.
+A standalone server works without rustup. If a toolchain file in the open folder or above it cannot be followed, a notice names the file.
 A pin above the open folder is outside the watch, so reopen the folder after changing it.
 For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks the minimum in `build.zig.zon`.
-When Zig is found, the first message to ZLS names its executable, even if it has another name than `zig`. A version warning leaves ZLS available.
+ZLS keeps its own settings for `zig`. If the executable has another name, the first message to ZLS gives its path.
+A version warning leaves ZLS available.
 Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
 One failed start answers all questions that waited for it.
 

@@ -7,10 +7,17 @@ use protocol::{Failure, ToolCommand};
 use std::env::consts::EXE_SUFFIX;
 use std::path::Path;
 
-pub(super) fn rust(server: &ToolCommand, check: &Check<'_>) -> Result<Environment, Failure> {
+pub(super) fn rust(server: &ToolCommand, check: &Check<'_>) -> Result<(Environment, Option<String>), Failure> {
     let mut environment =
         Environment { variables: vec![("RUSTUP_AUTO_INSTALL", "0".into())], ..Environment::default() };
-    let is_proxy = |program: &str| same_file::is_same_file(program, &server.program).unwrap_or(false);
+    let server = Path::new(&server.program);
+    let name = server.file_stem().and_then(|name| name.to_str());
+    // With `rustup run` the user has already named the toolchain, which can differ from the project's.
+    if name == Some("rustup") {
+        return Ok((environment, None));
+    }
+    let is_proxy =
+        |program: &str| name == Some("rust-analyzer") && same_file::is_same_file(program, server).unwrap_or(false);
     let (rustup, proxy) = match find_tool("rustup", &[]) {
         Ok(command) => {
             let proxy = is_proxy(&command.program);
@@ -18,19 +25,30 @@ pub(super) fn rust(server: &ToolCommand, check: &Check<'_>) -> Result<Environmen
         }
         Err(Failure::Unsupported(_)) => {
             // Finder may give us no PATH. Use the name beside the configured server only if it is the same executable.
-            let path = Path::new(&server.program).with_file_name(format!("rustup{EXE_SUFFIX}"));
-            let Some(program) = path.to_str().filter(|path| is_proxy(path)) else { return Ok(environment) };
+            let path = server.with_file_name(format!("rustup{EXE_SUFFIX}"));
+            let Some(program) = path.to_str().filter(|path| is_proxy(path)) else {
+                return Ok((environment, ignored_pin(check.folder)));
+            };
             (ToolCommand { program: program.into(), args: Vec::new() }, true)
         }
         Err(other) => return Err(other),
     };
     let answer = check.run(&rustup, &["show", "active-toolchain"]).map_err(advice)?;
+    let selected = toolchain(&answer);
     // A failed proxy launch counts as a server crash. Check first so that installing the component fixes it at once.
-    if proxy {
-        check.run(&rustup, &["which", "rust-analyzer"]).map_err(advice)?;
+    if proxy && let Err(failure) = check.run(&rustup, &["which", "rust-analyzer"]) {
+        return Err(if Path::new(selected).is_absolute() { failure } else { advice(failure) });
     }
-    environment.variables.push(("RUSTUP_TOOLCHAIN", toolchain(&answer).into()));
-    Ok(environment)
+    environment.variables.push(("RUSTUP_TOOLCHAIN", selected.into()));
+    Ok((environment, None))
+}
+
+fn ignored_pin(folder: &Path) -> Option<String> {
+    // Rustup prefers the old name when both files are present.
+    let pin = folder.ancestors().find_map(|folder| {
+        ["rust-toolchain", "rust-toolchain.toml"].into_iter().find(|file| folder.join(file).is_file())
+    })?;
+    Some(format!("{pin} is not followed because superedit could not find rustup."))
 }
 
 fn advice(failure: Failure) -> Failure {
@@ -40,7 +58,9 @@ fn advice(failure: Failure) -> Failure {
     } else if reason.contains("no active toolchain") {
         "rustup default stable"
     } else if reason.contains("'rust-analyzer'") {
-        "rustup component add rust-analyzer"
+        return Failure::Failed(format!(
+            "{reason}\nIf rustup installed this toolchain, run `rustup component add rust-analyzer` in the project folder."
+        ));
     } else {
         return Failure::Failed(reason);
     };

@@ -41,7 +41,7 @@ pub struct Server {
     /// Why no server could be started, once the user was told.
     missing: Option<Failure>,
     shown_notes: ShownNotes,
-    zig_warning: Option<String>,
+    environment_warning: Option<String>,
 }
 
 /// The notes about other parts that the user has seen, each with the folder that was open.
@@ -81,7 +81,7 @@ impl Server {
             failures: 0,
             missing: None,
             shown_notes: ShownNotes::default(),
-            zig_warning: None,
+            environment_warning: None,
         }
     }
 
@@ -97,7 +97,7 @@ impl Server {
         let was_opened = news.folder.is_some();
         if let Some((folder, trusted)) = news.folder {
             self.stop();
-            self.show_zig_warning(None);
+            self.show_environment_warning(None);
             self.folder = trusted.then_some(folder);
             self.files = None;
             self.failures = 0;
@@ -157,12 +157,13 @@ impl Server {
         }
     }
 
-    /// The server stays available. Its own Ready messages must not take away the note about a missing compatible version.
-    fn show_zig_warning(&mut self, warning: Option<String>) {
-        if self.zig_warning != warning {
-            self.zig_warning = warning.clone();
+    /// The server stays available. Its own Ready messages must not take away the note about the project's tools.
+    fn show_environment_warning(&mut self, warning: Option<String>) {
+        if self.environment_warning != warning {
+            self.environment_warning = warning.clone();
             let state = warning.map_or(ToolState::Ready, |hint| ToolState::Missing { hint });
-            self.tell(ToUi::Event(Event::Tool { name: "Zig".into(), state }));
+            let name = if self.tool.name == "zls" { "Zig" } else { "Rust" };
+            self.tell(ToUi::Event(Event::Tool { name: name.into(), state }));
         }
     }
 
@@ -257,7 +258,7 @@ impl Server {
             return Err(Failure::Stale);
         }
         let (mut environment, warning) = result?;
-        self.show_zig_warning(warning);
+        self.show_environment_warning(warning);
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         // Only now, because a large folder takes a while.
@@ -266,8 +267,7 @@ impl Server {
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
         let options = environment.options.take();
-        let client =
-            Client::start_with_options(self.tool.name, &command, folder, &environment.variables, options, send)?;
+        let client = Client::start(self.tool.name, &command, folder, &environment.variables, options, send)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));

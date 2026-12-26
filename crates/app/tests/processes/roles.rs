@@ -133,7 +133,7 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
                 let (send, messages) = mpsc::sync_channel(100);
                 thread::spawn(move || messages.into_iter().for_each(drop));
                 let folder = env::current_dir().unwrap();
-                let client = lsp::Client::start(tool, &command(tool, &[]), &folder, &vec![], send).unwrap();
+                let client = lsp::Client::start(tool, &command(tool, &[]), &folder, &vec![], None, send).unwrap();
                 endings.push(Box::new(|| client.stop()));
             }
             "flood" => {

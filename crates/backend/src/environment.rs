@@ -48,7 +48,7 @@ pub fn for_server(
     let check = Check { folder, cancelled, tell };
     match name {
         "ty" => Ok((python(folder)?, None)),
-        "rust-analyzer" => Ok((rust::rust(command, &check)?, None)),
+        "rust-analyzer" => rust::rust(command, &check),
         "zls" => zig::zig(command, &check),
         _ => Ok((Environment::default(), None)),
     }
