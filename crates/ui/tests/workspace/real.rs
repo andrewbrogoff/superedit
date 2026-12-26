@@ -2,6 +2,7 @@
 
 use crate::screen::{Screen, empty_folder};
 use futures::{SinkExt, channel::mpsc, executor::block_on};
+use gpui::{ScrollDelta, ScrollEvent, point, px};
 use protocol::{Outbox, frame};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -129,6 +130,25 @@ fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
     fs::write(story.folder.join("src/lib.rs"), "").unwrap();
     story.screen.double_click("tree:src");
     story.sees("tree:lib.rs");
+    story.end();
+}
+
+#[test]
+fn a_file_that_grows_very_large_is_shown_in_part_and_stays_whole() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE);
+    let line = "x".repeat(1023) + "\n";
+    let [shown, whole] = [0, 9].map(|more| line.repeat(text::MAX_BYTES / line.len() + more));
+    fs::write(story.folder.join("main.rs"), &whole).unwrap();
+    let reason = "it is larger than 8 MiB, and only the first 8 MiB are shown";
+    story.sees(&format!("notice:main.rs cannot be changed here: {reason}."));
+    // The caret comes back into sight with the reason.
+    let (position, delta) = (point(px(600.0), px(300.0)), ScrollDelta::Lines(point(0.0, -500.0)));
+    story.screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    story.screen.type_text("1").press("ctrl-s");
+    story.sees(&format!("note:This cannot be changed: {reason}."));
+    assert!(story.screen.text() == shown && story.read("main.rs") == whole);
     story.end();
 }
 

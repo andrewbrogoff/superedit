@@ -250,13 +250,30 @@ fn a_long_name_leaves_a_little_of_the_words_about_a_conflict() {
     can_be_closed(&mut screen, &name);
 }
 
+/// The answers must be there however long the path is, and it can be scrolled.
 #[test]
 fn a_question_fits_into_a_small_window() {
-    let fake = Fake::with_files(&[("a", "a")]);
-    let mut screen = Screen::open(fake.connect(), &empty_folder("status"), crate::fake::FOLDER);
-    screen.cx.simulate_resize(size(px(300.0), px(260.0)));
-    let question = screen.cx.debug_bounds("question:Do you trust the files in this folder?").unwrap();
-    assert!(question.left() >= px(0.0) && question.right() <= px(300.0), "{question:?}");
+    for folder in [path("short"), path(&format!("{}/short", ["folder"; 500].join("/"))), path(&"long".repeat(60))] {
+        let fake = Fake::default();
+        let mut screen = Screen::open(fake.connect(), &empty_folder("status"), &folder);
+        let (width, height) = (px(300.0), px(360.0));
+        screen.cx.simulate_resize(size(width, height));
+        let name = std::path::Path::new(&folder).file_name().unwrap().to_str().unwrap();
+        let detail = format!(
+            "detail:{folder}\n\nIf you do, language servers, Git and debuggers can run code from this folder. \
+            Otherwise they stay off, and you can still read, edit and save files."
+        );
+        for part in
+            [&format!("question:Do you trust the folder {name}?"), &detail, "button:Do not trust", "button:Trust"]
+        {
+            let place = screen.cx.debug_bounds(part.to_owned().leak()).unwrap_or_else(|| panic!("no {part}"));
+            assert!(place.left() >= px(0.0) && place.right() <= width, "{part} is at {place:?}");
+            assert!(place.top() >= px(0.0) && place.bottom() <= height, "{part} is at {place:?}");
+            assert!(place.size.height > px(15.0), "{part} is at {place:?}");
+        }
+        screen.click("button:Trust");
+        assert!(!screen.sees("button:Trust"));
+    }
 }
 
 /// The Git panel, the debugger and the tools have something to say in both bars at the same time. What they say is cut before anything

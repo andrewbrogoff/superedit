@@ -13,9 +13,7 @@ mod git;
 mod support;
 mod together;
 
-use protocol::{
-    DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, ToolState, frame,
-};
+use protocol::{DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, frame};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -58,7 +56,7 @@ fn run_tests() {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }
     if cfg!(target_os = "linux") {
-        tests.push(("the_user_hears_that_changes_were_lost", lost_changes));
+        tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));
     }
     #[cfg(target_os = "linux")]
     tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
@@ -254,15 +252,6 @@ fn finding_tools() {
     assert!(find("both").contains("tools.json"));
 }
 
-/// Waits for bad news about the file watcher, and returns the reason it gives.
-fn watcher_problem(interface: &mut Interface) -> String {
-    let bad = |event: &Event| matches!(event, Event::Tool { state: ToolState::Stopped { .. }, .. });
-    match interface.wait_for(bad) {
-        Event::Tool { name, state: ToolState::Stopped { last_error } } if name == "file watcher" => last_error,
-        other => panic!("unexpected news: {other:?}"),
-    }
-}
-
 fn signal(child: &Child, name: &str) {
     assert!(Command::new("kill").args([name, &child.id().to_string()]).status().unwrap().success());
 }
@@ -298,7 +287,7 @@ fn changed_while_saving() {
 }
 
 /// Freezes the backend, so that more changes pile up in the system than it keeps for a program.
-fn lost_changes() {
+fn missed_changes() {
     let home = git::Home::new("lost", "");
     let folder = home.repository("project");
     let (child, mut interface) = home.backend();
@@ -317,9 +306,8 @@ fn lost_changes() {
     fs::rename(folder.join(".git"), folder.with_file_name("gone")).unwrap();
     signal(&child, "-CONT");
 
-    interface.wait_for(|event| *event == Event::GitChanged);
-    let reason = watcher_problem(&mut interface);
-    assert!(reason.contains("missed"), "{reason}");
+    // Once it hears this, all folders are watched again.
+    interface.wait_for(|event| *event == Event::ChangesMissed);
     let path = text_of(&folder.join("made-meanwhile/file"));
     fs::write(&path, "text").unwrap();
     interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("text")) });

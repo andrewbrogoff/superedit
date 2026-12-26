@@ -144,13 +144,18 @@ impl Editor {
 /// Asking.
 impl Workspace {
     pub(crate) fn complete(&mut self, _: &Complete, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor() {
+            editor.update(cx, Editor::say_if_read_only);
+        }
         self.wish_for_suggestions(true, window, cx);
     }
 
     /// The user has typed or deleted something at the carets.
     pub(crate) fn typed(&mut self, editor: &Entity<Editor>, typed: Typed, window: &mut Window, cx: &mut Context<Self>) {
         let was_open = self.has_suggestions();
-        self.follow_name(cx);
+        if was_open {
+            self.follow_name(cx); // A note stays. It may say why nothing was typed.
+        }
         let editor = editor.read(cx);
         let line = editor.line_before_caret();
         if editor.is_code() && is_worth_asking(&line) && (was_open || typed == Typed::Text) {

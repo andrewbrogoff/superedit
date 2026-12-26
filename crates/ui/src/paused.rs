@@ -350,10 +350,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some((path, _)) = self.paused.frames[frame].place.clone() else { return };
+        let is_whole = matches!(result, Ok(Response::File { .. }));
         match result {
-            Ok(Response::File { text, stamp }) => {
+            Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
                 if self.position(&path, cx).is_none() {
-                    self.add_file(path, &text, stamp, window, cx);
+                    self.add_file(path, &text, stamp, is_whole, window, cx);
                     self.sync_now(cx);
                 }
                 self.choose_frame(frame, cx);

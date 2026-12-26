@@ -588,8 +588,11 @@ fn a_new_file_is_shown_and_staged_like_any_change() {
     fake.settle(&mut screen);
     sees(&mut screen, &["instead:Everything in this file is staged or committed."]);
 
-    let (_, mut screen) = open_with(crate::fake::NOT_TEXT, status(Some(Untracked)), vec![]);
-    sees(&mut screen, &["instead:This file is new, but cannot be shown: only text can be opened"]);
+    let too_large = "the file is larger than 8 MiB, which is the most superedit can change";
+    for (text, reason) in [(crate::fake::NOT_TEXT, "only text can be opened"), (crate::fake::LARGE, too_large)] {
+        let (_, mut screen) = open_with(text, status(Some(Untracked)), vec![]);
+        sees(&mut screen, &[&format!("instead:This file is new, but cannot be shown: {reason}")]);
+    }
 }
 
 #[test]

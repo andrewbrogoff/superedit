@@ -22,6 +22,8 @@ terminal, searching the contents of a project, colour themes made by the user, c
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
+A file with a zero byte counts as data and is not opened, as in Git. Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
+To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
 Lines are drawn up to 10,000 characters, then marked as cut off; their text is still complete and editable.
 
 ## 2. Measured facts
@@ -172,7 +174,7 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
@@ -183,6 +185,7 @@ pub enum Response {
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
+    ChangesMissed,                                               // look at every open file and folder again
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
@@ -398,7 +401,9 @@ The backend watches the open folder except what tools write for themselves: `.gi
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
 and on Linux `.git` in the open folder, where a repository may be in the making. It tells
 `GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
-a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
+a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted,
+and `ChangesMissed` makes the interface read everything that is open again. It also does so whenever its window gets the keyboard, because the system
+says nothing at all about some disks in the network.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
 never the opened folder. That is also so for debugpy, but the Python program itself runs in the environment in which

@@ -67,7 +67,7 @@ pub enum Request {
         /// The folder's path.
         path: String,
     },
-    /// Read one file. Answered with `File`.
+    /// Read one file. Answered with `File`, or with `Start` if it is too large to be a document.
     ReadFile {
         /// The file's path.
         path: String,
@@ -104,6 +104,13 @@ pub enum Response {
         /// The whole text.
         text: String,
         /// The stamp of the file's bytes, to pass to a later save.
+        stamp: Stamp,
+    },
+    /// The first [`text::MAX_BYTES`] of a file that has more. It must never be saved, because the rest would be lost.
+    Start {
+        /// The text, without a character that would be cut in two at its end.
+        text: String,
+        /// The stamp that [`Event::FileChanged`] gives for the same file. A change further back leaves it as it is.
         stamp: Stamp,
     },
     /// The document is on disk.
@@ -176,6 +183,9 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
+    /// The system reported more changes than anybody could take in, so any file or folder may be another one now. News is complete again
+    /// from here on.
+    ChangesMissed,
     /// The branch, the last commit or what is staged may be another one now, whoever did it. Earlier answers about Git may be out of date.
     /// It is only sent for a trusted folder. Commits inside a submodule, or another repository below the open folder, are not told,
     /// so the marks of the open files must be asked for again when the window gets the focus.
