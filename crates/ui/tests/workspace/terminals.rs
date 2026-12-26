@@ -464,6 +464,17 @@ fn a_key_closes_the_terminal_and_not_the_document() {
         screen.wait(600);
         let shown = if os == OperatingSystem::Mac { "Cmd+W" } else { "Ctrl+Shift+W" };
         assert!(screen.sees(&format!("tooltip:Close bash ({shown})")));
+        // The key would close something else then.
+        screen.click("tab:a");
+        screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        screen.wait(600);
+        assert!(screen.sees("tooltip:Close bash"), "with the keyboard in the document");
+        screen.click("terminal front:bash").click("button:New terminal");
+        screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        screen.wait(600);
+        assert!(screen.sees("tooltip:Close bash"), "while another tab is in front");
+        screen.press_exactly(close);
+        assert!(screen.sees("terminal front:bash"));
         screen.press_exactly(close);
         assert!(!screen.sees("lower panel") && screen.sees("front:a"));
         assert_eq!(fake.told(id).last(), Some(&TerminalAction::Stop));
@@ -936,12 +947,28 @@ fn double_lines_meet_in_the_middle() {
     }
 }
 
-/// The square where two lines form a corner is filled, also for thick ones and on a screen with larger pixels.
+/// How many pixels a screen can have for each of ours.
+const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+#[test]
+fn lines_are_as_thick_in_every_column() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for (scale, sign) in SCALES.into_iter().flat_map(|scale| "│┃║".chars().map(move |sign| (scale, sign))) {
+        drawn.window.set_scale(scale);
+        let lines = drawn.print(&format!("\x1b[?25l{}", sign.to_string().repeat(100))).boxes_in(colour);
+        assert!(lines.len() >= 100, "{sign} at {scale}");
+        let other = lines.iter().find(|line| (line.size.width - lines[0].size.width).abs() > px(0.1));
+        assert_eq!(other, None, "{sign} at {scale} is not like {:?}", lines[0]);
+    }
+}
+
+/// The square where two lines form a corner is filled, also for thick ones and wherever the pixels of the screen are.
 #[test]
 fn corners_are_whole() {
     let mut drawn = Drawn::new();
     let (colour, _) = drawn.colours(Default, Default);
-    for (scale, sign) in [1.0, 2.0].into_iter().flat_map(|scale| "┌┏╔┘┛╝".chars().map(move |sign| (scale, sign)))
+    for (scale, sign) in SCALES.into_iter().flat_map(|scale| "┌┏╔┘┛╝".chars().map(move |sign| (scale, sign)))
     {
         drawn.window.set_scale(scale);
         let lines = drawn.print(&format!("\x1b[?25l\r\n {sign}")).boxes_in(colour);

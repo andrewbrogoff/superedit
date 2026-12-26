@@ -17,8 +17,8 @@ use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
 use futures::StreamExt;
 use gpui::{
-    App, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task, Window, div,
-    prelude::*, px, rgb,
+    Action, App, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task, Window,
+    div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
@@ -48,7 +48,7 @@ pub(crate) struct TerminalPanel {
     tabs: Vec<Tab>,
     active: usize,
     scroll: ScrollHandle,
-    /// What decided which tabs can be seen: the one in front, the width of the window, and all names.
+    /// What decided which tabs can be seen: the one in front, the width of the window, and all labels.
     in_view: (usize, Pixels, Vec<String>),
     /// How much fits into the panel, or did when it was last drawn. A new terminal starts with this.
     size: TerminalSize,
@@ -344,7 +344,7 @@ impl Workspace {
             self.terminals.scroll.scroll_to_item(in_view.0);
             self.terminals.in_view = in_view;
         }
-        let head = self.render_terminal_tabs(cx);
+        let head = self.render_terminal_tabs(window, cx);
         self.render_lower_panel(head, content, window, cx)
             .track_focus(&self.terminals.around)
             .key_context(keys::TERMINAL)
@@ -358,10 +358,11 @@ impl Workspace {
             }))
     }
 
-    fn render_terminal_tabs(&self, cx: &mut Context<Self>) -> Div {
+    fn render_terminal_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let faint = theme(cx).faint_text;
         let title = div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Terminal");
-        let tabs = (0..self.terminals.tabs.len()).map(|index| self.render_terminal_tab(index, cx)).collect::<Vec<_>>();
+        let count = self.terminals.tabs.len();
+        let tabs = (0..count).map(|index| self.render_terminal_tab(index, window, cx)).collect::<Vec<_>>();
         let tabs = div()
             .id("terminal tabs")
             .debug_selector(|| "terminal tabs".into())
@@ -395,11 +396,14 @@ impl Workspace {
             .child(folder)
     }
 
-    fn render_terminal_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_terminal_tab(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme(cx);
-        let tab = &self.terminals.tabs[index];
-        let (id, name, label, is_active) = (tab.id, &tab.name, tab.label(), index == self.terminals.active);
-        let close = sign_button("close terminal", format!("Close {name}"), Some(&CloseTerminal), "×", false, cx)
+        let Tab { id, name, .. } = &self.terminals.tabs[index];
+        let (id, label, is_active) = (*id, self.terminals.in_view.2[index].clone(), index == self.terminals.active);
+        // Otherwise the key would close something else.
+        let has_key = is_active && self.terminals.around.contains_focused(window, cx);
+        let key = has_key.then_some(&CloseTerminal as &dyn Action);
+        let close = sign_button("close terminal", format!("Close {name}"), key, "×", false, cx)
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
