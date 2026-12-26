@@ -241,15 +241,17 @@ fn a_limit_does_not_stop_the_output() {
         writeln!(text, "test name_{index} ... ok").unwrap();
     }
     text += "test result: ok. 50001 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s\n";
-    assert!(!parse(&text, Some(0)).complete);
+    let report = parse(&text, Some(0));
+    assert!(!report.complete && report.lacks_room && report.unchecked.len() == 1);
     let short = text.replace("50001", "50000").replace("test name_50000 ... ok\n", "");
-    assert_eq!(parse(&short, Some(0)).results.len(), 50_000);
+    let report = parse(&short, Some(0));
+    assert!(report.complete && !report.lacks_room && report.results.len() == 50_000);
 
     let mut shown = String::new();
     let long = "x".repeat(1 << 20);
     let report =
         read(format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
-    assert!(!report.complete && report.results.is_empty());
+    assert!(!report.complete && !report.lacks_room && report.results.is_empty());
     assert!(shown.ends_with("last line\n"));
     // The newline that puts this line over the limit comes in the next read.
     let (heading, rows) = PASS.split_once('\n').unwrap();
@@ -342,9 +344,11 @@ fn an_oversized_report_cannot_pass_even_with_a_good_summary() {
     text += "     Running";
     text += running;
     text += PASS;
-    assert!(parse(&text, Some(0)).passed());
+    let report = parse(&text, Some(0));
+    assert!(report.passed() && !report.lacks_room);
     text.push('\n');
-    assert!(!parse(&text, Some(0)).passed());
+    let report = parse(&text, Some(0));
+    assert!(!report.passed() && report.lacks_room);
 }
 
 #[test]

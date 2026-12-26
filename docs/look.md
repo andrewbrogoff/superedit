@@ -7,7 +7,6 @@ All three council members approved this plan. [design.md](design.md) says how ev
 ## The window
 From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
-  Between those two is "Run all tests".
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
   Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
   "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
@@ -22,7 +21,7 @@ From top to bottom:
   that comes before the answer is not held up. Without trust nothing is looked for, and the box says that. If the file of the choices
   cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
@@ -60,15 +59,30 @@ From top to bottom:
   takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen change,
   whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
-  until it is closed or one of the two is opened.
+- **Tests**, **Debug** and **Problems** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the three is opened.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
-  For tests the same panel has the title "Tests", and only "Stop" and the output. Above the output are the command and, once they have ended, the exit code and the time.
-  Results are not counted yet, and the panel says so after exit code 0. It never says that all tests have passed.
-  If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, and the first line says why.
-  An edit in a file that was left out of the run counts only once it is saved.
-  If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched. What tests write themselves, such as reports of coverage, does not count.
+  Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
+  Beside them is how many tests failed, passed or were skipped, and the time. While they run, and after Stop, it also says how many there are.
+  With pytest and Cargo, a list shows each test with its state, and with pytest its time from 1 ms. Files with a failure come first, and in each
+  file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
+  Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
+  comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
+  narrower than 700 px, the list shows only names and signs.
+  Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
+  number of tests to come, no time, and no way to the test in its file: Enter says that its place is not known. A program that does not report as Rust's own tests
+  do gets a line of its own, "not counted".
+  If the tests end without a word, such as when pytest is missing or a build has failed, there is only the output. For Node there is no list yet, only the output and the
+  exit code, and the panel says that nothing was counted.
+  A tick means that all is well: it was told exactly once what became of every test, at least one has passed, none has failed, everything
+  was counted, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
+  A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
+  If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
+  and gets fainter, and the first line says why.
+  If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched, or if the backend has ended.
+  What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
@@ -116,7 +130,7 @@ Rules for all of it:
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Debug, Problems | Alt+0, Alt+5, Alt+6 | Cmd+0, Cmd+5, Cmd+6 | panels |
+| Changes, Tests, Debug, Problems | Alt+0, Alt+4, Alt+5, Alt+6 | Cmd+0, Cmd+4, Cmd+5, Cmd+6 | panels |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -134,6 +148,7 @@ Rules for all of it:
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Run all tests | Shift+F10 | Shift+F10 | tests |
+| Go to the chosen test in its file | Enter | Enter | tests |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
 | Step over, into, out | F8, F7, Shift+F8 | F8, F7, Shift+F8 | panels |
 | Resume | F9 | F9, Cmd+Option+R | panels |
@@ -161,6 +176,10 @@ Rules for all of it:
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
+  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, and from the output of `cargo test`. With pytest, there is room for more than
+  100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.
+  If there are more tests, the panel says that there are too many. We never change how the tests of pytest run: if something goes wrong while we listen, such as a full
+  disk, the panel says that these are not all results.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.

@@ -66,6 +66,8 @@ fn run_tests() {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }
     #[cfg(unix)]
+    tests.push(("the_tests_run_the_same_if_nothing_can_be_reported", test_run::unwritable_reports));
+    #[cfg(unix)]
     tests.push(("killed_tests_leave_the_list_of_programs", test_run::killed_tests));
     if cfg!(target_os = "linux") {
         tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));

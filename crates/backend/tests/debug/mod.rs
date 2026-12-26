@@ -28,7 +28,7 @@ pub fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>)
     let mut program = home.command();
     // Many start an editor in the folder of their program. The one who runs the tests may use an environment of their own,
     // and an empty name means none.
-    program.current_dir(&project).env("VIRTUAL_ENV", "");
+    program.current_dir(&project).env("VIRTUAL_ENV", "").env("PYTHONPATH", "of the user");
     if let Some(path) = path {
         program.env("PATH", path);
     }

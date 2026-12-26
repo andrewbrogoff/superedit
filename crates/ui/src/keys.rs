@@ -27,6 +27,7 @@ pub(crate) const PICKER: &str = "Picker";
 // Around the bar that finds and replaces.
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
+pub(crate) const TESTS: &str = "Tests";
 // What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
 pub(crate) const PRINTOUT: &str = "Printout";
 // The whole window has this name too while a program is paused.
@@ -37,7 +38,7 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, DebugPanel]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, DebugPanel, TestPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
@@ -108,7 +109,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT, DEBUG] {
+    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT, DEBUG, TESTS] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -299,6 +300,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-5", DebugPanel, cx);
+        bind_in(WORKSPACE, "cmd-4", TestPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
         bind_in(WORKSPACE, "cmd-shift-o", GoToFile, cx);
@@ -318,6 +320,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-5", DebugPanel, cx);
+        bind_in(WORKSPACE, "alt-4", TestPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
         bind_in(WORKSPACE, "ctrl-shift-n", GoToFile, cx);

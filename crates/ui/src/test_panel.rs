@@ -1,0 +1,350 @@
+//! The panel for tests: what became of each on the left, and on the right what the chosen one says. The first line stands for all of
+//! them, and shows what the whole run has printed.
+//!
+//! `test_run` starts the tests, and `test_results` sorts what is told about them.
+
+use crate::button::{DoubleClick, line_id, sign_button};
+use crate::debug_panel::{LINE, List, line, note, render_notes};
+use crate::debugger::Debugger;
+use crate::font::with_keycaps;
+use crate::icon::{CHECK, CROSS, Icon, MINUS, TESTS, WARNING, icon};
+use crate::keys::{
+    self, HidePanel, LeavePanel, OpenSelected, RunAllTests, SelectAbove, SelectBelow, TestPanel as ShowPanel,
+};
+use crate::printout::Printout;
+use crate::test_results::{Row, TestResults, in_words, is_failure};
+use crate::test_run::{TestRun, time_in_words};
+use crate::theme::{Theme, theme};
+use crate::workspace::{Goal, Workspace};
+use gpui::{
+    ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Pixels, Role, ScrollStrategy,
+    Stateful, Window, div, point, prelude::*, px, relative, rgb,
+};
+use protocol::{TestNews, TestOutcome, TestResult, TestRunner};
+use std::ops::Range;
+use std::path::Path;
+use std::time::Duration;
+use text::Point;
+
+const SIZE: Pixels = px(14.0);
+
+/// Its name, its shape and its colour.
+type Sign = (&'static str, Icon, u32);
+
+/// In a window that is not this wide, the names need all of the list, and the signs must do.
+const WIDE: Pixels = px(700.0);
+
+const FADED: f32 = 0.7;
+
+const NO_PLACE: &str = "It is not known where this is in the code.";
+
+const NO_MESSAGE: &str = "There is no message here.\n\u{201c}All tests\u{201d} shows the whole output.";
+
+pub(crate) struct TestPanel {
+    pub is_shown: bool,
+    /// Of the whole panel.
+    pub focus: FocusHandle,
+    list: List,
+    chosen: Row,
+    double_click: DoubleClick,
+    /// What all tests have printed.
+    pub output: Entity<Printout>,
+    /// What the chosen test says.
+    pub message: Entity<Printout>,
+}
+
+impl TestPanel {
+    pub fn new(cx: &mut Context<Workspace>) -> Self {
+        Self {
+            is_shown: false,
+            focus: cx.focus_handle(),
+            list: List::new(cx),
+            chosen: Row::All,
+            double_click: DoubleClick::default(),
+            output: cx.new(Printout::new),
+            message: cx.new(Printout::new),
+        }
+    }
+
+    /// The one that is on the screen.
+    pub fn shown_printout(&self) -> &Entity<Printout> {
+        if self.chosen == Row::All { &self.output } else { &self.message }
+    }
+}
+
+/// How a test ended.
+fn sign_of(outcome: TestOutcome, theme: &Theme) -> Sign {
+    match outcome {
+        TestOutcome::Passed => ("tick", CHECK, theme.added),
+        _ if is_failure(outcome) => ("cross", CROSS, theme.error),
+        _ => ("line", MINUS, theme.faint_text),
+    }
+}
+
+/// The same for the whole run. It has none while it can still pass.
+fn sign_of_all(tests: &TestRun, theme: &Theme) -> Option<Sign> {
+    if tests.results.has_failures() {
+        return Some(sign_of(TestOutcome::Failed, theme));
+    }
+    let is_over = !tests.how.is_empty();
+    let unclear = ("warning", WARNING, theme.warning);
+    is_over.then_some(if tests.has_passed() { sign_of(TestOutcome::Passed, theme) } else { unclear })
+}
+
+/// `before` is what it stands before.
+fn render_sign((name, lines, colour): Sign, before: &str) -> Div {
+    div().debug_selector(|| format!("{name} before {before}")).child(icon(lines, SIZE, colour))
+}
+
+fn results_of(debugger: &Debugger) -> Option<&TestResults> {
+    // Node tells nothing yet. If the others are over without a word, such as after a failed build, the output needs the room.
+    let can_tell = |tests: &&TestRun| tests.how.is_empty() || tests.results.are_told();
+    let tests = debugger.tests.as_ref().filter(|tests| tests.runner != TestRunner::Node);
+    tests.filter(can_tell).map(|tests| &tests.results)
+}
+
+/// Showing it, and going through it with the keyboard.
+impl Workspace {
+    /// Shows the panel and gives it the keyboard, or hides it if it has that already.
+    pub(crate) fn test_panel(&mut self, _: &ShowPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.test_panel.is_shown && self.test_panel.focus.contains_focused(window, cx) {
+            self.hide_test_panel(&HidePanel, window, cx);
+        } else if self.store.is_some() {
+            self.show_test_panel(cx);
+            self.focus_tests(window, cx);
+        }
+    }
+
+    pub(crate) fn show_test_panel(&mut self, cx: &mut Context<Self>) {
+        self.clear_place_below();
+        self.test_panel.is_shown = true;
+        cx.notify();
+    }
+
+    fn focus_tests(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let output = self.test_panel.shown_printout().read(cx).editor.focus_handle(cx);
+        window.focus(if results_of(&self.debugger).is_some() { &self.test_panel.list.focus } else { &output }, cx);
+    }
+
+    /// Must be called when others were chosen. These can have a list for the first time, or none any more.
+    pub(crate) fn new_tests_keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.test_panel.focus.contains_focused(window, cx) {
+            self.focus_tests(window, cx);
+        }
+    }
+
+    fn hide_test_panel(&mut self, _: &HidePanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.test_panel.is_shown = false;
+        self.focus_document(window, cx);
+        cx.notify();
+    }
+
+    fn leave_test_panel(&mut self, _: &LeavePanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_document(window, cx);
+    }
+
+    /// Must be called when other tests take the place of the last ones.
+    pub(crate) fn forget_chosen_test(&mut self) {
+        self.test_panel.chosen = Row::All;
+        self.messages.retain(|message| message != NO_PLACE);
+    }
+
+    /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
+    pub(crate) fn add_test_results(&mut self, news: Vec<TestNews>) {
+        let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) else { return };
+        let chosen = self.test_panel.chosen;
+        let top_of_chosen = |results: &TestResults| {
+            let place = results.rows().position(|row| row == chosen).unwrap_or_default();
+            (place, LINE * place as f32)
+        };
+        let (_, before) = top_of_chosen(&tests.results);
+        news.into_iter().for_each(|news| tests.results.add(news));
+        let (place, after) = top_of_chosen(&tests.results);
+
+        let mut scroll = self.test_panel.list.scroll.0.borrow_mut();
+        // It can have been chosen since the list was last drawn.
+        scroll.deferred_scroll_to_item.iter_mut().for_each(|wanted| wanted.item_index = place);
+        let height = scroll.last_item_size.map_or(Pixels::ZERO, |size| size.item.height);
+        let offset = scroll.base_handle.offset();
+        let on_screen = before + offset.y;
+        if (-LINE..height).contains(&on_screen) {
+            let y = (on_screen - after).min(Pixels::ZERO);
+            scroll.base_handle.set_offset(point(offset.x, y));
+        }
+    }
+
+    fn choose_test(&mut self, row: Row, cx: &mut Context<Self>) {
+        let Some(results) = results_of(&self.debugger) else { return };
+        let place = results.rows().position(|other| other == row).unwrap_or_default();
+        self.test_panel.list.scroll.scroll_to_item(place, ScrollStrategy::Nearest);
+        if self.test_panel.chosen != row {
+            let message = results.test(row).map_or("", |test| &test.message);
+            let message = if message.is_empty() { NO_MESSAGE } else { message };
+            self.test_panel.message.update(cx, |printout, cx| printout.show_text(message, cx));
+            self.messages.retain(|message| message != NO_PLACE);
+            self.test_panel.chosen = row;
+        }
+        cx.notify();
+    }
+
+    fn choose_test_beside(&mut self, choose: impl FnOnce(usize) -> usize, cx: &mut Context<Self>) {
+        let Some(results) = results_of(&self.debugger) else { return };
+        let place = results.rows().position(|row| row == self.test_panel.chosen).unwrap_or_default();
+        let next = results.rows().nth(choose(place));
+        self.choose_test(next.unwrap_or(self.test_panel.chosen), cx);
+    }
+
+    fn test_above(&mut self, _: &SelectAbove, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose_test_beside(|place| place.saturating_sub(1), cx);
+    }
+
+    fn test_below(&mut self, _: &SelectBelow, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose_test_beside(|place| place + 1, cx);
+    }
+
+    /// Goes to the chosen test in its file, or opens the chosen file. Cargo tells neither.
+    fn open_test(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(results) = results_of(&self.debugger) else { return };
+        let place = match self.test_panel.chosen {
+            Row::All => None,
+            Row::Group(group) => Some((results.group(group).name.clone(), None)),
+            row => results
+                .test(row)
+                .and_then(|test| test.place.clone())
+                .map(|(path, line)| (path, Some(Goal::Point(Point { line, utf16: 0 })))),
+        };
+        if let Some((path, goal)) = place.filter(|(path, _)| Path::new(path).is_absolute()) {
+            self.open_file(path, goal, window, cx);
+        } else if self.test_panel.chosen != Row::All {
+            self.tell(NO_PLACE.into(), cx);
+        }
+    }
+}
+
+/// Drawing it.
+impl Workspace {
+    pub(crate) fn render_test_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = results_of(&self.debugger).map(TestResults::row_count);
+        if count.is_none() && self.test_panel.list.focus.is_focused(window) {
+            self.focus_tests(window, cx); // The list has just gone.
+        }
+        let is_outdated = self.debugger.tests.as_ref().is_some_and(TestRun::is_outdated);
+        let list = count.map(|count| {
+            let list = self.render_tests(count, cx).flex_none().w(relative(0.45));
+            list.border_r_1().border_color(rgb(theme(cx).border)).when(is_outdated, |list| list.opacity(FADED))
+        });
+        let (printout, is_searched) = self.render_printout(self.test_panel.shown_printout(), window, cx);
+        let notes = match &self.debugger.tests {
+            Some(tests) => tests.notes(),
+            None => vec!["No tests have run yet. Shift+F10 runs all of them.".into()],
+        };
+        // The command belongs to the whole output. There, it takes no room from the list.
+        let command = self.debugger.tests.as_ref().and_then(|tests| tests.command.clone());
+        let command = command.filter(|_| self.test_panel.chosen == Row::All);
+        let output = div().flex_1().min_w_0().h_full().flex().flex_col();
+        let output = output.children(command.map(|command| note(command).flex_none().px(px(18.0))));
+        let content = div().flex_1().min_h_0().flex().children(list).child(output.child(printout.flex_1().min_h_0()));
+        let content = div().flex_1().min_h_0().flex().flex_col().child(render_notes(notes)).child(content);
+        self.render_lower_panel(self.render_test_title(is_outdated, cx), content, window, cx)
+            .when(is_searched, |panel| panel.min_h_auto())
+            .key_context(keys::TESTS)
+            .track_focus(&self.test_panel.focus)
+            .on_action(cx.listener(Self::hide_test_panel))
+            .on_action(cx.listener(Self::leave_test_panel))
+    }
+
+    fn render_test_title(&self, is_outdated: bool, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx);
+        let title =
+            div().debug_selector(|| "lower title:Tests".into()).font_weight(FontWeight::SEMIBOLD).child("Tests");
+        let run =
+            sign_button("tests", "Run all tests", Some(&RunAllTests), icon(TESTS, px(16.0), theme.accent), false, cx)
+                .size(LINE)
+                .rounded_md()
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
+        let buttons = div().flex_none().flex().child(run).child(self.stop_button("stop tests", cx));
+        let sign = self.debugger.tests.as_ref().and_then(|tests| sign_of_all(tests, theme));
+        let mut why = self.debugger.tests_doing();
+        if is_outdated {
+            why += ", out of date";
+        }
+        let sign = sign.map(|sign| render_sign(sign, "all").when(is_outdated, |sign| sign.opacity(FADED)));
+        let why = div().debug_selector(|| format!("why:{why}")).min_w_0().truncate().child(why);
+        let why = div().min_w_0().flex().items_center().gap_2().children(sign).child(why);
+        div().min_w_0().flex().items_center().gap_3().child(title).child(buttons).child(why)
+    }
+
+    fn render_tests(&self, count: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rows = cx.processor(|workspace, range: Range<usize>, window, cx| {
+            let Some(results) = results_of(&workspace.debugger) else { return Vec::new() };
+            let rows = results.rows().enumerate().skip(range.start).take(range.len());
+            rows.map(|(index, row)| workspace.render_test(results, index, row, window, cx)).collect()
+        });
+        self.render_list("tests", "Results of the tests", &self.test_panel.list, count, rows)
+            .role(Role::ListBox)
+            .on_action(cx.listener(Self::test_above))
+            .on_action(cx.listener(Self::test_below))
+            .on_action(cx.listener(Self::open_test))
+    }
+
+    fn render_test(
+        &self,
+        results: &TestResults,
+        index: usize,
+        row: Row,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = theme(cx);
+        let (name, state, sign) = match row {
+            Row::All => ("All tests".into(), String::new(), None), // The title of the panel says it.
+            Row::Group(group) => {
+                let group = results.group(group);
+                (self.path_inside(&group.name), group.sum(), None)
+            }
+            Row::Failed(..) | Row::Other(..) => {
+                let TestResult { name, outcome, microseconds, .. } = results.test(row).expect("this row has a test");
+                let name = if name.is_empty() { "All of it" } else { name };
+                let time = Duration::from_micros(*microseconds);
+                // Less says nothing, also about a test that did not run.
+                let time = (time >= Duration::from_millis(1)).then(|| format!(", {}", time_in_words(time)));
+                let state = in_words(*outcome).to_owned() + &time.unwrap_or_default();
+                (name.into(), state, Some(sign_of(*outcome, theme)))
+            }
+        };
+        let is_failure = results.test(row).is_some_and(|test| is_failure(test.outcome));
+        let is_chosen = row == self.test_panel.chosen;
+        let has_keyboard = is_chosen && self.test_panel.list.focus.is_focused(window);
+        let label = if state.is_empty() { name.clone() } else { format!("{name}: {state}") };
+        let has_room = window.viewport_size().width >= WIDE;
+        let sign = sign.map(|sign| render_sign(sign, &label));
+        let (pressed, clicked) = (label.clone(), label.clone());
+        line(line_id(index, &label), is_chosen, has_keyboard, cx)
+            .debug_selector(|| format!("{}:{label}", if is_chosen { "chosen test" } else { "test" }))
+            .role(Role::ListBoxOption)
+            .aria_label(label)
+            .aria_selected(is_chosen)
+            .gap_2()
+            .px(px(9.0)) // Below the title and the notes.
+            .when(sign.is_some(), |row| row.pl(px(19.0)))
+            .children(sign)
+            // Names differ at their end: the method, its parameters, or the file. They give way to the state, but not wholly.
+            .child(div().min_w(px(60.0)).flex_1().truncate().text_ellipsis_start().child(with_keycaps(name)))
+            .children(has_room.then(|| {
+                let colour = rgb(if is_failure { theme.error } else { theme.faint_text });
+                let place = div().debug_selector(|| format!("state:{state}")).min_w_0();
+                place.truncate().text_color(colour).child(state)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, event, _, _| workspace.test_panel.double_click.press(&pressed, event)),
+            )
+            .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                window.focus(&workspace.test_panel.list.focus, cx);
+                workspace.choose_test(row, cx);
+                if workspace.test_panel.double_click.is_over(&clicked, event) {
+                    workspace.open_test(&OpenSelected, window, cx);
+                }
+            }))
+    }
+}

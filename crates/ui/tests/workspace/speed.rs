@@ -17,7 +17,10 @@ use crate::state_files::wait_for_file;
 use gpui::{
     AnyWindowHandle, HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, point, px, size,
 };
-use protocol::{ChangeKind, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, ToBackend};
+use protocol::{
+    ChangeKind, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, TestNews, TestOutcome,
+    TestResult, ToBackend,
+};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -286,6 +289,52 @@ fn a_program_that_prints_without_end_does_not_slow_typing_down() {
     println!("a key during endless output: middle {:?}, slowest {:?}", times[30].0, times[59].0);
     println!("taking in 60 ms of output: {:?}", times.iter().map(|(_, taken_in)| taken_in).max().unwrap());
     assert!(times[57].0 + Duration::from_millis(4) < FRAME);
+}
+
+/// Each part of the results is drawn, and then a key goes to the text or to the list.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn twenty_thousand_results_do_not_slow_a_key_down() {
+    let fake = Fake::with_files(&[("test_a.py", "pass\n")]);
+    let mut opened = open(&fake, &empty_folder("speed"));
+    for key in ["down", "enter", "shift-f10"] {
+        time_of(&[key], &fake, &mut opened);
+    }
+    fake.send(Event::DebugStarted { pid: None });
+    fake.send_from_debugger(Ok(Response::TestsStarted { command: "python -m pytest".into() }));
+    fake.send(Event::Tests(vec![TestNews::Found(20_000)]));
+    let result = |number: usize| {
+        let (group, name) = (path(&format!("tests/test_{}.py", number / 50)), format!("TestGroup::test_{number}"));
+        let (outcome, message) = if number % 20 == 0 {
+            (TestOutcome::Failed, "wrong\n".repeat(400))
+        } else {
+            (TestOutcome::Passed, String::new())
+        };
+        let place = Some((group.clone(), 7));
+        TestNews::Result(TestResult { group, name, outcome, microseconds: 10, message, place })
+    };
+    let mut measure = |what: &str, keys: &[&str], is_running: bool| {
+        let mut times = Vec::new();
+        for part in 0..40 {
+            let news = is_running.then(|| (part * 500..(part + 1) * 500).map(result).collect());
+            let start = Instant::now();
+            news.into_iter().for_each(|news| fake.send(Event::Tests(news)));
+            opened.0.run_until_parked();
+            let taken_in = start.elapsed();
+            times.push(taken_in + time_of(&[keys[part % keys.len()]], &fake, &mut opened));
+        }
+        times.sort();
+        println!("20,000 results, {what}: middle {:?}, slowest {:?}", times[20], times[39]);
+        assert!(times[37] < Duration::from_millis(10), "{times:?}");
+    };
+    measure("a letter while they come", &["x"], true);
+    measure("a letter after that", &["y"], false);
+    measure("going through the list", &["alt-4", "down", "down", "up", "escape"], false);
+    for key in ["alt-4", "down", "enter"] {
+        time_of(&[key], &fake, &mut opened);
+    }
+    let is_open = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::ReadFile { path: read, .. }, .. } if *read == path("tests/test_0.py"));
+    assert!(fake.state().received.iter().any(is_open), "the keys have gone to the list");
 }
 
 /// As many changes as are shown at all, each with one unchanged line below it.

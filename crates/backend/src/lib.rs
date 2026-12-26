@@ -27,6 +27,7 @@ mod names;
 mod save;
 #[cfg_attr(windows, path = "terminal/windows.rs")]
 pub mod terminal;
+mod test_report;
 mod test_run;
 mod tools;
 mod walk;
