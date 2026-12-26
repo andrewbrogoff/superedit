@@ -252,6 +252,18 @@ fn silent_files_are_named_and_an_interrupted_case_blocks_confirmation() {
         let (results, _) = run(&mut interface, 0);
         assert_eq!(results.iter().map(|case| case.outcome).collect::<Vec<_>>(), [Passed, NoTests]);
     }
+    // The parent cancels the second child before it starts. Its result cannot finish another test.
+    let cancelled = r#"const t = require('node:test');
+        t.todo('parent', c => {
+            c.test('one', {todo:true}, () => new Promise(done => setImmediate(done)));
+            c.test('two', {todo:true}, () => {});
+            throw Error('unfinished');
+        });
+        for (let i = 0; i < 2; i++) t('same', () => {});
+    "#;
+    fs::write(folder.join("cancel.test.cjs"), cancelled).unwrap();
+    let (results, _) = run(&mut interface, 0);
+    assert_eq!(results.iter().filter(|case| case.name == "same").count(), 2);
     // Waiting for a child gives Node time to report the start before the worker exits.
     let code = r#"if (!process.argv[2]) {
         const t = require('node:test');
@@ -370,10 +382,11 @@ fn the_reporter_checks_both_summaries_and_drains_even_if_it_cannot_write() {
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const report = require('./report.cjs');
-async function check(cases, changes, complete, success = true, blocked = false) {
+async function check(cases, changes, complete, {success = true, blocked = false, starts = 1} = {}) {
     let drained = false;
     async function* events() {
         const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
+        for (let i = 0; i < starts; i++) yield {type:'test:dequeue', data};
         yield {type:'test:start', data};
         yield {type:'test:pass', data};
         if (blocked) {
@@ -400,8 +413,9 @@ async function check(cases, changes, complete, success = true, blocked = false) 
     for (const bad of [{tests:2}, {passed:0}, {failed:1}, {cancelled:1}, {skipped:1}, {todo:1}]) {
         await check(1, bad, false);
     }
-    await check(1, {}, false, false);
-    await check(1, {}, false, true, true);
+    await check(1, {}, false, {starts:2});
+    await check(1, {}, false, {success:false});
+    await check(1, {}, false, {blocked:true});
 })();
 "#;
     let output = Command::new("node").current_dir(&folder).args(["-e", script]).output().unwrap();

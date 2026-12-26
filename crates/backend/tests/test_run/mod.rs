@@ -220,11 +220,12 @@ fn node_options() {
         start(&mut interface, TestRunner::Node);
         let (output, news, exit) = everything(&mut interface);
         assert_eq!(exit, Some(0), "{output}");
-        if flag.contains("coverage") {
+        if command.contains(&"--experimental-test-coverage") {
             assert!(output.contains("sum.cjs") && !output.contains("node_tests.cjs"), "{output}");
-        } else if flag.contains("file") {
+        }
+        if flag.contains("file") {
             assert!(news.is_empty() && output.lines().any(|line| line.trim() == "."), "{news:?} {output}");
-        } else {
+        } else if flag.contains("isolation") {
             assert!(output.contains("one") && news.contains(&TestNews::End), "{news:?} {output}");
         }
         end(child, interface);
