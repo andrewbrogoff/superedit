@@ -150,11 +150,49 @@ fn a_change_of_only_the_right_to_run_a_file_is_no_version() {
     });
 }
 
+/// The window shows the text behind a link. With all of such a version put back and saved, that file would hold the name of itself.
+#[cfg(unix)]
+#[test]
+fn where_a_link_led_is_no_version_to_compare_with_a_text() {
+    isolated("", &[], |sandbox| {
+        let shortcut = sandbox.path("shortcut.txt");
+        let link = || {
+            fs::remove_file(&shortcut).unwrap();
+            std::os::unix::fs::symlink("actual.txt", &shortcut).unwrap();
+            sandbox.record();
+        };
+        sandbox.write("actual.txt", "the text\n");
+        // A file that becomes a link is another version, even if it held the very bytes that say where the link leads.
+        sandbox.write("shortcut.txt", "actual.txt");
+        sandbox.record();
+        link();
+        let history = sandbox.history();
+        let count = |text| history.versions(&shortcut, text).unwrap().len();
+        assert_eq!((count(None), count(Some("the text\n"))), (2, 0), "all is recorded, but not for comparing");
+        let why = "This is a link to actual.txt. Open that file to see its earlier versions.";
+        assert_eq!(history.why_not(&shortcut).unwrap(), why);
+
+        // Later it is a file of its own again.
+        fs::remove_file(&shortcut).unwrap();
+        for text in ["own text\n", "newer\n"] {
+            sandbox.write("shortcut.txt", text);
+            sandbox.record();
+        }
+        let versions = history.versions(&shortcut, Some("newer\n")).unwrap();
+        let texts: Vec<_> = versions.iter().map(|version| history.read(&version.at, &shortcut).unwrap()).collect();
+        assert_eq!(texts, [&b"own text\n"[..], b"actual.txt"]);
+
+        // And then a link once more. Its own earlier texts are not those of the file behind it either.
+        link();
+        assert_eq!((count(None), count(Some("the text\n"))), (5, 0));
+    });
+}
+
 #[test]
 fn it_says_why_nothing_of_a_file_is_recorded() {
     isolated("[core]\n    excludesFile = ~/ignored-everywhere\n", &[], |sandbox| {
         fs::write(sandbox.home.join("ignored-everywhere"), "*.log\n").unwrap();
-        sandbox.write("web/.gitignore", "*.key\n");
+        sandbox.write("web/.gitignore", "*.key\n!public.key\n");
         sandbox.write("web/page", "page\n");
         sandbox.write("web/large", vec![b'a'; text::MAX_BYTES + 1]);
         sandbox.git(&["init", "--quiet", "web/inner"]);
@@ -162,25 +200,32 @@ fn it_says_why_nothing_of_a_file_is_recorded() {
         web.record();
         let history = web.history();
         let why = |name: &str| history.why_not(&web.path(name)).unwrap_or_default();
-        assert_eq!((why("web/page"), why("web/not there")), (String::new(), String::new()));
-        // Git names the file with the rule from the top of the repository, with `/` on every system.
-        assert!(why("web/my.key").ends_with("web/.gitignore:1:*.key"), "{}", why("web/my.key"));
-        assert!(why("web/my.log").ends_with("ignored-everywhere:1:*.log"), "{}", why("web/my.log"));
+        // A rule that takes a file back in is no reason.
+        assert_eq!([why("web/page"), why("web/not there"), why("web/public.key")], [const { String::new() }; 3]);
+        let ignored = "Git ignores this file, so nothing of it is recorded";
+        assert_eq!(why("web/my.key"), format!("{ignored} (rule `*.key` in .gitignore, line 1)."));
+        let outside =
+            "This file is not in the open folder, so nothing of it is recorded. Open its folder to see its history.";
+        assert_eq!(why("beside"), outside);
+        let everywhere = "ignored-everywhere, line 1).";
+        assert!(why("web/my.log").starts_with(&format!("{ignored} (rule `*.log` in ")), "{}", why("web/my.log"));
+        assert!(why("web/my.log").ends_with(everywhere), "{}", why("web/my.log"));
         assert!(why("web/large").contains("larger than 8 MiB"), "{}", why("web/large"));
         let inner = format!("{} is a repository of its own", web.path("web/inner"));
         assert!(why("web/inner/deep/file").starts_with(&inner), "{}", why("web/inner/deep/file"));
 
         // A folder below a repository that ignores everything has no history at all.
         web.write(".gitignore", "*\n");
-        let above = format!("work{}.gitignore:1:*", std::path::MAIN_SEPARATOR);
-        assert!(why("web/page").ends_with(&above), "{}", why("web/page"));
+        // That rule is above the opened folder, so the whole path leads to it.
+        let above = format!("work{}.gitignore, line 1).", std::path::MAIN_SEPARATOR);
+        assert!(why("web/page").contains("(rule `*` in ") && why("web/page").ends_with(&above), "{}", why("web/page"));
         // Without a repository of the project, the user's own rules still count.
         let plain = web.home.join("plain-folder");
         fs::create_dir(&plain).unwrap();
         let history = History::open(&web.state(), &plain).unwrap();
         let why = |name: &str| history.why_not(plain.join(name).to_str().unwrap()).unwrap_or_default();
         assert_eq!(why("page"), "");
-        assert!(why("my.log").ends_with("ignored-everywhere:1:*.log"), "{}", why("my.log"));
+        assert!(why("my.log").ends_with(everywhere), "{}", why("my.log"));
     });
 }
 

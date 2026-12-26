@@ -134,10 +134,12 @@ impl Recorder {
         let listed = |versions| Ok(Response::Versions { versions, bytes: history.size()? });
         match request {
             HistoryRequest::Versions { path, text } => {
-                let versions = history.versions(&path, text.as_deref())?;
-                match history.why_not(&path).filter(|_| versions.is_empty()) {
+                let versions = history.versions(&path, text.as_deref());
+                // Without a list, the user reads why there is none, and not what Git says about a file that it cannot list.
+                let is_listed = versions.as_ref().is_ok_and(|versions| !versions.is_empty());
+                match (!is_listed).then(|| history.why_not(&path)).flatten() {
                     Some(reason) => Err(Failure::Unsupported(reason)),
-                    None => listed(versions),
+                    None => listed(versions?),
                 }
             }
             HistoryRequest::Deleted => listed(history.deleted()?),

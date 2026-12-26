@@ -130,26 +130,39 @@ impl History {
         lock.set_modified(SystemTime::now()).map_err(failed)
     }
 
-    /// The versions of a file, the newest first. Left out are those in which only the right to run the file has changed, and those
-    /// that hold `text`: what the user has in the window, if the file is open there.
+    /// The versions of a file, the newest first. Left out are those in which only the right to run the file has changed.
+    ///
+    /// `text` is what the user has in the window, if the file is open there. Then the versions are for comparing with it, so those
+    /// that hold the same are left out. So are those in which the file was a link, and all of them if it is one now: the window
+    /// shows the text of the file behind the link, and where a link led is not a text of that file.
     pub fn versions(&self, path: &str, text: Option<&str>) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
+        if text.is_some() && Path::new(path).is_symlink() {
+            return Ok(Vec::new());
+        }
         let mut versions = self.log("%H", "--diff-filter=d", &["--", &self.name(path)])?;
         // If this was a folder once, Git also lists what was in it.
         versions.retain(|(_, version)| version.path == path);
         let text = text.map(|text| self.git(&["hash-object", "--stdin"], text.as_bytes())).transpose()?;
         let text = text.as_deref().map(first_line).transpose()?;
-        // `:100644 100755 <content before> <content after> M`
+        // `:100644 100755 <content before> <content after> M`. The second number is 120000 for a link, and the letter is `T` if a
+        // file became a link, or a link a file. That is a change even if the file held what the link leads to.
         let is_other = |(change, _): &(String, Version)| {
-            let mut contents = change.split_whitespace().skip(2);
-            let (before, after) = (contents.next(), contents.next());
-            before != after && after != text.as_deref()
+            let mut fields = change.split_whitespace().skip(1);
+            let (kind, before, after, how) = (fields.next(), fields.next(), fields.next(), fields.next());
+            let is_changed = before != after || how == Some("T");
+            is_changed && after != text.as_deref() && (text.is_none() || kind != Some("120000"))
         };
         Ok(versions.into_iter().filter(is_other).map(|(_, version)| version).collect())
     }
 
-    /// Why nothing of a file is recorded as things are, in words for the user. `None` if no reason is found.
+    /// Why nothing of a file is recorded as things are, or why nothing of it is there to compare, in words for the user. `None` if
+    /// no reason is found.
     pub fn why_not(&self, path: &str) -> Option<String> {
+        if !Path::new(path).starts_with(&self.opened.root) {
+            let reason = "This file is not in the open folder, so nothing of it is recorded. Open its folder to see its history.";
+            return Some(reason.into());
+        }
         let name = self.name(path);
         let file = self.real.root.join(&name);
         let mut folders = file.ancestors().skip(1).take_while(|folder| *folder != self.real.root);
@@ -160,17 +173,27 @@ impl History {
                 "{folder} is a repository of its own, or a link, so nothing in it is recorded here. Open that folder to see its history."
             ));
         }
+        if let Ok(target) = fs::read_link(&file) {
+            let target = target.display();
+            return Some(format!("This is a link to {target}. Open that file to see its earlier versions."));
+        }
         if fs::symlink_metadata(&file).is_ok_and(|file| file.len() > MAX_BYTES as u64) {
             return Some("This file is larger than 8 MiB, so nothing of it is recorded.".into());
         }
-        // `.gitignore:1:*.log<Tab>name`, and nothing if no rule ignores it. The file with the rule is named from the top of the
-        // repository, which can be above the opened folder.
+        // The file with the rule, the line and the rule, each ended by a zero byte, and nothing if no rule is about this file.
         let (mut command, top) = self.project_git().ok()?;
-        command.args(["check-ignore", "--verbose", "--", &name]);
-        let rule = output(command, b"").ok()?;
-        let rule = String::from_utf8_lossy(&rule);
-        let (rule, _) = rule.split_once('\t')?;
-        Some(format!("Git ignores this file, so nothing of it is recorded. The rule is {}", top.join(rule).display()))
+        command.args(["check-ignore", "--verbose", "-z", "--stdin"]);
+        let found = output(command, format!("{name}\0").as_bytes()).ok()?;
+        let mut fields = entries(&found).map(String::from_utf8_lossy);
+        let (source, line, rule) = (fields.next()?, fields.next()?, fields.next()?);
+        // Git also names the rule that takes a file back in, such as `!keep.log`.
+        if rule.starts_with('!') {
+            return None;
+        }
+        // Git names the file from the top of the repository. That can be above the opened folder, and then the whole path is needed.
+        let source = top.join(&*source);
+        let source = source.strip_prefix(&self.real.root).unwrap_or(&source).display();
+        Some(format!("Git ignores this file, so nothing of it is recorded (rule `{rule}` in {source}, line {line})."))
     }
 
     /// How many bytes the copies take.

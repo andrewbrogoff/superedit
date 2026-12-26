@@ -95,8 +95,12 @@ fn every_occasion() {
     };
     let answer = ask("file", Some("saved"));
     assert!(matches!(&answer, Ok(Response::Versions { versions, bytes }) if versions.len() == 1 && *bytes > 0));
-    let answer = ask("ignored.log", None);
-    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains(".gitignore:1:*.log")), "{answer:?}");
+    let beside = text_of(&project.with_file_name("beside"));
+    for (name, reason) in [("ignored.log", "rule `*.log` in .gitignore, line 1"), (&*beside, "not in the open folder")]
+    {
+        let answer = ask(name, Some(""));
+        assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains(reason)), "{answer:?}");
+    }
 
     fs::write(&file, "by another program").unwrap();
     while texts(&mut interface, &file).len() < 3 {
@@ -115,6 +119,10 @@ fn every_occasion() {
     let request = HistoryRequest::Read { at: at.clone(), path: path.clone() };
     let answer = interface.ask(Request::History(request));
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("picture")), "{answer:?}");
+
+    // What was recorded before a rule left the file out is still listed.
+    fs::write(project.join(".gitignore"), "file\n").unwrap();
+    assert_eq!(texts(&mut interface, &file).len(), 3);
     end(child, interface);
 }
 

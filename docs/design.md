@@ -192,7 +192,7 @@ pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
-pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String } } // text: what the window has; versions that hold it are left out. Read answers with File
+pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String } } // text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
 pub enum Step { Continue, Over, Into, Out }
 pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
