@@ -3,8 +3,9 @@
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use protocol::Failure;
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 /// Opens a window with two files, each with a letter typed in front.
 fn edit_two() -> (Fake, Screen, PathBuf) {
@@ -19,25 +20,33 @@ fn edit_two() -> (Fake, Screen, PathBuf) {
     (fake, screen, state_dir)
 }
 
-fn journals(state_dir: &std::path::Path) -> usize {
-    let entries = fs::read_dir(state_dir.join("journals")).unwrap();
-    entries.filter(|entry| entry.as_ref().unwrap().path().is_dir()).count()
+/// Waits until there are so many journals. A thread of its own writes and deletes them.
+#[track_caller]
+fn has_journals(state_dir: &Path, count: usize) -> bool {
+    let folders =
+        || fs::read_dir(state_dir.join("journals")).unwrap().filter(|entry| entry.as_ref().unwrap().path().is_dir());
+    let start = Instant::now();
+    while folders().count() != count {
+        assert!(start.elapsed() < Duration::from_secs(60), "there are {} journals, not {count}", folders().count());
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 #[test]
 fn a_tab_with_unsaved_text_asks_first() {
     let (fake, mut screen, state_dir) = edit_two();
-    assert_eq!(journals(&state_dir), 2);
+    assert!(has_journals(&state_dir, 2));
     screen.press("ctrl-f4").click("button:Cancel").press("ctrl-f4 escape");
     assert_eq!(screen.texts(), ["1a", "1b"]);
     screen.press("ctrl-f4").click("button:Discard");
-    assert_eq!((screen.texts(), journals(&state_dir)), (vec!["1a".into()], 1));
+    assert!(screen.texts() == ["1a"] && has_journals(&state_dir, 1));
     screen.press("ctrl-f4").click("button:Save");
     assert_eq!(screen.texts(), ["1a"], "it stays open until it is saved");
     fake.work(&mut screen);
     assert!(screen.texts().is_empty());
     assert_eq!((fake.read("a").unwrap(), fake.read("b").unwrap()), ("1a".into(), "b".into()));
-    assert_eq!(journals(&state_dir), 0);
+    assert!(has_journals(&state_dir, 0));
 }
 
 #[test]
@@ -154,12 +163,12 @@ fn a_window_with_unsaved_text_asks_first() {
     assert!(screen.sees("question:Save the changes in 2 files?"));
     screen.click("button:Cancel");
     fake.work(&mut screen);
-    assert!(screen.is_open() && journals(&state_dir) == 2);
+    assert!(screen.is_open() && has_journals(&state_dir, 2));
 
     assert!(!screen.cx.simulate_close());
     screen.click("button:Discard");
     assert!(!screen.is_open());
-    assert_eq!((journals(&state_dir), fake.read("a").unwrap()), (0, "a".into()));
+    assert!(has_journals(&state_dir, 0) && fake.read("a").unwrap() == "a");
 }
 
 #[test]
@@ -182,7 +191,8 @@ fn saving_everything_closes_the_window() {
     fake.work(&mut screen);
     assert!(!screen.is_open());
     let texts = ["a", "b", "c"].map(|name| fake.read(name).unwrap());
-    assert_eq!((texts, journals(&state_dir)), (["1a".into(), "1b".into(), "c".into()], 0));
+    assert_eq!(texts, ["1a", "1b", "c"]);
+    assert!(has_journals(&state_dir, 0));
 }
 
 /// The end of the save of `b` makes the window look for what is still to be saved.
@@ -384,7 +394,8 @@ fn a_closed_tab_does_not_come_back_with_a_place() {
     screen.press("alt-insert").type_text("secret").press("ctrl-s ctrl-f4").click("button:Discard");
     screen.cx.simulate_new_path_selection(|_| Some(path("c").into()));
     fake.work(&mut screen);
-    assert_eq!((fake.read("c"), journals(&state_dir)), (None, 2));
+    screen.kill(); // Then all journals are written, so none comes later.
+    assert!(fake.read("c").is_none() && has_journals(&state_dir, 2));
 }
 
 #[test]

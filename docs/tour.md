@@ -29,8 +29,9 @@ They talk through two pipes, one for each direction. The interface does everythi
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
-5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
-   asks it to end, and waits until it has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
+5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` closes the outbox of
+   the backend, which asks it to end, and waits up to five seconds until the journals are written. Last, `finish_cleanup` waits until
+   each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
 
@@ -100,9 +101,9 @@ includes itself. On Windows the system does this when it closes the job of the d
 5. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
 6. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
 7. `insert` returns the `Change`. All this happened inside [`Document::edit`](../crates/ui/src/document.rs), the only way to change a text, which now
-   hands the `Change` to the system for the journal. So text that anyone has seen survives if superedit dies, unless
-   a line in the window says that the journal cannot be written. A power cut can still take the last
-   second or so. Handing it over nearly always takes a small part of a millisecond, but a busy disk has made it wait for 1.4 seconds.
+   gives a copy of the `Change` to the journal. A thread writes it, so typing goes on even if the disk is stuck. While the disk
+   works, that usually takes less than a millisecond, and then the text survives if superedit dies. If it takes long, a line in the window says so.
+   A power cut can still take the last second or so.
 8. `Editor::changed` passes the `Change` on to the syntax colours, and asks GPUI for a new drawing.
 9. The `Workspace` hears of it too. When nothing was typed for 50 ms, `sync_now` sends the whole text to the backend.
 
@@ -213,18 +214,23 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Getting unsaved text back after a crash
 
-1. After the first edit of a saved document, and before it is drawn, `Document::record` calls [`Journals::create`](../crates/journal/src/lib.rs). It makes a folder with a
-   random name, locks it, and writes the document's path and text as the first line of a file.
-2. `Journal::append` adds each change as one more line. The text is then with the operating system, so it survives if superedit dies.
-   A thread, `sync_written`, has changed files put on the disk about once a second, so that they also survive a power cut.
-   If that fails, the next `append` returns an error, as if it could not write. A line in the window then says that a crash would lose this
-   text, and `watch_journals` starts the journal again every two seconds until that works.
+1. After the first edit of a saved document, `Document::record` calls [`Journals::create`](../crates/journal/src/lib.rs). Like all calls that follow,
+   it only sends an `Order` to a thread, `write_all` in [`writer`](../crates/journal/src/writer.rs). That makes a folder with a random name, locks it,
+   and writes the document's path and text as the first line of a file.
+2. `Journal::append` adds each change as one more line. Once that is written, the text is with the operating system, so it survives if superedit dies.
+   Another thread, `sync_all` in [`sync`](../crates/journal/src/sync.rs), has changed files put on the disk about once a second, so that they also survive
+   a power cut. The writer does not wait for it.
+   Every two seconds `look_at_journals` asks each journal how it is doing. If something could not be written or synced, or the disk takes longer than a
+   second, a line in the window says that a crash would lose this text. A journal that has stopped starts again from the whole text, until that works.
+   While the disk is stuck, what waits for it is kept in memory, up to a limit. A change for which there is no room is left out, and `append` says so.
+   Then the journal starts again too, with the next edit for which there is room, or when `look_at_journals` or the end of the window comes first.
 3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
-   file from the current text instead. The thread deletes the first file once the second is on the disk.
-4. After a crash the system frees the lock. A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs),
-   which looks for journals that nobody has locked. The lock can stay for a moment, while the disk still takes what the thread gave it.
+   file from the current text instead. The sync thread deletes the first file once the second is on the disk.
+4. When the window closes, `Journals::finish` has all that waits written, and then the writer lets go of the locks. After a crash the system frees them.
+   A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs), which looks for journals that
+   nobody has locked. A lock can stay for a moment, while the disk still takes what a thread gave it.
    A window that opens just then does not show the text, but one that opens later does.
-5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
+5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that was being written.
 6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
    Damage that still reads as a valid change is not noticed.
 7. Each text comes back as a tab with unsaved text. Its file is read again, because another program may have changed it since.

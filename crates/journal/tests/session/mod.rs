@@ -1,6 +1,6 @@
 //! What a user does while a journal is kept: typing, deleting, undo and redo, with one caret or several.
 
-use journal::Document;
+use journal::{Document, Journals};
 use text::{Buffer, Change, Group, Motion, Selection};
 
 /// Texts whose JSON is longer than they are, or whose characters take several bytes.
@@ -9,6 +9,12 @@ const PIECES: [&str; 8] = ["a", "word ", "\n", "\r\n", "\"\\", "é", "👨‍�
 /// The document of these tests. Only its text matters to most of them.
 pub fn document(text: String) -> Document<u64> {
     Document { folder: "/project".into(), path: Some("/project/main.rs".into()), stamp: Some(7), text }
+}
+
+/// Waits until everything so far is written, because looking for journals begins with that. Without it, a test could look at a file
+/// before there is one.
+pub fn let_write(journals: &Journals) {
+    journals.recover::<u64>("/no such project").unwrap();
 }
 
 /// Does one thing to the text, chosen by two numbers. Returns the change, unless there was nothing to do.

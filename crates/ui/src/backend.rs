@@ -267,7 +267,6 @@ impl Workspace {
                 if was_new && !editor.read(cx).document.is_new {
                     self.give_breakpoints(&editor, cx);
                 }
-                self.watch_journals(cx);
                 self.git_changed(cx);
                 if editor.read(cx).document.outdated {
                     self.look(&editor, cx);

@@ -38,14 +38,19 @@ use gpui::{
     prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
-use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
+use std::time::{Duration, Instant};
+use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
 
-/// How often a journal that failed is started again. Each time, the whole text is written.
-const REPAIR_INTERVAL: Duration = Duration::from_secs(2);
+/// How often to look whether a journal has failed. Then it is started again, which writes the whole text.
+const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long the window waits at its end for the journals. A sleeping drive is mostly awake by then. The window may stay on the screen
+/// that long. Any longer would look like a hang.
+const LAST_WRITES: Duration = Duration::from_secs(5);
 
 /// The view that fills the window.
 pub struct Workspace {
@@ -101,8 +106,6 @@ pub struct Workspace {
     pub(crate) tools: Tools,
     /// Sends the newest texts to the backend after a short pause.
     sync: Task<()>,
-    /// Tries to start failed journals again. `None` while all work.
-    repair: Option<Task<()>>,
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
@@ -157,6 +160,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.
+        cx.on_release(Self::finish).detach();
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
@@ -195,7 +199,6 @@ impl Workspace {
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
-            repair: None,
             closing: Vec::new(),
             quitting: false,
         }
@@ -236,11 +239,12 @@ impl Workspace {
         self.commit = Commit::new(&kept_message(&self.state_dir, &folder), cx);
         self.program_is_over("", cx);
         self.debugger = Debugger::new();
-        let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
+        let store = Rc::new(Store::new(&self.state_dir, folder.clone()));
         self.store = Some(store.clone());
         window.set_window_title(&self.window_title());
         self.show_tree(window, cx);
         self.recover(store, window, cx);
+        self.watch_journals(cx);
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
         self.start_backend(window, cx);
@@ -263,7 +267,6 @@ impl Workspace {
                     }
                     self.add(document, language, window, cx);
                 }
-                self.watch_journals(cx);
                 for path in found.damaged {
                     let path = path.display();
                     self.tell(
@@ -416,7 +419,6 @@ impl Workspace {
                 workspace.git_changed(cx);
             }
             workspace.sync_later(cx);
-            workspace.watch_journals(cx);
         })
         .detach();
         cx.subscribe_in(&editor, window, |workspace, editor, typed: &Typed, window, cx| {
@@ -512,27 +514,42 @@ impl Workspace {
         }
     }
 
-    /// Starts to repair the journals if one has failed.
-    pub(crate) fn watch_journals(&mut self, cx: &mut Context<Self>) {
-        let has_failed = |editor: &Entity<Editor>| editor.read(cx).document.journal_error().is_some();
-        if self.repair.is_some() || !self.editors.iter().any(has_failed) {
-            return;
+    /// Looks at the journals from now on, until the window is closed. A thread of its own writes them, so this is how the user hears
+    /// of what went wrong.
+    fn watch_journals(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |workspace, cx| {
+            while workspace.update(cx, |workspace, cx| workspace.look_at_journals(cx)).is_ok() {
+                cx.background_executor().timer(LOOK_INTERVAL).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Ends what does not end by itself when the window is closed. GPUI calls this however the program ends, also when macOS then ends
+    /// the process at once.
+    fn finish(&mut self, cx: &mut App) {
+        // First, so that the backend can end while this waits for the disk.
+        if let Some(outbox) = self.backend.outbox.take() {
+            outbox.close();
         }
-        self.repair = Some(cx.spawn(async move |workspace, cx| {
-            cx.background_executor().timer(REPAIR_INTERVAL).await;
-            let _ = workspace.update(cx, |workspace, cx| {
-                for editor in &workspace.editors {
-                    editor.update(cx, |editor, _| {
-                        if editor.document.journal_error().is_some() {
-                            editor.document.restart_journal();
-                        }
-                    });
-                }
-                workspace.repair = None;
-                workspace.watch_journals(cx);
+        if let Some(store) = &self.store {
+            let end = Instant::now() + LAST_WRITES;
+            let patience = || end.saturating_duration_since(Instant::now());
+            for editor in &self.editors {
+                // Once nothing waits, there is room for any text, also for one that was left out before.
+                store.journals.wait(patience());
+                editor.update(cx, |editor, _| editor.document.look_at_journal());
+            }
+            store.journals.finish(patience());
+        }
+    }
+
+    fn look_at_journals(&mut self, cx: &mut Context<Self>) {
+        for editor in &self.editors {
+            if editor.update(cx, |editor, _| editor.document.look_at_journal()) {
                 cx.notify();
-            });
-        }));
+            }
+        }
     }
 }
 
@@ -578,7 +595,6 @@ impl Workspace {
             };
             editor.document.end_save(saved)
         });
-        self.watch_journals(cx);
         // After a conflict, the user will be asked about what is there now.
         if editor.read(cx).document.outdated || result == Err(Failure::Conflict) {
             self.look(editor, cx);
@@ -623,7 +639,6 @@ impl Workspace {
             path
         });
         self.tell_closed(path);
-        self.watch_journals(cx);
         cx.notify();
     }
 
@@ -957,14 +972,5 @@ impl Workspace {
             }
         })
         .detach();
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        // The window was closed, so the backend must end too.
-        if let Some(outbox) = self.backend.outbox.take() {
-            outbox.close();
-        }
     }
 }

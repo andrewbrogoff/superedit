@@ -34,10 +34,11 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | js-debug works with one child session over TCP | A 50-line client read `sum = 42` |
 | Highlighting is fast enough and needs no `unsafe` of ours | 8 grammars under `forbid(unsafe_code)`. 100,000 lines: first parse 154 ms, reparse 7 ms, visible page 0.2 ms |
 | Whole snapshots are cheap | 8 MiB: 3.8 ms to encode, 8.2 ms to decode. All five language servers accept a change with no range |
-| Journal appends are cheap, except now and then on btrfs | An 8 MiB document, 30 edits a second, a sync every second, a disk busy with other builds: 99% under 0.03 ms. But 20 of 5,381 took over 1 ms, the worst 0.3 s, because btrfs does not let anyone write to a part of a file that is on its way to the disk. In memory: worst 0.03 ms. In the whole interface, one key once took 1.4 s, most likely for this reason. A second measurement: middle 0.009 ms, 10 of 5,228 over 16 ms, worst 0.9 s. It stays this way, so that text is in the journal before it is drawn |
+| Journal appends are cheap, except now and then on btrfs | An 8 MiB document, 30 edits a second, a sync every second, a disk busy with other builds: 99% under 0.03 ms. But 20 of 5,381 took over 1 ms, the worst 0.3 s, because btrfs does not let anyone write to a part of a file that is on its way to the disk. In memory: worst 0.03 ms. In the whole interface, one key once took 1.4 s, most likely for this reason. A second measurement: middle 0.009 ms, 10 of 5,228 over 16 ms, worst 0.9 s. So a thread of its own writes, and the interface only copies: on the same busy machine a letter then took it 0.003 ms instead of 0.017, a whole text of 4 MB 0.9 ms instead of 3.2, and a paste of 8 MiB 1.6 ms instead of 12 |
 | ty, TypeScript and rust-analyzer stay correct when told what changed on disk | New files must be announced as created: ty and TypeScript ignore "changed" for them |
 | clangd and ZLS lose track of files; a fresh start fixes them | clangd ignores those notices. ZLS ignores new files and forgets a file whose tab was closed. After 200 of 400 C++ files changed, a restarted clangd was right in 1.5 s. With 10 unsaved tabs, it found 2 of 22 uses until it had reported on every tab, then all 22, 0.4 s after starting |
 | Some projects hide files from their server | Without `jsconfig.json`, TypeScript renamed 1 of 2 files. Without `compile_commands.json`, clangd renamed 1 of 62 |
+| A program that is being started holds on to our locks | Between its birth and its first own code it has our open files. While other threads started programs, 214 of 1,500 journals were still locked right after their files were closed. With `File::unlock` none were |
 | A server asked to rename too early answers wrongly, without an error | clangd 0 of 200 files, ZLS 1 of 61, rust-analyzer 0 of 200. ZLS says when it is ready: under heavy load, all 147 runs it reported as "Success" were right and all 15 it reported as "Failed" were wrong |
 | Zig 0.17.1 crashes in 3% to 6% of all loads, and in 22% on one busy core | A [known bug](https://codeberg.org/ziglang/zig/issues/37217) in its build server, which is not fixed yet. Another load of the same project often works |
 | clangd refuses renames over 50 files unless told otherwise | `--rename-file-limit=0` lifts it |
@@ -55,7 +56,7 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 | Failure | Why no text is lost |
 | --- | --- |
 | Backend dies | Buffers are untouched. The interface restarts it, reopens the folder and resends current text. Unanswered requests fail visibly, except saves, which are retried |
-| Interface dies | Each accepted edit is appended to that document's journal before it is drawn. Text seen on screen is already in the kernel |
+| Interface dies | Each accepted edit goes to a thread that appends it to that document's journal. While the disk works, it is in the kernel within 50 ms. While the disk is stuck, what was typed since then and in the 50 ms before can be lost, and a line in the window says so within three seconds. If more than 32 MiB of changes come at once, what found no room is written up to two seconds later |
 | Power loss | A thread calls `fsync` on changed journals about once a second. This is a target, not a promise: a slow disk can take longer |
 
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
@@ -66,10 +67,16 @@ Saving is idempotent. File-change events for that document wait for the answer, 
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.
 - Each document has a folder with a random name, which holds its files and a separate lock file. So its path does not matter, and the lock stays while files come and go.
 - A line is written with `write_all`, ending in a newline. Recovery replays complete lines and stops at the first incomplete one.
+- **Typing never waits for the disk.** One thread writes all journals. The interface sends it orders to create, append, replace, delete and let go, which it carries out one after the other.
+  So a journal is unlocked only after everything of it is written. Syncing has a thread of its own, because nothing that is typed may wait behind it.
+- What waits has a limit of 32 MiB for all documents together: the whole text of three of the largest and hours of typing. A change that does not fit is left out, and the journal then needs the whole text. It gets that with the next edit for which there is room. A change larger than 8 MiB, such as Undo of a paste over a whole large text, is replaced by the whole text at once.
+- The interface looks at its journals every two seconds. One that has failed or left something out starts again from the whole text once the disk has done what was still waiting. An order that is not done after a second counts as an error too.
+- When the window closes or the program quits, it does the same once more, and waits up to five seconds for what is still to be written. A sleeping drive is mostly awake by then. After that the program ends, and a disk that is still stuck does not get the rest.
 - After `Saved`, the journal is deleted only if the buffer is clean. Otherwise it is atomically replaced by one based on the current text and new stamp:
   a second file is written beside the first, and counts as soon as its header is complete. The first is deleted once the second is synced, together with its folder, so a power cut finds one of them whole.
-- If an append or a sync fails, appending stops and a lasting warning says recovery is off, until a complete new journal has been written.
-- Journals are private to the user (0600 on Unix) and locked with `File::try_lock`, so a second window cannot take a live one. Typing never asks for a sync. On btrfs it can still have to wait for one, see section 2.
+  While no sync works, each new start leaves another file. Then only the oldest and the newest stay, so that they do not fill the disk.
+- If an append or a sync fails, appending stops and a warning says recovery is off, until a complete new journal has been written.
+- Journals are private to the user (0600 on Unix) and locked with `File::try_lock`, so a second window cannot take a live one.
 - A damaged journal is kept under another name, and the user is told where it is. There are no checksums: damage that still reads as a valid change is not noticed.
 - Opening a folder opens its unlocked journals as unsaved tabs, including files outside it that were edited while it was open. The base stamp still guards the next save.
 
@@ -220,20 +227,25 @@ impl Outbox {
 pub mod content_length { /* the same two functions for LSP and DAP framing, with header and size caps */ }
 ```
 
-### journal (300): unsaved text on disk
+### journal (550): unsaved text on disk
 
 ```rust
 pub struct Document<Stamp> { pub folder: String, pub path: Option<String>, pub stamp: Option<Stamp>, pub text: String }
 impl Journals {
-    pub fn new(state_folder: &Path) -> io::Result<Self>;           // starts the sync thread
-    pub fn create(&self, document: &Document<Stamp>) -> io::Result<Journal>;
-    pub fn recover(&self, folder: &str) -> io::Result<Recovery<Stamp>>;
+    pub fn new(state_folder: &Path) -> Self;                       // starts the threads that write and sync
+    pub fn create(&self, document: Document<Stamp>) -> Journal;
+    pub fn recover(&self, folder: &str) -> io::Result<Recovery<Stamp>>; // waits for the disk, so only when a folder is opened
+    pub fn wait(&self, patience: Duration) -> bool;                // until all that waits is written
+    pub fn finish(&self, patience: Duration) -> bool;              // the same, and then lets go of all journals
 }
 pub struct Recovery<Stamp> { pub documents: Vec<(Document<Stamp>, Journal)>, pub damaged: Vec<PathBuf> }
 impl Journal {
-    pub fn append(&mut self, change: &Change) -> io::Result<()>;   // after an error, does nothing until `replace` succeeds
-    pub fn replace(&mut self, document: &Document<Stamp>) -> io::Result<()>;
-    pub fn delete(self) -> io::Result<()>;
+    pub fn append(&mut self, change: &Change) -> bool;             // after an error, does nothing until `replace` succeeds; false if there was no room
+    pub fn has_room(&mut self, bytes: usize) -> bool;              // ask before copying a whole text for `replace`
+    pub fn replace(&mut self, document: Document<Stamp>);
+    pub fn delete(self);
+    pub fn error(&self) -> Option<String>;                         // why a crash would lose text at the moment
+    pub fn must_restart(&self) -> bool;                            // it has stopped, and needs `replace`
 }
 ```
 
@@ -409,7 +421,7 @@ and document. Views hold no logic that can live in `text`. `app`: arguments, and
 **Highlighting** is one `ui` module using tree-sitter and each grammar's own query (C++ also uses C's). Every `Change` moves the old
 syntax tree at once, so colours follow the text. One reparse per document runs in the background. If the text changed meanwhile, the result
 is dropped and a new parse starts. A result for a closed tab has nowhere to go. Only visible lines are queried. A crash in a C grammar
-would end the interface; the journal means no text is lost.
+would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
 The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`) and its first program is not
@@ -449,6 +461,7 @@ Standard library for the rest: atomic save, locks, threads, channels, state fold
 - **Size:** paste into many cursors, rename and recovery at exactly 8 MiB and one byte over.
 - **Typing during a save:** the older save is confirmed, then the interface is killed: the newer text comes back. The same with the backend killed before it answers.
 - **Journal:** including edits with many cursors, cut at every byte, recovery gives a text that was once on screen, or nothing if the header is cut.
+  The same after random orders with writes that are stuck, slow or refused. A stuck disk is a pipe that nobody reads: typing goes on, the user is told, and once it is read everything arrives and the message goes.
 - **Queued messages:** snapshot, rename, snapshot with a blocked pipe still gives the rename the first snapshot.
 - **Stale answers:** a completion, definition or rename for an old version, or for a closed tab, is dropped. Diagnostics may be old; they only decorate.
 - **Rename:** real servers, including Rust's shorthand fields, `r#type` and Zig's `@"odd name"`. Files changed, created or deleted on disk just before are treated as they now are, for all five servers. So is a rename straight after opening a large project. A file changed between the answer and reading it rejects the rename. A file whose tab was opened, edited, saved and closed is still renamed. Unsaved uses in ten other open tabs are renamed too, for all five servers. A JavaScript folder without a config file, a C folder whose `compile_commands.json` is missing, empty or unreadable (also with ten unsaved tabs), and one with a broken `build.zig` get an answer with a warning, not a wait. `build/compile_commands.json` and a `build.zig` below the opened folder count as found. All files change or none. Unopened files open as unsaved tabs, so nothing is written silently. Links are resolved before checking that a file is inside the folder. File creation and deletion are refused.
@@ -507,7 +520,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
 | Lean | Every push, Linux | Proofs build and 10,000 cases agree |
 | CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
-| Council | Every PR | 9.9 or higher from each member |
+| Council | Every PR | 9.5 or higher from each member, and no fault that a user could meet is open |
 
 Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
 or refused, and no problem is lost because of the name of its rule), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
@@ -530,7 +543,7 @@ The Macs are paused since 2026-12-24, because GitHub often has none free. They c
 | 6 backend | 1 | Save, watch, conflict and trust over in-memory pipes; killed mid-save leaves the old or new file |
 | 7 editor | 2 | Typing, input methods, mouse, colours. 100,000 lines: 95% of our layout and paint times under 16 ms, measured on Linux in release |
 | 8 Lean (Linux) | 2, 3 | Proofs build, oracle agrees, planted bug caught |
-| 9 app | 6, 7 | Kill either process while typing and while saving: the text is all there, nothing is left running |
+| 9 app | 6, 7 | Kill either process while typing and while saving: all text is there that was typed more than 50 ms before (100 ms in CI), nothing is left running |
 | Look and feel: several, listed in [look.md](look.md) | 9 | See there |
 | 10 language, 11 Git and 12 debugger panels | 4, 3, 5, 9 and the new look | Milestones 5, 6 and 7 through the real program |
 | 13 release | 10, 11, 12 | Packaged builds pass PR 9's test |

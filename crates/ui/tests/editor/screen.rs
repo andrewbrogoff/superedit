@@ -27,7 +27,7 @@ pub fn document(buffer: Buffer) -> Document {
         let _ = fs::remove_dir_all(&folder); // Left by an earlier run, if there was one.
         folder
     });
-    Document::untitled(buffer, Rc::new(Store::new(folder.clone(), String::new())))
+    Document::untitled(buffer, Rc::new(Store::new(folder, String::new())))
 }
 
 pub struct Screen {

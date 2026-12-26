@@ -9,7 +9,7 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, fs, io};
 use ui::{Link, Workspace};
 
@@ -60,11 +60,15 @@ impl Screen {
         self.cx.run_until_parked();
     }
 
-    /// Ends the interface as a crash does: nothing is asked, saved or cleaned up.
+    /// Closes the window without asking or saving, as when the system ends. What waits for the journals is still written. The tests in
+    /// `app` kill a real process.
     pub fn kill(mut self) {
-        if self.is_open() {
+        let is_open = self.is_open();
+        drop(self.workspace); // In the program, only the window holds it.
+        if is_open {
             self.cx.update(|window, _| window.remove_window());
         }
+        self.cx.cx.update(|_| {}); // GPUI looks at the end of each update for what nobody holds any more.
         self.cx.run_until_parked();
     }
 
@@ -104,6 +108,16 @@ impl Screen {
         self.cx.executor().advance_clock(Duration::from_millis(milliseconds));
         self.cx.run_until_parked();
         self
+    }
+
+    /// Waits until something with this name is on the screen, or is gone. For what our threads do at their own pace.
+    #[track_caller]
+    pub fn wait_until_sees(&mut self, name: &str, is_there: bool) {
+        let start = Instant::now();
+        while self.wait(500).sees(name) != is_there {
+            assert!(start.elapsed().as_secs() < 60, "{name} is still {}", if is_there { "missing" } else { "there" });
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Whether something with this name is on the screen.

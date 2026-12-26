@@ -21,11 +21,13 @@ use ui::Workspace;
 /// Most screens show 60 pictures in a second, which leaves this long for each.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// What no key may exceed in a document of 100,000 lines.
+const LONGEST: Duration = Duration::from_millis(100);
+
 /// Opens a large window with real letters and a trusted folder.
-fn open(fake: &Fake) -> (HeadlessAppContext, AnyWindowHandle) {
-    let state_dir = empty_folder("speed");
+fn open(fake: &Fake, state_dir: &Path) -> (HeadlessAppContext, AnyWindowHandle) {
     // Trusts the folder. A release build has no names to click on.
-    Screen::open(fake.connect(), &state_dir, FOLDER).press("tab").press_button();
+    Screen::open(fake.connect(), state_dir, FOLDER).press("tab").press_button();
     let platform = gpui_platform::current_platform(true);
     let mut cx = HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
@@ -33,7 +35,7 @@ fn open(fake: &Fake) -> (HeadlessAppContext, AnyWindowHandle) {
     let connect = fake.connect();
     let window = cx.open_window(size(px(1920.0), px(1200.0)), |window, cx| {
         gpui::AppContext::new(cx, |cx| {
-            let mut workspace = Workspace::new(connect, state_dir, window, cx);
+            let mut workspace = Workspace::new(connect, state_dir.into(), window, cx);
             workspace.open_folder(Path::new(FOLDER), window, cx);
             workspace
         })
@@ -45,31 +47,42 @@ fn open(fake: &Fake) -> (HeadlessAppContext, AnyWindowHandle) {
     (cx, window)
 }
 
-/// Returns how long it takes from the key press to the finished drawing. On a Mac, it presses the key that does the same there.
-fn time_of(key: &str, fake: &Fake, (cx, window): &mut (HeadlessAppContext, AnyWindowHandle)) -> Duration {
-    let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
+/// Presses keys so fast that nothing is answered in between, and returns how long that takes up to the finished drawing. On a Mac, it
+/// presses those that do the same there.
+fn time_of(keys: &[&str], fake: &Fake, (cx, window): &mut (HeadlessAppContext, AnyWindowHandle)) -> Duration {
+    let keys: Vec<_> = keys.iter().map(|key| Keystroke::parse(on_this_system(key).leak()).unwrap()).collect();
     let start = Instant::now();
-    cx.update_window(*window, |_, window, cx| {
-        window.dispatch_keystroke(key, cx);
-        window.draw(cx).clear(cx);
-    })
-    .unwrap();
+    for key in keys {
+        cx.update_window(*window, |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
     let time = start.elapsed();
     cx.advance_clock(Duration::from_millis(60)); // Long enough for the text to be sent.
     fake.work_with(|| cx.run_until_parked());
     time
 }
 
-/// Types and saves many times. Returns the time that 95% of the keys did not exceed.
-fn measure(name: &str, text: &str) -> Duration {
+/// Types and saves many times. Returns the time that 95% of the keys did not exceed, and the longest one. If `is_stuck`, the disk takes
+/// nothing of the journals all the while.
+fn measure(name: &str, text: &str, is_stuck: bool) -> (Duration, Duration) {
     let fake = Fake::with_files(&[("big.rs", text)]);
-    let mut opened = open(&fake);
-    let mut press = |key| time_of(key, &fake, &mut opened);
-    press("down");
-    press("enter");
-    press("ctrl-end");
+    let state_dir = empty_folder("speed");
+    let mut opened = open(&fake, &state_dir);
+    let mut press = |keys: &[&str]| time_of(keys, &fake, &mut opened);
+    press(&["down"]);
+    press(&["enter"]);
+    press(&["ctrl-end"]);
+    if is_stuck {
+        press(&["/"]);
+        crate::recovery::make_stuck(&state_dir);
+        press(&["ctrl-s", "/"]);
+        fake.state().received.clear(); // Only the saves from here on count.
+    }
     // The first `x` after a save starts a journal, which writes the whole text. Saving copies the text twice.
-    let rounds: Vec<_> = (0..20).map(|_| ["x", "y", "enter", "z", "ctrl-s"].map(&mut press)).collect();
+    let rounds: Vec<_> = (0..20).map(|_| ["x", "y", "enter", "z", "ctrl-s"].map(|key| press(&[key]))).collect();
     let saved = fake.read("big.rs").unwrap();
     assert!(fake.saves().len() == 20 && saved.matches("xy\nz").count() == 20, "{}", &saved[text.len()..]);
     for (index, what) in ["first letter", "second letter", "Enter", "third letter", "save"].iter().enumerate() {
@@ -79,21 +92,38 @@ fn measure(name: &str, text: &str) -> Duration {
     }
     let mut times = rounds.concat();
     times.sort();
-    times[times.len() * 95 / 100]
+    (times[times.len() * 95 / 100], times[times.len() - 1])
+}
+
+/// Types in 100,000 lines. The best of three rounds counts, because other programs can slow down any of them.
+fn is_in_time(name: &str, is_stuck: bool) -> bool {
+    let lines = include_str!("../../src/editor.rs").lines().cycle().take(100_000);
+    let text: String = lines.flat_map(|line| [line, "\n"]).collect();
+    (0..3).any(|_| {
+        let (most, slowest) = measure(name, &text, is_stuck);
+        println!("{name}: 95% within {most:?}, slowest {slowest:?}");
+        most < FRAME && slowest < LONGEST
+    })
 }
 
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn a_hundred_thousand_lines_are_typed_and_saved_in_time() {
-    let lines = include_str!("../../src/editor.rs").lines().cycle().take(100_000);
-    assert!(measure("100,000 lines", &lines.flat_map(|line| [line, "\n"]).collect::<String>()) < FRAME);
+    assert!(is_in_time("100,000 lines", false));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_hundred_thousand_lines_are_typed_in_time_while_the_disk_is_stuck() {
+    assert!(is_in_time("100,000 lines, stuck disk", true));
 }
 
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn the_largest_document_stays_usable() {
     let line = "let a = \"b\";\n";
-    let most = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()));
+    let (most, _) = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()), false);
     assert!(most < 3 * FRAME, "{most:?}");
 }
 
@@ -104,7 +134,7 @@ fn a_file_with_breakpoints_is_read_again_in_time() {
     for (lines, marked) in [(100_000, 30), (10_000, 2000)] {
         let text = |start: &str| (0..lines).fold(start.to_owned(), |text, line| text + &format!("let a{line} = 1;\n"));
         let fake = Fake::with_files(&[("big.txt", &text("first\n"))]);
-        let (mut cx, window) = open(&fake);
+        let (mut cx, window) = open(&fake, &empty_folder("speed"));
         for key in ["down", "enter", "ctrl-end"] {
             let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
             cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
@@ -146,7 +176,7 @@ fn a_file_with_breakpoints_is_read_again_in_time() {
 #[ignore = "needs a quiet computer and a release build"]
 fn a_program_that_prints_without_end_does_not_slow_typing_down() {
     let fake = Fake::with_files(&[("a.py", "print()\n")]);
-    let (mut cx, window) = open(&fake);
+    let (mut cx, window) = open(&fake, &empty_folder("speed"));
     let press = |key: &'static str, cx: &mut HeadlessAppContext| {
         let key = Keystroke::parse(key).unwrap();
         cx.update_window(window, |_, window, cx| {
@@ -202,8 +232,8 @@ fn tens_of_thousands_of_changes_are_scrolled_in_time() {
     *repo.hunks(&path("big.rs"), Side::Unstaged) = hunks.collect();
     repo.files = vec![FileStatus { path: path("big.rs"), staged: None, unstaged: Some(ChangeKind::Modified) }];
     fake.state().repo = Some(repo);
-    let mut opened = open(&fake);
-    let mut press = |key| time_of(key, &fake, &mut opened);
+    let mut opened = open(&fake, &empty_folder("speed"));
+    let mut press = |key: &str| time_of(&[key], &fake, &mut opened);
     for key in ["alt-0", "down", "down", "down"] {
         press(key);
     }

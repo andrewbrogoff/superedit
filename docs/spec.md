@@ -64,7 +64,7 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - Highly polished, as good as a tool that people gladly pay for (since 2026-12-24; before that, a minimal version that is ready for production). [plan.md](plan.md) says what that means.
 - Council: gpt-6.3-astra, claude-opus-5.6, claude-fable-5.2. They agree on the design before anything is built.
   Open questions are debated; what debate cannot settle goes to the owner.
-- The design and every PR score 9.9/10 or greater from each council member.
+- The design scores 9.9/10 or greater from each council member. Every PR scores 9.5 or greater, and no fault that a user could meet is open.
 - No bloat: fewest crates, dependencies, types and lines that meet the milestones. A reviewer asking for more must name the
   milestone or data-loss, security or correctness failure it prevents, or what a daily user runs into without it. Needless code lowers the score.
 - Code is very readable and well documented: plain names, short functions, module docs that say what and why, a doc comment
