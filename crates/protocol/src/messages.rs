@@ -67,6 +67,12 @@ pub enum Request {
         /// The folder's path.
         path: String,
     },
+    /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
+    /// it is answered with `Paths`. The next request of this kind ends it, and then the answer is `Stale`.
+    ListFiles {
+        /// The folder's path.
+        path: String,
+    },
     /// Read one file. Answered with `File`.
     ReadFile {
         /// The file's path.
@@ -99,6 +105,11 @@ pub enum Response {
     Done,
     /// What a folder contains.
     Entries(Vec<Entry>),
+    /// All paths were sent.
+    Paths {
+        /// Whether the folder has more files, which are left out because the list would get too long.
+        more: bool,
+    },
     /// A file's content.
     File {
         /// The whole text.
@@ -175,6 +186,13 @@ pub enum Event {
     DirChanged {
         /// The folder's path.
         path: String,
+    },
+    /// Some of the files that a [`Request::ListFiles`] has found.
+    Paths {
+        /// The `id` of the request.
+        id: u64,
+        /// Their paths from the folder on, with `/` on every system.
+        paths: Vec<String>,
     },
     /// The branch, the last commit or what is staged may be another one now, whoever did it. Earlier answers about Git may be out of date.
     /// It is only sent for a trusted folder. Commits inside a submodule, or another repository below the open folder, are not told,
