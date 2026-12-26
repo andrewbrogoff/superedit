@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, MouseButton, point, px, size};
+use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult};
 
@@ -258,6 +258,84 @@ fn the_results_stay_while_a_program_is_debugged() {
     // Another file than at the start of the tests makes them out of date, whatever was started since.
     screen.press("escape").type_text("x");
     assert!(screen.sees("why:1 passed after 3.2 s, out of date") && screen.sees("program is:Ended with exit code 1"));
+}
+
+/// Nobody has watched the files while there was no backend.
+#[test]
+fn the_results_are_out_of_date_if_the_backend_ends_under_a_program() {
+    let (fake, mut screen) = open();
+    screen.double_click("tree:test_b.py");
+    fake.work(&mut screen);
+    run_all(&fake, &mut screen, vec![TestNews::Found(1), passed("test_one"), TestNews::End], Some(0));
+    screen.press("shift-f9");
+    fake.work(&mut screen);
+    fake.say(Event::DebugStarted { pid: Some(8) }, &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    screen.press("alt-4");
+    assert!(screen.sees("why:1 passed after 3.2 s"));
+    fake.end(&mut screen);
+    assert!(screen.sees("why:1 passed after 3.2 s, out of date"));
+    assert!(screen.sees("note:Out of date: some changes may have been missed."));
+}
+
+/// If something was told twice, nobody knows which of them counts.
+#[test]
+fn too_many_results_are_no_success() {
+    let (fake, mut screen) = open();
+    let twice = vec![TestNews::Found(1), passed("test_one"), passed("test_one"), TestNews::End];
+    let long = vec![TestNews::Found(3), passed("test_one"), TestNews::NoRoom];
+    for (news, how, note) in [
+        (twice, "2 passed", "There are more results than tests. The output may say why."),
+        (
+            long,
+            "1 passed, 2 without a result",
+            "There are too many results to show all of them. The output has the others.",
+        ),
+    ] {
+        run_all(&fake, &mut screen, news, Some(0));
+        assert!(screen.sees(&format!("why:{how}, exit code 0 after 3.2 s")) && screen.sees("warning before all"));
+        assert!(screen.sees(&format!("note:{note}")));
+    }
+}
+
+#[test]
+fn the_chosen_test_keeps_its_place_while_failures_come_above_it() {
+    let (fake, mut screen) = open();
+    runs(&fake, &mut screen);
+    let mut news = vec![TestNews::Found(100)];
+    news.extend((0..40).map(|number| passed(&format!("test_{number}"))));
+    tell(&fake, &mut screen, news);
+    let bad = |name: &str| result("test_b.py", name, TestOutcome::Failed, "");
+    let chosen = "chosen test:test_10: passed, 12 ms";
+    for (keys, first, second) in
+        [("alt-4 ".to_owned() + &"down ".repeat(12), "a", "b"), ("up up down down".into(), "c", "d")]
+    {
+        screen.press(&keys);
+        let place = screen.cx.debug_bounds(chosen).unwrap();
+        tell(&fake, &mut screen, vec![bad(first), bad(second)]);
+        assert_eq!(screen.cx.debug_bounds(chosen), Some(place));
+    }
+    // Its own file has a failure now, so all of that comes first.
+    tell(&fake, &mut screen, vec![failed("test_bad", "")]);
+    assert!(screen.sees(chosen));
+
+    let scroll = |screen: &mut Screen, by| {
+        let position = screen.place("tests").unwrap() + point(px(30.0), px(0.0));
+        let delta = ScrollDelta::Pixels(point(px(0.0), by));
+        screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+        screen.cx.debug_bounds(chosen)
+    };
+    // Only its lower half is in view.
+    let above = screen.cx.debug_bounds(chosen).unwrap().top() - screen.cx.debug_bounds("tests").unwrap().top();
+    let half = scroll(&mut screen, -above - px(12.0));
+    assert_eq!(half.unwrap().top(), screen.cx.debug_bounds("tests").unwrap().top() - px(12.0));
+    tell(&fake, &mut screen, vec![bad("half")]);
+    assert_eq!(screen.cx.debug_bounds(chosen), half);
+
+    scroll(&mut screen, px(-600.0));
+    assert!(!screen.sees(chosen));
+    tell(&fake, &mut screen, vec![bad("e")]);
+    assert!(!screen.sees(chosen), "the user has scrolled away from it");
 }
 
 /// The debugger saves the file, which the tests have never seen.

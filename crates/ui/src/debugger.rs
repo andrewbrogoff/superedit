@@ -284,11 +284,7 @@ impl Workspace {
                 // Nothing else changes, and there can be very many of these.
                 return self.current_output().update(cx, |printout, cx| printout.print(&text, cx));
             }
-            Event::Tests(news) => {
-                if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
-                    news.into_iter().for_each(|news| tests.results.add(news));
-                }
-            }
+            Event::Tests(news) => self.add_test_results(news),
             Event::DebugEnded { exit } => {
                 let how = match &mut self.debugger.tests {
                     Some(tests) if self.debugger.is_testing => tests.end(exit, cx.background_executor().now()),
@@ -316,11 +312,13 @@ impl Workspace {
 
     /// The backend is gone. Nothing that was asked will be answered.
     pub(crate) fn debugger_is_gone(&mut self, cx: &mut Context<Self>) {
-        if self.debugger.is_active() {
-            let what = if self.debugger.is_testing { "the tests" } else { "the program" };
-            self.program_is_over(&format!("The backend ended, and {what} with it"), cx);
-        } else {
+        let (is_active, is_testing) = (self.debugger.is_active(), self.debugger.is_testing);
+        if !(is_active && is_testing) {
             self.tests_are_outdated("some changes may have been missed.", cx);
+        }
+        if is_active {
+            let what = if is_testing { "the tests" } else { "the program" };
+            self.program_is_over(&format!("The backend ended, and {what} with it"), cx);
         }
         self.debugger.unanswered_stops = 0;
     }

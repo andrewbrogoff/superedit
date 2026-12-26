@@ -18,9 +18,9 @@ use crate::theme::{Theme, theme};
 use crate::workspace::{Goal, Workspace};
 use gpui::{
     ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Pixels, Role, ScrollStrategy,
-    Stateful, Window, div, prelude::*, px, relative, rgb,
+    Stateful, Window, div, point, prelude::*, px, relative, rgb,
 };
-use protocol::{TestOutcome, TestResult, TestRunner};
+use protocol::{TestNews, TestOutcome, TestResult, TestRunner};
 use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
@@ -144,6 +144,30 @@ impl Workspace {
     /// Must be called when other tests take the place of the last ones.
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
+    }
+
+    /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
+    pub(crate) fn add_test_results(&mut self, news: Vec<TestNews>) {
+        let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) else { return };
+        let chosen = self.test_panel.chosen;
+        let top_of_chosen = |results: &TestResults| {
+            let place = results.rows().position(|row| row == chosen).unwrap_or_default();
+            (place, LINE * place as f32)
+        };
+        let (_, before) = top_of_chosen(&tests.results);
+        news.into_iter().for_each(|news| tests.results.add(news));
+        let (place, after) = top_of_chosen(&tests.results);
+
+        let mut scroll = self.test_panel.list.scroll.0.borrow_mut();
+        // It can have been chosen since the list was last drawn.
+        scroll.deferred_scroll_to_item.iter_mut().for_each(|wanted| wanted.item_index = place);
+        let height = scroll.last_item_size.map_or(Pixels::ZERO, |size| size.item.height);
+        let offset = scroll.base_handle.offset();
+        let on_screen = before + offset.y;
+        if (-LINE..height).contains(&on_screen) {
+            let y = (on_screen - after).min(Pixels::ZERO);
+            scroll.base_handle.set_offset(point(offset.x, y));
+        }
     }
 
     fn choose_test(&mut self, row: Row, cx: &mut Context<Self>) {

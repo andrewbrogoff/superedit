@@ -57,6 +57,8 @@ pub(crate) struct TestResults {
     counts: Counts,
     /// How many tests there are to run.
     found: usize,
+    /// Whether there are more results than the backend sends.
+    pub lack_room: bool,
     /// Whether the tool has told everything.
     has_end: bool,
 }
@@ -92,6 +94,7 @@ impl TestResults {
     pub fn add(&mut self, news: TestNews) {
         match news {
             TestNews::Found(count) => self.found += count as usize,
+            TestNews::NoRoom => self.lack_room = true,
             TestNews::End => self.has_end = true,
             TestNews::Result(result) => {
                 let next = self.groups.len();
@@ -118,8 +121,9 @@ impl TestResults {
         self.found > 0 || self.has_end
     }
 
+    /// Whether there is exactly one result of each test. If there are more, nobody knows which of them count.
     pub fn is_whole(&self) -> bool {
-        self.has_end && self.missing() == 0
+        self.has_end && self.count() == self.found
     }
 
     pub fn found(&self) -> usize {

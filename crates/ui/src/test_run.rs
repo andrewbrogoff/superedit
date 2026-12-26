@@ -116,7 +116,14 @@ impl TestRun {
             .then(|| format!("Tested without what is not saved in {}.", self.left_out.join(", ")));
         let uncounted = "Tests are not counted. Look in the output for how many ran.";
         let uncounted = (self.exit == Some(0) && !self.results.are_told()).then(|| uncounted.into());
-        let cut_off = self.is_cut_off.then(|| "These are not all results. The output may say why.".into());
+        let cut_off = if self.results.lack_room {
+            "There are too many results to show all of them. The output has the others."
+        } else if self.results.count() > self.results.found() {
+            "There are more results than tests. The output may say why."
+        } else {
+            "These are not all results. The output may say why."
+        };
+        let cut_off = self.is_cut_off.then(|| cut_off.into());
         [outdated, cut_off, left_out, uncounted].into_iter().flatten().collect()
     }
 

@@ -710,6 +710,8 @@ pub enum TestNews {
     Found(u32),
     /// One of them is over.
     Result(TestResult),
+    /// There are too many results. The others are only in the output, and nothing comes after this.
+    NoRoom,
     /// The tool has told everything. Without this, the report was cut off, and the run is no success.
     End,
 }

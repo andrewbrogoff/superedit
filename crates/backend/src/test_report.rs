@@ -13,11 +13,21 @@ use std::{env, mem};
 
 const PLUGIN: &str = include_str!("superedit_pytest.py");
 
+/// What pytest loads as our plugin. Tools like coverage would take a file for a part of the project, and look for it when it is gone. They
+/// pass over code whose name starts like this.
+const LOADER: &str = r#"import os
+
+with open(os.path.join(os.path.dirname(__file__), "plugin"), encoding="utf-8") as plugin:
+    exec(compile(plugin.read(), "<superedit>", "exec"))
+"#;
+
 /// The plugin writes shorter ones. If there is a longer one, somebody else has written into the file.
 const LONGEST_LINE: usize = 1 << 20;
 
 /// How many results are sent together.
 const MOST_AT_ONCE: usize = 500;
+/// After so many bytes no more is added, because the window refuses a message that is far longer.
+const ENOUGH_AT_ONCE: usize = 1 << 20;
 
 /// The window keeps what it is told. There is room for more than 100,000 tests, and for the messages of thousands that fail.
 const MOST_NAMES: usize = 32 << 20;
@@ -59,7 +69,8 @@ impl TestReport {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&folder)?; // It fails if somebody else has made one with this name.
         let folder = PrivateFolder(folder);
-        fs::write(folder.0.join("superedit_pytest.py"), PLUGIN)?;
+        fs::write(folder.0.join("superedit_pytest.py"), LOADER)?;
+        fs::write(folder.0.join("plugin"), PLUGIN)?;
         let results = folder.0.join("results");
         File::create(&results)?;
         Ok(Self {
@@ -85,11 +96,15 @@ impl TestReport {
     /// Some of what was written since the last time. It is empty if there is nothing more yet.
     pub fn news(&mut self) -> Vec<TestNews> {
         let mut news = Vec::new();
-        while news.len() < MOST_AT_ONCE && self.reads_line() {
-            match serde_json::from_slice(&mem::take(&mut self.line)).ok().and_then(|one| self.within_limits(one)) {
-                Some(one) => news.push(one),
-                None => self.results = None,
+        let mut room = ENOUGH_AT_ONCE;
+        while news.len() < MOST_AT_ONCE && room > 0 && self.reads_line() {
+            room = room.saturating_sub(self.line.len());
+            let one = serde_json::from_slice(&mem::take(&mut self.line)).ok();
+            let one = one.map(|one| self.within_limits(one).unwrap_or(TestNews::NoRoom));
+            if matches!(one, None | Some(TestNews::NoRoom)) {
+                self.results = None;
             }
+            news.extend(one);
         }
         news
     }
@@ -100,7 +115,7 @@ impl TestReport {
         let room = LONGEST_LINE.saturating_sub(self.line.len());
         // What cannot be read counts as not written, and then the end is missing.
         let _ = results.take(room as u64).read_until(b'\n', &mut self.line);
-        self.line.ends_with(b"\n") || self.line.len() == LONGEST_LINE
+        self.line.ends_with(b"\n")
     }
 
     fn within_limits(&mut self, mut news: TestNews) -> Option<TestNews> {
