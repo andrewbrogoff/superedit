@@ -22,7 +22,7 @@ mod stamp;
 
 pub use messages::*;
 pub use outbox::Outbox;
-pub use servers::language_servers;
+pub use servers::{formatter, language_servers};
 pub use stamp::Stamp;
 
 use std::io;

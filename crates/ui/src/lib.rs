@@ -24,6 +24,7 @@ mod document;
 mod drawing;
 mod editor;
 mod font;
+mod format;
 mod git;
 mod highlight;
 mod icon;

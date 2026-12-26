@@ -79,7 +79,8 @@ pub enum Request {
         /// The stamp the file must still have, so that another program's work is not overwritten. `None` if it must not exist yet.
         expected: Option<Stamp>,
     },
-    /// Ask a language server about a place in a document. It is the first of the [`language_servers`](crate::language_servers).
+    /// Ask a language server about a place in a document. It is the first of the [`language_servers`](crate::language_servers), and for
+    /// `Format` the [`formatter`](crate::formatter).
     Language {
         /// The place asked about.
         at: Place,
@@ -117,6 +118,9 @@ pub enum Response {
     Completions(Vec<Completion>),
     /// Where a name is defined.
     Locations(Vec<Location>),
+    /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
+    /// read the code: most do not say which.
+    Edits(Vec<TextEdit>),
     /// The edits that rename something.
     Rename {
         /// The edits, file by file.
@@ -309,6 +313,13 @@ pub enum LanguageAsk {
     Rename {
         /// The new name.
         name: String,
+    },
+    /// What would have to change so that the whole document is formatted as its project wants it? Answered with `Edits`.
+    Format {
+        /// How many columns one level of indentation has. Of the servers we know, only TypeScript's asks us. The others have settings.
+        tab: u32,
+        /// Whether it is made of spaces, and not of a tab.
+        spaces: bool,
     },
 }
 

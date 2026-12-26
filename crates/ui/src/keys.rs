@@ -35,7 +35,7 @@ actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLin
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, DebugPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
-actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
+actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
@@ -237,6 +237,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("alt-shift-up", MoveLinesUp, cx);
     bind("alt-shift-down", MoveLinesDown, cx);
     if mac {
+        bind("cmd-alt-l", Reformat, cx);
         bind("cmd-backspace", DeleteLines, cx);
         bind("ctrl-g", AddOccurrence, cx);
         bind("ctrl-shift-g", DropOccurrence, cx);
@@ -248,6 +249,9 @@ fn bind_editor_keys(cx: &mut App) {
         bind("alt-shift-j", DropOccurrence, cx);
         bind("ctrl-w", ExtendSelection, cx);
         bind("ctrl-shift-w", ShrinkSelection, cx);
+        bind("ctrl-alt-l", Reformat, cx);
+        // KDE locks the screen with Ctrl+Alt+L.
+        bind("ctrl-alt-shift-l", Reformat, cx);
         // KDE keeps Ctrl+F8 for itself.
         bind("ctrl-8", ToggleBreakpoint, cx);
     }

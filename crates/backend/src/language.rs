@@ -1,13 +1,13 @@
 //! Passes on what happens in the editor and on the disk to the language servers, so that they can answer questions about code.
 //!
 //! Each language server has a [`Server`](server::Server) with a thread of its own, because it can need two seconds to stop, and
-//! the others must not wait for that. Python has two of them: ty is asked questions, and Ruff only looks for problems.
-//! What a thread has not taken yet stands in its [`Inbox`]. Putting something there never waits.
+//! the others must not wait for that. Python has two of them: ty is asked questions, and Ruff reformats. Both look for
+//! problems. What a thread has not taken yet stands in its [`Inbox`]. Putting something there never waits.
 
 mod known_files;
 mod server;
 
-use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, language_servers};
+use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, formatter, language_servers};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -94,8 +94,11 @@ impl Language {
     /// Asks about a place in a document. The answer goes to the interface, unless there is no server for this kind of file.
     pub fn ask(&self, id: u64, at: Place, ask: LanguageAsk) -> Result<(), Failure> {
         let no_server = || Failure::Unsupported(format!("superedit has no language server for {}", at.path));
-        let inbox = self.inboxes_for(&at.path).next().ok_or_else(no_server)?;
-        inbox.put(|news| news.questions.push((id, at, ask)));
+        let server = match ask {
+            LanguageAsk::Format { .. } => formatter(&at.path),
+            _ => language_servers(&at.path).first().copied(),
+        };
+        self.inboxes[server.ok_or_else(no_server)?].put(|news| news.questions.push((id, at, ask)));
         Ok(())
     }
 
@@ -125,7 +128,7 @@ impl Language {
         self.tell_all(|news| news.is_over = true);
     }
 
-    /// The inboxes of the servers for a file. The first one is that of the server to ask.
+    /// The inboxes of the servers for a file.
     fn inboxes_for(&self, path: &str) -> impl Iterator<Item = &Inbox> {
         language_servers(path).iter().map(|name| &*self.inboxes[name])
     }

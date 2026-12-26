@@ -123,7 +123,7 @@ fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&["a.py", "b.py"][..]);
     prop_oneof![
         12 => prop::sample::select(&KEYS[..]).prop_map(Step::Press),
-        6 => prop::sample::select(&["ctrl-space", "ctrl-b", "shift-f6", "shift-f6 x enter"][..]).prop_map(Step::Press),
+        6 => prop::sample::select(&["ctrl-space", "ctrl-b", "shift-f6", "shift-f6 x enter", "ctrl-alt-l"][..]).prop_map(Step::Press),
         4 => Just(Step::Press("escape")),
         5 => prop::sample::select(&PLACES[..]).prop_map(Step::Click),
         2 => Just(Step::Scroll),
@@ -154,6 +154,7 @@ fn answer(fake: &Fake, (at, ask): &(Place, LanguageAsk), which: usize) -> Result
             let one = |label: &str| Completion { label: label.into(), detail: None, edits: vec![edit(label)] };
             Response::Completions([vec![one("xx"), one("other")], vec![one("x")], vec![]][which].clone())
         }
+        LanguageAsk::Format { .. } => Response::Edits([vec![edit("new")], vec![], vec![]][which].clone()),
         LanguageAsk::Rename { .. } => {
             let here = FileEdits { path: at.path.clone(), base: Base::Version(at.version), edits: vec![edit("new")] };
             let there = fake.read("b.py").filter(|_| at.path != path("b.py")).map(|text| {
