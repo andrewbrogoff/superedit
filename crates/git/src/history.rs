@@ -15,7 +15,7 @@ use crate::{LITERAL, Repo, entries, failed, first_line, git, is_gone, output, ou
 use protocol::{Failure, Stamp};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 use std::process::Command;
 use std::{env, str};
 use text::MAX_BYTES;
@@ -312,11 +312,12 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
 }
 
 /// Whether a warning is about a `.gitignore` of the project that is a link. Git never uses one, so nothing is missing without it.
-/// It does follow a link to the ignore file of the user, which it names by its full path, and to `.git/info/exclude`.
+/// It does follow a link to `.git/info/exclude` and to the ignore file of the user, which is outside the project.
 fn is_skipped_link(warning: &str) -> bool {
     let name = warning.strip_prefix("warning: unable to access '");
     let name = name.and_then(|rest| rest.strip_suffix("': Too many levels of symbolic links")).map(Path::new);
-    name.is_some_and(|name| name.is_relative() && name.ends_with(".gitignore"))
+    let is_inside = |name: &Path| name.components().all(|part| matches!(part, Component::Normal(_)));
+    name.is_some_and(|name| is_inside(name) && name.ends_with(".gitignore"))
 }
 
 /// The names in a listing of Git, without those that are not Unicode.

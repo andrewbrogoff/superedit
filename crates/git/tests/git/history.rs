@@ -355,19 +355,22 @@ fn nothing_is_recorded_while_an_ignore_file_cannot_be_read() {
 #[cfg(unix)]
 #[test]
 fn nothing_is_recorded_while_a_link_to_an_ignore_file_goes_in_circles() {
-    isolated("[core]\n    excludesFile = ~/.gitignore\n", &[], |sandbox| {
+    isolated("", &[], |sandbox| {
         sandbox.write("local.txt", "a secret\n");
         let history = sandbox.history();
-        for name in ["../.gitignore", ".git/info/exclude"] {
+        for (name, setting) in
+            [("../.gitignore", "~/.gitignore"), ("../.gitignore", "../.gitignore"), (".git/info/exclude", "~/none")]
+        {
+            sandbox.git(&["config", "core.excludesFile", setting]);
             let place = sandbox.root.join(name);
             sandbox.write(name, "local.txt\n");
             history.record().unwrap();
             fs::remove_file(&place).unwrap();
             std::os::unix::fs::symlink(place.file_name().unwrap(), &place).unwrap();
-            assert!(matches!(history.record(), Err(Failure::Failed(_))), "{name}");
+            assert!(matches!(history.record(), Err(Failure::Failed(_))), "{setting}");
             fs::remove_file(&place).unwrap();
             sandbox.write(name, "local.txt\n");
-            assert_eq!(history.versions(&sandbox.path("local.txt")), Ok(vec![]), "{name}");
+            assert_eq!(history.versions(&sandbox.path("local.txt")), Ok(vec![]), "{setting}");
         }
     });
 }
