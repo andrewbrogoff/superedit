@@ -162,9 +162,7 @@ impl Workspace {
     }
 
     fn show_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.are_terminals_seen(window, cx) {
-            self.output = None; // The user has seen it. Otherwise it still waits.
-        }
+        self.forget_seen_output(window, cx);
         self.terminals.active = index;
         self.terminals.is_shown = true;
         self.problems.is_shown = false;

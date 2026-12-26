@@ -205,7 +205,7 @@ impl Workspace {
         let program = self.debugger.last.clone().unwrap_or_default();
         let is_built = self.debugger.tests.is_none() && !is_script(&program);
         let source = self.front_path(cx).filter(|path| is_built && is_source_of_built(path));
-        let Some(source) = source else { return self.launch(cx) };
+        let Some(source) = source else { return self.launch(window, cx) };
         let paths = (program.clone(), source.clone());
         let is_older = cx.background_spawn(async move {
             let time = |path: &str| fs::metadata(path).and_then(|file| file.modified()).ok();
@@ -215,7 +215,7 @@ impl Workspace {
         self.debugger.state = State::Checking(cx.spawn_in(window, async move |workspace, cx| {
             let is_older = is_older.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                if is_older { workspace.ask_about_old(&source, window, cx) } else { workspace.launch(cx) }
+                if is_older { workspace.ask_about_old(&source, window, cx) } else { workspace.launch(window, cx) }
             });
         }));
     }
@@ -226,19 +226,20 @@ impl Workspace {
         let program = self.debugger.last.clone().unwrap_or_default();
         let question = format!("{} is older than {}.", self.path_inside(&program), self.path_inside(source));
         let detail = "It may stop at wrong lines. Build it again first.";
-        self.ask_user(&question, detail, &["Cancel", "Start anyway"], window, cx, move |workspace, answer, _, cx| {
+        let answers = ["Cancel", "Start anyway"];
+        self.ask_user(&question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
             // The dialog of the system or a shortcut may have started another one in the meantime.
             if answer == 1 && !workspace.debugger.is_active() {
                 workspace.debugger.last = Some(program);
-                workspace.launch(cx);
+                workspace.launch(window, cx);
             }
         });
     }
 
     /// Asks the backend to start the program or the tests.
-    fn launch(&mut self, cx: &mut Context<Self>) {
+    fn launch(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.debugger.state = State::Starting;
-        self.show_debug_panel(cx);
+        self.show_debug_panel(window, cx);
         let is_debugged = self.debugger.tests.is_none();
         let mut files = HashMap::new();
         for editor in &self.editors {

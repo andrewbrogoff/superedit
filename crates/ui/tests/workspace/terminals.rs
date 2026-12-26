@@ -50,6 +50,26 @@ impl Story {
         (story, id)
     }
 
+    /// Somebody types `ls` in a terminal, and meanwhile a hook has stopped their commit.
+    fn with_waiting_message() -> (Self, u64) {
+        let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
+        let fake = Fake::with_files(&[("a", TEXT)]);
+        fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
+        let mut screen = fake.open(&empty_folder("terminals"));
+        screen.press("alt-7");
+        let mut story = Self { fake, screen, printed: HashMap::new() };
+        let id = story.answer(started());
+        story.fake.settle(&mut story.screen);
+        story.screen.press("alt-1 ctrl-k").type_text("message");
+        story.fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("a hook says no".into()));
+        story.fake.state().git_waits = true;
+        story.screen.press("ctrl-enter alt-7").type_text("l");
+        story.fake.state().git_waits = false;
+        story.fake.settle(&mut story.screen);
+        story.screen.type_text("s");
+        (story, id)
+    }
+
     /// Answers the start that was asked for last.
     fn answer(&mut self, result: Result<Response, Failure>) -> u64 {
         let id = *self.fake.terminals().last().expect("no terminal was asked for");
@@ -507,21 +527,7 @@ fn a_key_closes_the_terminal_and_not_the_document() {
 /// Keys that are meant for a shell must not end up in the document.
 #[test]
 fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types() {
-    let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
-    let fake = Fake::with_files(&[("a", TEXT)]);
-    fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
-    let mut screen = fake.open(&empty_folder("terminals"));
-    screen.press("alt-7");
-    let mut story = Story { fake, screen, printed: HashMap::new() };
-    let id = story.answer(started());
-    story.fake.settle(&mut story.screen);
-    story.screen.press("alt-1 ctrl-k").type_text("message");
-    story.fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("a hook says no".into()));
-    story.fake.state().git_waits = true;
-    story.screen.press("ctrl-enter alt-7").type_text("l");
-    story.fake.state().git_waits = false;
-    story.fake.settle(&mut story.screen);
-    story.screen.type_text("s");
+    let (mut story, id) = Story::with_waiting_message();
     assert_eq!(story.typed(id), "ls");
     assert!(!story.sees("output") && story.screen.pressed().contains(&"Terminal".into()));
     // The message waits, also while the user goes from one terminal to another.
@@ -537,6 +543,25 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     assert!(!story.screen.pressed().contains(&"Terminal".into()));
     story.screen.press("alt-7 alt-1");
     assert!(!story.sees("output") && story.sees("terminal"));
+}
+
+/// Another panel takes the place of the terminal. The message comes first there, with the keyboard, and the next press shows the panel.
+#[test]
+fn a_waiting_message_is_seen_before_another_panel() {
+    for (key, panel) in [("alt-6", "problems:0"), ("alt-5", "printout")] {
+        let (mut story, _) = Story::with_waiting_message();
+        story.screen.press(key);
+        assert!(story.sees("output says:a hook says no") && !story.sees("terminal") && !story.sees(panel), "{key}");
+        story.screen.press(key);
+        assert!(!story.sees("output") && story.sees(panel), "{key}");
+        story.screen.type_text("x").press(key);
+        assert!(!story.sees("lower panel"), "it had the keyboard: {key}");
+
+        let (mut story, id) = Story::with_waiting_message();
+        story.screen.press(key).type_text("x").press("shift-escape");
+        assert!(!story.sees("output") && story.sees(panel), "the message had the keyboard: {key}");
+        assert_eq!(story.typed(id), "ls");
+    }
 }
 
 /// The text of a composition is not for the program until the user has chosen.
