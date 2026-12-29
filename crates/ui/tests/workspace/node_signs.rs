@@ -113,10 +113,10 @@ fn the_key_runs_the_smallest_test_of_node_around_the_caret() {
         // Node runs this one only together with the test around it.
         (2, Some(named("total"))),
         (4, Some(named("prices"))),
-        (5, Some(named("prices > total"))),
+        (5, Some(named("prices total"))),
         (6, Some(named("prices"))),
-        (8, Some(named("prices > past's > tells 'a' from \"b\"\n\\"))),
-        (9, Some(named("prices > past's"))),
+        (8, Some(named("prices past's tells 'a' from \"b\"\n\\"))),
+        (9, Some(named("prices past's"))),
         (12, Some(named("prices [1] > a::b"))),
         (14, Some(named("presents"))),
         (15, Some(file())),
@@ -177,7 +177,7 @@ fn a_sign_shows_what_became_of_a_test_of_node() {
     use TestOutcome::*;
     let (fake, mut screen) = open("a.test.js", TESTS);
     screen.click("button:Run prices > total");
-    assert_eq!(asked(&fake, &mut screen), named("prices > total"));
+    assert_eq!(asked(&fake, &mut screen), named("prices total"));
     ends(&fake, &mut screen, vec![ran(5, "prices > total", Passed)]);
     assert!(screen.sees("button:prices > total: passed. Run again") && screen.sees("tick before all"));
     assert!(screen.sees("button:Run total") && screen.sees("button:Run prices"), "no one asked for these");
@@ -247,12 +247,12 @@ fn only_what_was_meant_makes_a_run_of_node_good() {
             "1 passed, 1 skipped, exit code 0",
             [false; 2],
         ),
-        // Nobody knows which of two with one name was meant.
+        // A second declaration cannot turn the skipped one green.
         (
             vec![ran(1, "total", Skipped), ran(2, "total", Passed)],
             "warning",
             "1 passed, 1 skipped, exit code 0",
-            [false; 2],
+            [false, true],
         ),
         (vec![ran(1, "total > check", Skipped), ran(1, "total", Passed)], "tick", "1 passed, 1 skipped", [false; 2]),
         // A broken suite is always told, and is no test with the same name.
@@ -347,12 +347,33 @@ function helper(t) { t.test('inside', () => {}); }
     assert_eq!(run_here(&fake, &mut screen, vec![passed(2, "total")]), file());
     assert_eq!(signs(&mut screen), ["past"]);
 
+    screen.click("button:total: passed. Run again");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![passed(4, "total")]);
+    assert!(screen.sees("warning before all") && screen.sees("button:Run total"));
+    screen.click("button:Run again: total");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![passed(2, "total")]);
+    assert!(screen.sees("tick before all"));
+
     let (fake, mut screen) = open("a.test.js", "const test = require('node:test'); if (WINDOWS) test('total');\n");
     let elsewhere = TestNews::Result(TestResult { place: Some((path("other.js"), 0)), ..told(passed(0, "total")) });
     screen.click("button:Run total");
     assert_eq!(asked(&fake, &mut screen), named("total"));
+    for _ in 0..2 {
+        ends(&fake, &mut screen, vec![elsewhere.clone()]);
+        assert_eq!(signs(&mut screen), ["total"]);
+        assert!(screen.sees("warning before all"));
+        assert!(screen.sees("note:This test did not run, only others in this file with the same name."));
+        screen.click("button:Run again: total");
+        assert_eq!(asked(&fake, &mut screen), named("total"));
+    }
+    ends(&fake, &mut screen, vec![passed(0, "total")]);
+    assert!(screen.sees("tick before all"));
+    screen.click("test:total: passed, 12 ms").click("button:Run again: total");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
     ends(&fake, &mut screen, vec![elsewhere]);
-    assert_eq!(signs(&mut screen), ["total"]);
+    assert!(screen.sees("warning before all"));
 }
 
 /// In a test at the top, ` > ` is only a part of its name.
@@ -370,6 +391,30 @@ test('total > tax', () => {});
     assert!(screen.sees("button:total: passed. Run again") && screen.sees("button:total > tax: failed. Run again"));
     screen.click("test:total > tax: failed, 12 ms").click("button:Run again: total > tax");
     assert_eq!(asked(&fake, &mut screen), named("total > tax"));
+}
+
+/// Only the separator between the suite and its test becomes a space, including after picking a result.
+#[test]
+fn node_keeps_literal_separators_in_a_suite_and_its_test() {
+    let text = "import { describe, test } from 'node:test';\ndescribe('é > a', () => { test('b > c', () => {}); });\n";
+    let (fake, mut screen) = open("a.test.js", text);
+    let shown = "é > a > b > c";
+    screen.click("button:Run one of é > a, é > a > b > c").click("choice:é > a > b > c:");
+    assert_eq!(asked(&fake, &mut screen), named("é > a b > c"));
+    ends(&fake, &mut screen, vec![ran_in(vec!["é > a".len() as u32], 1, shown, TestOutcome::Passed)]);
+    assert!(screen.sees("tick before all"));
+    screen.click("test:é > a > b > c: passed, 12 ms").click("button:Run again: é > a > b > c");
+    assert_eq!(asked(&fake, &mut screen), named("é > a b > c"));
+}
+
+/// A name the reporter would shorten must still reach the backend's length check.
+#[test]
+fn a_suite_separator_cannot_make_an_overlong_name_fit() {
+    let name = "x".repeat(997);
+    let text = format!("import {{ describe, it }} from 'node:test';\ndescribe('a', () => {{\n  it('{name}');\n}});");
+    let (fake, mut screen) = open("a.test.js", &text);
+    screen.press("down down").press(HERE);
+    assert_eq!(asked(&fake, &mut screen), named(&format!("a > {name}")));
 }
 
 /// JavaScript reads every line ending in a name as the same one.
@@ -401,11 +446,11 @@ test('t' + 1, () => {}); test('t' + 2, () => {});
         ("down ctrl-right ctrl-right ctrl-right", named("total")),
         (&format!("down{}", " right".repeat(30)), named("tax")),
         ("down down", named("prices")),
-        ("down down end", named("prices > paid")),
+        ("down down end", named("prices paid")),
         // The end of a test, and the space before that. After the last one, that one is the nearest.
-        ("down down down home", named("prices > paid")),
-        ("down down down home right", named("prices > paid")),
-        ("down down down end", named("prices > owed")),
+        ("down down down home", named("prices paid")),
+        ("down down down home right", named("prices paid")),
+        ("down down down end", named("prices owed")),
     ] {
         screen.press("ctrl-home").press(keys);
         assert_eq!(run_here(&fake, &mut screen, vec![]), expected, "{keys}");
@@ -453,7 +498,7 @@ fn the_panel_runs_a_part_of_the_tests_of_node_again() {
         ]
     };
     for (row, name, scope) in [
-        ("test:prices > total: passed, 12 ms", "prices > total", named("prices > total")),
+        ("test:prices > total: passed, 12 ms", "prices > total", named("prices total")),
         // Node does not find this one alone.
         ("test:total > first > second: failed, 12 ms", "total", named("total")),
         ("test:All of it: could not be read, 12 ms", "a.test.js", file()),

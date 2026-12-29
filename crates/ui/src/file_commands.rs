@@ -66,7 +66,7 @@ impl Workspace {
                         "Rename" => workspace.rename_entry(window, cx),
                         "Run its tests" => {
                             let runner = tool.expect("only then this is offered");
-                            workspace.run_tests(runner, TestScope::File(target.clone()), window, cx);
+                            workspace.run_tests(runner, TestScope::File(target.clone()).into(), window, cx);
                         }
                         "Move to trash" => workspace.ask_to_trash(window, cx),
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),

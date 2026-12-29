@@ -195,7 +195,7 @@ impl Editor {
         }
         // A macro can generate the first case without a function in the syntax tree.
         let (group, name) = cases.find_map(|case| Some((&case.group, self.in_item(item, case)?)))?;
-        let all = match &run.scope {
+        let all = match &run.selected.scope {
             TestScope::All | TestScope::CargoTarget(_) => true,
             TestScope::File(file) => file == path,
             TestScope::Named { path: file, name } => {
@@ -213,7 +213,7 @@ impl Workspace {
         let Some(run) = self.debugger.current_tests().filter(|run| run.runner == TestRunner::Cargo) else {
             return false;
         };
-        let path = match &run.scope {
+        let path = match &run.selected.scope {
             TestScope::Named { path, .. } | TestScope::File(path) => path.clone(),
             _ => return false,
         };
@@ -262,7 +262,7 @@ impl Workspace {
                     return workspace.not_started(": the Rust file changed. Try again.", cx);
                 }
                 let Some(run) = &mut workspace.debugger.tests else { return };
-                let scope = match editor.read(cx).selection(&run.scope, &cases) {
+                let scope = match editor.read(cx).selection(&run.selected.scope, &cases) {
                     Ok(scope) => scope,
                     Err(reason) => return workspace.not_started(reason, cx),
                 };
@@ -278,7 +278,10 @@ impl Workspace {
         if only.is_none()
             && !self.debugger.current_tests().is_some_and(|tests| {
                 tests.runner == TestRunner::Cargo
-                    && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_) | TestScope::Cargo { .. })
+                    && matches!(
+                        tests.selected.scope,
+                        TestScope::All | TestScope::CargoTarget(_) | TestScope::Cargo { .. }
+                    )
             })
         {
             return;

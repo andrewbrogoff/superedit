@@ -25,9 +25,6 @@ use std::{env, slice};
 /// How long results are collected before they are passed on. The window is drawn again each time.
 const PAUSE: Duration = Duration::from_millis(60);
 
-/// What pytest and Node load of ours takes the middle out of longer names. All others fit into a command on every system.
-const LONGEST_NAME: usize = 1000;
-
 const TOO_LONG: &str = "The names are too long for one command. Run a smaller selection or all tests.";
 
 /// The tests and all that they have started. Dropping it ends that, and waits until it is told.
@@ -291,13 +288,13 @@ fn file_and_name<'scope>(
         return Err(Failure::Failed(format!("{path} is not in the open folder")));
     };
     // Node counts as JavaScript does, where some characters count twice.
-    if name.is_some_and(|name| name.encode_utf16().count() > LONGEST_NAME) {
+    if name.is_some_and(|name| name.encode_utf16().count() > protocol::LONGEST_TEST_NAME) {
         return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
     }
     Ok(Some((inside, name)))
 }
 
-/// How Node is told the same, such as `--test-name-pattern=^prices (> )?total$ ./prices.test.js`. All tests that have this name in the file
+/// How Node is told the same, such as `--test-name-pattern=^prices total$ ./prices.test.js`. All tests that have this name in the file
 /// run, also those further in. The window looks for the one that was meant.
 fn node_selection(folder: &Path, scope: &TestScope, has_report: bool) -> Result<Vec<String>, Failure> {
     let Some((inside, name)) = file_and_name(folder, scope)? else { return Ok(Vec::new()) };
@@ -317,8 +314,7 @@ fn node_selection(folder: &Path, scope: &TestScope, has_report: bool) -> Result<
     Ok(name.into_iter().chain([path]).collect())
 }
 
-/// A regular expression for exactly this name. Between the names of a suite and of a test in it, Node has a space, and we have ` > `. As a
-/// name can have that too, both will do.
+/// A regular expression for exactly this name, including any literal ` > `.
 fn exactly(name: &str) -> String {
     let mut pattern = String::from("^");
     // Node takes the space around the whole name away.
@@ -332,7 +328,7 @@ fn exactly(name: &str) -> String {
             _ => pattern.push(sign),
         }
     }
-    pattern.replace(" > ", " (> )?") + "$"
+    pattern + "$"
 }
 
 /// For pytest, a `[` in a path begins the parameters of a test. So instead of the tests in `tests[one]`, some versions run those in `tests`.

@@ -543,16 +543,17 @@ describe.skip('off', () => { it('never', () => {}); });
     for (name, expected) in [
         ("a", vec![("a", Passed)]),
         ("ab", vec![("ab", Passed)]),
-        // Node calls these two the same.
-        ("one > same", vec![("one > same", Passed)]),
+        ("a > b", vec![("a > b", Passed)]),
+        ("a b", vec![("a b", Failed)]),
+        ("one same", vec![("one > same", Passed)]),
         ("one", vec![("one > same", Passed), ("one > same too", Passed)]),
-        ("two > same", vec![("two > same", Failed)]),
-        ("two > three", vec![("two > three > same", Skipped), ("two > three > helped", Failed)]),
+        ("two same", vec![("two > same", Failed)]),
+        ("two three", vec![("two > three > same", Skipped), ("two > three > helped", Failed)]),
         // It cannot tell a test further in from one at the top.
         ("three", vec![("two > three > same", Skipped), ("two > three > helped", Failed)]),
         ("parent", vec![("parent > child", Passed), ("parent", Passed)]),
         // It finds these only together with what is around them, or not at all.
-        ("parent > child", vec![("", NoTests)]),
+        ("parent child", vec![("", NoTests)]),
         ("gone", vec![("", NoTests)]),
         ("off", vec![]),
     ] {
@@ -564,7 +565,7 @@ describe.skip('off', () => { it('never', () => {}); });
     assert_eq!((whole.len(), &whole[4].0[..]), (11, "one > same"));
 
     // What a helper adds belongs to the suite in this file.
-    ask(&mut interface, named(&file, "two > three > helped")).unwrap();
+    ask(&mut interface, named(&file, "two three helped")).unwrap();
     let helped = follow(&mut interface, 1).0.remove(0);
     assert_eq!((helped.group, helped.place), (text_of(&file), Some((text_of(&folder.join("helper.cjs")), 0))));
 
@@ -779,14 +780,14 @@ proptest! {
         fs::write(&file, code).unwrap();
         let (mut interface, end) = Interface::with_backend();
         interface.open(&folder, true);
-        // Node has a space where we have ` > `, and a test in the suite can also be called like one outside.
-        let plain = |name: &str| name.replace(" > ", " ").trim().to_owned();
-        for name in outer.iter().cloned().chain(inner.iter().map(|name| format!("{suite} > {name}"))) {
+        let top = outer.iter().map(|name| (name.clone(), name.clone()));
+        let nested = inner.iter().map(|name| (format!("{suite} {name}"), format!("{suite} > {name}")));
+        for (name, shown) in top.chain(nested) {
             let ran = run_part(&mut interface, named(&file, &name), 0);
-            prop_assert!(ran.iter().any(|(other, _)| *other == name), "{name:?}: {ran:?}");
+            prop_assert!(ran.iter().any(|(other, _)| *other == shown), "{name:?}: {ran:?}");
             for (other, _) in ran {
                 let own = other.strip_prefix(&format!("{suite} > ")).unwrap_or(&other);
-                prop_assert!([plain(&other), plain(own)].contains(&plain(&name)), "{name:?}: {other:?}");
+                prop_assert!(own.trim() == name.trim() || format!("{suite} {own}").trim() == name.trim(), "{name:?}: {other:?}");
             }
         }
         interface.end(end);

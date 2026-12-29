@@ -13,7 +13,7 @@ use crate::keys::{
 };
 use crate::printout::Printout;
 use crate::test_results::{Row, TestResults, in_words, is_failure};
-use crate::test_run::{NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, time_in_words};
+use crate::test_run::{NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, TestSelection, time_in_words};
 use crate::theme::{Theme, theme};
 use crate::workspace::{Goal, Workspace};
 use gpui::{
@@ -160,7 +160,7 @@ impl Workspace {
             (place, LINE * place as f32)
         };
         let (_, before) = top_of_chosen(&tests.results);
-        news.into_iter().for_each(|news| tests.results.add(news));
+        news.into_iter().for_each(|news| tests.results.add(news, &tests.selected));
         let (place, after) = top_of_chosen(&tests.results);
 
         let mut scroll = self.test_panel.list.scroll.0.borrow_mut();
@@ -223,11 +223,11 @@ impl Workspace {
     }
 
     /// The tests that the chosen line stands for. `None` if their tool cannot run them without others.
-    fn chosen_tests(&self) -> Option<TestScope> {
+    fn chosen_tests(&self) -> Option<TestSelection> {
         let tests = self.debugger.tests.as_ref()?;
-        let Some(results) = results_of(&self.debugger) else { return Some(tests.scope.clone()) };
+        let Some(results) = results_of(&self.debugger) else { return Some(tests.selected.clone()) };
         let group = match self.test_panel.chosen {
-            Row::All => return Some(tests.scope.clone()),
+            Row::All => return Some(tests.selected.clone()),
             Row::Group(group) | Row::Failed(group, _) | Row::Other(group, _) => results.group(group),
         };
         if tests.runner == TestRunner::Cargo {
@@ -237,19 +237,28 @@ impl Workspace {
             }
             let names = match results.test(self.test_panel.chosen) {
                 Some(test) => vec![test.name.clone()],
-                None if results.is_whole() && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_)) => {
-                    return Some(TestScope::CargoTarget(target));
+                None if results.is_whole()
+                    && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget(_)) =>
+                {
+                    return Some(TestScope::CargoTarget(target).into());
                 }
                 None => group.failed.iter().chain(&group.others).map(|test| test.name.clone()).collect(),
             };
-            return Some(TestScope::Cargo { group: target, names });
+            return Some(TestScope::Cargo { group: target, names }.into());
         }
         if group.is_helper() {
-            return Some(tests.scope.clone()); // Nobody knows which file has called it, and alone it has no tests.
+            return Some(tests.selected.clone()); // Nobody knows which file has called it, and alone it has no tests.
         }
-        let name = results.test(self.test_panel.chosen).map_or("", |test| group.outermost(test));
         let path = group.name.clone();
-        Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
+        let Some(test) = results.test(self.test_panel.chosen).filter(|test| !test.name.is_empty()) else {
+            return Some(TestScope::File(path).into());
+        };
+        if tests.runner != TestRunner::Node {
+            return Some(TestScope::Named { path, name: test.name.clone() }.into());
+        }
+        let test = group.outermost(test);
+        let scope = TestScope::Named { path, name: test.name.clone() };
+        Some(TestSelection { scope, around: test.around.clone(), place: test.place.clone() })
     }
 
     pub(crate) fn run_chosen_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,7 +320,7 @@ impl Workspace {
                     let name = &results.group(group).name;
                     (!name.contains(" · doc ")).then(|| name.clone())
                 }
-                _ => self.chosen_tests().map(|scope| self.name_of_tests(&scope)),
+                _ => self.chosen_tests().map(|selected| self.name_of_tests(&selected.scope)),
             };
             let name = what.as_ref().map_or(DOCS.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)

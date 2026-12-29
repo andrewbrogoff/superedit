@@ -8,11 +8,11 @@ use crate::debugger::Started;
 use crate::document::name_of;
 use crate::editor::Editor;
 use crate::keys::RunAllTests;
-use crate::test_results::{Lines, TestResults};
+use crate::test_results::{Lines, NODE, TestResults};
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
-use protocol::{Stamp, TestOutcome, TestRunner, TestScope};
+use protocol::{Stamp, TestOutcome, TestResult, TestRunner, TestScope};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -53,11 +53,57 @@ const NOT_OURS: [&str; 11] = [
 
 const ONLY_OTHERS: &str = "This test did not run, only others in this file with the same name.";
 
+/// The window keeps Node's suite boundaries and the declaration that was chosen, even for Run again.
+#[derive(Clone, PartialEq)]
+pub(crate) struct TestSelection {
+    pub scope: TestScope,
+    pub around: Vec<u32>,
+    pub place: Option<(String, u32)>,
+}
+
+impl From<TestScope> for TestSelection {
+    fn from(scope: TestScope) -> Self {
+        Self { scope, around: Vec::new(), place: None }
+    }
+}
+
+impl TestSelection {
+    /// Only the actual suite boundaries become spaces in Node's filter.
+    pub fn for_runner(&self) -> TestScope {
+        let mut scope = self.scope.clone();
+        // Keep an overlong name intact so the backend refuses it even if removing separators would make it fit.
+        if let TestScope::Named { name, .. } = &mut scope
+            && !self.around.is_empty()
+            && name.encode_utf16().count() <= protocol::LONGEST_TEST_NAME
+        {
+            for &end in self.around.iter().rev() {
+                let start = end as usize;
+                if name.get(start..).is_some_and(|rest| rest.starts_with(NODE)) {
+                    name.replace_range(start..start + NODE.len(), " ");
+                }
+            }
+        }
+        scope
+    }
+
+    /// Node can run other declarations with the same name. A suite has no result of its own.
+    pub fn includes(&self, result: &TestResult) -> bool {
+        let TestScope::Named { path, name } = &self.scope else { return false };
+        if *path != result.group || !result.around.starts_with(&self.around) {
+            return false;
+        }
+        if *name == result.name {
+            return self.around == result.around && self.place.is_some() && self.place == result.place;
+        }
+        result.name.starts_with(name) && result.around.get(self.around.len()) == Some(&(name.len() as u32))
+    }
+}
+
 /// The tests that were started last, while they run and after that.
 pub(crate) struct TestRun {
     pub runner: TestRunner,
     /// What was asked for, and its name for the user.
-    pub scope: TestScope,
+    pub selected: TestSelection,
     pub rust: HashMap<String, Vec<protocol::RustTest>>,
     pub what: String,
     pub started: Instant,
@@ -93,8 +139,8 @@ impl TestRun {
         } else if results.is_whole() {
             parts.push("no tests found".into());
         }
-        let is_part = self.runner == TestRunner::Cargo && self.scope != TestScope::All;
-        if (is_part || matches!(self.scope, TestScope::Named { .. }))
+        let is_part = self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All;
+        if (is_part || matches!(self.selected.scope, TestScope::Named { .. }))
             && results.is_whole()
             && results.count() == results.count_with(TestOutcome::NoTests)
         {
@@ -117,8 +163,10 @@ impl TestRun {
     pub fn has_passed(&self) -> bool {
         let results = &self.results;
         let is_good = self.exit == Some(0) && results.is_whole() && !results.has_failures();
-        let has_passed = match &self.scope {
-            TestScope::Named { path, name } if self.runner == TestRunner::Node => results.has_one_passed(path, name),
+        let has_passed = match &self.selected.scope {
+            TestScope::Named { .. } if self.runner == TestRunner::Node => {
+                results.has_one_passed(self.selected.place.is_some())
+            }
             _ => results.count_with(TestOutcome::Passed) > 0,
         };
         is_good && has_passed
@@ -126,10 +174,9 @@ impl TestRun {
 
     /// What to say if tests ran that were not asked for. Node takes all that have the name, also in a suite with another one around it.
     fn others(&self) -> Option<&'static str> {
-        let TestScope::Named { path, name } = &self.scope else { return None };
-        let asked = self.results.counts_of(path, name);
-        let has_others = self.runner == TestRunner::Node && self.results.has_others(&asked);
-        has_others.then_some(if asked.iter().sum::<usize>() == 0 {
+        let TestScope::Named { .. } = &self.selected.scope else { return None };
+        let has_others = self.runner == TestRunner::Node && self.results.has_others();
+        has_others.then_some(if !self.results.has_selected() {
             ONLY_OTHERS
         } else {
             "Others in this file with the same name ran too."
@@ -138,14 +185,14 @@ impl TestRun {
 
     /// What was asked for, to stand behind the result, so that nobody takes a part of the tests for all.
     pub fn of_what(&self) -> String {
-        if self.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
+        if self.selected.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
     }
 
     /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in some lines
     /// can be this one. `None` if that is not known, or its file has changed.
     pub fn became(&self, test: &TestScope, is_here: impl Fn(Lines, Lines) -> bool) -> Option<(TestOutcome, String)> {
         let TestScope::Named { path, name } = test else { return None };
-        let had_all_to_run = match &self.scope {
+        let had_all_to_run = match &self.selected.scope {
             TestScope::All | TestScope::File(_) => true,
             TestScope::Cargo { .. } | TestScope::CargoTarget(_) => false,
             TestScope::Named { name: asked, .. } => {
@@ -177,10 +224,10 @@ impl TestRun {
 
     /// What the user has to know about the result. There is little room, so the most important one comes first.
     pub fn notes(&self) -> Vec<String> {
-        let cargo = (self.runner == TestRunner::Cargo && self.scope != TestScope::All).then(|| {
+        let cargo = (self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All).then(|| {
             if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
                 "A test in another package failed. See the output of all the tests.".into()
-            } else if matches!(self.scope, TestScope::CargoTarget(_)) {
+            } else if matches!(self.selected.scope, TestScope::CargoTarget(_)) {
                 "Matching targets in other packages run too. Only the chosen target counts.".into()
             } else {
                 "Tests with the same names in other packages run too. Only the chosen target counts.".into()
@@ -266,7 +313,7 @@ impl Workspace {
         let mut runners = RUNNERS.to_vec();
         runners.retain(|(runner, _)| self.tree.names().any(|name| suits(*runner, name)));
         if let [(runner, _)] = runners[..] {
-            return self.ask_about_unsaved(runner, TestScope::All, window, cx);
+            return self.ask_about_unsaved(runner, TestScope::All.into(), window, cx);
         }
         if runners.is_empty() {
             runners = RUNNERS.to_vec();
@@ -280,7 +327,7 @@ impl Workspace {
         self.ask_user("Which tests do you want to run?", detail, &answers, window, cx, {
             move |workspace, answer, window, cx| {
                 if let Some((runner, _)) = runners.get(answer) {
-                    workspace.ask_about_unsaved(*runner, TestScope::All, window, cx);
+                    workspace.ask_about_unsaved(*runner, TestScope::All.into(), window, cx);
                 }
             }
         });
@@ -290,12 +337,12 @@ impl Workspace {
     pub(crate) fn run_tests(
         &mut self,
         runner: TestRunner,
-        scope: TestScope,
+        selected: TestSelection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.may_run_tests(window, cx) {
-            self.ask_about_unsaved(runner, scope, window, cx);
+            self.ask_about_unsaved(runner, selected, window, cx);
         }
     }
 
@@ -309,22 +356,28 @@ impl Workspace {
     }
 
     /// The tests read the files on disk.
-    fn ask_about_unsaved(&mut self, runner: TestRunner, scope: TestScope, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_about_unsaved(
+        &mut self,
+        runner: TestRunner,
+        selected: TestSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let documents = self.editors.iter().map(|editor| &editor.read(cx).document);
         // A new document without a place is no part of the project. What is being saved already will be there.
         let unsaved = documents.filter(|document| document.is_unsaved() && !document.is_being_saved());
         let unsaved: Vec<_> =
             unsaved.filter_map(|document| document.path()).map(|path| self.path_inside(path)).collect();
         let question = match &unsaved[..] {
-            [] => return self.start_tests(runner, scope, Vec::new(), window, cx),
+            [] => return self.start_tests(runner, selected, Vec::new(), window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
         let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
         let answers = ["Save all and run", "Run saved files", "Cancel"];
         self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
-            0 => workspace.start_tests(runner, scope, Vec::new(), window, cx),
-            1 => workspace.start_tests(runner, scope, unsaved, window, cx),
+            0 => workspace.start_tests(runner, selected, Vec::new(), window, cx),
+            1 => workspace.start_tests(runner, selected, unsaved, window, cx),
             _ => {}
         });
     }
@@ -333,19 +386,19 @@ impl Workspace {
     fn start_tests(
         &mut self,
         runner: TestRunner,
-        scope: TestScope,
+        selected: TestSelection,
         left_out: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let what = self.name_of_tests(&scope);
+        let what = self.name_of_tests(&selected.scope);
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
             let names = workspace.tree.names().map(String::from).collect();
             workspace.debugger.is_testing = true;
             workspace.debugger.tests = Some(TestRun {
                 runner,
-                scope,
+                selected,
                 rust: HashMap::new(),
                 what,
                 started,

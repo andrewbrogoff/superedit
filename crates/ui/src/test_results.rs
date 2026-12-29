@@ -3,6 +3,7 @@
 //! There can be very many tests, and more come while the list is on the screen. So each is only added at the end of a list, and its
 //! [`Row`] stays the same from then on.
 
+use crate::test_run::TestSelection;
 use protocol::{RustTest, TestNews, TestOutcome, TestResult, TestRunner};
 use std::collections::HashMap;
 use std::iter;
@@ -77,6 +78,9 @@ pub(crate) struct TestResults {
     /// The groups with a failure, in the order in which they got their first one.
     bad: Vec<usize>,
     counts: Counts,
+    /// Only the selected Node declaration and its children.
+    selected: Counts,
+    own: Option<TestOutcome>,
     /// How many tests there are to run.
     found: usize,
     /// Whether there are more results than the backend sends.
@@ -103,16 +107,23 @@ struct Named {
     own: Lines,
     /// How they ended. With several, one that has not passed counts. In Rust, `parse` and `parse::fails` can be separate tests.
     exact: Option<TestOutcome>,
+    /// Its place in the failed or the other results, for running the parent of a subtest again.
+    index: usize,
     /// Where all of them are that stand in this file.
     lines: Lines,
 }
 
 impl Group {
     /// The outermost test around this one, or else itself. Node cannot run one alone that is inside of another test and not of a suite.
-    pub fn outermost<'test>(&self, test: &'test TestResult) -> &'test str {
+    pub fn outermost<'test>(&'test self, test: &'test TestResult) -> &'test TestResult {
         // Only a test has a result of its own, or a suite that has failed as a whole.
-        let is_test = |outer: &&str| self.by_name.get(*outer).is_some_and(|named| named.exact.is_some());
-        test.around.iter().filter_map(|end| test.name.get(..*end as usize)).find(is_test).unwrap_or(&test.name)
+        let parent = |(depth, end): (usize, &u32)| {
+            let named = self.by_name.get(test.name.get(..*end as usize)?)?;
+            let cases = if is_failure(named.exact?) { &self.failed } else { &self.others };
+            let outer = &cases[named.index];
+            (outer.around == test.around[..depth]).then_some(outer)
+        };
+        test.around.iter().enumerate().find_map(parent).unwrap_or(test)
     }
 
     /// Whether this is only a helper of other files: Node found no test in it, but some that it has made for them.
@@ -146,7 +157,10 @@ impl Group {
                 |lines: Lines, line| lines.map_or((line, line), |(first, last)| (first.min(line), last.max(line)));
             if name == result.name {
                 named.own = Some(with(named.own, line.unwrap_or(u32::MAX)));
-                named.exact = named.exact.filter(|exact| *exact != TestOutcome::Passed).or(Some(result.outcome));
+                if named.exact.is_none_or(|exact| exact == TestOutcome::Passed) {
+                    named.index = if is_failure(result.outcome) { self.failed.len() } else { self.others.len() };
+                    named.exact = Some(result.outcome);
+                }
             }
             named.lines = line.map(|line| with(named.lines, line)).or(named.lines);
         }
@@ -170,7 +184,7 @@ impl TestResults {
         Self { separator: if runner == TestRunner::Node { NODE } else { "::" }, ..Self::default() }
     }
 
-    pub fn add(&mut self, news: TestNews) {
+    pub fn add(&mut self, news: TestNews, selected: &TestSelection) {
         match news {
             TestNews::Found(count) => self.found += count as usize,
             TestNews::NoRoom => self.lack_room = true,
@@ -186,6 +200,12 @@ impl TestResults {
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
+                if self.separator == NODE && selected.includes(&result) {
+                    self.selected[result.outcome as usize] += 1;
+                    if result.around == selected.around && self.own.is_none_or(|own| own == TestOutcome::Passed) {
+                        self.own = Some(result.outcome);
+                    }
+                }
                 self.groups[index].add_by_name(&result, self.separator);
                 let Group { counts, failed, others, .. } = &mut self.groups[index];
                 counts[result.outcome as usize] += 1;
@@ -283,22 +303,20 @@ impl TestResults {
         self.groups[*self.places.get(file)?].by_name.get(name)
     }
 
-    /// How the tests ended that have this name in the code of a file, or are in the class or suite with this name.
-    pub fn counts_of(&self, file: &str, name: &str) -> Counts {
-        self.named(file, name).map_or(Counts::default(), |named| named.counts)
+    pub fn has_selected(&self) -> bool {
+        self.selected.iter().any(|count| *count > 0)
     }
 
-    /// Whether the test with this name in a file has passed itself, or for a suite, one in it.
-    pub fn has_one_passed(&self, file: &str, name: &str) -> bool {
-        let passed = |named: &Named| named.counts[TestOutcome::Passed as usize] > 0;
-        self.named(file, name).is_some_and(|named| named.exact.map_or(passed(named), |own| own == TestOutcome::Passed))
+    /// A child can pass even when its parent was skipped. Only a suite relies on its children alone.
+    pub fn has_one_passed(&self, is_test: bool) -> bool {
+        if is_test { self.own == Some(TestOutcome::Passed) } else { self.selected[TestOutcome::Passed as usize] > 0 }
     }
 
     /// Whether tests of Node ran besides these. A file or a suite that is broken itself is told whatever was asked for.
-    pub fn has_others(&self, asked: &Counts) -> bool {
+    pub fn has_others(&self) -> bool {
         use TestOutcome::{CleanupFailed, NoTests, SetupFailed, Unreadable};
         let is_test = |outcome: &TestOutcome| !matches!(outcome, NoTests | Unreadable | SetupFailed | CleanupFailed);
-        OUTCOMES.into_iter().filter(is_test).any(|outcome| self.count_with(outcome) > asked[outcome as usize])
+        OUTCOMES.into_iter().filter(is_test).any(|outcome| self.count_with(outcome) > self.selected[outcome as usize])
     }
 
     /// How many tests ended in this way.

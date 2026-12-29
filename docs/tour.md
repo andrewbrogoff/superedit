@@ -683,7 +683,8 @@ The tests take the place of a debugged program, in the window and in the backend
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
-   `node_selection` does the same for Node, with a pattern for the whole name and the path. Node takes the path for a pattern too, so its signs are escaped.
+   For Node, `TestSelection::for_runner` joins names with spaces only at the suite boundaries that the syntax tree or the reporter gave.
+   `node_selection` escapes that exact name for a pattern. Node takes the path for a pattern too, so its signs are escaped.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    It tells `DebugEnded` only after everything else, so nothing about these tests comes later.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
@@ -723,7 +724,8 @@ The tests take the place of a debugged program, in the window and in the backend
    [`plain_text`](../crates/ui/src/test_signs/node_name.rs) reads a literal Node test name from the syntax tree. If it cannot tell the name,
    `offer_file` asks about running the whole file.
    `tests_around` finds the test at the caret. If several share the line, `show_tests` fills the same box that also finds files.
-   `TestRun::others` compares what ran with what was asked for, because Node chooses by names, and `has_passed` looks only at the latter.
+   Node chooses by name. `TestSelection` keeps the chosen file and line for a single test, also for Run again. `TestRun::others` says if others ran,
+   and `has_passed` requires the chosen declaration itself to pass. For a suite, a test inside it must pass.
 
 ## Inside the backend
 

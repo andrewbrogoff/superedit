@@ -962,6 +962,9 @@ pub fn cargo_group(group: &str) -> &str {
     group.split_once(" · lib ").map_or(group, |(package, _)| &group[..package.len() + " · lib".len()])
 }
 
+/// The longest test name that the reporters send whole, counted in UTF-16 as Node does.
+pub const LONGEST_TEST_NAME: usize = 1000;
+
 /// Which tests are to run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestScope {
@@ -982,7 +985,7 @@ pub enum TestScope {
     Named {
         /// The path of the file.
         path: String,
-        /// The name as in [`TestResult::name`].
+        /// The name for the runner. Node joins suite and test names with a space, even when a name contains ` > `.
         name: String,
     },
 }

@@ -63,8 +63,9 @@ pub(crate) struct Picking {
     pub purpose: Purpose,
     /// What had the keyboard before.
     before: FocusHandle,
-    /// The files in the list, or the names of the tests to choose from.
+    /// The files in the list.
     pub found: Vec<String>,
+    pub tests: Vec<crate::test_run::TestSelection>,
     /// Finds what fits the text of the field. `None` if that is on the screen.
     search: Option<Task<()>>,
 }
@@ -183,7 +184,7 @@ impl Workspace {
         .detach();
         window.focus(&view.read(cx).field.read(cx).focus.clone(), cx);
         let found = Vec::new();
-        self.picking = Some(Picking { view, purpose, before, found, search: None });
+        self.picking = Some(Picking { view, purpose, before, found, tests: Vec::new(), search: None });
         cx.notify();
     }
 
