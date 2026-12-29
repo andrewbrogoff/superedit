@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 const GRACE: Duration = Duration::from_secs(5);
 
 /// How long to wait for the end of the output once the group is gone. A program that has left the group can hold it open for ever.
+/// On Windows, also how long to wait until a killed group is gone.
 pub const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// How often to look whether something has ended, or is to be stopped.
@@ -90,6 +91,9 @@ impl Group {
         let _ = self.0.start_kill();
         // On Linux and macOS, the first one stays in the list of programs until somebody asks how it has ended.
         let _ = self.wait_for_first();
+        // The others can take a moment more. Until then Windows keeps the files that they have open from being replaced.
+        #[cfg(windows)]
+        wait_until(LAST_WORDS, || !matches!(self.0.try_wait(), Ok(None)));
     }
 }
 

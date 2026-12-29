@@ -122,7 +122,7 @@ fn wait_for_end(mut group: Group, is_stopped: &AtomicBool) -> Option<i32> {
     None
 }
 
-/// Sends what is printed until the end of it, and nothing after the end was told. Returns the first piece.
+/// Sends what is printed until the end of it, and nothing after the end was told. Returns the beginning, for [`lacks_pytest`].
 fn pass_on(mut output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
     let mut start = String::new();
     let mut part = vec![0; 1 << 16];
@@ -136,8 +136,9 @@ fn pass_on(mut output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool)
         kept = read.utf8_chunks().last().map(|chunk| chunk.invalid()).filter(is_part).map_or(0, <[u8]>::len);
         let text = String::from_utf8_lossy(&read[..length - kept]).into_owned();
         part.copy_within(length - kept..length, 0);
-        if start.is_empty() {
-            start.clone_from(&text);
+        // A longer one is not that single line, and there can be very much of it.
+        if start.len() < 1 << 13 {
+            start += &text;
         }
         if !is_over.load(SeqCst) {
             tell(send, Event::Output { text });
