@@ -42,6 +42,7 @@ mod watch;
 pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, tool_version, toolchain};
 pub use search::{Only, only_in};
+pub use test_run::cargo_selection;
 pub use tools::find_tool;
 
 use history::Work;

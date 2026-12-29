@@ -82,7 +82,7 @@ impl TestRun {
             _ => None,
         };
         if let Some((group, names)) = &cargo {
-            let selection = cargo_selection(group, names.as_deref())?;
+            let selection = cargo_selection(group, names.as_deref(), cfg!(windows))?;
             shown += &format!(" {}", selection.join(" "));
             command.args(selection);
         }
@@ -235,7 +235,7 @@ fn find_runner(
 }
 
 /// Cargo accepts globs for targets, and libtest reads options even after a name. Accept only literal names.
-fn cargo_selection(group: &str, names: Option<&[String]>) -> Result<Vec<String>, Failure> {
+pub fn cargo_selection(group: &str, names: Option<&[String]>, windows: bool) -> Result<Vec<String>, Failure> {
     let invalid = || Failure::Failed("Cargo needs a target and exact test names. Run all tests instead.".into());
     let (_, target) = group.split_once(" · ").ok_or_else(invalid)?;
     let mut args = match target.split_once(' ') {
@@ -250,7 +250,7 @@ fn cargo_selection(group: &str, names: Option<&[String]>) -> Result<Vec<String>,
         _ => return Err(invalid()),
     };
     let Some(names) = names else { return Ok(args) };
-    if cfg!(windows) && names.iter().map(|name| name.encode_utf16().count() + 1).sum::<usize>() > 32_000 {
+    if windows && names.iter().map(|name| name.encode_utf16().count() + 1).sum::<usize>() > 32_000 {
         return Err(Failure::Failed(TOO_LONG.into()));
     }
     if names.is_empty()
