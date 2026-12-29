@@ -1,0 +1,139 @@
+//! Race the command's fallback against a window accepting files and then disappearing.
+//! Each command must know which side took its request, even while other senders clean up.
+
+#[path = "shared/inbox.rs"]
+mod inbox;
+
+use inbox::{listening, requests};
+use std::fs::{self, File};
+use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+use ui::running::{self, OpenFile};
+
+#[test]
+fn a_new_window_prefers_the_deepest_recent_folder_and_keeps_the_file_name() {
+    let (state, _, _lock) = listening("running-folder");
+    let project = ui::real_folder(&state).join("project");
+    let source = project.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(project.join(".git"), "worktree").unwrap();
+    let path = source.join("Example.rs");
+    let mut file = OpenFile { path: path.display().to_string(), point: None };
+    assert_eq!(file.for_new_window(&state).unwrap(), project);
+    assert_eq!(Path::new(&file.path), path);
+    fs::write(&path, "").unwrap();
+    let recent = serde_json::json!([{"path":project}, {"path":source}]);
+    fs::write(state.join("folders.json"), recent.to_string()).unwrap();
+    assert_eq!(file.for_new_window(&state).unwrap(), source);
+    assert_eq!(Path::new(&file.path), path);
+    let other_case = source.join("example.rs");
+    if other_case.exists() {
+        assert_eq!(ui::disk_spelling(&other_case), path);
+    }
+}
+
+#[test]
+fn a_stuck_window_does_not_get_a_file_that_the_caller_has_taken_back() {
+    let (state, inbox, _lock) = listening("running-stuck");
+    let relative = OpenFile { path: "src/file".into(), point: None };
+    assert!(!running::send(&state, None, Some(&relative)).unwrap());
+    assert!(!running::send(&state, None, None).unwrap());
+    let now = Instant::now();
+    assert!(!running::send(&state, Some(&state), None).unwrap());
+    assert!(now.elapsed() >= Duration::from_millis(1500));
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 2);
+}
+
+#[test]
+fn a_sweep_after_a_crash_cannot_take_a_request_away_from_its_sender() {
+    let (state, inbox, lock) = listening("running-cleanup");
+    let outside = state.with_file_name("outside");
+    let file = OpenFile { path: outside.display().to_string(), point: None };
+    assert!(!running::send(&state, Some(&state), Some(&file)).unwrap());
+    // Another window has the parent open. The file belongs to the deeper one.
+    let parent = inbox.with_file_name("0123456789abcdef");
+    fs::create_dir(&parent).unwrap();
+    let parent_lock = File::create_new(parent.join("lock")).unwrap();
+    parent_lock.lock().unwrap();
+    fs::write(parent.join("folder"), state.parent().unwrap().to_str().unwrap()).unwrap();
+    // A folder opened through a link keeps that name in the tree.
+    #[cfg(unix)]
+    let opened = {
+        let link = state.join("link");
+        std::os::unix::fs::symlink(&state, &link).unwrap();
+        fs::write(inbox.join("folder"), link.to_str().unwrap()).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let opened = state.clone();
+    let inside = OpenFile { path: state.join("file").display().to_string(), point: None };
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| running::send(&state, None, Some(&inside)).unwrap());
+        let start = Instant::now();
+        loop {
+            if let Some(request) = requests(&inbox).next() {
+                let sent: OpenFile = serde_json::from_slice(&fs::read(request).unwrap()).unwrap();
+                assert_eq!(Path::new(&sent.path), opened.join("file"));
+                break;
+            }
+            assert!(!sender.is_finished() && start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(lock);
+        assert!(!running::send(&state, Some(&state), None).unwrap());
+        assert!(!sender.join().unwrap());
+    });
+    fs::write(inbox.join("orphan.request"), "broken").unwrap();
+    assert!(!running::send(&state, Some(&state), None).unwrap());
+    assert!(!inbox.exists());
+}
+
+#[test]
+fn a_thousand_requests_while_a_window_exits() {
+    let (state, inbox, lock) = listening("running-race");
+    let (done, answers) = mpsc::channel();
+    let mut accepted = [false; 1000];
+    thread::scope(|scope| {
+        for number in 0..10 {
+            let state = &state;
+            let done = done.clone();
+            scope.spawn(move || {
+                for id in (number..1000).step_by(10) {
+                    let path = state.join(id.to_string()).to_str().unwrap().into();
+                    let file = OpenFile { path, point: None };
+                    let took = running::send(state, Some(state), Some(&file)).unwrap();
+                    done.send((id, took)).unwrap();
+                }
+            });
+        }
+        let start = Instant::now();
+        let mut count = 0;
+        while count < 500 {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            for path in requests(&inbox) {
+                let Ok(bytes) = fs::read(&path) else { continue };
+                let file: OpenFile = serde_json::from_slice(&bytes).unwrap();
+                let id = Path::new(&file.path).file_name().unwrap().to_str().unwrap().parse::<usize>().unwrap();
+                if id == 0 {
+                    // Give this request back at the caller's deadline. Either deletion can win.
+                    thread::sleep(Duration::from_millis(1500));
+                }
+                if fs::remove_file(path).is_ok() {
+                    assert!(!std::mem::replace(&mut accepted[id], true));
+                    count += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(lock);
+    });
+    drop(done);
+    let mut total = 0;
+    for (id, took) in answers {
+        assert_eq!(took, accepted[id], "request {id}");
+        total += 1;
+    }
+    assert_eq!(total, 1000);
+}
