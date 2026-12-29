@@ -417,6 +417,26 @@ fn an_agent_reuses_a_report_only_for_the_same_text_and_unchanged_project() {
 }
 
 #[test]
+fn an_agent_waits_for_a_new_report_when_an_import_changes() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 1, "from lib import x");
+    let first = fake.expect("textDocument/diagnostic");
+    fake.reply(&first, json!({ "kind": "full", "items": [] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &[]));
+
+    fake.client().changed_on_disk(&[folder.path("lib.py")]);
+    fake.expect("workspace/didChangeWatchedFiles");
+    let again = fake.expect("textDocument/diagnostic");
+    assert_eq!(fake.news.try_recv(), Ok(shown("ty", &path, None, &[])));
+    fake.reply(&again, json!({ "kind": "full", "items": [problem(0, "missing import")] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &["missing import"]));
+    fake.stop();
+}
+
+#[test]
 fn an_agent_retry_waits_for_the_last_refresh_even_on_unchanged_text() {
     let folder = Folder::with(&[]);
     let path = folder.path("a.py");

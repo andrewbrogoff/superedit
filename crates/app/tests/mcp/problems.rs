@@ -195,6 +195,21 @@ fn real_python_servers_see_only_the_saved_text_of_their_own_copy() {
 }
 
 #[test]
+fn the_zig_warning_stays_with_the_unchecked_zig_report() {
+    let project = Project::trusted("zig-warning");
+    project.write("build.zig.zon", r#".{ .minimum_zig_version = "99.0.0", }"#);
+    project.write("a.zig", "const x = ;\n");
+    project.write("b.js", "");
+    let mut agent = project.missing();
+    let zig = agent.problems("a.zig");
+    assert!(zig.contains("build.zig.zon needs Zig 99.0.0"), "{zig}");
+    assert!(zig.contains("zls unchecked") && zig.contains("Check the saved file with Zig"), "{zig}");
+    let other = agent.problems("b.js");
+    assert!(other.contains("missing-server") && !other.contains("build.zig.zon"), "{other}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
 fn real_rust_reports_a_file_that_the_project_does_not_use() {
     let project = Project::trusted("rust");
     project.write("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n");
@@ -241,18 +256,15 @@ while data := connection.recv(65536):
     sys.stdout.buffer.flush()
 "#;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let command = json!(["python", "-c", FORWARD, listener.local_addr().unwrap().port().to_string()]);
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let command = json!([python, "-c", FORWARD, listener.local_addr().unwrap().port().to_string()]);
         (listener, command)
     }
 
     fn check(project: &Project, file: &str, short_idle: bool, tools: Value) -> Agent {
         project.tools(tools);
         project.write(file, "first\r\n");
-        let mut command = project.superedit();
-        if short_idle {
-            command.env("SUPEREDIT_TEST_SHORT_IDLE", "1");
-        }
-        let mut agent = Agent::start(&mut command);
+        let mut agent = Agent::start(&mut project.agent_command(short_idle));
         assert_eq!(agent.ask("tools/list", json!({}))["tools"][1]["name"], "problems");
         agent.send(json!({"method":"tools/call","id":1,"params":{"name":"problems","arguments":{"file":file}}}));
         agent

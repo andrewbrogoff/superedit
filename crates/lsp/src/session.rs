@@ -365,6 +365,10 @@ impl Session {
                 self.changes_on_disk.push(json!({ "uri": address, "type": kind }));
             }
         }
+        // An import can change after this server answered, while the agent still waits for another server.
+        if self.agent {
+            self.forget_reports();
+        }
         self.tell_changes_on_disk();
         self.ask_for_all_problems();
     }

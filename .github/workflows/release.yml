@@ -55,7 +55,7 @@ jobs:
       - run: >-
           sudo apt-get update && sudo apt-get install -y
           libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
-          libvulkan1 mesa-vulkan-drivers libegl1 xvfb fonts-dejavu-core imagemagick flatpak desktop-file-utils patchelf fuse3
+          libvulkan1 mesa-vulkan-drivers libegl1 xvfb fonts-dejavu-core imagemagick flatpak desktop-file-utils patchelf fuse3 unzip zstd
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked --package superedit
@@ -66,6 +66,7 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive flathub org.freedesktop.Platform//26.08
       - run: packaging/linux.sh target/release/superedit LICENCES.txt packages
+      - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
       # The program of each package has to show code in colour, find what a crash left, and answer an agent.
       - name: Test the AppImage
         timeout-minutes: 30
@@ -128,6 +129,7 @@ jobs:
         with:
           name: licences
       - run: packaging/macos.sh superedit LICENCES.txt packages
+      - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
       - name: Try the app
         timeout-minutes: 30
         run: |
@@ -165,6 +167,7 @@ jobs:
       - run: |
           mkdir superedit
           cp target/release/superedit.exe LICENSE crates/ui/fonts/OFL.txt crates/ui/LICENSE-APACHE LICENCES.txt superedit
+      - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
       - name: Try the program
         timeout-minutes: 30
         env:
