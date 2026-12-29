@@ -389,6 +389,16 @@ fn after_the_end_of_the_backend_nothing_starts_by_itself() {
 }
 
 #[test]
+fn a_program_can_change_what_the_arrows_home_and_end_send() {
+    let (mut story, id) = Story::with_shell();
+    story.print(id, "\x1b[?1h");
+    story.screen.press_exactly("up down right left home end shift-up ctrl-end");
+    story.print(id, "\x1b[?1l");
+    story.screen.press_exactly("up home end");
+    assert_eq!(story.typed(id), "\x1bOA\x1bOB\x1bOC\x1bOD\x1bOH\x1bOF\x1b[1;2A\x1b[1;5F\x1b[A\x1b[H\x1b[F");
+}
+
+#[test]
 fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
     let (mut story, id) = Story::with_shell();
     story.screen.press("alt-6");
@@ -511,12 +521,13 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
 
 /// The user may want this very terminal to repair it, so it starts all the same.
 #[test]
-fn a_python_environment_that_the_terminal_does_not_use_is_named() {
+fn the_terminal_shows_why_it_cannot_use_a_tool() {
     let (mut story, _) = Story::with_shell();
     story.screen.press("ctrl-shift-t");
-    let left_out = Some("The environment .venv is broken.".into());
+    let reason = "The terminal cannot use the selected Zig. /bin/zig-0.16 must be named zig.";
+    let left_out = Some(reason.into());
     let id = story.answer(Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into(), left_out }));
-    assert!(story.sees("notice:The terminal does not use the project's Python. The environment .venv is broken."));
+    assert!(story.sees(&format!("notice:{reason}")));
     story.screen.type_text("ls");
     assert_eq!(story.typed(id), "ls");
 }

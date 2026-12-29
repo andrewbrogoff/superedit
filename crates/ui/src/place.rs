@@ -83,6 +83,7 @@ enum Panel {
 enum LowerPanel {
     Problems,
     Debug,
+    Tests,
     #[default]
     #[serde(other)]
     Hidden,
@@ -432,6 +433,7 @@ impl Workspace {
         self.changes.is_shown = left.panel == Panel::Changes;
         self.problems.is_shown = left.lower_panel == LowerPanel::Problems;
         self.debug_panel.is_shown = left.lower_panel == LowerPanel::Debug;
+        self.test_panel.is_shown = left.lower_panel == LowerPanel::Tests;
 
         self.place.order = left.tabs.iter().map(|tab| tab.path.clone()).collect();
         let front = left.front.as_ref();
@@ -587,9 +589,10 @@ impl Workspace {
             (_, true) => Panel::Changes,
             _ => Panel::Hidden,
         };
-        let lower_panel = match (self.problems.is_shown, self.debug_panel.is_shown) {
-            (true, _) => LowerPanel::Problems,
-            (_, true) => LowerPanel::Debug,
+        let lower_panel = match (self.problems.is_shown, self.debug_panel.is_shown, self.test_panel.is_shown) {
+            (true, _, _) => LowerPanel::Problems,
+            (_, true, _) => LowerPanel::Debug,
+            (_, _, true) => LowerPanel::Tests,
             _ => LowerPanel::Hidden,
         };
         let Place { waiting, .. } = &self.place;

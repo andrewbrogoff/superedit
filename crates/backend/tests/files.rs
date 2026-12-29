@@ -739,14 +739,18 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
         assert!(backend.ask(rename("src/a", "src/A")).is_err());
         fs::remove_file(path("src/A")).unwrap();
     }
+    let check = |to: &str| Request::CheckMove { from: path("src/a"), to: path(to) };
+    assert_eq!(backend.ask(check("link")), Err(Failure::Stale));
+    assert_eq!(backend.ask(check("src/A")), Err(Failure::Stale));
     backend.news.clear();
     let id = backend.request(rename("src/a", "src/A"));
     assert_eq!(backend.answer(id), Ok(Response::Done));
     assert_eq!(names_in(&root.join("src")), ["A"]);
-    let identity = backend.ask(Request::Identity { path: path("src/A") }).unwrap();
+    let identity = backend.ask(check("src/A")).unwrap();
     assert!(backend.news.iter().any(|event| matches!(event, protocol::Event::Moving { id: of, identity: old }
         if *of == id && identity == Response::Identity(Some(old.clone())))));
-    assert_ne!(backend.ask(Request::Identity { path: path("b") }).unwrap(), identity);
+    assert_ne!(backend.ask(check("b")).unwrap(), identity);
+    assert_eq!(backend.ask(check("missing")), Err(Failure::Stale));
     assert!(is_failure_about(&backend.ask(rename("src", "src/inside")), "into itself"));
     for name in ["", "../outside", "a/../../outside", "a\0b"] {
         assert!(backend.ask(create(name, false)).is_err(), "{name:?}");

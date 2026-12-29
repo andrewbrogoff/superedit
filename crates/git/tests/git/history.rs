@@ -399,9 +399,11 @@ fn only_the_opened_folder_is_recorded_and_never_what_git_ignores() {
         sandbox.commit("api/neighbour", "the neighbour's text\n");
         sandbox.write("web/page", "page\n");
         sandbox.write("web/my.key", "my secret\n");
+        sandbox.write("web/.note.superedit-01", "the user's own file\n");
+        sandbox.write("web/.my.key.superedit-0", "an interrupted save of the same secret\n");
         let sandbox = Sandbox { opened: sandbox.root.join("web"), ..sandbox };
         sandbox.record();
-        assert_eq!(sandbox.recorded(), ["page"]);
+        assert_eq!(sandbox.recorded(), [".note.superedit-01", "page"]);
         let all = sandbox.everything();
         assert!(!all.contains("neighbour") && !all.contains("secret"), "{all}");
         assert_eq!(sandbox.contents("web/page"), [b"page\n"]);

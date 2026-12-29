@@ -439,6 +439,12 @@ fn a_file_in_conflict_can_be_left_out() {
     fake.work(&mut screen);
     screen.press(RUN).click("button:Run saved files");
     assert_eq!(fake.debugging(), [CARGO]);
+    runs(&fake, &mut screen);
+    assert!(!makes_outdated(&fake, &mut screen, "a.rs", Some("theirs")));
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    fake.write("a.rs", Some("one\n"));
+    fake.work(&mut screen);
+    assert!(screen.sees(OUTDATED) && screen.sees("note:Out of date: a.rs has changed since the start."));
 }
 
 #[test]

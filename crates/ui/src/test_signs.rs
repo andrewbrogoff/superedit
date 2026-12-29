@@ -19,7 +19,7 @@ use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, Div, Entity, Pixels, Stateful, Window, canvas, div, point, prelude::*,
 };
-use protocol::{TestOutcome, TestRunner, TestScope};
+use protocol::{LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope};
 use std::ops::Range;
 use text::Buffer;
 
@@ -42,6 +42,7 @@ pub(crate) struct LikelyTest {
 enum Kind {
     /// Python can replace a name in the same class or branch.
     Python(Option<usize>),
+    TooLong,
     Function,
     Module,
     SplitModule,
@@ -69,6 +70,21 @@ struct Signed {
     place: Bounds<Pixels>,
 }
 
+/// A prefix can name a different test. Bound the copy even when every character takes four bytes.
+fn test_name(text: &Buffer, place: Range<usize>, class: Option<&LikelyTest>) -> Option<String> {
+    if place.len() > 4 * LONGEST_PYTEST_NAME {
+        return None;
+    }
+    let mut name = text.slice(place)?;
+    if let Some(class) = class {
+        if class.kind == Kind::TooLong {
+            return None;
+        }
+        name = format!("{}::{name}", class.name);
+    }
+    (name.chars().count() <= LONGEST_PYTEST_NAME).then_some(name)
+}
+
 impl Highlighter {
     /// The tests that reach into a part of the text, from top to bottom. A class comes before what is in it.
     fn likely_tests(&self, text: &Buffer, part: Range<usize>) -> Vec<LikelyTest> {
@@ -92,26 +108,33 @@ impl Highlighter {
             let has_more = match node.kind() {
                 kind @ ("class_definition" | "function_definition") => {
                     let is_class = kind == "class_definition";
-                    let field = |field| {
-                        node.child_by_field_name(field)
-                            .map(|part| (part.start_byte(), start_of(text, part.byte_range())))
-                    };
-                    let is_test = |(_, name): &(usize, String)| {
-                        let of_unittest = || field("superclasses").is_some_and(|(_, names)| names.contains("TestCase"));
-                        if is_class { name.starts_with("Test") || of_unittest() } else { name.starts_with("test") }
-                    };
-                    let test = field("name").filter(is_test);
+                    let test = node.child_by_field_name("name").filter(|part| {
+                        let prefix = if is_class { "Test" } else { "test" };
+                        let start = part.start_byte();
+                        let end = part.end_byte().min(start + prefix.len());
+                        text.slice(start..end).as_deref() == Some(prefix)
+                            || is_class
+                                && node
+                                    .child_by_field_name("superclasses")
+                                    .is_some_and(|bases| start_of(text, bases.byte_range()).contains("TestCase"))
+                    });
                     let is_test_class = is_class && test.is_some();
-                    if let Some((sign_at, name)) = test {
-                        let name =
-                            around.last().map_or(name.clone(), |class| format!("{}::{name}", found[*class].name));
+                    if let Some(part) = test {
+                        let sign_at = part.start_byte();
+                        let name = test_name(text, part.byte_range(), around.last().map(|class| &found[*class]));
                         let decorated = node.parent().filter(|parent| parent.kind() == "decorated_definition");
                         if is_class {
                             around.push(found.len());
                         }
                         let whole = decorated.unwrap_or(node);
                         let parent = whole.parent().map(|parent| parent.id());
-                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, kind: Kind::Python(parent) });
+                        let kind = if name.is_some() { Kind::Python(parent) } else { Kind::TooLong };
+                        found.push(LikelyTest {
+                            name: name.unwrap_or_default(),
+                            place: whole.byte_range(),
+                            sign_at,
+                            kind,
+                        });
                     }
                     is_test_class
                 }
@@ -163,7 +186,7 @@ impl Editor {
         };
         let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
         let in_view = tests.into_iter().filter_map(|test| {
-            if matches!(test.kind, Kind::Elsewhere(_) | Kind::SplitModule) {
+            if matches!(test.kind, Kind::Elsewhere(_) | Kind::SplitModule | Kind::TooLong) {
                 return None;
             }
             let line = self.document.point(test.sign_at)?.line;
@@ -220,6 +243,8 @@ impl Editor {
                 }
                 _ => {}
             }
+        } else if around.last().is_some_and(|test| test.kind == Kind::TooLong) {
+            return Err("The name of this test is too long to run it alone. Run its file.".into());
         } else if around.iter().any(is_replaced) {
             return Err(REPLACED.into());
         }

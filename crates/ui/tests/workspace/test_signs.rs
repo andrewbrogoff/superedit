@@ -314,6 +314,36 @@ fn a_text_that_is_not_read_yet_runs_nothing() {
     assert!(!screen.sees(why));
 }
 
+#[test]
+fn a_test_name_is_never_cut_short_to_run_another_test() {
+    let prefix = format!("test_{}", "a".repeat(995));
+    let text = format!("def {prefix}(): pass\ndef {prefix}x(): pass");
+    let (fake, mut screen) = open("test_a.py", &text);
+    assert_eq!(signs(&mut screen), [prefix.as_str()]);
+    screen.press("ctrl-end").press(HERE);
+    let why = "notice:The name of this test is too long to run it alone. Run its file.";
+    assert!(fake.debugging().is_empty() && screen.sees(why));
+    screen.press("ctrl-home").click(&format!("button:Run {prefix}"));
+    assert_eq!(asked(&fake, &mut screen), named(&prefix));
+
+    // The limit counts characters, including the class and the separator.
+    let method = format!("test_{}", "é".repeat(988));
+    let text = format!("class TestA:\n    def {method}(self): pass\n    def {method}x(self): pass");
+    let (fake, mut screen) = open("test_a.py", &text);
+    let full = format!("TestA::{method}");
+    assert_eq!(signs(&mut screen), ["TestA", &full]);
+    screen.press("ctrl-end").press(HERE);
+    assert!(fake.debugging().is_empty() && screen.sees(why));
+    screen.press("ctrl-home").click(&format!("button:Run {full}"));
+    assert_eq!(asked(&fake, &mut screen), named(&full));
+
+    let text = format!("class Test{}:\n    def test_a(self): pass", "a".repeat(4000));
+    let (fake, mut screen) = open("test_a.py", &text);
+    assert!(signs(&mut screen).is_empty());
+    screen.press("ctrl-end").press(HERE);
+    assert!(fake.debugging().is_empty() && screen.sees(why));
+}
+
 /// It would run the later one, and the user would take that for this one.
 #[test]
 fn a_test_that_a_later_one_replaces_is_not_run() {

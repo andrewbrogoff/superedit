@@ -486,6 +486,25 @@ fn names_after_a_disconnect_follow_only_the_same_file_and_never_move_twice() {
 }
 
 #[test]
+fn a_hard_link_after_a_disconnect_gets_neither_the_save_nor_the_journal() {
+    let state_dir = empty_folder("interrupted");
+    let fake = Fake::with_files(&[("a", ""), ("b", "")]);
+    let mut screen = fake.open(&state_dir);
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.type_text("mine").press("alt-1 shift-f6 b enter escape ctrl-s");
+    let id = moves(&fake)[0];
+    fake.say(protocol::Event::Moving { id, identity: "original".into() }, &mut screen);
+    fake.state().moved = Some(path("b")); // Both names have the original identity.
+    fake.end(&mut screen);
+    fake.work(&mut screen);
+    assert!(fake.saves().is_empty());
+    assert!(screen.shows("mine").sees("front:a"));
+    screen.kill();
+    assert!(fake.open(&state_dir).shows("mine").sees("front:a"));
+}
+
+#[test]
 fn names_are_checked_before_the_move_even_when_the_other_tab_has_lost_its_file() {
     let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
     let mut screen = fake.open(&empty_folder("open"));

@@ -467,12 +467,14 @@ impl Workspace {
         if pending.request.is_none() {
             return self.try_move(cx);
         }
-        let path = match &pending.to {
-            None => pending.from.clone(),
-            Some((to, _)) if pending.identity.is_some() => to.clone(),
+        let request = match &pending.to {
+            None => Request::Identity { path: pending.from.clone() },
+            Some((to, _)) if pending.identity.is_some() => {
+                Request::CheckMove { from: pending.from.clone(), to: to.clone() }
+            }
             Some(_) => return self.moved(Err(Failure::Stale), true, window, cx),
         };
-        self.ask(Request::Identity { path }, Asked::CheckMove, cx);
+        self.ask(request, Asked::CheckMove, cx);
     }
 
     /// A move succeeded, was refused, or lost its answer and has to be judged by the file identity.

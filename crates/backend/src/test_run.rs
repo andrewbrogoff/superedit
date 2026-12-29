@@ -25,9 +25,6 @@ use std::{env, slice};
 /// How long results are collected before they are passed on. The window is drawn again each time.
 const PAUSE: Duration = Duration::from_millis(60);
 
-/// Our plugin for pytest takes the middle out of longer names. All others fit into a command on every system.
-const LONGEST_NAME: usize = 1000;
-
 const TOO_LONG: &str = "The names are too long for one command. Run a smaller selection or all tests.";
 
 /// The tests and all that they have started. Dropping it ends that, and waits until it is told.
@@ -269,7 +266,7 @@ fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure
         return Err(Failure::Failed(format!("{path} is not in the open folder")));
     };
     is_read_well(inside)?;
-    if name.is_some_and(|name| name.chars().count() > LONGEST_NAME) {
+    if name.is_some_and(|name| name.chars().count() > protocol::LONGEST_PYTEST_NAME) {
         return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
     }
     // With the dot, a name that starts with `-` is no option.

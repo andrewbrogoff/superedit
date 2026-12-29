@@ -3,7 +3,7 @@
 use super::{check_open, failed, no_folder};
 use protocol::Failure;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 use winsafe::{HFILE, co, guard::CloseHandleGuard};
@@ -73,6 +73,16 @@ impl Place {
         Ok(format!("{}:{}", info.dwVolumeSerialNumber, info.nFileIndex()))
     }
 
+    fn stored_path(&self) -> Result<Option<PathBuf>, co::ERROR> {
+        let mut entry = winsafe::WIN32_FIND_DATA::default();
+        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&self.path, &mut entry)?;
+        Ok(exists.then(|| Path::new(&self.path).with_file_name(entry.cFileName())))
+    }
+
+    pub(super) fn listed(&self) -> io::Result<bool> {
+        Ok(self.stored_path().map_err(io::Error::other)?.as_deref() == Some(Path::new(&self.path)))
+    }
+
     fn checked_identity(&self, file: &std::fs::File) -> io::Result<String> {
         let info = winapi_util::file::information(file)?;
         let expected = format!("{}:{}", info.volume_serial_number(), info.file_index());
@@ -98,15 +108,10 @@ impl Place {
 
     fn try_rename(&self, new: &Self) -> Result<(), co::ERROR> {
         // MoveFileEx can remove the old name when the destination is another hard link to the same file.
-        let mut entry = winsafe::WIN32_FIND_DATA::default();
-        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&new.path, &mut entry)?;
-        if exists {
+        if let Some(stored) = new.stored_path()? {
             let from = Path::new(&self.path);
             let to = Path::new(&new.path);
-            if from == to
-                || self.path.to_lowercase() != new.path.to_lowercase()
-                || from != to.with_file_name(entry.cFileName())
-            {
+            if from == to || self.path.to_lowercase() != new.path.to_lowercase() || from != stored {
                 return Err(co::ERROR::ALREADY_EXISTS);
             }
         }
