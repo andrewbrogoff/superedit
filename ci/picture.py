@@ -35,4 +35,6 @@ with subprocess.Popen([os.path.abspath(program), "--smoke"], stdin=subprocess.PI
                 superedit.stdin.close()  # This closes the window.
     if not superedit.stdin.closed:
         sys.exit("superedit ended by itself, so there is no picture of it")
+if os.path.getsize(picture) < 10_000:  # A screen of a single colour takes some hundred bytes, one with code far more.
+    sys.exit(f"{picture} is empty: superedit has drawn its window, but the screen did not show it")
 sys.exit(superedit.returncode)
