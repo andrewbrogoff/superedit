@@ -800,7 +800,11 @@ fn nothing_is_left() {
         // Those two get killed once they had their time. The end of the backend is too soon for that, so there `app` does it.
         let ignore = if name == "stop" { "signal.signal(signal.SIGINT, signal.SIG_IGN)\n" } else { "" };
         let family = format!("start({:?})", format!("{ignore}start({:?})\n{WAITS}", format!("{ignore}{WAITS}")));
-        pretend(&project, &listener, &format!("{family}\ntry:\n    meet().recv(1)\nfinally:\n    print('tidy')"));
+        // Like Node when an interrupted worker exits first, the reporter still writes during shutdown.
+        let script = format!(
+            "{REPORT}{family}\ntry:\n    meet().recv(1)\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
+        );
+        pretend(&project, &listener, &script);
         start(&mut interface, TestRunner::Pytest);
         let friends = [accept(&listener), accept(&listener), accept(&listener)];
         match name {
@@ -814,8 +818,9 @@ fn nothing_is_left() {
             assert!(child.wait().unwrap().success());
             continue;
         }
-        let (output, exit) = result(&mut interface);
+        let (output, news, exit) = everything(&mut interface);
         assert_eq!(exit, None, "{name}");
+        assert!(news.is_empty(), "{name}: {news:?}");
         // Windows cannot ask them to end.
         assert!(cfg!(windows) || output.contains("tidy"), "{name}: {output}");
         end(child, interface);

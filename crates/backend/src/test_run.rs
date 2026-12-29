@@ -122,8 +122,11 @@ impl TestRun {
                 }
             });
             let (is_running, end) = mpsc::channel();
-            let report_send = send.clone();
-            let results = report.map(|report| thread::spawn(move || follow(report, &report_send, &end)));
+            let results = report.map(|report| {
+                let send = send.clone();
+                let stopped = Arc::clone(&is_stopped);
+                thread::spawn(move || follow(report, &send, &end, &stopped))
+            });
             let exit = wait_for_end(group, &is_stopped);
             drop(is_running);
             // It fails only if the thread has panicked. Then the end of the report is missing, and the window says so.
@@ -309,13 +312,14 @@ fn wait_for_end(mut group: Group, is_stopped: &AtomicBool) -> Option<i32> {
 }
 
 /// Sends what becomes of the tests, until they have ended and nothing more is written.
-fn follow(mut report: TestReport, send: &SyncSender<ToUi>, end: &Receiver<()>) {
+fn follow(mut report: TestReport, send: &SyncSender<ToUi>, end: &Receiver<()>, stopped: &AtomicBool) {
     loop {
         // Before reading, or what was written in between would be missed.
         let is_over = end.recv_timeout(PAUSE) == Err(RecvTimeoutError::Disconnected);
         loop {
             let news = report.news();
-            if news.is_empty() {
+            // After Stop, Node can report the interrupted worker as a file that failed to load.
+            if news.is_empty() || stopped.load(SeqCst) {
                 break;
             }
             tell(send, Event::Tests(news));
