@@ -14,7 +14,7 @@ As of 26 December 2026, in Python, JavaScript, Rust, C, C++ and Zig:
 | | |
 | --- | --- |
 | Editing | Tabs, many carets, undo, brackets and comments that help while typing, find and replace, go to a file by a few letters. Colours for these languages, HTML and CSS. Three themes, each dark and light |
-| Your text | Unsaved text is brought back after a crash, up to the last moment before it. If another program has changed a file that you were changing too, you can compare both and choose |
+| Your text | After a crash, superedit restores unsaved text. You can lose the last 50 ms of typing, or more if the disk stalls. The window warns you when writing falls behind. If another program changes a file you are editing, you can compare both versions and choose |
 | Language servers | Problems, completion, go to definition, rename, reformatting. The tools are ty, Ruff, TypeScript, rust-analyzer, clangd and ZLS, which you install yourself |
 | Git | What has changed, staging one change alone, commits |
 | Debugger | Breakpoints, steps, variables and output |
