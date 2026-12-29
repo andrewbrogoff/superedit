@@ -185,27 +185,43 @@ fn wait_for_output(forwarding: &Mutex<Forwarding>, stopped: &AtomicBool, finishe
     }
 }
 
-/// Sends what is printed until the end of it. Returns the beginning, for [`lacks_pytest`].
-fn pass_on(mut output: impl Read, forward: impl Fn(Event)) -> String {
-    let mut start = String::new();
+/// Forward everything, but only a complete short message can tell us that pytest is missing.
+fn pass_on(output: impl Read, forward: impl Fn(Event)) -> String {
+    let mut message = Some(String::new());
+    let read = pieces(output, |bytes| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        if let Some(line) = &mut message {
+            if text.len() <= 8192 - line.len() {
+                line.push_str(&text);
+            } else {
+                message = None;
+            }
+        }
+        forward(Event::Output { text });
+    });
+    read.ok().and(message).unwrap_or_default()
+}
+
+/// Show even a partial line straight away, but never split a character between pieces.
+fn pieces(mut output: impl Read, mut take: impl FnMut(&[u8])) -> std::io::Result<()> {
     let mut part = vec![0; 1 << 16];
     let mut kept = 0;
     // It goes on after the end, or a program that was set free would wait at a full pipe.
-    while let Ok(count @ 1..) = output.read(&mut part[kept..]) {
+    loop {
+        let count = output.read(&mut part[kept..])?;
+        if count == 0 {
+            if kept != 0 {
+                take(&part[..kept]);
+            }
+            return Ok(());
+        }
         let length = kept + count;
         let read = &part[..length];
-        // The last character can be there only in part.
         let is_part = |rest: &&[u8]| str::from_utf8(rest).is_err_and(|error| error.error_len().is_none());
         kept = read.utf8_chunks().last().map(|chunk| chunk.invalid()).filter(is_part).map_or(0, <[u8]>::len);
-        let text = String::from_utf8_lossy(&read[..length - kept]).into_owned();
+        take(&read[..length - kept]);
         part.copy_within(length - kept..length, 0);
-        // A longer one is not that single line, and there can be very much of it.
-        if start.len() < 1 << 13 {
-            start += &text;
-        }
-        forward(Event::Output { text });
     }
-    start
 }
 
 /// Whether this is what a Python without pytest says, a single line: `/usr/bin/python3: No module named pytest`.
