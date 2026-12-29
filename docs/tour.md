@@ -760,7 +760,8 @@ The tests take the place of a debugged program, in the window and in the backend
    from the earlier run to the current text, or back to the saved version when the user leaves edits out. Both must still be on one line.
    If the line cannot be traced, another test with the same name cannot earn its tick.
    A suite reports itself only when its setup or cleanup fails. The panel checks whether the child's line belongs to the reported suite or test.
-   Calls in arguments run before the callback. If another call on that line could have registered the child, or a call or name is unknown,
+   Only calls in a suite's callback inherit its name. A test or suite passed as an argument is registered alongside the caller.
+   If another call on that line could have registered the child, or a call or name is unknown,
    the panel offers to rerun the file.
    `TestRun::others` says if other tests ran too.
 

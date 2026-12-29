@@ -672,6 +672,45 @@ fn a_line_can_hold_the_end_of_one_parent_and_the_start_of_another() {
 }
 
 #[test]
+fn a_suite_in_an_argument_inherits_only_the_surrounding_callback() {
+    let text = "import { describe, suite, test } from 'node:test';
+suite('grand > é', () => {
+    describe('outer',
+        describe('inner', function () {
+            test('child', () => {});
+        }),
+        () => {
+            test('inside', () => {});
+        });
+});";
+    let (fake, mut screen) = open("a.test.js", text);
+    screen.click("button:Run grand > é > inner");
+    assert_eq!(asked(&fake, &mut screen), named("grand > é inner"));
+    ends(&fake, &mut screen, vec![]);
+    screen.press("ctrl-home down down down down").press(HERE);
+    assert_eq!(asked(&fake, &mut screen), named("grand > é inner child"));
+    ends(&fake, &mut screen, vec![]);
+    screen.click("button:Run grand > é > outer > inside");
+    assert_eq!(asked(&fake, &mut screen), named("grand > é outer inside"));
+}
+
+#[test]
+fn calls_before_and_after_a_callback_register_at_the_top_level() {
+    let text = "import { describe, test } from 'node:test';
+test('first',
+    describe('before', () => {}),
+    () => {});
+describe('last', () => {},
+    test('after', () => {}));";
+    let (fake, mut screen) = open("a.test.js", text);
+    screen.click("button:Run before");
+    assert_eq!(asked(&fake, &mut screen), named("before"));
+    ends(&fake, &mut screen, vec![]);
+    screen.click("button:Run after");
+    assert_eq!(asked(&fake, &mut screen), named("after"));
+}
+
+#[test]
 fn a_suite_in_the_arguments_of_another_is_its_sibling() {
     use TestOutcome::*;
     let text = "import { describe, test, after } from 'node:test';

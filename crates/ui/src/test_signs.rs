@@ -157,12 +157,12 @@ impl Highlighter {
         let mut found: Vec<LikelyTest> = Vec::new();
         let is_known = matches!(self.language, Language::Python | Language::JavaScript);
         let Some(tree) = self.tree.as_ref().filter(|_| is_known) else { return found };
-        // The classes and suites around the current place, by their number in `found`.
-        let mut around: Vec<usize> = Vec::new();
+        // Each enclosing class or suite, by its number in `found` and the end of its scope.
+        let mut around: Vec<(usize, usize)> = Vec::new();
         let mut cursor = tree.walk();
         loop {
             let node = cursor.node();
-            while around.pop_if(|class| found[*class].place.end <= node.start_byte()).is_some() {}
+            while around.pop_if(|(_, end)| *end <= node.start_byte()).is_some() {}
             let has_more = match node.kind() {
                 kind @ ("class_definition" | "function_definition") => {
                     let is_class = kind == "class_definition";
@@ -179,12 +179,12 @@ impl Highlighter {
                     let is_test_class = is_class && test.is_some();
                     if let Some(part) = test {
                         let sign_at = part.start_byte();
-                        let name = test_name(text, part.byte_range(), around.last().map(|class| &found[*class]));
+                        let name = test_name(text, part.byte_range(), around.last().map(|&(class, _)| &found[class]));
                         let decorated = node.parent().filter(|parent| parent.kind() == "decorated_definition");
-                        if is_class {
-                            around.push(found.len());
-                        }
                         let whole = decorated.unwrap_or(node);
+                        if is_class {
+                            around.push((found.len(), whole.end_byte()));
+                        }
                         let parent = whole.parent().map(|parent| parent.id());
                         let kind = if name.is_some() { Kind::Python(parent) } else { Kind::TooLong };
                         found.push(LikelyTest {
@@ -204,28 +204,34 @@ impl Highlighter {
                     {
                         return Vec::new();
                     }
-                    let is_suite = matches!(test, Some((true, _)));
-                    if let Some((_, mut name)) = test {
-                        if let Some(suite) = around.last().map(|suite| &found[*suite].name)
+                    if let Some((is_suite, mut name)) = test {
+                        if let Some(suite) = around.last().map(|&(suite, _)| &found[suite].name)
                             && !name.is_empty()
                         {
                             name = if suite.is_empty() { String::new() } else { format!("{suite}{NODE}{name}") };
                         }
-                        let ends = around.iter().map(|suite| found[*suite].name.len() as u32).collect();
-                        if is_suite {
-                            around.push(found.len());
-                        }
+                        let ends = around.iter().map(|&(suite, _)| found[suite].name.len() as u32).collect();
                         let place = node.byte_range();
                         let kind = Kind::Node { is_suite, around: ends };
                         found.push(LikelyTest { name, sign_at: place.start, place, kind });
+                        true
+                    } else {
+                        false
                     }
-                    // Signs only need the suite's children. Parent lookup must check the arguments too.
-                    is_suite || require_known_calls
                 }
-                // Arguments run before the test starts. Only the callback belongs to the test.
+                // An earlier argument may itself register a suite. Only the callback inherits the caller's name.
                 "arrow_function" | "function_expression" => {
                     let call = node.parent().filter(|args| args.kind() == "arguments").and_then(|args| args.parent());
-                    !matches!(call.and_then(|call| test_of_node(text, call)), Some((false, _)))
+                    let caller =
+                        call.and_then(|call| found.binary_search_by_key(&call.start_byte(), |test| test.sign_at).ok());
+                    match caller {
+                        Some(index) if matches!(found[index].kind, Kind::Node { is_suite: true, .. }) => {
+                            around.push((index, node.end_byte()));
+                            true
+                        }
+                        Some(_) => false,
+                        None => true,
+                    }
                 }
                 "arguments" => true,
                 // A test can also be below an `if` or a `try`.
