@@ -643,6 +643,7 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    error is called, and passes it on as `Event::Stopped`. The interface then asks for the stack, the scopes of a frame,
    and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
+   The two seconds allowed for the adapter to answer include time already spent stopping the program. On Windows that can include a call to `taskkill`.
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
    js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
 
