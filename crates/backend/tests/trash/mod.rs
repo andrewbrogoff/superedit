@@ -11,13 +11,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 12] = [
+pub const TESTS: [(&str, fn()); 15] = [
     ("what_goes_to_the_trash_can_be_found_there", whole),
     ("a_folder_goes_whole_or_not_at_all", all_or_nothing),
     ("without_a_trash_nothing_is_gone", no_trash),
     ("what_took_the_place_of_a_file_stays", replaced),
     ("the_trash_waits_for_earlier_saves", after_saves),
     ("each_disk_has_its_own_trash", own_trash),
+    ("a_public_per_user_trash_keeps_the_source", private_trash),
+    ("a_private_trash_can_have_ordinary_desktop_children", ordinary_children),
+    ("a_private_home_trash_link_still_works", home_link),
     ("nothing_is_copied_to_the_trash_of_another_disk", no_copy),
     ("what_is_mounted_in_a_folder_keeps_it_out_of_the_trash", mounted),
     ("a_mount_below_another_path_of_the_disk_counts_too", mounted_twice),
@@ -218,6 +221,7 @@ fn own_trash() {
     for (name, prepare, place) in [
         ("plain", "true", ".Trash-0"),
         ("shared", "mkdir -m 1777 .Trash", ".Trash/0"),
+        ("shared-open-user", "mkdir -m 1777 .Trash && mkdir -m 755 .Trash/0", ".Trash-0"),
         ("not-safe", "mkdir -m 777 .Trash", ".Trash-0"),
         ("link", "mkdir -m 1777 other && ln -s other .Trash", ".Trash-0"),
         // The same disk at two places. The system renames nothing from one to the other.
@@ -229,10 +233,109 @@ fn own_trash() {
         assert_eq!(trash(&mut interface, &home.0.join("disk/project/a")), Ok(Response::Done), "{name}");
         assert_eq!(names_in(&disk.join("project")).len(), 0);
         assert_eq!(fs::metadata(disk.join(place).join("files/a")).unwrap().ino(), number, "{name}: a copy");
-        assert_eq!(fs::metadata(disk.join(place)).unwrap().mode() & 0o777, 0o700, "{name}");
+        for folder in ["", "files", "info"] {
+            assert_eq!(fs::metadata(disk.join(place).join(folder)).unwrap().mode() & 0o777, 0o700, "{name}: {folder}");
+        }
+        if name == "shared-open-user" {
+            assert_eq!(fs::metadata(disk.join(".Trash/0")).unwrap().mode() & 0o777, 0o755);
+            assert!(names_in(&disk.join(".Trash/0")).is_empty());
+        }
         let info = fs::read_to_string(disk.join(place).join("info/a.trashinfo")).unwrap();
         assert!(info.contains("\nPath=project/a\n"), "{name}: {info}");
         assert!(!home.0.join(".local").exists());
+        end(child, interface);
+    }
+}
+
+fn private_trash() {
+    for mode in [0o755, 0o710, 0o701] {
+        let home = Home::new(&format!("trash-public-home-{mode:o}"), "");
+        let source = home.0.join("project/a");
+        let trash_folder = home.0.join("data/Trash");
+        fs::create_dir(source.parent().unwrap()).unwrap();
+        fs::set_permissions(source.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&source, "mine").unwrap();
+        fs::create_dir_all(trash_folder.join("files")).unwrap();
+        fs::create_dir_all(trash_folder.join("info")).unwrap();
+        fs::set_permissions(&trash_folder, fs::Permissions::from_mode(mode)).unwrap();
+        let (child, mut interface) = start(&mut at_home(&home));
+        interface.open(source.parent().unwrap(), false);
+        let reason = format!("{}: the trash folder Trash is not private", text_of(&source));
+        assert_eq!(trash(&mut interface, &source), Err(Failure::Failed(reason)));
+        assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
+        assert_eq!(fs::metadata(&trash_folder).unwrap().mode() & 0o777, mode);
+        assert_eq!(names_in(&trash_folder.join("files")).len() + names_in(&trash_folder.join("info")).len(), 0);
+        end(child, interface);
+    }
+    for mode in [0o755, 0o710, 0o701] {
+        let home = Home::new(&format!("trash-public-disk-{mode:o}"), "");
+        let prepare = format!("chmod 700 project && mkdir -m {mode:o} .Trash-0");
+        let (child, mut interface, disk) = with_disk(&home, &prepare);
+        let source = home.0.join("disk/project/a");
+        assert_refused(&trash(&mut interface, &source), "not private");
+        assert_eq!(fs::read_to_string(disk.join("project/a")).unwrap(), "mine\n");
+        assert_eq!(fs::metadata(disk.join(".Trash-0")).unwrap().mode() & 0o777, mode);
+        assert_eq!(names_in(&disk.join(".Trash-0")).len(), 0);
+        end(child, interface);
+    }
+}
+
+fn ordinary_children() {
+    let home = Home::new("trash-ordinary-home", "");
+    let source = home.0.join("project/a");
+    let trash_folder = home.0.join("data/Trash");
+    fs::create_dir(source.parent().unwrap()).unwrap();
+    fs::write(&source, "mine").unwrap();
+    fs::create_dir_all(trash_folder.join("files")).unwrap();
+    fs::create_dir_all(trash_folder.join("info")).unwrap();
+    fs::set_permissions(&trash_folder, fs::Permissions::from_mode(0o700)).unwrap();
+    for folder in ["files", "info"] {
+        fs::set_permissions(trash_folder.join(folder), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (child, mut interface) = start(&mut at_home(&home));
+    interface.open(source.parent().unwrap(), false);
+    assert_eq!(trash(&mut interface, &source), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(trash_folder.join("files/a")).unwrap(), "mine");
+    for folder in ["files", "info"] {
+        assert_eq!(fs::metadata(trash_folder.join(folder)).unwrap().mode() & 0o777, 0o755);
+    }
+    end(child, interface);
+
+    let home = Home::new("trash-ordinary-disk", "");
+    let prepare = "mkdir -m 700 .Trash-0 && mkdir -m 755 .Trash-0/files .Trash-0/info";
+    let (child, mut interface, disk) = with_disk(&home, prepare);
+    assert_eq!(trash(&mut interface, &home.0.join("disk/project/a")), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(disk.join(".Trash-0/files/a")).unwrap(), "mine\n");
+    for folder in ["files", "info"] {
+        assert_eq!(fs::metadata(disk.join(".Trash-0").join(folder)).unwrap().mode() & 0o777, 0o755);
+    }
+    end(child, interface);
+}
+
+fn home_link() {
+    for mode in [0o700, 0o755] {
+        let home = Home::new(&format!("trash-home-link-{mode:o}"), "");
+        let source = home.0.join("project/a");
+        let data = home.0.join("data");
+        let target = home.0.join("linked-trash");
+        fs::create_dir(source.parent().unwrap()).unwrap();
+        fs::write(&source, "mine").unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
+        symlink(&target, data.join("Trash")).unwrap();
+        let (child, mut interface) = start(&mut at_home(&home));
+        interface.open(source.parent().unwrap(), false);
+        let answer = trash(&mut interface, &source);
+        if mode == 0o700 {
+            assert_eq!(answer, Ok(Response::Done));
+            assert_eq!(fs::read_to_string(target.join("files/a")).unwrap(), "mine");
+        } else {
+            assert_refused(&answer, "not private");
+            assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
+            assert_eq!(names_in(&target).len(), 0);
+        }
+        assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, mode);
         end(child, interface);
     }
 }
