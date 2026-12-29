@@ -130,6 +130,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "mountinfo"
+path = "fuzz_targets/mountinfo.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "only_in"
 path = "fuzz_targets/only_in.rs"
 test = false
