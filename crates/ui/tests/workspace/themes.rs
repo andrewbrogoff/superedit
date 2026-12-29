@@ -212,7 +212,7 @@ impl Window {
     }
 
     /// Clicks on the last place where a word can be read.
-    fn click(&mut self, word: &str) {
+    pub fn click(&mut self, word: &str) {
         let glyphs = self.picture().glyphs;
         let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(word.chars());
         let position = glyphs.windows(word.len()).rfind(is_here).unwrap()[0].place;

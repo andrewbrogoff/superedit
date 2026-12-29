@@ -240,21 +240,19 @@ fn dragging_beyond_the_edge_scrolls() {
 #[test]
 fn hiding_the_terminal_ends_the_drag() {
     let (mut story, id, rows) = with_rows();
-    story.count(id, 101..=2000);
     let from = story.cell(rows - 1, 3);
-    let above = point(from.x, story.screen.cx.debug_bounds("terminal").unwrap().top() - px(60.0));
+    let above = point(from.x, story.screen.cx.debug_bounds("terminal").unwrap().top() - CELL.height);
     // The keys of the terminal and of another panel, which takes its place.
-    for hides in ["alt-7", "alt-6"] {
+    for (back, hides) in [(1, "alt-7"), (2, "alt-6")] {
         story.screen.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         story.screen.cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
-        story.until("it has scrolled", |story| {
-            story.screen.wait(50);
-            story.sees("button:Latest")
-        });
-        story.catch_up(id);
-        let first = story.heard().1.swap_remove(0);
+        // Advance just one tick. Waiting for a frame with the clock running could queue more scrolls.
+        story.screen.wait(30);
+        let first = format!("row {}", 101 - rows - back);
+        story.starts_with(&first);
         story.screen.press(hides);
         story.screen.wait(500);
+        story.catch_up(id);
         story.screen.press("alt-7");
         story.starts_with(&first);
     }
