@@ -462,6 +462,14 @@ fn put_back() {
 #[cfg(target_os = "linux")]
 pub fn trashed() {
     use crate::trash::{at_home, trash};
+    for (name, prepare, bin) in [
+        ("private", "true", ".Trash-0"),
+        ("shared", "mkdir -m 1777 .Trash", ".Trash/0"),
+        ("home", r#"export XDG_DATA_HOME="$1/data""#, "data/Trash"),
+    ] {
+        trash_inside_project(name, prepare, bin);
+    }
+
     let home = Home::new("history-trash", "");
     let project = home.repository("project");
     let file = project.join("file");
@@ -488,6 +496,36 @@ pub fn trashed() {
         (Ok(Response::Done), "a\nb\nc\n".into())
     );
     assert_eq!(crate::support::names_in(&home.0.join("data/Trash/files")), ["file", "file.2"]);
+    end(child, interface);
+}
+
+#[cfg(target_os = "linux")]
+fn trash_inside_project(name: &str, prepare: &str, bin: &str) {
+    use crate::trash::{trash, with_mount};
+    let home = Home::new(&format!("history-trash-{name}"), "");
+    let project = home.repository("project");
+    let file = project.join("file");
+    let example = project.join("examples").join(bin);
+    fs::create_dir_all(example.join("files")).unwrap();
+    fs::create_dir_all(example.join("info")).unwrap();
+    let other = example.join("files/file");
+    fs::write(&other, "example").unwrap();
+    let mut command = with_mount(&home, &project, r#"mount --bind "$1" "$1""#, prepare);
+    let (child, mut interface) = start(home.isolate(&mut command));
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert_eq!(trash(&mut interface, &file), Ok(Response::Done));
+    // Record now, even if a broken recorder would never list a deletion.
+    assert_eq!(interface.save(&other, "changed", Some(stamp("example"))), saved("changed"));
+    assert_eq!(texts(&mut interface, &other), ["changed", "example"]);
+    for name in ["files/file", "info/file.trashinfo"] {
+        let copy = project.join(bin).join(name);
+        assert!(copy.is_file());
+        assert!(texts(&mut interface, &copy).is_empty());
+    }
+    let deleted = versions_of(&mut interface, HistoryRequest::Deleted);
+    let [version] = &deleted[..] else { panic!("{deleted:?}") };
+    assert_eq!(version.path, text_of(&file));
     end(child, interface);
 }
 

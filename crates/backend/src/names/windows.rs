@@ -73,9 +73,24 @@ impl Place {
         Ok(format!("{}:{}", info.dwVolumeSerialNumber, info.nFileIndex()))
     }
 
-    pub(super) fn rename(&self, new: &Self) -> io::Result<()> {
+    fn checked_identity(&self, file: &std::fs::File) -> io::Result<String> {
+        let info = winapi_util::file::information(file)?;
+        let expected = format!("{}:{}", info.volume_serial_number(), info.file_index());
+        if self.identity()? != expected {
+            return Err(io::Error::other("the temporary file was replaced"));
+        }
+        Ok(expected)
+    }
+
+    pub(super) fn remove_if_same(&self, file: &std::fs::File) {
+        if self.checked_identity(file).is_ok() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    pub(super) fn publish(&self, new: &Self, file: &std::fs::File) -> io::Result<()> {
         // Restoring a deleted file moves a temporary file with no tabs or other open paths.
-        self.move_entry(new, &self.identity()?, &[]).map_err(|failure| match failure {
+        self.move_entry(new, &self.checked_identity(file)?, &[]).map_err(|failure| match failure {
             Failure::Failed(reason) | Failure::Unsupported(reason) => io::Error::other(reason),
             _ => io::Error::other("could not move the restored file"),
         })

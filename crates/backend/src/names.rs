@@ -61,16 +61,18 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
 pub fn create_whole(root: &Path, path: &Path, content: &[u8], may_run: bool) -> io::Result<()> {
     let place = Place::new(root, path, true)?;
     let (temporary, file) = save::create_temporary(path, true)?;
+    let temporary = Place::new(root, &temporary, false)?;
     let moved = (|| {
         if may_run {
             #[cfg(unix)]
             file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         }
-        save::fill(file, None, content)?;
-        Place::new(root, &temporary, false)?.rename(&place)
+        // Keep the file open so that even a replacement during a retry cannot inherit its number.
+        save::fill(file.try_clone()?, None, content)?;
+        temporary.publish(&place, &file)
     })();
     if moved.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        temporary.remove_if_same(&file);
     }
     // The systems say in different words that something has the name by now.
     moved.map_err(|error| if path.symlink_metadata().is_ok() { io::ErrorKind::AlreadyExists.into() } else { error })
@@ -196,9 +198,46 @@ impl Place {
         Ok(format!("{}:{}:{made:?}", info.st_dev, info.st_ino))
     }
 
+    fn still_names(&self, file: &std::fs::File) -> io::Result<bool> {
+        let held = fs::fstat(file)?;
+        let now = self.stat()?;
+        Ok((held.st_dev, held.st_ino) == (now.st_dev, now.st_ino))
+    }
+
+    fn remove_if_same(&self, file: &std::fs::File) {
+        if self.still_names(file).unwrap_or(false) {
+            let _ = fs::unlinkat(&self.parent, &self.name, AtFlags::empty());
+        }
+    }
+
+    fn rename_exclusive(&self, new: &Self) -> rustix::io::Result<()> {
+        fs::renameat_with(&self.parent, &self.name, &new.parent, &new.name, RenameFlags::NOREPLACE)
+    }
+
+    fn publish(&self, new: &Self, file: &std::fs::File) -> io::Result<()> {
+        use rustix::io::Errno;
+        if !self.still_names(file)? {
+            return Err(io::Error::other("the temporary file was replaced"));
+        }
+        match self.rename_exclusive(new) {
+            // A reservation would look like a successful restore after a crash. A second name is already the whole file.
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+                fs::linkat(&self.parent, &self.name, &new.parent, &new.name, AtFlags::empty()).map_err(|error| {
+                    io::Error::new(
+                        io::Error::from(error).kind(),
+                        format!("this disk cannot put the whole file back in one step: {error}"),
+                    )
+                })?;
+                self.remove_if_same(file);
+                Ok(())
+            }
+            result => result.map_err(Into::into),
+        }
+    }
+
     pub fn rename(&self, new: &Self) -> io::Result<()> {
         use rustix::io::Errno;
-        match fs::renameat_with(&self.parent, &self.name, &new.parent, &new.name, RenameFlags::NOREPLACE) {
+        match self.rename_exclusive(new) {
             Ok(()) => Ok(()),
             Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => self.rename_without_exclusive(new),
             Err(Errno::EXIST) => self.change_case(new),

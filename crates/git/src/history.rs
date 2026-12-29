@@ -375,6 +375,8 @@ impl History {
     fn allowed(&self) -> Result<HashSet<String>, Failure> {
         let root = &self.real.root;
         let mut allowed = self.listed()?;
+        #[cfg(target_os = "linux")]
+        omit_trash(root, &mut allowed);
         if allowed.len() > MOST_FILES {
             return Err(self.refusal("it has more than 100,000 files"));
         }
@@ -638,6 +640,51 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
         return Ok(text.replacen(r"\\?\UNC\", r"\\", 1).trim_start_matches(r"\\?\").into());
     }
     Ok(real)
+}
+
+/// A move to the trash inside the project must count as a deletion. Match the places used by the backend's `trash.rs`.
+#[cfg(target_os = "linux")]
+fn omit_trash(root: &Path, names: &mut HashSet<String>) {
+    use rustix::fs::{AtFlags, CWD, StatxAttributes, StatxFlags, statx};
+    use std::os::unix::fs::MetadataExt;
+
+    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|data| data.is_absolute());
+    let data = data.or_else(|| Some(env::home_dir()?.join(".local/share")));
+    let home = data.and_then(|data| data.join("Trash").canonicalize().ok());
+    let user = rustix::process::getuid().as_raw();
+    let private = format!(".Trash-{user}");
+    let shared = format!(".Trash/{user}");
+    let is_trash = |folder: &Path| {
+        if home.as_deref() == Some(folder) {
+            return true;
+        }
+        let top = if folder.ends_with(&private) {
+            folder.parent()
+        } else if folder.ends_with(&shared) {
+            folder
+                .parent()
+                .filter(|shared| shared.metadata().is_ok_and(|info| info.mode() & 0o1000 != 0))
+                .and_then(Path::parent)
+        } else {
+            return false;
+        };
+        // Even a bind mount of a folder on the same disk has its own trash.
+        top.is_some_and(|top| {
+            statx(CWD, top, AtFlags::empty(), StatxFlags::empty())
+                .is_ok_and(|info| info.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
+        }) && folder.metadata().is_ok_and(|info| info.uid() == user)
+    };
+    let mut checked = HashMap::new();
+    names.retain(|name| {
+        if !name.contains("/files/") && !name.contains("/info/") {
+            return true;
+        }
+        let path = root.join(name);
+        let folders = path.ancestors().skip(1).filter(|part| part.ends_with("files") || part.ends_with("info"));
+        !folders
+            .filter_map(Path::parent)
+            .any(|folder| *checked.entry(folder.to_owned()).or_insert_with(|| is_trash(folder)))
+    });
 }
 
 /// Whether a file has the name that the backend gives a text on its way to the disk, such as `.main.rs.superedit-0`: see its

@@ -183,7 +183,7 @@ fn after_saves() {
 
 /// A backend that sees `place` as a disk of its own, made by the script `mount`. Another script, `prepare`, begins at the top of it.
 /// Afterwards, the backend has no more rights than any program of a user.
-fn with_mount(home: &Home, place: &Path, mount: &str, prepare: &str) -> Command {
+pub fn with_mount(home: &Home, place: &Path, mount: &str, prepare: &str) -> Command {
     let script = format!(
         "{mount} && cd \"$1\" && {prepare} && exec setpriv --bounding-set=-all --inh-caps=-all \"$0\" --backend"
     );
