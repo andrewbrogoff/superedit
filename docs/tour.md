@@ -716,7 +716,9 @@ The tests take the place of a debugged program, in the window and in the backend
    `rust_result` looks up each function by the exact names rust-analyzer gave it. A module also counts the tests below its path, including those made by macros.
    For Python and Node, `TestRun::became` looks each up by its file and name. `became` knows nothing about a file in `changed`. It calls
    a single test good at once, and a class, a suite or a test with several cases only if all of it was asked for and the tool came to its end. `can_be` compares the lines that the tool tells, because a file can have several tests of one name. A single test of Node must have run in its own place.
-   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript. A name of Node that only a run can tell is empty here, and `offer_file` asks about the whole file.
+   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript.
+   [`plain_text`](../crates/ui/src/test_signs/node_name.rs) reads a literal Node test name from the syntax tree. If it cannot tell the name,
+   `offer_file` asks about running the whole file.
    `tests_around` finds the test at the caret. If several share the line, `show_tests` fills the same box that also finds files.
    `TestRun::others` compares what ran with what was asked for, because Node chooses by names, and `has_passed` looks only at the latter.
 
