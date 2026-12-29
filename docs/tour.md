@@ -131,7 +131,8 @@ Diagnostics can quote source text, including secrets, and the host may send them
    It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
    Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
    has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
-   can finish the previous check. If it was interrupted, the agent still sees problems already reported for this version,
+   can finish the previous check. When the server requests a refresh, only the answer to a new request counts, even for unchanged text.
+   If the check was interrupted, the agent still sees problems already reported for this version,
    with a note that the check was incomplete.
    Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
    ZLS 0.17.1 gives no version at all, so Zig is reported as unchecked.
@@ -570,6 +571,7 @@ The tests take the place of a debugged program, in the window and in the backend
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
    file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
    writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
+   Stop keeps the results already sent. The reader ignores anything pytest or Node reports while shutting down.
    All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.
@@ -591,7 +593,8 @@ The tests take the place of a debugged program, in the window and in the backend
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.
 8. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
-   `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. `became` knows nothing about a file in `changed`. It calls
+   `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. A name longer than 1000 characters
+   including the classes has no sign, because a shortened name could run a different test. `became` knows nothing about a file in `changed`. It calls
    a single test good at once, and a class or a test with several cases only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
 
 ## Inside the backend

@@ -18,7 +18,7 @@ use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, Div, Entity, Pixels, Stateful, Window, canvas, div, point, prelude::*,
 };
-use protocol::{TestOutcome, TestRunner, TestScope};
+use protocol::{LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope};
 use std::ops::Range;
 use text::Buffer;
 
@@ -27,8 +27,8 @@ pub(crate) const SIGN_COLUMNS: usize = 2;
 
 /// What looks like a test or a class of tests.
 struct LikelyTest {
-    /// As pytest calls it, such as `TestPrices::test_total`.
-    name: String,
+    /// As pytest calls it, such as `TestPrices::test_total`, or absent if too long to run alone.
+    name: Option<String>,
     /// All of it, with its decorators.
     place: Range<usize>,
     /// Where its own name is.
@@ -55,6 +55,18 @@ struct Signed {
     place: Bounds<Pixels>,
 }
 
+/// A prefix can name a different test. Bound the copy even when every character takes four bytes.
+fn test_name(text: &Buffer, place: Range<usize>, class: Option<&LikelyTest>) -> Option<String> {
+    if place.len() > 4 * LONGEST_PYTEST_NAME {
+        return None;
+    }
+    let mut name = text.slice(place)?;
+    if let Some(class) = class {
+        name = format!("{}::{name}", class.name.as_ref()?);
+    }
+    (name.chars().count() <= LONGEST_PYTEST_NAME).then_some(name)
+}
+
 impl Highlighter {
     /// The tests that reach into a part of the text, from top to bottom. A class comes before what is in it.
     fn likely_tests(&self, text: &Buffer, part: Range<usize>) -> Vec<LikelyTest> {
@@ -69,19 +81,20 @@ impl Highlighter {
             let has_more = match node.kind() {
                 kind @ ("class_definition" | "function_definition") => {
                     let is_class = kind == "class_definition";
-                    let field = |field| {
-                        node.child_by_field_name(field)
-                            .map(|part| (part.start_byte(), start_of(text, part.byte_range())))
-                    };
-                    let is_test = |(_, name): &(usize, String)| {
-                        let of_unittest = || field("superclasses").is_some_and(|(_, names)| names.contains("TestCase"));
-                        if is_class { name.starts_with("Test") || of_unittest() } else { name.starts_with("test") }
-                    };
-                    let test = field("name").filter(is_test);
+                    let test = node.child_by_field_name("name").filter(|part| {
+                        let prefix = if is_class { "Test" } else { "test" };
+                        let start = part.start_byte();
+                        let end = part.end_byte().min(start + prefix.len());
+                        text.slice(start..end).as_deref() == Some(prefix)
+                            || is_class
+                                && node
+                                    .child_by_field_name("superclasses")
+                                    .is_some_and(|bases| start_of(text, bases.byte_range()).contains("TestCase"))
+                    });
                     let is_test_class = is_class && test.is_some();
-                    if let Some((sign_at, name)) = test {
-                        let name =
-                            around.last().map_or(name.clone(), |class| format!("{}::{name}", found[*class].name));
+                    if let Some(part) = test {
+                        let sign_at = part.start_byte();
+                        let name = test_name(text, part.byte_range(), around.last().map(|class| &found[*class]));
                         let decorated = node.parent().filter(|parent| parent.kind() == "decorated_definition");
                         if is_class {
                             around.push(found.len());
@@ -144,7 +157,7 @@ impl Editor {
             let row = rows.iter().find(|row| row.is_first && row.number == line)?;
             let end = point(test_signs.end, row.top + *line_height);
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
-            let scope = TestScope::Named { path: path.into(), name: test.name.clone() };
+            let scope = TestScope::Named { path: path.into(), name: test.name.clone()? };
             let became = run.and_then(|run| run.became(&scope, |line| self.can_be(&test, line)));
             Some(Signed { line, test: scope, became, place })
         });
@@ -162,14 +175,13 @@ impl Editor {
             let later = self.likely_tests(test.place.end..self.document.len());
             later.iter().any(|other| other.parent == test.parent && other.name == test.name)
         };
-        let mut around = self.likely_tests(self.whole_line(line));
+        let around = self.likely_tests(self.whole_line(line));
+        let Some(test) = around.last() else { return Ok(TestScope::File(path)) };
+        let name = test.name.as_ref().ok_or("The name of this test is too long to run it alone. Run its file.")?;
         if around.iter().any(is_replaced) {
             return Err(REPLACED);
         }
-        Ok(match around.pop() {
-            Some(LikelyTest { name, .. }) => TestScope::Named { path, name },
-            None => TestScope::File(path),
-        })
+        Ok(TestScope::Named { path, name: name.clone() })
     }
 }
 

@@ -858,6 +858,9 @@ pub enum TestRunner {
     Node,
 }
 
+/// How many characters of a qualified test name our pytest plugin reports without shortening it.
+pub const LONGEST_PYTEST_NAME: usize = 1000;
+
 /// Which tests are to run. A part of them can only be run with pytest so far.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestScope {
