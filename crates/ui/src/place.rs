@@ -301,7 +301,6 @@ pub fn window_options(monitors: &[Monitor], state_dir: &Path) -> WindowOptions {
     };
     let window_bounds = if is_maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
     WindowOptions {
-        app_id: Some("superedit".into()),
         window_bounds: Some(window_bounds),
         window_min_size: Some(LEAST_SIZE),
         // Linux uses the desktop file with this name to find the window's icon.
