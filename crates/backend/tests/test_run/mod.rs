@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 21] = [
+pub const TESTS: [(&str, fn()); 22] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("node_keeps_the_users_options_and_reporter", node_options),
@@ -36,6 +36,7 @@ pub const TESTS: [(&str, fn()); 21] = [
     ("a_build_of_cargo_can_be_stopped", stopped_build),
     ("tests_that_never_stop_printing_hold_up_nothing_else", endless_output),
     ("a_character_that_is_printed_in_two_pieces_stays_whole", split_character),
+    ("a_slow_window_gets_the_final_test_summary", slow_output),
 ];
 
 pub fn run_tests(runner: TestRunner) -> Request {
@@ -944,4 +945,36 @@ fn split_character() {
     accept(&listener).write_all(b"x").unwrap();
     assert_eq!(result(&mut interface), ("éb\u{fffd}c".into(), Some(0)));
     end(child, interface);
+}
+
+/// Fill the window's queue with small writes, leaving room for the final line in the runner's pipe.
+fn slow_output() {
+    let project = empty_folder("tests-slow-window");
+    let listener = listen();
+    pretend(
+        &project,
+        &listener,
+        "friend = meet()\nfor _ in range(48):\n    print('.', end='', flush=True)\n    time.sleep(0.005)\nprint('summary')",
+    );
+    let (input, send) = std::io::pipe().unwrap();
+    let (receive, mut output) = std::io::pipe().unwrap();
+    let mut interface = Interface::new(send, receive);
+    let mut first = true;
+    let worker = std::thread::spawn(move || {
+        backend::run(input, move |message| {
+            if first && matches!(message, protocol::ToUi::Event(Event::Output { .. })) {
+                first = false;
+                expect_end(accept(&listener));
+                std::thread::sleep(git::LAST_WORDS + std::time::Duration::from_millis(250));
+            }
+            protocol::frame::write_frame(&mut output, message)
+        })
+    });
+    interface.open(&project, true);
+    start(&mut interface, TestRunner::Pytest);
+    let (text, exit) = result(&mut interface);
+    assert_eq!(exit, Some(0));
+    assert_eq!(text.trim_end(), ".".repeat(48) + "summary");
+    interface.close();
+    worker.join().unwrap().unwrap();
 }
