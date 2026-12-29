@@ -233,6 +233,10 @@ fn a_change_during_the_run_makes_the_result_out_of_date() {
         ("targetAbC123", None, false),
         ("Cargo.lock", Some(""), false),
         ("src/.lib.rs.superedit-0", None, false),
+        ("src/.lib.rs.superedit-3", Some(""), false),
+        ("test.superedit-integration.py", Some("two"), true),
+        ("src/.lib.rs.superedit-01", Some("two"), true),
+        ("src/.lib.rs.superedit-0/test.py", Some("two"), true),
         ("src/__pycache__/a.pyc", Some(""), false),
         (".pytest_cache", None, false),
         (".hypothesis/a", Some(""), false),
@@ -278,6 +282,12 @@ fn a_change_after_the_run_makes_the_result_out_of_date_until_the_next_run() {
     run(&mut screen);
     fake.say(Event::FileChanged { path: path("Cargo.lock"), stamp: Some(stamp("")) }, &mut screen);
     assert!(screen.sees(&outdated), "Cargo is over, so somebody else has written it");
+    run(&mut screen);
+    fake.say(
+        Event::FileChanged { path: path("test.superedit-integration.py"), stamp: Some(stamp("changed")) },
+        &mut screen,
+    );
+    assert!(screen.sees(&outdated));
     run(&mut screen);
     fake.say(Event::ChangesMissed, &mut screen);
     let missed = "note:Out of date: some changes may have been missed.";

@@ -143,7 +143,7 @@ impl TestRun {
             && path == Path::new("Cargo.lock")
             && self.names.insert("Cargo.lock".into());
         // A save of ours makes one of these for a moment.
-        let is_temporary = name.contains(".superedit-");
+        let is_temporary = protocol::is_temporary_save(path);
         // Tests in several processes write `.coverage.` and a number.
         let is_written_by_tools = |name| NOT_OURS.contains(&name) || name.starts_with(".coverage.");
         let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
