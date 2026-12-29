@@ -20,7 +20,8 @@ pub const TESTS: [(&str, fn()); 5] = [
 ];
 
 #[cfg(unix)]
-pub const WITH_A_BROKEN_GIT: [(&str, fn()); 5] = [
+pub const WITH_A_BROKEN_GIT: [(&str, fn()); 6] = [
+    ("the_watcher_rechecks_replacements_with_the_same_file_details", same_details),
     ("a_recording_is_not_tried_again_without_trust", trust_taken_back),
     ("a_question_right_after_a_save_waits_for_its_recording", question_after_a_save),
     ("a_recording_is_tried_twice", tried_twice),
@@ -221,6 +222,28 @@ fn backend_with(home: &Home, script: &str) -> (std::process::Child, Interface) {
     fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
     start(home.command().env("PATH", path))
+}
+
+#[cfg(unix)]
+fn same_details() {
+    let home = Home::new("history-replaced", "");
+    let project = home.repository("project");
+    let file = project.join("file");
+    let time = std::time::SystemTime::now() - Duration::from_secs(10);
+    let write = |text| {
+        fs::write(&file, text).unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+    };
+    write("before");
+    // Git cannot use file identity or subsecond timestamps on every system.
+    let (child, mut interface) =
+        backend_with(&home, r#"set -- -c core.checkStat=minimal -c core.trustctime=false "$@""#);
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    write("edited");
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert_eq!(texts(&mut interface, &file), ["edited", "before"]);
+    end(child, interface);
 }
 
 /// Each recording stops in the middle, until there is a file `go`. But not for ever, so that a failed test leaves nothing running.
