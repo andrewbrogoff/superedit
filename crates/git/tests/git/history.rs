@@ -1037,6 +1037,34 @@ fn take(root: &Path, step: &Step) {
 }
 
 #[test]
+fn a_replacement_of_the_same_size_and_time_is_recorded() {
+    isolated("", &[], |sandbox| {
+        let history = sandbox.history();
+        // Reproduce a disk on which Git only distinguishes whole seconds and sizes.
+        sandbox.store_git(&["config", "core.checkStat", "minimal"]);
+        sandbox.store_git(&["config", "core.trustctime", "false"]);
+        let time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        let write = |path: &str, text: &str| {
+            sandbox.write(path, text);
+            fs::File::options().write(true).open(sandbox.path(path)).unwrap().set_modified(time).unwrap();
+        };
+        write("a/b", "x\n");
+        write("other", "y\n");
+        history.record().unwrap();
+        fs::rename(sandbox.path("other"), sandbox.path("a/b")).unwrap();
+        history.record_changes(&[sandbox.root.join("other"), sandbox.root.join("a/b")]).unwrap();
+        assert_eq!(sandbox.contents("a/b"), [b"y\n", b"x\n"]);
+        write("a/b", "z\n");
+        history.record().unwrap();
+        assert_eq!(sandbox.contents("a/b"), [b"z\n", b"y\n", b"x\n"]);
+        // A change list that cannot fit on the command line must not hide a later entry.
+        write("a/b", "w\n");
+        history.record_changes(&[sandbox.root.join("a".repeat(32_768)), sandbox.root.join("a/b")]).unwrap();
+        assert_eq!(sandbox.contents("a/b"), [b"w\n", b"z\n", b"y\n", b"x\n"]);
+    });
+}
+
+#[test]
 fn every_recorded_state_comes_back() {
     isolated("", &[], |sandbox| {
         let sandbox = Sandbox { root: sandbox.home.join("random"), opened: sandbox.home.join("random"), ..sandbox };
