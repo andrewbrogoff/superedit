@@ -31,25 +31,15 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
                     "{from} is a relative link. Moving it to another folder could make it point to another file."
                 )));
             }
-            // Even a link that ends inside can leave the folder and come back through its old name.
-            for path in open {
-                let mut entry = Path::new(&from).to_owned();
-                for part in protocol::tree_path(&entry, Path::new(&path)).map_err(|error| failed(&path, error))? {
-                    entry.push(part);
-                    let info = entry.symlink_metadata().map_err(|error| {
-                        Failure::Failed(format!(
-                            "{path} cannot be checked: {error}. Close its tab before moving the folder."
-                        ))
-                    })?;
-                    if info.is_symlink() {
-                        return Err(Failure::Failed(format!(
-                            "{path} is reached through a link. Close its tab before moving the folder."
-                        )));
-                    }
-                }
-            }
-            moving(old.identity().map_err(|error| failed(&from, error))?);
+            check_open(&from, &open)?;
+            let identity = old.identity().map_err(|error| failed(&from, error))?;
+            #[cfg(windows)]
+            let expected = identity.clone();
+            moving(identity);
+            #[cfg(unix)]
             old.rename(&new).map_err(|error| failed(&to, error))?;
+            #[cfg(windows)]
+            old.move_entry(&new, &expected, &open)?;
         }
         Request::Trash { path, identity } => {
             move_to_trash(&place(&path, false)?, Path::new(&path), &identity).map_err(|error| failed(&path, error))?;
@@ -115,6 +105,25 @@ pub fn source(root: &Path, path: &Path) -> io::Result<std::fs::File> {
 /// The system would only say that something was not found.
 fn no_folder(name: &OsStr) -> io::Error {
     io::Error::other(format!("there is no folder {}", name.to_string_lossy()))
+}
+
+fn check_open(from: &str, open: &[String]) -> Result<(), Failure> {
+    // Even a link that ends inside can leave the folder and come back through its old name.
+    for path in open {
+        let mut entry = Path::new(from).to_owned();
+        for part in protocol::tree_path(&entry, Path::new(path)).map_err(|error| failed(path, error))? {
+            entry.push(part);
+            let info = entry.symlink_metadata().map_err(|error| {
+                Failure::Failed(format!("{path} cannot be checked: {error}. Close its tab before moving the folder."))
+            })?;
+            if info.is_symlink() {
+                return Err(Failure::Failed(format!(
+                    "{path} is reached through a link. Close its tab before moving the folder."
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

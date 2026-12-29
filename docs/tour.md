@@ -109,9 +109,10 @@ They talk through two pipes, one for each direction. The interface does everythi
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
-   backend for that pair at the new path. Only a match moves the tabs. The rename itself is never repeated.
+   backend for that pair at the new path. Only a match moves the tabs. The window never resends the rename after a disconnect.
 4. A change of case on a disk that treats both names as one is checked against the listing. On Windows, `FindFirstFile` checks
    the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
+   If Windows denies access or reports a sharing violation, the file worker retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
    On Unix disks without exclusive rename, the backend reserves the new name with an empty file or folder with no permissions.
    If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
    The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
@@ -564,7 +565,8 @@ What a recording does:
    In a folder without a repository, the store's Git makes the list, by the same rules. If Git cannot read a file that says what to ignore, nothing is recorded.
 3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
    Only what is in a folder that Git may not look into at the moment stays. `recheck` drops cached file details from the store's index for
-   the paths that changed. On opening the folder, after a failed recording, or when the list is missing or too long, it does this for all paths.
+   the paths that changed. It also checks spellings that differ only in case. On opening the folder, after a failed recording, or when
+   the list is missing, too long or has an unfamiliar non-ASCII spelling, it does this for all paths.
    Then `git diff` checks their contents even when a replacement has the same size and timestamps.
    Changed files and new ones go to `git update-index`. Files that cannot be opened are left out because Git would stop there.
    Before that, `make_room` looks at the size. If the new files do not fit into 1 GB, it deletes the older half of all recordings, again and again.

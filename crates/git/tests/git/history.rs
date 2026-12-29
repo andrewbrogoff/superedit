@@ -1290,6 +1290,21 @@ fn a_replacement_of_the_same_size_and_time_is_recorded() {
         write("a/b", "w\n");
         history.record_changes(&[sandbox.root.join("a".repeat(32_768)), sandbox.root.join("a/b")]).unwrap();
         assert_eq!(sandbox.contents("a/b"), [b"w\n", b"z\n", b"y\n", b"x\n"]);
+        // Git keeps the indexed spelling on a case-insensitive disk. A hard link gives us the same alias elsewhere.
+        sandbox.git(&["config", "core.ignorecase", "true"]);
+        sandbox.git(&["add", "a/b"]);
+        if !sandbox.root.join("a/B").exists() {
+            fs::hard_link(sandbox.path("a/b"), sandbox.path("a/B")).unwrap();
+        }
+        write("a/B", "v\n");
+        history.record_changes(&[sandbox.root.join("a/B")]).unwrap();
+        assert_eq!(sandbox.contents("a/b")[0], b"v\n");
+        // A watcher may report an alias that Git's own case folding does not recognise.
+        write("δ", "s\n");
+        history.record().unwrap();
+        write("δ", "t\n");
+        history.record_changes(&[sandbox.root.join("Δ")]).unwrap();
+        assert_eq!(sandbox.contents("δ"), [b"t\n", b"s\n"]);
     });
 }
 

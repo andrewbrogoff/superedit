@@ -1,6 +1,7 @@
 //! Names in the file tree on Windows, where a path cannot be taken from an open folder. So each folder above the name is held open instead.
 
-use super::no_folder;
+use super::{check_open, failed, no_folder};
+use protocol::Failure;
 use std::io;
 use std::path::Path;
 use std::thread;
@@ -73,9 +74,17 @@ impl Place {
     }
 
     pub(super) fn rename(&self, new: &Self) -> io::Result<()> {
+        // Restoring a deleted file moves a temporary file with no tabs or other open paths.
+        self.move_entry(new, &self.identity()?, &[]).map_err(|failure| match failure {
+            Failure::Failed(reason) | Failure::Unsupported(reason) => io::Error::other(reason),
+            _ => io::Error::other("could not move the restored file"),
+        })
+    }
+
+    fn try_rename(&self, new: &Self) -> Result<(), co::ERROR> {
         // MoveFileEx can remove the old name when the destination is another hard link to the same file.
         let mut entry = winsafe::WIN32_FIND_DATA::default();
-        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&new.path, &mut entry).map_err(io::Error::other)?;
+        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&new.path, &mut entry)?;
         if exists {
             let from = Path::new(&self.path);
             let to = Path::new(&new.path);
@@ -83,18 +92,25 @@ impl Place {
                 || self.path.to_lowercase() != new.path.to_lowercase()
                 || from != to.with_file_name(entry.cFileName())
             {
-                return Err(io::Error::other(co::ERROR::ALREADY_EXISTS));
+                return Err(co::ERROR::ALREADY_EXISTS);
             }
         }
-        // Windows renames no folder while a program reads in it, and that can be a virus scanner or another thread of ours. As with a
-        // save, an error counts only after a second.
+        winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default())
+    }
+
+    pub(super) fn move_entry(&self, new: &Self, expected: &str, open: &[String]) -> Result<(), Failure> {
+        // A reader inside the folder can block the move briefly. Either name may change while we wait.
         let start = Instant::now();
         loop {
-            match winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default()) {
+            match self.try_rename(new) {
                 Err(co::ERROR::ACCESS_DENIED | co::ERROR::SHARING_VIOLATION) if start.elapsed().as_secs() == 0 => {
                     thread::sleep(Duration::from_millis(50));
+                    if self.identity().map_err(|error| failed(&self.path, error))? != expected {
+                        return Err(Failure::Failed(format!("{} changed while waiting to move it", self.path)));
+                    }
+                    check_open(&self.path, open)?;
                 }
-                result => return result.map_err(io::Error::other),
+                result => return result.map_err(|error| failed(&new.path, io::Error::other(error))),
             }
         }
     }
