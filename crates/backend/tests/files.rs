@@ -632,6 +632,31 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     assert_eq!(fs::read(path("src/A")).unwrap(), b"mine");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_blocked_move_rechecks_the_open_files_before_trying_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = empty_folder("moving-open-file");
+    let (from, to) = (root.join("from"), root.join("to"));
+    fs::create_dir(&from).unwrap();
+    let file = from.join("open");
+    fs::write(&file, "mine").unwrap();
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+
+    // Hold the folder in place while a second program changes the name of an open file in it.
+    let flags = winsafe::co::FILE_FLAG::BACKUP_SEMANTICS.raw();
+    let reader = fs::File::options().read(true).share_mode(3).custom_flags(flags).open(&from).unwrap();
+    let id = backend.request(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![text_of(&file)] });
+    backend.wait_for(|event| matches!(event, protocol::Event::Moving { id: of, .. } if *of == id));
+    fs::rename(file, from.join("other")).unwrap();
+    let answer = backend.answer(id);
+    drop(reader);
+    assert!(is_failure_about(&answer, "cannot be checked"), "{answer:?}");
+    assert_eq!(fs::read_to_string(from.join("other")).unwrap(), "mine");
+    assert!(!to.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn names_cannot_escape_through_links() {
