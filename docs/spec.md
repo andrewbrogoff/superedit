@@ -2,7 +2,11 @@
 
 An open source (GPL 3.0) alternative to the JetBrains suite, in Rust. Editor shell first; Linux, macOS and Windows from day one.
 Languages: Python, JavaScript, HTML, CSS, Rust; plus strong mistake-catching for C, C++, Zig and unsafe Rust.
-The project's own work is the editor and the layer joining existing tools: cross-language links, and one findings list from every checker.
+The project's own work is the editor and the layer joining existing tools: one findings list from every checker.
+
+**Type safety means safety inside one language**, above all in those that do not ask for types themselves: ty checks Python, from phase 2 on TypeScript checks plain JavaScript,
+and in phase 3 superedit says where a type is not known, so that nothing was checked. Nothing is type checked or linked from one language to another.
+The one exception is small: class names and IDs in HTML, CSS and JavaScript are linked, to go from one to the other. At first nothing renames them by itself.
 
 ## Reuse
 LSP first; embed an analyzer only if LSP is not deep enough.
@@ -19,7 +23,7 @@ Since 2026-12-24 there are six phases. [plan.md](plan.md) says what comes in eac
 | 2 | Comfortable every day: terminal, tests, local history, tools for agents and the basics. The first public release comes after it |
 | 3 | Shows its evidence: one findings list, sanitizers, whether tests notice mistakes, reviewing the work of agents |
 | 4 | Safe by default: what wants to run in a folder, scanning, secrets, limits for agents |
-| 5 | Understands everything: the index, links between languages, web requests, fuzzing |
+| 5 | Finds deeper bugs: fuzzing, debugging backwards, web requests, and links between class names and IDs |
 | 6 | Goes deep: an isolated backend, programs without source, proofs |
 
 ### What superedit promises its users
@@ -50,15 +54,11 @@ Sources: clangd, clang-tidy, Clang lifetime analysis, ASan/UBSan/TSan, Clippy, M
 
 ## Crates
 app (start, wiring), ui (GPUI views), text (buffer, undo, selections; no interface code), protocol (interface/backend messages),
-backend (files, projects, background work), lsp, dap, git, findings (phase 3), index (phase 5).
+backend (files, projects, background work), lsp, dap, git, findings (phase 3).
 
 ## Working rules
 One crate, a short spec and a passing test per task. Text and protocol tests first. AGENTS.md holds crate rules, commands and style.
 `unsafe` is banned in every crate by default; exceptions reviewed by hand. Protocol changes get extra review. Record borrowed Zed code.
-
-## Prototype before phase 5
-A Rust command line tool that reads a FastAPI app and works out each response shape, reads the JS calling those endpoints,
-and reports fields the JS uses that the API does not return. Go ahead with the index only if it finds real mismatches with few false alarms.
 
 ## This delivery (owner's instructions)
 - Highly polished, as good as a tool that people gladly pay for (since 2026-12-24; before that, a minimal version that is ready for production). [plan.md](plan.md) says what that means.
@@ -83,6 +83,8 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - The first public release comes after phase 2. Before that, the owner switches to superedit for daily work, and needs four things for it first:
   the terminal, the test runner, local history and the tools for agents. Searching the whole project is part of phase 2 as well (2026-12-24).
 - Typing never waits for the disk. If the interface itself crashes, the last letters can be lost: those of the last 50 ms, or, while the disk is stuck, all since 50 ms before that began (2026-12-24).
+- No type checking and no links across languages, so no shared index and no prototype for one. Only class names and IDs are linked between HTML, CSS and
+  JavaScript, at first without automatic renaming. What was meant from the start is type safety in languages that do not have it themselves (2026-12-26).
 - Installers are signed only with what is free, so the macOS version has no certificate from Apple (2026-12-24).
 - The licence is GPL 3.0 or later. If a dependency or borrowed code does not comply with it or with these rules, we write our own.
 - Code is cheap. Any code in this repo may be rewritten or replaced freely, as long as the result is properly validated.

@@ -17,9 +17,8 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
-Out: findings and index (phases 3 and 5, so those crates are not created), the FastAPI prototype (it gates phase 5),
-terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML, settings screen, soft wrap, split panes,
-line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
+Out: findings (phase 3, so that crate is not created), terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML,
+settings screen, soft wrap, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
