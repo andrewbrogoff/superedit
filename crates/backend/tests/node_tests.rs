@@ -232,7 +232,8 @@ test('endless', () => new Promise(() => setInterval(() => {}, 1000)));
         }
     }
     assert!(
-        matches!(told.as_slice(), [TestNews::Found(1), TestNews::Result(case)] if case.name == "fast" && case.outcome == Passed)
+        matches!(told.as_slice(), [TestNews::Found(1), TestNews::Result(case)] if case.name == "fast" && case.outcome == Passed),
+        "{told:?}"
     );
     interface.end(end);
 }

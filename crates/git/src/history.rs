@@ -112,6 +112,12 @@ impl History {
     /// inside the folder. What cannot be read at the moment stays as it was, whether it is a file or a whole folder. But if that is a
     /// file which says what Git ignores, nothing is recorded. Nor is it if the files are too many or too large.
     pub fn record(&self) -> Result<(), Failure> {
+        self.record_changes(&[])
+    }
+
+    /// Records the folder as in [`Self::record`]. Recheck the contents of these absolute paths even if their file details
+    /// match. An empty list means the watcher could have missed anything, so all contents must be checked.
+    pub fn record_changes(&self, paths: &[PathBuf]) -> Result<(), Failure> {
         self.check_place()?;
         let lock = self.lock()?;
         // First, because it must happen even if nothing can be recorded.
@@ -120,7 +126,7 @@ impl History {
         let known = names(&self.git(&["ls-files", "-z"], b"")?);
         // Before Git reads any file: what is ignored by now may hold a secret.
         self.update(&["--force-remove"], known.difference(&allowed).filter(|name| !self.is_out_of_sight(name)))?;
-        // Unlike `ls-files`, this also notes that a file was only touched, and does not read it again next time.
+        self.recheck(paths)?;
         let changed = names(&self.git(&["diff", "--name-only", "-z"], b"")?);
         let is_news = |name: &&String| !known.contains(*name) || changed.contains(*name);
         // Git would stop at the first one that it cannot read. It does not follow a link. If another program has just put a pipe in the
@@ -135,6 +141,23 @@ impl History {
         self.commit()?;
         // Not earlier. If nothing is recorded any more, the history gets old like one that nobody uses.
         lock.set_modified(SystemTime::now()).map_err(failed)
+    }
+
+    /// A replacement can have the same size and timestamps. Keep the blob IDs but discard Git's cached file details.
+    fn recheck(&self, paths: &[PathBuf]) -> Result<(), Failure> {
+        let mut list = vec!["ls-files", "--stage", "-z", "--"];
+        let mut room = 8192; // Leave space on the command line for quoting, especially on Windows.
+        for path in paths {
+            let relative = protocol::tree_path(&self.opened.root, path).ok().and_then(Path::to_str);
+            let Some(name) = relative.filter(|name| name.len() < room) else {
+                return self.recheck(&[]);
+            };
+            room -= name.len() + 1;
+            list.push(name);
+        }
+        let entries = self.git(&list, b"")?;
+        self.git(&["update-index", "-z", "--index-info"], &entries)?;
+        Ok(())
     }
 
     /// The versions of a file, the newest first. Left out are those in which only the right to run the file has changed.
@@ -551,7 +574,9 @@ impl History {
         for (name, _) in env::vars_os().filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GIT_")) {
             command.env_remove(name);
         }
+        // Only our private index may remember the file details that `diff` verified.
         self.lead(&mut command)
+            .env("GIT_OPTIONAL_LOCKS", "1")
             .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])
             // Without a name and an address, Git makes no commit.
             .envs([("GIT_AUTHOR_NAME", "superedit"), ("GIT_AUTHOR_EMAIL", "superedit@localhost")])

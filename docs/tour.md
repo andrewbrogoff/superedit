@@ -553,10 +553,10 @@ and the interface hears `GitChanged` and asks again.
 The project's own repository is only asked which files there are. The panel "History" lists the copies of the file in front, see below.
 
 [`history.rs`](../crates/backend/src/history.rs) in the backend decides when to record. `OpenFolder` starts a thread for it if the user trusts the folder and the
-request names the state folder. Three kinds of `Work` reach it:
+request names the state folder. The thread handles three kinds of requests.
 
-- The watcher sends `Record` once it sees every change, and then `Changed` with each. A recording begins three seconds after the last change, but at most a minute after the first.
-- A save sends `Record`, because another program could write over the file within those three seconds.
+- The watcher asks for a recording as soon as it starts, then names the paths that change. A recording begins three seconds after the last change, but at most a minute after the first.
+- A save asks to record its path at once, because another program could write over the file within those three seconds.
 - The interface asks for versions with `HistoryRequest`. If a recording is due, that comes first, so the answer has what was just saved.
 
 After each recording, the event `Tool` for the "local history" says whether it worked, and `tool_changed` shows a line if not.
@@ -575,8 +575,10 @@ What a recording does:
    `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours.
    In a folder without a repository, the store's Git makes the list, by the same rules. If Git cannot read a file that says what to ignore, nothing is recorded.
 3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
-   Only what is in a folder that Git may not look into at the moment stays. Then `git diff` says which files have changed.
-   Those and the new ones go to `git update-index`, without the ones that cannot be opened: Git would stop there.
+   Only what is in a folder that Git may not look into at the moment stays. `recheck` drops cached file details from the store's index for
+   the paths that changed. On opening the folder, after a failed recording, or when the list is missing or too long, it does this for all paths.
+   Then `git diff` checks their contents even when a replacement has the same size and timestamps.
+   Changed files and new ones go to `git update-index`. Files that cannot be opened are left out because Git would stop there.
    Before that, `make_room` looks at the size. If the new files do not fit into 1 GB, it deletes the older half of all recordings, again and again.
    If they do not even fit beside the last recording, or there are more than 100,000 files, it deletes nothing for them. Then nothing is recorded, and the window says why.
    `pack` tells Git with which recording the history begins, and Git deletes the rest. If that fails, such as because the disk is nearly full,
@@ -689,6 +691,7 @@ The tests take the place of a debugged program, in the window and in the backend
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
    file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
    writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
+   Stop keeps the results already sent. The reader ignores anything pytest or Node reports while shutting down.
    All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.

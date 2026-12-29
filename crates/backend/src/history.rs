@@ -24,12 +24,13 @@ const PAUSE: Duration = Duration::from_secs(3);
 /// How long a change can wait for that. An agent may never pause, and then leaves one version a minute.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
+/// Above this many paths a recording checks the whole folder instead of keeping a growing list.
+pub const MOST_PATHS: usize = 128;
+
 /// What the thread is told.
 pub enum Work {
-    /// Something in the folder may have changed.
-    Changed,
-    /// Record without waiting.
-    Record,
+    /// An empty list asks for a full check. A save does not wait for the folder to go quiet.
+    Record { paths: Vec<PathBuf>, immediate: bool },
     /// Answer the request with this number.
     Answer(u64, HistoryRequest),
 }
@@ -53,7 +54,7 @@ pub fn tell(listener: &Listener, work: Work) {
 pub fn start(state: PathBuf, folder: PathBuf, send: Weak<SyncSender<ToUi>>) -> Handle {
     let (sender, work) = mpsc::channel();
     let handle = Arc::new(sender);
-    let recorder = Recorder { state, folder, history: None, handle: Arc::downgrade(&handle), send };
+    let recorder = Recorder { state, folder, history: None, changes: None, handle: Arc::downgrade(&handle), send };
     thread::spawn(move || recorder.run(&work));
     handle
 }
@@ -63,6 +64,8 @@ struct Recorder {
     folder: PathBuf,
     /// `None` until it could be opened.
     history: Option<History>,
+    /// Until the first successful recording, and after lost events, check everything.
+    changes: Option<Vec<PathBuf>>,
     handle: Listener,
     send: Weak<SyncSender<ToUi>>,
 }
@@ -78,11 +81,17 @@ impl Recorder {
             };
             let now = Instant::now();
             match next {
-                Ok(Work::Changed) => {
-                    let latest = due.map_or(now + LONGEST_WAIT, |(_, latest)| latest);
+                Ok(Work::Record { paths, immediate }) => {
+                    if let Some(changes) = &mut self.changes {
+                        if paths.is_empty() || changes.len() + paths.len() > MOST_PATHS {
+                            self.changes = None;
+                        } else {
+                            changes.extend(paths);
+                        }
+                    }
+                    let latest = if immediate { now } else { due.map_or(now + LONGEST_WAIT, |(_, latest)| latest) };
                     due = Some((latest.min(now + PAUSE), latest));
                 }
-                Ok(Work::Record) => due = Some((now, now)),
                 Ok(Work::Answer(id, request)) => {
                     // Whoever asks right after a save finds it.
                     if due.take_if(|(due, _)| *due <= now).is_some() {
@@ -127,7 +136,10 @@ impl Recorder {
     }
 
     fn try_to_record(&mut self) -> Result<(), Failure> {
-        self.history()?.record()
+        let changes = self.changes.take().unwrap_or_default();
+        self.history()?.record_changes(&changes)?;
+        self.changes = Some(Vec::new());
+        Ok(())
     }
 
     fn answer(&mut self, request: HistoryRequest) -> Result<Response, Failure> {
