@@ -1,5 +1,7 @@
 //! Which files "go to file" finds in a repository: those that Git would list. Git itself says which these are.
 
+mod source;
+
 use crate::end;
 use crate::git::Home;
 use crate::support::text_of;
@@ -10,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-pub const TESTS: [(&str, fn()); 2] = [
+pub const TESTS: [(&str, fn()); 3] = [
+    ("an_agent_reads_only_saved_source_in_the_same_working_copy", source::read),
     ("the_files_that_git_would_list_are_found", same_as_git),
     ("other_copies_of_the_repository_are_left_out_and_submodules_are_not", copies_and_submodules),
 ];
