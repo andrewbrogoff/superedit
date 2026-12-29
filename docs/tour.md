@@ -456,6 +456,9 @@ and the interface hears `GitChanged` and asks again.
 5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
    and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
+   Windows can report an empty job while a child still holds a file. Before ending the job, [`Group`](../crates/git/src/group/windows.rs)
+   takes wait handles for the members it can see. It gives the job and those processes one second in total to finish. This also applies
+   to programs left running by tests. A process started after that snapshot is stopped with the job but has no separate wait.
    `was_made` then looks whether there is a new last commit with our message, and the window says what it found.
 6. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
    line of the message for a moment.
