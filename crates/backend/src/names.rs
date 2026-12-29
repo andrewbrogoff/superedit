@@ -39,8 +39,16 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
             #[cfg(windows)]
             old.move_entry(&new, &expected, &open)?;
         }
-        Request::Identity { path } => {
-            return place(&path, false)?.identity().map(Response::Identity).map_err(|error| failed(&path, error));
+        Request::CheckMove { from, to } => {
+            let old = place(&from, false)?;
+            let new = place(&to, false)?;
+            // Hard links share an identity. On a disk that ignores case, only the listing tells which spelling remains.
+            if old.listed().map_err(|error| failed(&from, error))?
+                || !new.listed().map_err(|error| failed(&to, error))?
+            {
+                return Err(Failure::Stale);
+            }
+            return new.identity().map(Response::Identity).map_err(|error| failed(&to, error));
         }
         _ => unreachable!(),
     }

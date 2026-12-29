@@ -294,6 +294,17 @@ fn a_change_after_the_run_makes_the_result_out_of_date_until_the_next_run() {
     assert!(screen.sees(&outdated) && screen.sees(missed));
 }
 
+#[test]
+fn a_change_between_the_end_of_the_tests_and_the_answer_to_their_start_counts() {
+    let (fake, mut screen) = open(&["Cargo.toml"]);
+    screen.press(RUN);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    fake.say(Event::FileChanged { path: path("a.rs"), stamp: Some(stamp("")) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: COMMAND.into() }), &mut screen);
+    assert!(screen.sees(OUTDATED));
+}
+
 /// Cargo.lock counts for whoever does not run Cargo.
 #[test]
 fn only_cargo_writes_its_lock_file() {
@@ -413,6 +424,12 @@ fn a_file_in_conflict_can_be_left_out() {
     fake.work(&mut screen);
     screen.press(RUN).click("button:Run saved files");
     assert_eq!(fake.debugging(), [CARGO]);
+    runs(&fake, &mut screen);
+    assert!(!makes_outdated(&fake, &mut screen, "a.rs", Some("theirs")));
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    fake.write("a.rs", Some("one\n"));
+    fake.work(&mut screen);
+    assert!(screen.sees(OUTDATED) && screen.sees("note:Out of date: a.rs has changed since the start."));
 }
 
 #[test]

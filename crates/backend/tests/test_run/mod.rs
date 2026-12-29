@@ -727,6 +727,16 @@ fn without_pytest() {
     let (output, exit) = result(&mut interface);
     assert!(output.starts_with(&format!("Testing {}", text_of(&project.join("other")))), "{output}");
     assert_eq!(exit, Some(0));
+
+    // Only after the first line has reached the window does the test print the second.
+    let listener = listen();
+    let first = "python: No module named pytest";
+    pretend(&project, &listener, &format!("print('{first}', flush=True)\n{WAITS}\nprint('and more')"));
+    start(&mut interface, TestRunner::Pytest);
+    interface.wait_for(|event| matches!(event, Event::Output { text } if text.trim_end() == first));
+    accept(&listener).write_all(b"x").unwrap();
+    let (output, exit) = result(&mut interface);
+    assert_eq!((output.trim(), exit), ("and more", Some(0)));
     end(child, interface);
 }
 
@@ -822,13 +832,17 @@ fn left_running() {
     let (child, mut interface, project) = start_backend("tests-left-running", &json!({}), None);
     let listener = listen();
     let leave = |how: &str| {
-        let script = "friend = meet()\nprint(flush=True)\nfriend.recv(1)\nsys.stderr.write('late')";
+        let script =
+            "held = open('held', 'w')\nfriend = meet()\nprint(flush=True)\nfriend.recv(1)\nsys.stderr.write('late')";
         format!("start({script:?}, stdout=subprocess.PIPE{how}).stdout.readline()\nprint('done')\nsys.exit(3)")
     };
-    pretend(&project, &listener, &leave(""));
+    // The child holds no output pipe that would make the backend wait for it.
+    pretend(&project, &listener, &leave(", stderr=subprocess.DEVNULL"));
     start(&mut interface, TestRunner::Pytest);
-    expect_end(accept(&listener));
+    let friend = accept(&listener);
     let (output, exit) = result(&mut interface);
+    fs::remove_file(project.join("held")).unwrap(); // On Windows the next run needs the child to have let go.
+    expect_end(friend);
     assert_eq!((output.trim_end(), exit), ("done", Some(3)));
 
     // This one was set free on purpose. It still holds the output open, but what it prints is not about the tests any more.

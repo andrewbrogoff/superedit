@@ -141,10 +141,12 @@ pub enum Request {
         /// Files open or opening below the source, whose links must not redirect a later save.
         open: Vec<String>,
     },
-    /// Identify a file or folder after an interrupted rename.
-    Identity {
+    /// After an interrupted rename, answer with `Identity` only if the new name is listed and the old one is gone.
+    CheckMove {
+        /// The old path.
+        from: String,
         /// The proposed new path.
-        path: String,
+        to: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
@@ -299,7 +301,7 @@ pub enum Response {
     TerminalStarted {
         /// The path of the shell.
         shell: String,
-        /// Why the project's Python environment is not used in this terminal, if it is broken.
+        /// What to tell the user if the terminal cannot use the project's Python or Zig.
         left_out: Option<String>,
     },
     /// Programs besides the shell and its prompt helpers.

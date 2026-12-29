@@ -21,12 +21,24 @@ use std::path::Path;
 ///
 /// The failure is `Unsupported` if there is no such program, and `Failed` if the user's setting is wrong.
 pub fn find_tool(name: &str, args: &[&str]) -> Result<ToolCommand, Failure> {
-    let usual_command = || [&[name], args].concat().into_iter().map(String::from).collect();
-    let command = users_command(name).map_err(Failure::Failed)?.unwrap_or_else(usual_command);
+    if let Some(command) = configured_tool(name)? {
+        return Ok(command);
+    }
+    let args = args.iter().copied().map(String::from).collect();
+    command(name, args)
+}
+
+/// Only a setting in tools.json should override the shell's own choice on PATH.
+pub fn configured_tool(name: &str) -> Result<Option<ToolCommand>, Failure> {
+    let Some(command_line) = users_command(name).map_err(Failure::Failed)? else { return Ok(None) };
     let no_program = || Failure::Failed(format!("tools.json gives no program for {name}"));
-    let (program, args) = command.split_first().ok_or_else(no_program)?;
-    let program = if Path::new(program).is_absolute() { program.clone() } else { find_on_path(program)? };
-    Ok(ToolCommand { program, args: args.to_vec() })
+    let (program, args) = command_line.split_first().ok_or_else(no_program)?;
+    command(program, args.to_vec()).map(Some)
+}
+
+fn command(program: &str, args: Vec<String>) -> Result<ToolCommand, Failure> {
+    let program = if Path::new(program).is_absolute() { program.to_owned() } else { find_on_path(program)? };
+    Ok(ToolCommand { program, args })
 }
 
 /// Reads the user's setting for one tool: the program and its arguments.

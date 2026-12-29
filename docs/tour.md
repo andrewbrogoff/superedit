@@ -72,7 +72,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
-   backend for that pair at the new path. Only a match moves the tabs. The window never resends the rename after a disconnect.
+   backend to check both names. Only if the old spelling is gone, the new one is listed and the numbers match do the tabs and journals follow.
+   A second hard link has the same numbers. The window never resends the rename after a disconnect.
 4. A change of case on a disk that treats both names as one is checked against the listing. On Windows, `FindFirstFile` checks
    the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
    If Windows denies access or reports a sharing violation, the file worker retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
@@ -481,7 +482,7 @@ Another folder gets another thread, and the old one records nothing new. When th
 What a recording does:
 
 1. `History::open` finds the store of a folder by a stamp of the folder's real path, or makes one. Only this user can read it.
-   It also deletes each history to which nothing was recorded for 30 days.
+   It also deletes each history to which nothing was recorded for 30 days, unless a window has its folder open.
 2. `record` refuses if the folder was opened through a link that leads somewhere else by now. Then it waits for the lock, so that two windows take turns.
    Once a day, `delete_old` deletes what was replaced more than 30 days ago, even if the folder has become too large to be recorded.
    A clock that is more than 30 days ahead makes that happen too early: only the newest recording of the open folder is left, and the histories that
@@ -561,6 +562,7 @@ The tests take the place of a debugged program, in the window and in the backend
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
@@ -618,8 +620,9 @@ and then for a shell. Nothing else does, so no shell starts by itself. The answe
 `check_place` makes sure that no link to another folder has taken the place of the one that the user trusts.
 
 `for_terminal` in [`environment`](../crates/backend/src/environment.rs) says what the shell gets: the folders of the project's Python and of the user's own Zig at
-the start of `PATH`. A broken Python environment is left out here, though a language server would refuse it,
-because the user may need this very shell to repair it. `TerminalStarted` says why it was left out.
+the start of `PATH`. A Zig chosen for the folder or in `tools.json` keeps its place even if it was already first when superedit started.
+If the shell cannot find that Zig as `zig`, for example because its name includes a version, or if the Python environment is broken,
+`TerminalStarted` says why. The user may need this very shell to repair it.
 The Rust of the project is left to rustup, which looks at its pin at each call. A choice in `RUSTUP_TOOLCHAIN` would also count after a change of the pin.
 
 The user's own settings, such as `.bashrc`, run when the shell starts and often put other folders in front: pyenv and conda do, and so does
@@ -717,6 +720,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
 4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads until quiet unless it has to stop a program as above.
    On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
+   After a normal exit, the worker keeps up to 1 MiB of final output while the window catches up.
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
