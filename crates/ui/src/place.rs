@@ -9,6 +9,8 @@
 //! before the first of its tabs comes back until all of them have their colours. Meanwhile the window locks it. A start that finds the word
 //! without a lock knows that nobody is opening the folder any more, and leaves the tabs closed.
 
+mod bounds;
+
 use crate::backend::Asked;
 use crate::editor::Editor;
 use crate::keys::{self, GoToFile};
@@ -38,10 +40,7 @@ const MOST_FOLDERS: usize = 30;
 const MOST_TABS: usize = 100;
 
 /// How small the user can make the window. The files, and beside them a few lines of text, still fit.
-pub const LEAST_SIZE: Size<Pixels> = size(px(420.0), px(240.0));
-
-/// A window that is larger, or farther away, was never on a screen. X11 cannot make one, and the program would end.
-const MOST_SIZE: Pixels = px(16_000.0);
+pub const LEAST_SIZE: Size<Pixels> = size(px(bounds::LEAST_WIDTH), px(bounds::LEAST_HEIGHT));
 
 /// What the title bar and the borders of the system may add at each side of the window. GPUI does not count them.
 const BORDER: Pixels = px(32.0);
@@ -122,9 +121,7 @@ impl Frame {
     fn read(state_dir: &Path) -> Self {
         let mut frame: Self = state_file::read(state_dir, WINDOW).unwrap_or_default();
         frame.bounds = frame.bounds.filter(|Bounds { origin, size }| {
-            let sizes = [(LEAST_SIZE.width, size.width), (LEAST_SIZE.height, size.height)];
-            let places = [(-MOST_SIZE, origin.x), (-MOST_SIZE, origin.y)];
-            sizes.iter().chain(&places).all(|(least, now)| (*least..MOST_SIZE).contains(now))
+            bounds::valid([origin.x.into(), origin.y.into(), size.width.into(), size.height.into()])
         });
         frame
     }

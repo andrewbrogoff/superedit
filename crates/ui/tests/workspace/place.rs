@@ -1081,6 +1081,14 @@ fn a_new_window_that_the_system_moves_by_its_title_bar_was_not_moved_by_the_user
     }
 }
 
+#[test]
+fn the_smallest_window_can_open_to_the_left_and_above_the_main_screen() {
+    let state_dir = empty_folder("place");
+    let place = Bounds::new(point(px(-1920.0), px(-1080.0)), ui::LEAST_SIZE);
+    fs::write(state_dir.join(WINDOW), serde_json::json!({ "bounds": place }).to_string()).unwrap();
+    assert_eq!(next_place(&[], &state_dir), place);
+}
+
 /// Written by hand, because no window has such a size.
 #[test]
 fn numbers_that_no_window_can_have_count_as_never_written() {
