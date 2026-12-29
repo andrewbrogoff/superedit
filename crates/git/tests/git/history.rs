@@ -670,6 +670,39 @@ fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
     });
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_opened_inside_the_trash_keeps_its_own_history() {
+    isolated("", &[("XDG_DATA_HOME", "")], |sandbox| {
+        let data = sandbox.home.join(".local/share");
+        let root = data.join("Trash/files/project");
+        let project = Sandbox { opened: root.clone(), root, home: sandbox.home.clone() };
+        project.write("src/files/example", "kept");
+        project.write("src/info/example", "also kept");
+        project.record();
+        assert_eq!(project.recorded(), ["src/files/example", "src/info/example"]);
+
+        // Opening the bin itself must not change which files count according to their depth.
+        let root = data.join("Trash");
+        let bin = Sandbox { opened: root.clone(), root, home: sandbox.home.clone() };
+        bin.write("files/project/note", "top");
+        bin.record();
+        let history = bin.history();
+        assert_eq!(bin.contents_in(&history, "files/project/note"), [b"top"]);
+        assert_eq!(bin.contents_in(&history, "files/project/src/files/example"), [b"kept"]);
+
+        // Seen from outside, the same files belong to the trash.
+        let outside = Sandbox { opened: data.clone(), root: data, ..sandbox };
+        outside.write("note", "kept");
+        outside.write("Trash/info/project.trashinfo", "ignored");
+        outside.record();
+        let history = outside.history();
+        assert_eq!(outside.contents_in(&history, "note"), [b"kept"]);
+        assert!(outside.contents_in(&history, "Trash/files/project/src/files/example").is_empty());
+        assert!(outside.contents_in(&history, "Trash/info/project.trashinfo").is_empty());
+    });
+}
+
 /// Git leaves out what is in such a folder, and says nothing about it in its answer.
 #[cfg(unix)]
 #[test]
