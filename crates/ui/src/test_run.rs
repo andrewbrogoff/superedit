@@ -4,7 +4,7 @@
 //! Each of the tools has a case in which no test ran and the exit code is 0. So a run has passed only if the tool has told what became of
 //! each test. And the result says nothing any more about a project that has changed since.
 
-use crate::debugger::Started;
+use crate::debugger::{Started, State};
 use crate::document::name_of;
 use crate::editor::Editor;
 use crate::keys::RunAllTests;
@@ -127,7 +127,7 @@ pub(crate) struct TestRun {
     pub files: Started,
     /// Why the result says nothing about the project as it is now.
     outdated: Option<String>,
-    /// What was directly in the open folder at the start, and all files that were seen since.
+    /// What was directly in the open folder at the start.
     names: BTreeSet<String>,
     /// The files of the project whose text is another one than the tests have read, or may be.
     pub changed: HashSet<String>,
@@ -284,10 +284,6 @@ impl TestRun {
             NOT_OURS.contains(&name) || name.starts_with(".coverage.") || name.starts_with("pytest-cache-files-")
         };
         let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
-        // The tests may have read what was made while the files were being saved.
-        if stamp.is_some() {
-            self.names.insert(name.to_string());
-        }
         was_never_there || is_from_cargo || is_temporary || is_not_ours
     }
 }
@@ -498,6 +494,15 @@ impl Workspace {
     /// Must be called for each file that has changed on disk.
     pub(crate) fn look_at_tests(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         let inside = self.path_inside(path);
+        // Tests can read files created while we save or wait for rust-analyzer. Remember their top-level names.
+        if let Some(tests) = &mut self.debugger.tests
+            && self.debugger.is_testing
+            && matches!(self.debugger.state, State::Saving | State::Checking(_))
+            && stamp.is_some()
+            && let Some(top) = Path::new(&inside).iter().next().and_then(OsStr::to_str)
+        {
+            tests.names.insert(top.into());
+        }
         let is_over = !self.debugger.is_testing || !self.debugger.is_active();
         if let Some(tests) = &mut self.debugger.tests
             // News of what was saved for the tests comes only after their start.

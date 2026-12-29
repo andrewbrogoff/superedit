@@ -250,13 +250,10 @@ impl Check<'_> {
     /// nobody takes it for the program.
     fn version(&self, tool: &ToolCommand, option: &str, name: &str) -> Result<String, Failure> {
         let answer = self.run(tool, &[option])?;
-        let number = answer.strip_prefix(name).and_then(|rest| rest.split_whitespace().next());
-        number.filter(|number| number.starts_with(|first: char| first.is_ascii_digit())).map(String::from).ok_or_else(
-            || {
-                let said = answer.lines().next().unwrap_or_default();
-                Failure::Failed(format!("{} gave no version when asked: {said}", tool.program))
-            },
-        )
+        tool_version(&answer, name).map(String::from).ok_or_else(|| {
+            let said = answer.lines().next().unwrap_or_default();
+            Failure::Failed(format!("{} gave no version when asked: {said}", tool.program))
+        })
     }
 }
 
@@ -282,6 +279,12 @@ pub fn node_reporter(
         (23, 9..) | (24.., _) => Some("spec"),
         _ => None,
     }
+}
+
+/// The first word after the exact prefix must start with an ASCII digit. Python can add a distribution name after it.
+pub fn tool_version<'a>(answer: &'a str, prefix: &str) -> Option<&'a str> {
+    let word = answer.strip_prefix(prefix)?.split_whitespace().next()?;
+    word.starts_with(|first: char| first.is_ascii_digit()).then_some(word)
 }
 
 /// The Python for those who may ask it. A file that the user chose has to say that it is a Python, or `activate` beside it would do
