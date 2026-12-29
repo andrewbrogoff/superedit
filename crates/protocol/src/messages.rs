@@ -129,10 +129,12 @@ pub enum Request {
         /// Files open or opening below the source, whose links must not redirect a later save.
         open: Vec<String>,
     },
-    /// Identify a file or folder after an interrupted rename.
-    Identity {
+    /// After an interrupted rename, answer with `Identity` only if the new name is listed and the old one is gone.
+    CheckMove {
+        /// The old path.
+        from: String,
         /// The proposed new path.
-        path: String,
+        to: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {

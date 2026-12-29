@@ -263,9 +263,13 @@ impl Fake {
                 state.moved = Some(to.clone());
                 (to, Ok(Response::Done))
             }
-            Request::Identity { path } => {
-                let identity = if Some(&path) == state.moved.as_ref() { "original" } else { "other" };
-                (path, Ok(Response::Identity(identity.into())))
+            Request::CheckMove { from, to } => {
+                let identity = if Some(&to) == state.moved.as_ref() { "original" } else { "other" };
+                if state.disk.contains_key(&from) || !state.disk.contains_key(&to) {
+                    (to, Err(Failure::Stale))
+                } else {
+                    (to, Ok(Response::Identity(identity.into())))
+                }
             }
             Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),

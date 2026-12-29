@@ -484,8 +484,15 @@ fn late_window() {
     let (id, leader) = window.begin();
     window.tell(id, TerminalAction::Registered);
     window.read_until(id, "R");
-    let program =
-        "i=0; while test $i -lt 16; do read -r line; printf x; i=$((i+1)); done; read -r line; printf LAST; exit 7";
+    // On Linux a job that outlives the shell must be able to finish saving even with all 16 pieces outstanding.
+    let job = if cfg!(target_os = "linux") {
+        r#"(trap 'trap "" HUP; dd if=/dev/zero bs=1024 count=128 2>/dev/null; : > saved; exit' HUP; : > ready; while :; do :; done) & while ! test -e ready; do :; done;"#
+    } else {
+        ""
+    };
+    let program = format!(
+        "i=0; while test $i -lt 16; do read -r line; printf x; i=$((i+1)); done; read -r line; {job} printf LAST; exit 7"
+    );
     window.tell(id, TerminalAction::Input(format!("{program}\n").into()));
     for pieces in 1..=16 {
         window.tell(id, TerminalAction::Input(b"\n".to_vec()));
@@ -498,15 +505,20 @@ fn late_window() {
     while cfg!(target_os = "linux") && !is_gone(&leader.to_string()) {
         thread::yield_now();
     }
-    // If the backend is right, it waits however long this is.
-    thread::sleep(Duration::from_millis(600));
+    // Hold receipts until after the job's one second to save.
+    thread::sleep(Duration::from_millis(1500));
     while window.interface.has_news() {
         window.receive();
     }
     assert!(window.shells[&id].pieces == 16 && window.shells[&id].end.is_none());
     window.confirm(id);
     assert_eq!(window.finish(id), ended(7));
-    assert!(window.shells[&id].output.ends_with(b"xLAST"));
+    let mut expected = b"xLAST".to_vec();
+    if cfg!(target_os = "linux") {
+        assert!(window.folder.join("saved").exists());
+        expected.resize(expected.len() + (128 << 10), 0);
+    }
+    assert!(window.shells[&id].output.ends_with(&expected));
     window.close();
 }
 

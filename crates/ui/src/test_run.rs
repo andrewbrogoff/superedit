@@ -294,7 +294,8 @@ impl Workspace {
 
     /// The result says nothing any more about the project as it is now, if there are tests that were started.
     pub(crate) fn tests_are_outdated(&mut self, why: &str, cx: &mut Context<Self>) {
-        let was_sent = self.debugger.was_sent();
+        // They can end before the answer to their start is here. If they never started, nobody sees this.
+        let was_sent = self.debugger.was_sent() || !self.debugger.is_active();
         if let Some(tests) = &mut self.debugger.tests
             && tests.outdated.is_none()
             && (was_sent || tests.command.is_some())
