@@ -3,6 +3,9 @@
 //!
 //! On Linux and macOS, a program that one of them has set free on purpose, such as with `setsid`, is not in the group and goes on.
 
+#[cfg(windows)]
+mod windows;
+
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use std::io::{self, PipeReader};
 use std::process::{ChildStdin, Command, ExitStatus};
@@ -22,7 +25,7 @@ pub const LAST_WORDS: Duration = Duration::from_secs(1);
 pub const LOOK_AGAIN: Duration = Duration::from_millis(10);
 
 /// The first program, and all that it has started.
-pub struct Group(Box<dyn ChildWrapper>);
+pub struct Group(Box<dyn ChildWrapper>, #[cfg(windows)] win32job::Job);
 
 impl Group {
     /// Starts the first program. The other value gives what all of them print. It is one pipe for both streams, because hooks use either,
@@ -32,11 +35,14 @@ impl Group {
         command.stdout(its_end.try_clone()?).stderr(its_end);
         let mut command = CommandWrap::from(command);
         #[cfg(unix)]
-        command.wrap(process_wrap::std::ProcessGroup::leader());
+        let group = {
+            command.wrap(process_wrap::std::ProcessGroup::leader());
+            Self(command.spawn()?)
+        };
         #[cfg(windows)]
-        command.wrap(process_wrap::std::JobObject);
+        let group = windows::start(&mut command)?;
         // The command ends here too. It still holds the pipe, which would never end.
-        Ok((Self(command.spawn()?), output))
+        Ok((group, output))
     }
 
     /// Its number, which is that of the first program.
@@ -87,13 +93,14 @@ impl Group {
 
     /// Ends all of them at once.
     pub fn kill(&mut self) {
+        #[cfg(windows)]
+        let members = windows::members(&self.1);
         // It fails if none is left.
         let _ = self.0.start_kill();
         // On Linux and macOS, the first one stays in the list of programs until somebody asks how it has ended.
         let _ = self.wait_for_first();
-        // The others can take a moment more. Until then Windows keeps the files that they have open from being replaced.
         #[cfg(windows)]
-        wait_until(LAST_WORDS, || !matches!(self.0.try_wait(), Ok(None)));
+        windows::wait_for_exit(self, &members);
     }
 }
 
