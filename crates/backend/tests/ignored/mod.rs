@@ -1,6 +1,8 @@
 //! Which files "go to file" finds in a repository: those that Git would list. The others are faint in the tree. Git itself says which these
 //! are.
 
+mod source;
+
 use crate::end;
 use crate::git::Home;
 use crate::support::{Interface, names_in, text_of};
@@ -12,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-pub const TESTS: [(&str, fn()); 4] = [
+pub const TESTS: [(&str, fn()); 5] = [
+    ("an_agent_reads_only_saved_source_in_the_same_working_copy", source::read),
     ("the_files_that_git_would_list_are_found", same_as_git),
     ("the_tree_and_the_search_agree_without_a_repository", same_in_the_tree),
     ("other_copies_of_the_repository_are_left_out_and_submodules_are_not", copies_and_submodules),
