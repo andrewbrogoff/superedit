@@ -391,8 +391,9 @@ impl History {
             // Asked once for each folder, because there can be very many files.
             let folder = path.parent().map(Path::to_path_buf);
             let mut folders = path.ancestors().skip(1).take_while(|folder| folder != root);
+            // A recording can run while a save is still writing its temporary copy.
             is_file
-                && !is_of_a_save(&path)
+                && !protocol::is_temporary_save(&path)
                 && !path.starts_with(&self.real_state)
                 && !*is_elsewhere.entry(folder).or_insert_with(|| folders.any(is_foreign))
         });
@@ -689,15 +690,6 @@ fn omit_trash(root: &Path, names: &mut HashSet<String>) {
             .filter_map(Path::parent)
             .any(|folder| *checked.entry(folder.to_owned()).or_insert_with(|| is_trash(folder)))
     });
-}
-
-/// Whether a file has the name that the backend gives a text on its way to the disk, such as `.main.rs.superedit-0`: see its
-/// `save.rs`. A recording can run just then, and on a slow disk the file is there for a while. It is none of the user's.
-fn is_of_a_save(path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let number = name.strip_prefix('.').and_then(|rest| rest.rsplit_once(".superedit-"));
-    // `01` and `+1` are numbers too, but no save counts like that.
-    number.is_some_and(|(_, number)| number.parse::<u32>().is_ok_and(|parsed| parsed.to_string() == number))
 }
 
 /// Whether Git does not list what is in a folder: it is a link, or a repository of its own, and Git does not know what that one ignores.

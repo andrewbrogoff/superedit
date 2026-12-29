@@ -55,9 +55,9 @@ They talk through two pipes, one for each direction. The interface does everythi
    file, or an exact match for a folder argument. The caller holds a shared lock on `folder` so that cleaning up a dead
    window cannot remove the request while the caller waits.
 3. The caller writes a small file and renames it into place. One thread looks every 500 ms and wakes the window only for requests.
-   The window checks each path against its own folder, including where links lead. It takes a request only if it can delete it.
-   It leaves invalid requests alone while a caller waits. After 1.5 seconds the caller tries the same deletion.
-   If access is denied while the window finishes deleting, the caller retries for up to 465 ms before reporting the error.
+   The window checks each path against its own folder, including where links lead. It takes a request only if it can lock the file and delete it by name.
+   It leaves invalid requests alone while a caller waits. After 1.5 seconds the caller tries the same lock and deletion.
+   If the lock is busy or access is denied, the caller retries for up to 465 ms before reporting the error.
    If the caller wins it checks the path again before opening its own window. If the window dies after
    taking a request and before showing the tab, ask again.
 4. A question keeps the keyboard. The window checks the waiting paths again when the question closes. In the active window,
@@ -188,8 +188,9 @@ Diagnostics can quote source text, including secrets, and the host may send them
    It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
    Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
    has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
-   can finish the previous check. While the document is open, a refresh withdraws that server's report
-   and expires any remaining pages, even for unchanged text. Reports from the other servers still count.
+   can finish the previous check. While the document is open, a server refresh or a change on disk that triggers
+   a new check withdraws that server's completed report and expires any remaining pages, even for unchanged text.
+   Reports from servers that did not request or start a new check still count.
    If the check was interrupted, the agent still sees problems already reported for this version,
    with a note that the check was incomplete.
    Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
@@ -952,6 +953,8 @@ This part is in the window's process.
    by finding the place of the real file again, and a place that is another one by now is a `Conflict` too. Otherwise the swap
    would take the link away, or go through it to another file.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
+   [`temporary_save_name`](../crates/protocol/src/lib.rs) gives it a name such as `.main.rs.superedit-0`. The tree, file picker,
+   local history and test results use `is_temporary_save` to recognise that name, looking only at the last part of the path.
 5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
    new one, never a mix.
 6. If anything goes wrong, all of this is repeated from step 2 for about a second. Another program may block a file for a moment, and may

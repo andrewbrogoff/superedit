@@ -12,7 +12,6 @@ use crate::fit::best;
 use crate::keys::{GoToFile, GoToLine, ShiftTwice};
 use crate::picker::{Picked, Picker, Row};
 use crate::search::not_read;
-use crate::tree::is_temporary;
 use crate::workspace::{Goal, Workspace};
 use gpui::{Context, Entity, FocusHandle, Task, Window, prelude::*};
 use protocol::{Failure, Request, Response};
@@ -86,7 +85,7 @@ impl Workspace {
     /// What an older request still brings is dropped.
     pub(crate) fn files_came(&mut self, id: u64, mut paths: Vec<String>) {
         if let Some((_, parts)) = self.files.coming.as_mut().filter(|(newest, _)| *newest == id) {
-            paths.retain(|path| !is_temporary(path.rsplit('/').next().unwrap_or(path)));
+            paths.retain(|path| !protocol::is_temporary_save(Path::new(path)));
             parts.push(Arc::new(paths));
         }
     }

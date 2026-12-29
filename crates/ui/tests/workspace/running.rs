@@ -318,3 +318,24 @@ fn leaving_for_an_external_command_ends_the_typing_pause() {
         screen.kill();
     }
 }
+
+/// A second request proves the window checked its inbox while the first was locked.
+#[test]
+fn the_window_leaves_a_locked_request_for_the_sender() {
+    let (state, fake, mut screen, other) = editing();
+    let inbox = fs::read_dir(state.join("windows")).unwrap().next().unwrap().unwrap().path();
+    let guard = fs::File::options().read(true).write(true).open(inbox.join("folder")).unwrap();
+    guard.lock_shared().unwrap();
+    let request = inbox.join("held.request");
+    fs::write(&request, other).unwrap();
+    let held = fs::File::options().read(true).write(true).open(&request).unwrap();
+    held.lock().unwrap();
+    post(&state, b"null", &mut screen);
+    assert!(request.is_file());
+    drop(held);
+    post(&state, b"null", &mut screen);
+    assert!(!request.try_exists().unwrap());
+    fake.work(&mut screen);
+    screen.shows("other");
+    screen.kill();
+}

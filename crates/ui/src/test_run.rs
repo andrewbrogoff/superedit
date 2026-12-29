@@ -268,7 +268,6 @@ impl TestRun {
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
     /// its lock file, because that is ignored only once.
     fn may_ignore(&mut self, path: &Path, stamp: Option<Stamp>, is_over: bool) -> bool {
-        let name = path.to_string_lossy();
         // Cargo and pytest give a new folder another name first. It is mostly gone when we hear of it, or of a file in it.
         let is_known = path.iter().next().and_then(OsStr::to_str).is_some_and(|top| self.names.contains(top));
         let was_never_there = stamp.is_none() && !is_known;
@@ -278,7 +277,7 @@ impl TestRun {
             && path == Path::new("Cargo.lock")
             && self.names.insert("Cargo.lock".into());
         // A save of ours makes one of these for a moment.
-        let is_temporary = name.contains(".superedit-");
+        let is_temporary = protocol::is_temporary_save(path);
         // Tests in several processes write `.coverage.` and a number.
         let is_written_by_tools = |name: &str| {
             NOT_OURS.contains(&name) || name.starts_with(".coverage.") || name.starts_with("pytest-cache-files-")

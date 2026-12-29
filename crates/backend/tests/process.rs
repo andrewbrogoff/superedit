@@ -19,14 +19,18 @@ mod together;
 mod trash;
 
 use protocol::{
-    DebugRequest, Event, Failure, GitRequest, HistoryRequest, LanguageAsk, Place, Request, Response, ToBackend, frame,
+    DebugRequest, Failure, GitRequest, HistoryRequest, LanguageAsk, Place, Request, Response, ToBackend, frame,
 };
+#[cfg(unix)]
+use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
-use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of, wait_for_writing};
+use support::{Interface, empty_folder, save_request, saved, stamp, text_of};
+#[cfg(unix)]
+use support::{names_in, wait_for_writing};
 use text::Point;
 
 fn main() {
@@ -64,9 +68,8 @@ fn run_tests() {
     tests.extend(history::ONLY_ON_UNIX);
     tests.extend(test_run::TESTS);
     tests.extend(ignored::TESTS);
-    if cfg!(unix) {
-        tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
-    }
+    #[cfg(unix)]
+    tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     #[cfg(unix)]
     tests.push(("a_link_that_takes_the_place_of_a_file_during_its_save_stays", link_while_saving));
     #[cfg(target_os = "linux")]
@@ -75,9 +78,8 @@ fn run_tests() {
     tests.push(("the_tests_run_the_same_if_nothing_can_be_reported", test_run::unwritable_reports));
     #[cfg(unix)]
     tests.push(("killed_tests_leave_the_list_of_programs", test_run::killed_tests));
-    if cfg!(target_os = "linux") {
-        tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));
-    }
+    #[cfg(target_os = "linux")]
+    tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));
     #[cfg(target_os = "linux")]
     tests.extend(trash::TESTS);
     #[cfg(target_os = "linux")]
@@ -279,11 +281,32 @@ fn finding_tools() {
     assert!(find("both").contains("tools.json"));
 }
 
-fn signal(child: &Child, name: &str) {
-    assert!(Command::new("kill").args([name, &child.id().to_string()]).status().unwrap().success());
+/// Starting a separate `kill` can take longer than the whole read. Wait for the backend to stop before touching its files.
+#[cfg(unix)]
+fn freeze(child: &Child) -> Frozen<'_> {
+    let pid = Pid::from_child(child);
+    kill_process(pid, Signal::STOP).unwrap();
+    let stopped = rustix::io::retry_on_intr(|| waitpid(Some(pid), WaitOptions::UNTRACED)).unwrap();
+    assert!(stopped.is_some_and(|(_, status)| status.stopped()));
+    Frozen(child)
+}
+
+/// Even a failed assertion must not leave a stopped backend behind.
+#[cfg(unix)]
+struct Frozen<'a>(&'a Child);
+
+#[cfg(unix)]
+impl Drop for Frozen<'_> {
+    fn drop(&mut self) {
+        let resumed = kill_process(Pid::from_child(self.0), Signal::CONT);
+        if !thread::panicking() {
+            resumed.unwrap();
+        }
+    }
 }
 
 /// Freezes the backend while it writes the text, until it is too late for another try.
+#[cfg(unix)]
 fn changed_while_saving() {
     let folder = empty_folder("slow");
     let file = folder.join("file.txt");
@@ -295,13 +318,13 @@ fn changed_while_saving() {
             fs::write(&file, "old").unwrap();
             let id = interface.request(save_request(&file, &ours, Some(stamp("old"))));
             wait_for_writing(&file, 3);
-            signal(&child, "-STOP");
+            let frozen = freeze(&child);
             let is_frozen = names_in(&folder).len() == 2;
             if is_frozen {
                 fs::write(&file, change).unwrap();
                 thread::sleep(Duration::from_secs(1));
             }
-            signal(&child, "-CONT");
+            drop(frozen);
             let answer = interface.answer(id);
             assert!(!matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
             is_frozen && answer == right
@@ -334,13 +357,13 @@ fn link_while_saving() {
             let id = interface.request(save_request(&file, &ours, old.map(stamp)));
             let is_writing = || names_in(&folder).iter().any(|name| name.contains(".superedit-"));
             while !is_writing() && !interface.is_answered(id) {}
-            signal(&child, "-STOP");
+            let frozen = freeze(&child);
             let is_frozen = is_writing();
             if is_frozen {
                 let _ = fs::remove_file(&file);
                 std::os::unix::fs::symlink(&other, &file).unwrap();
             }
-            signal(&child, "-CONT");
+            drop(frozen);
             let answer = interface.answer(id);
             let is_right = match (&answer, &right) {
                 (Err(Failure::Failed(why)), Err(Failure::Failed(reason))) => why.contains(reason),
@@ -375,13 +398,13 @@ fn folder_link_while_saving() {
         fs::write(real.join("file.txt"), &old).unwrap();
         let id = interface.request(save_request(&real.join("file.txt"), &ours, Some(stamp(&old))));
         while !is_open() && !interface.is_answered(id) {}
-        signal(&child, "-STOP");
+        let frozen = freeze(&child);
         let is_frozen = is_open() && names_in(&real).len() == 1;
         if is_frozen {
             fs::rename(&real, &aside).unwrap();
             std::os::unix::fs::symlink(&other, &real).unwrap();
         }
-        signal(&child, "-CONT");
+        drop(frozen);
         let answer = interface.answer(id);
         let is_untouched = fs::read_to_string(other.join("file.txt")).unwrap() == old;
         let _ = fs::remove_file(&real);
@@ -395,14 +418,17 @@ fn folder_link_while_saving() {
 }
 
 /// Freezes the backend, so that more changes pile up in the system than it keeps for a program.
+#[cfg(target_os = "linux")]
 fn missed_changes() {
+    use protocol::Event;
+
     let home = git::Home::new("lost", "");
     let folder = home.repository("project");
     let (child, mut interface) = home.backend();
     interface.open(&folder, true);
     let limit: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap().trim().parse().unwrap();
 
-    signal(&child, "-STOP");
+    let frozen = freeze(&child);
     // Two files in turn, because the system counts equal changes in a row as one.
     for _ in 0..=limit {
         fs::write(folder.join("a"), "").unwrap();
@@ -412,7 +438,7 @@ fn missed_changes() {
     fs::create_dir(folder.join("made-meanwhile")).unwrap();
     // Nor does anybody say that this is no repository any more.
     fs::rename(folder.join(".git"), folder.with_file_name("gone")).unwrap();
-    signal(&child, "-CONT");
+    drop(frozen);
 
     // Once it hears this, all folders are watched again.
     interface.wait_for(|event| *event == Event::ChangesMissed);
