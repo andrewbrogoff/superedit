@@ -149,7 +149,8 @@ impl Workspace {
         let Some(known) = self.tree.open.get_mut(&path) else { return };
         match result {
             Ok(Response::Entries(mut entries)) => {
-                entries.retain(|entry| !is_temporary(&entry.name));
+                // A save should not make the tree flicker.
+                entries.retain(|entry| entry.is_dir || !protocol::is_temporary_save(Path::new(&entry.name)));
                 if known.as_ref() == Some(&entries) {
                     return; // Every open folder is listed again whenever the window gets the keyboard.
                 }
@@ -210,12 +211,6 @@ impl Workspace {
     fn leave_tree(&mut self, _: &LeavePanel, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_document(window, cx);
     }
-}
-
-/// Whether this is a file that exists only while a save is under way. Showing it would make the tree flicker.
-pub(crate) fn is_temporary(name: &str) -> bool {
-    let number = name.starts_with('.').then(|| name.rsplit_once(".superedit-")).flatten().map(|(_, number)| number);
-    number.is_some_and(|number| number.parse::<u32>().is_ok())
 }
 
 /// The keyboard and the mouse.

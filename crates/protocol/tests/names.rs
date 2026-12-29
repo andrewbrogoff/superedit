@@ -19,3 +19,26 @@ fn a_name_stays_inside_the_folder_and_can_be_used_on_windows() {
     }
     assert!(protocol::tree_path(root, Path::new("project2/a")).is_err());
 }
+
+#[test]
+fn temporary_saves_match_only_the_names_the_writer_produces() {
+    let long = "🍎".repeat(50);
+    let file = protocol::temporary_save_name(&format!("{long}x"), u32::MAX);
+    assert_eq!(file, format!(".{long}.superedit-4294967295"));
+    for name in [file.as_str(), "src/.a.superedit-0", "..a.superedit-0.superedit-1", ".file.superedit-.superedit-0"] {
+        assert!(protocol::is_temporary_save(Path::new(name)), "{name}");
+    }
+    for name in [
+        "",
+        ".superedit-0",
+        "..superedit-0",
+        "a.superedit-0",
+        ".a.superedit-01",
+        ".a.superedit-+1",
+        ".a.superedit-4294967296",
+        ".a.superedit-1/test.py",
+        &format!(".{long}x.superedit-0"),
+    ] {
+        assert!(!protocol::is_temporary_save(Path::new(name)), "{name}");
+    }
+}

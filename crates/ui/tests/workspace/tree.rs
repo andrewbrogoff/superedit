@@ -262,9 +262,15 @@ fn a_folder_that_cannot_be_opened_says_why_but_one_that_is_deleted_just_goes() {
 /// These files exist only while something is saved. Showing them would make the tree flicker.
 #[test]
 fn the_temporary_file_of_a_save_is_not_shown() {
-    let fake = Fake::with_files(&[(".a.superedit-0", ""), (".a.superedit-x", ""), (".hidden", "")]);
+    let fake = Fake::with_files(&[
+        (".a.superedit-0", ""),
+        (".a.superedit-x", ""),
+        (".hidden", ""),
+        (".dir.superedit-1/file", ""),
+    ]);
     let mut screen = fake.open(&empty_folder("tree"));
     assert!(!screen.sees("tree:.a.superedit-0"));
+    assert!(screen.sees("tree:.dir.superedit-1"));
     assert!(screen.sees("tree:.a.superedit-x") && screen.sees("tree:.hidden"));
 }
 

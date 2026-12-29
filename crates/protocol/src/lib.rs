@@ -50,6 +50,22 @@ fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::E
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
+/// A temporary name for a save, given the target's file name without the folder.
+/// Fifty characters take at most 200 bytes, leaving room for the suffix within the 255-byte limit.
+pub fn temporary_save_name(name: &str, number: u32) -> String {
+    format!(".{name:.50}.superedit-{number}")
+}
+
+/// Whether the final component of a path has the form produced by [`temporary_save_name`].
+pub fn is_temporary_save(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
+    let Some((target, number)) = name.strip_prefix('.').and_then(|rest| rest.rsplit_once(".superedit-")) else {
+        return false;
+    };
+    // Rebuild the name to exclude signs, leading zeroes and overlong prefixes.
+    !target.is_empty() && number.parse().is_ok_and(|number| temporary_save_name(target, number) == name)
+}
+
 /// A name to make in the tree, relative to the open folder. Both processes check this before using it.
 /// The backend must also keep links on disk from leading out of the folder.
 pub fn tree_path<'a>(root: &std::path::Path, path: &'a std::path::Path) -> io::Result<&'a std::path::Path> {
