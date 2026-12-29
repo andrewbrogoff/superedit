@@ -444,6 +444,16 @@ fn every_key_goes_to_the_program_and_none_to_the_window() {
     assert_eq!((story.screen.text(), story.fake.saves().len()), (TEXT.into(), 0));
 }
 
+/// A terminal needs Tab for completion even on systems that send no text with the key.
+#[test]
+fn tab_reaches_the_shell_without_a_text_event() {
+    let (mut story, id) = Story::with_shell();
+    let keystroke = Keystroke::parse("tab").unwrap();
+    let event = gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+    story.screen.cx.update(|window, cx| window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx));
+    assert_eq!(story.typed(id), "\t");
+}
+
 #[test]
 fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
     let (mut story, id) = Story::with_shell();
@@ -1084,6 +1094,9 @@ fn round_corners_go_to_two_sides() {
             shown.corners.iter().any(|corner| (corner.x - end.x).abs() < px(1.1) && (corner.y - end.y).abs() < px(1.1))
         };
         assert!(has(x, 0.5) && has(0.5, y), "{corner} {:?}", shown.corners);
+        // The curve starts one radius from the centre, on the side of the vertical stroke.
+        let turn = (y - 0.5) * (CELL.width / CELL.height);
+        assert!(has(0.5, 0.5 + turn) && !has(0.5, 0.5 - turn), "{corner} {:?}", shown.corners);
         assert!(!has(1.0 - x, 0.5) && !has(0.5, 1.0 - y), "{corner} {:?}", shown.corners);
         assert_eq!(shown.letters(), []);
     }

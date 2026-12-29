@@ -23,6 +23,8 @@ exclude_re = [
     # These only differ when the clock shows exactly the limit.
     'replace > with >= in wait_until$',
     'replace < with <= in Guard::run$',
+    # An opening would have to have exactly the timestamp of the later write on the background thread.
+    'replace > with >= in OnDisk::write_folder$',
     # No two of these flags share a bit.
     'replace \| with \^ in Place::create_with_mode$',
     # The file that this flag is for gets no text here.

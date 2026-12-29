@@ -157,7 +157,9 @@ impl Grid {
                     below.into_iter().for_each(|run| self.paint_run(row, run, Some(colour), window, cx));
                 });
             }
-            _ => window.paint_quad(outline(place, caret, BorderStyle::Solid)),
+            CursorShape::Beam | CursorShape::Underline | CursorShape::Block | CursorShape::HollowBlock => {
+                window.paint_quad(outline(place, caret, BorderStyle::Solid));
+            }
         }
     }
 }
