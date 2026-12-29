@@ -13,6 +13,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use text::{Buffer, Point};
 
+mod check;
+use check::check;
+
 const POLL: Duration = Duration::from_millis(500);
 /// Three chances for a busy window to answer. After that a fresh one is quicker.
 const PATIENCE: Duration = Duration::from_millis(1500);
@@ -186,7 +189,7 @@ impl Inbox {
 
     fn request(&self, path: &Path) -> io::Result<Option<(OpenFile, bool)>> {
         let file: Option<OpenFile> = serde_json::from_slice(&read(path)?)?;
-        file.map(|file| check(&self.folder, &file).map(|missing| (file, missing))).transpose()
+        file.map(|file| check(&self.folder, Path::new(&file.path)).map(|missing| (file, missing))).transpose()
     }
 
     fn requests(directory: &Path) -> io::Result<impl Iterator<Item = PathBuf>> {
@@ -331,32 +334,12 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
     let Some((root, window)) = best else { return Ok(false) };
     let Some((file, path)) = target else { return window.post(None) };
     let file = file.in_window(&window.folder, &root, &path)?;
-    check(&window.folder, &file)?;
+    check(&window.folder, Path::new(&file.path))?;
     if window.post(Some(&file))? {
         return Ok(true);
     }
-    check(&window.folder, &file)?;
+    check(&window.folder, Path::new(&file.path))?;
     Ok(false)
-}
-
-/// The sender cannot vouch for the path. Check both its spelling and where it leads, including the parent of a new file.
-fn check(folder: &Path, file: &OpenFile) -> io::Result<bool> {
-    let path = Path::new(&file.path);
-    protocol::tree_path(folder, path)?;
-    let missing = match path.symlink_metadata() {
-        Ok(_) if path.metadata()?.is_file() => false,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(error) => return Err(error),
-        _ => return Err(io::ErrorKind::InvalidInput.into()),
-    };
-    let real = if missing { path.parent().unwrap() } else { path };
-    if !folder.is_dir() {
-        return Err(io::Error::other("the open folder is gone"));
-    }
-    if !real.canonicalize()?.starts_with(folder.canonicalize()?) {
-        return Err(io::Error::other("it leads out of the open folder"));
-    }
-    Ok(missing)
 }
 
 impl Workspace {
@@ -377,7 +360,7 @@ impl Workspace {
                         let mut files = pending
                             .into_iter()
                             .map(|file| {
-                                let result = check(Path::new(&folder), &file);
+                                let result = check(Path::new(&folder), Path::new(&file.path));
                                 (file, result)
                             })
                             .collect();

@@ -76,6 +76,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "file_handoff"
+path = "fuzz_targets/file_handoff.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "printed"
 path = "fuzz_targets/printed.rs"
 test = false

@@ -35,6 +35,21 @@ fn a_new_window_prefers_the_deepest_recent_folder_and_keeps_the_file_name() {
 }
 
 #[test]
+fn a_file_request_rejects_a_directory_and_preserves_lookup_errors() {
+    use std::io::ErrorKind;
+
+    let (state, inbox, _lock) = listening("running-directory");
+    let refusal = |path: &Path| {
+        let file = OpenFile { path: path.display().to_string(), point: None };
+        running::send(&state, None, Some(&file)).unwrap_err().kind()
+    };
+    assert_eq!(refusal(&inbox), ErrorKind::InvalidInput);
+    assert_eq!(refusal(&inbox.join("folder/child")), ErrorKind::NotADirectory);
+    #[cfg(unix)]
+    assert_eq!(refusal(&inbox.join("x".repeat(4096))), ErrorKind::InvalidFilename);
+}
+
+#[test]
 fn a_stuck_window_does_not_get_a_file_that_the_caller_has_taken_back() {
     let (state, inbox, _lock) = listening("running-stuck");
     let relative = OpenFile { path: "src/file".into(), point: None };

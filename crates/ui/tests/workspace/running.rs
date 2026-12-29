@@ -117,7 +117,14 @@ fn a_request_cannot_escape_the_folder_or_create_a_file_on_disk() {
     let fake = Fake::default();
     let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
     screen.click("button:Do not trust");
-    let bad = [outside.clone(), root.join("../other"), "relative".into(), root.clone()];
+    let bad = [
+        outside.clone(),
+        root.join("../other"),
+        "relative".into(),
+        root.clone(),
+        root.join("new/"),
+        root.join("new/."),
+    ];
     #[cfg(unix)]
     let bad = {
         let link = root.join("link");
