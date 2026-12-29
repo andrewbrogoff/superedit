@@ -298,7 +298,8 @@ impl Workspace {
             return self.try_move(cx);
         }
         if pending.identity.is_some() {
-            self.ask(Request::Identity { path: pending.to.clone() }, Asked::CheckMove, cx);
+            let request = Request::CheckMove { from: pending.from.clone(), to: pending.to.clone() };
+            self.ask(request, Asked::CheckMove, cx);
         } else {
             self.moved(Err(Failure::Stale), true, window, cx);
         }

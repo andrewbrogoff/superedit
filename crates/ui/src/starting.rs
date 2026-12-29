@@ -244,7 +244,7 @@ impl Workspace {
         for editor in &self.editors {
             editor.update(cx, |editor, _| {
                 let document = &editor.document;
-                files.extend(document.path().map(|path| (path.to_owned(), document.stamp())));
+                files.extend(document.path().map(|path| (path.to_owned(), document.disk_stamp())));
                 // What was typed since the save is not in the file.
                 editor.started_with = is_debugged.then(|| document.saved_state());
             });

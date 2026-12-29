@@ -10,6 +10,7 @@
 //! history/5d1f09c2ab734e60        the repository. The name stands for the path of the opened folder, which is in its `config`
 //! history/5d1f09c2ab734e60.lock   locked by the window that changes it. Outside, so that the repository can be deleted. Its time
 //!                                 says when a recording last worked
+//! history/5d1f09c2ab734e60.open   locked by all windows that have the folder open, so that no other window deletes the repository
 //! ```
 //!
 //! It has limits, see [`History::delete_old`], [`History::make_room`] and [`forget_unused`].
@@ -76,6 +77,8 @@ pub struct History {
     real_state: PathBuf,
     /// Where Git keeps the copies.
     store: PathBuf,
+    #[expect(dead_code, reason = "dropping it lets go of the lock")]
+    in_use: File,
 }
 
 impl History {
@@ -89,11 +92,15 @@ impl History {
         forget_unused(&all);
         let real_root = real_path(folder)?;
         let name = format!("{:016x}", Stamp::of(real_root.as_os_str().as_encoded_bytes()));
+        let store = all.join(name);
+        let in_use = lock_file(&store, "open").map_err(failed)?;
+        in_use.lock_shared().map_err(failed)?;
         let history = Self {
             opened: Repo { root: folder.into() },
             real: Repo { root: real_root },
             real_state: real_path(state)?,
-            store: all.join(name),
+            store,
+            in_use,
         };
         history.lock()?;
         Ok(history)
@@ -207,14 +214,10 @@ impl History {
 
     /// Waits until no other window changes the store, and keeps them out until the result is dropped. Then makes sure that there is one.
     fn lock(&self) -> Result<File, Failure> {
-        // To empty it would change its time.
-        let mut options = File::options();
-        let lock = options.create(true).truncate(false).write(true).open(self.store.with_extension("lock"));
-        let lock = lock.map_err(failed)?;
+        let lock = lock_file(&self.store, "lock").map_err(failed)?;
         lock.lock().map_err(failed)?;
         self.clean_up_after_killed_git();
-        // Each time, because the first time may have been interrupted, or another window has deleted a history that was not used for so
-        // long. With `SETTINGS`, it changes nothing that is complete.
+        // Each time, because the first time may have been interrupted. With `SETTINGS`, it changes nothing that is complete.
         self.git(&["init", "--quiet", "--template=", "--initial-branch=history"], b"")?;
         fs::create_dir_all(self.store.join("info")).map_err(failed)?;
         fs::write(self.store.join("info/attributes"), ATTRIBUTES).map_err(failed)?;
@@ -268,8 +271,6 @@ impl History {
         if allowed.len() > MOST_FILES {
             return Err(self.refusal("it has more than 100,000 files"));
         }
-        // Git can still list what is behind a link by now, or in a repository of its own. It does not know what that one ignores.
-        let is_foreign = |folder: &Path| folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok();
         let mut is_elsewhere = HashMap::new();
         allowed.retain(|name| {
             let path = root.join(name);
@@ -282,6 +283,7 @@ impl History {
             let folder = path.parent().map(Path::to_path_buf);
             let mut folders = path.ancestors().skip(1).take_while(|folder| folder != root);
             is_file
+                && !is_of_a_save(&path)
                 && !path.starts_with(&self.real_state)
                 && !*is_elsewhere.entry(folder).or_insert_with(|| folders.any(is_foreign))
         });
@@ -486,14 +488,21 @@ impl History {
     }
 }
 
-/// Deletes each history to which nothing was recorded for so long, because its folder may be gone. What cannot be deleted now is tried
-/// again when the next folder is opened.
+/// Opens the file beside a store that is there to be locked, and makes it if there is none.
+fn lock_file(store: &Path, ending: &str) -> io::Result<File> {
+    // To empty it would change its time. Some network disks let only a reader share a lock, and only a writer have it alone.
+    File::options().create(true).truncate(false).read(true).write(true).open(store.with_extension(ending))
+}
+
+/// Deletes each history to which nothing was recorded for so long, because its folder may be gone. If a window has the folder open, its
+/// next recording needs the last one, or the text before that change would be lost. What cannot be deleted now is tried again when the
+/// next folder is opened.
 fn forget_unused(all: &Path) {
     for path in fs::read_dir(all).into_iter().flatten().flatten().map(|entry| entry.path()) {
-        // The lock itself stays, because another window can be waiting for it.
+        // The locks themselves stay, because another window can be waiting for one.
         if path.extension().is_some_and(|ending| ending == "lock")
-            && let Ok(lock) = File::open(&path)
-            && lock.try_lock().is_ok()
+            && let Ok(in_use) = lock_file(&path, "open")
+            && in_use.try_lock().is_ok()
             && age(&path).is_some_and(|age| age >= LONGEST)
         {
             let _ = fs::remove_dir_all(path.with_extension(""));
@@ -516,6 +525,20 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
         return Ok(text.replacen(r"\\?\UNC\", r"\\", 1).trim_start_matches(r"\\?\").into());
     }
     Ok(real)
+}
+
+/// Whether a file has the name that the backend gives a text on its way to the disk, such as `.main.rs.superedit-0`: see its
+/// `save.rs`. A recording can run just then, and on a slow disk the file is there for a while. It is none of the user's.
+fn is_of_a_save(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let number = name.strip_prefix('.').and_then(|rest| rest.rsplit_once(".superedit-"));
+    // `01` and `+1` are numbers too, but no save counts like that.
+    number.is_some_and(|(_, number)| number.parse::<u32>().is_ok_and(|parsed| parsed.to_string() == number))
+}
+
+/// Whether Git does not list what is in a folder: it is a link, or a repository of its own, and Git does not know what that one ignores.
+fn is_foreign(folder: &Path) -> bool {
+    folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok()
 }
 
 /// Whether a warning is about a `.gitignore` of the project that is a link. Git never follows one, so nothing is missing without it.

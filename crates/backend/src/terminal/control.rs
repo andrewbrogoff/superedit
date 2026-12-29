@@ -281,6 +281,8 @@ impl Control {
             Ok(exit) => (exit.exit_status(), exit.terminating_signal(), Ok(())),
             Err(error) => (None, None, Err(error)),
         };
+        let mut tail = Vec::new();
+        let mut truncated = false;
         let left = terminal.stop(|terminal, time| {
             let end = Instant::now() + time;
             loop {
@@ -288,14 +290,35 @@ impl Control {
                 if rest.is_zero() {
                     break;
                 }
-                if result.is_ok() {
+                if result.is_ok() && tail.is_empty() && self.flow.room() > 0 {
                     result = self.step(terminal, Some(rest)).map(drop);
-                } else if terminal.wait(None, &mut [0; MOST_IN_PIECE], &[], Some(rest)).is_err() {
-                    thread::sleep(rest);
+                    continue;
+                }
+                if result.is_ok() {
+                    result = self.commands(terminal);
+                }
+                // A job can block writing its last message before it saves. Drain even after the buffer fills.
+                let mut bytes = [0; MOST_IN_PIECE];
+                match terminal.wait(None, &mut bytes, &[], Some(rest)) {
+                    Ok(Activity { read: Some(count), .. }) if result.is_ok() => {
+                        let keep = count.min(MOST_AFTER_END - tail.len());
+                        tail.extend_from_slice(&bytes[..keep]);
+                        truncated |= keep < count;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if result.is_ok() {
+                            result = Err(error);
+                        }
+                        thread::sleep(rest);
+                    }
                 }
             }
         });
-        let mut bytes_left = MOST_AFTER_END;
+        let mut bytes_left = MOST_AFTER_END - tail.len();
+        if result.is_ok() {
+            result = self.send_tail(&mut terminal, &tail);
+        }
         while result.is_ok() && !terminal.is_drained() && bytes_left != 0 {
             match self.step(&mut terminal, Some(QUIET)) {
                 // Nothing came although there was room for it, so the last output is through.
@@ -308,7 +331,7 @@ impl Control {
         if let Some(signal) = signal {
             reasons.push(format!("Ended by signal {signal}"));
         }
-        if bytes_left == 0 && !terminal.is_drained() {
+        if truncated || bytes_left == 0 && !terminal.is_drained() {
             reasons
                 .push("A program that goes on without the shell printed more than 1 MiB. The rest was left out".into());
         }
@@ -320,9 +343,30 @@ impl Control {
         (code, reasons.join(". "))
     }
 
-    /// Does what the window has asked for, then waits until something happens, but no longer than `limit`. An error ends the terminal
-    /// at once. It has no text if the user wanted that.
-    pub(super) fn step(&mut self, terminal: &mut Terminal, limit: Option<Duration>) -> io::Result<Activity> {
+    /// Send the bytes saved during shutdown before reading any more from the terminal.
+    #[cfg(unix)]
+    fn send_tail(&mut self, terminal: &mut Terminal, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            self.commands(terminal)?;
+            let count = self.flow.room().min(bytes.len());
+            if count == 0 {
+                if can_read(&self.socket, Instant::now() + QUIET)? {
+                    let _ = self.socket.read(&mut [0; 256])?;
+                }
+            } else {
+                self.output(&bytes[..count]);
+                bytes = &bytes[count..];
+            }
+        }
+        Ok(())
+    }
+
+    fn output(&mut self, bytes: &[u8]) {
+        self.flow.sent(bytes.len());
+        let _ = self.send.send(ToUi::Event(Event::TerminalOutput { id: self.id, bytes: bytes.into() }));
+    }
+
+    fn commands(&mut self, terminal: &mut Terminal) -> io::Result<()> {
         if self.shared.is_stopped.load(Relaxed) {
             return Err(Error::other(""));
         }
@@ -353,13 +397,19 @@ impl Control {
         for answer in self.questions.try_iter() {
             let _ = answer.send(terminal.programs());
         }
+        Ok(())
+    }
+
+    /// Does what the window has asked for, then waits until something happens, but no longer than `limit`. An error ends the terminal
+    /// at once. It has no text if the user wanted that.
+    pub(super) fn step(&mut self, terminal: &mut Terminal, limit: Option<Duration>) -> io::Result<Activity> {
+        self.commands(terminal)?;
         let mut output = [0; MOST_IN_PIECE];
         let output = &mut output[..self.flow.room()];
         let activity = terminal.wait(Some(&self.socket), output, self.input.as_slices().0, limit)?;
         self.input.drain(..activity.written);
         if let Some(count @ 1..) = activity.read {
-            self.flow.sent(count);
-            let _ = self.send.send(ToUi::Event(Event::TerminalOutput { id: self.id, bytes: output[..count].into() }));
+            self.output(&output[..count]);
         }
         #[cfg(unix)]
         if activity.control {

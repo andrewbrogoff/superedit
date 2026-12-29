@@ -173,7 +173,7 @@ impl Dispatcher {
                 worker.run(id, self.terminals.running(terminals));
             }
             Request::OpenFolder { path, trusted, history } => self.open_folder(id, path, trusted, history),
-            Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
+            Request::Create { .. } | Request::Move { .. } | Request::CheckMove { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
                 self.files.run(id, move || {
