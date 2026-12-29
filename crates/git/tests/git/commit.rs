@@ -328,7 +328,9 @@ fn a_stopped_hook_brings_back_what_it_has_put_away() {
         sandbox.write("file", "staged\nnot staged\n");
         let put_away = "git diff > .git/away; git checkout --quiet -- file";
         let bring_back = "sleep 0.3; git apply .git/away; exit 1";
-        let hook = format!("exec > /dev/null 2>&1; {put_away}; trap '{bring_back}' INT; echo > started; sleep 60");
+        // The shell defers its trap until the child exits, so Ctrl+C must reach both.
+        let hook =
+            format!("exec > /dev/null 2>&1; {put_away}; trap '{bring_back}' INT; (echo > started; exec sleep 60)");
         sandbox.hook("pre-commit", &hook);
         assert_eq!(stopped_commit(&sandbox), (Some(false), String::new()));
         assert!(fs::metadata(sandbox.path(".git/away")).unwrap().len() > 0);
