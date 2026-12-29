@@ -117,10 +117,10 @@ fn a_thousand_requests_while_a_window_exits() {
                 let file: OpenFile = serde_json::from_slice(&bytes).unwrap();
                 let id = Path::new(&file.path).file_name().unwrap().to_str().unwrap().parse::<usize>().unwrap();
                 if id == 0 {
-                    // Give this request back at the caller's deadline. Either deletion can win.
+                    // Give this request back at the caller's deadline. Either side can take the lock first.
                     thread::sleep(Duration::from_millis(1500));
                 }
-                if fs::remove_file(path).is_ok() {
+                if inbox::accept(&path).is_ok() {
                     assert!(!std::mem::replace(&mut accepted[id], true));
                     count += 1;
                 }
@@ -138,6 +138,30 @@ fn a_thousand_requests_while_a_window_exits() {
     assert_eq!(total, 1000);
 }
 
+#[test]
+fn a_failed_withdrawal_is_not_an_answer_from_the_window() {
+    let (state, inbox, _lock) = listening("running-blocked");
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| running::send(&state, Some(&state), None));
+        let request = wait_for_request(&inbox, &sender);
+        let held = File::options().read(true).write(true).open(&request).unwrap();
+        held.lock().unwrap();
+        assert_eq!(sender.join().unwrap().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert!(request.is_file());
+    });
+}
+
+fn wait_for_request(inbox: &Path, sender: &thread::ScopedJoinHandle<'_, std::io::Result<bool>>) -> std::path::PathBuf {
+    let start = Instant::now();
+    loop {
+        if let Some(path) = requests(inbox).next() {
+            return path;
+        }
+        assert!(!sender.is_finished() && start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_temporary_denial_does_not_decide_who_took_the_request() {
@@ -147,14 +171,7 @@ fn a_temporary_denial_does_not_decide_who_took_the_request() {
     for accept in [true, false] {
         thread::scope(|scope| {
             let sender = scope.spawn(|| running::send(&state, Some(&state), None));
-            let start = Instant::now();
-            let request = loop {
-                if let Some(path) = requests(&inbox).next() {
-                    break path;
-                }
-                assert!(!sender.is_finished() && start.elapsed() < Duration::from_secs(10));
-                thread::sleep(Duration::from_millis(2));
-            };
+            let request = wait_for_request(&inbox, &sender);
             // Deny access during polling, then in a second run through the first withdrawal attempt.
             let original = inbox.metadata().unwrap().permissions();
             fs::set_permissions(&inbox, fs::Permissions::from_mode(0o600)).unwrap();
@@ -162,7 +179,7 @@ fn a_temporary_denial_does_not_decide_who_took_the_request() {
             fs::set_permissions(&inbox, original).unwrap();
             if accept {
                 assert!(!sender.is_finished());
-                fs::remove_file(&request).unwrap();
+                inbox::accept(&request).unwrap();
             }
             assert_eq!(sender.join().unwrap().unwrap(), accept);
             assert!(!request.try_exists().unwrap());

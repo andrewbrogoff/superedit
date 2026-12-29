@@ -78,7 +78,8 @@ are small files that all windows share. A thread of its own writes
 them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
 is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
 Each open folder also has a directory under `windows` for requests from the command line. One thread checks it every 500 ms.
-The window takes a request by deleting it. After 1.5 seconds the caller tries to delete it too and opens its own window if it wins.
+The window takes a request by locking the file and deleting it while locked. After 1.5 seconds the caller tries the same steps
+and opens its own window if it wins.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.

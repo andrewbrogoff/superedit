@@ -39,7 +39,7 @@ fn requested_path(state: &Path, inbox: &Path, file: &Path) -> PathBuf {
         let sent = loop {
             if let Some(path) = requests(inbox).next() {
                 let file: OpenFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-                fs::remove_file(path).unwrap();
+                inbox::accept(&path).unwrap();
                 break file;
             }
             assert!(!sender.is_finished());

@@ -1,5 +1,5 @@
 //! Pass a command-line request to the window that already has the folder open. Only that window knows unsaved text.
-//! Each window watches a private directory. Taking a request and withdrawing it compete to delete the same file.
+//! Each window watches a private directory. Taking a request and withdrawing it compete for a lock on the request file.
 
 use crate::{Document, Workspace, workspace::Goal};
 use futures::{StreamExt, channel::mpsc};
@@ -37,6 +37,14 @@ fn random_name() -> String {
 
 fn window_name(name: &str) -> bool {
     name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+// Windows can let two callers mark a file for deletion. Hold the lock through deletion by name.
+fn claim(request: &Path) -> io::Result<()> {
+    // Some network filesystems require write access for an exclusive lock.
+    let file = File::options().read(true).write(true).open(request)?;
+    file.try_lock()?;
+    fs::remove_file(request)
 }
 
 fn regular(path: &Path) -> bool {
@@ -117,7 +125,7 @@ impl Inbox {
         }
     }
 
-    // A free "lock" means the window is gone. A free "folder" means no caller still waits for a deletion.
+    // A free "lock" means the window is gone. A free "folder" means no caller still waits for an answer.
     fn sweep(directory: PathBuf, lock: Option<File>, guard: Option<File>) {
         if guard.as_ref().is_some_and(|guard| guard.try_lock().is_err()) {
             return;
@@ -150,23 +158,26 @@ impl Inbox {
             return Ok(false);
         }
         let start = Instant::now();
-        // A failed poll does not say who took the request. Only deletion decides.
+        // A failed poll does not say who took the request. Only deletion under the lock decides.
         while let Some(left) = PATIENCE.checked_sub(start.elapsed()) {
             if let Ok(false) = request.try_exists() {
                 break;
             }
             thread::sleep(left.min(Duration::from_millis(15)));
         }
-        // Windows can deny access while the window's deletion finishes. Keep the guard until we know.
-        let mut removed = fs::remove_file(&request);
+        // The other side can hold the lock or have a deletion pending. Keep the guard until we know.
+        let mut withdrawn = claim(&request);
         for delay in [15, 30, 60, 120, 240] {
-            if !removed.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
+            if !withdrawn
+                .as_ref()
+                .is_err_and(|error| matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock))
+            {
                 break;
             }
             thread::sleep(Duration::from_millis(delay));
-            removed = fs::remove_file(&request);
+            withdrawn = claim(&request);
         }
-        match removed {
+        match withdrawn {
             Ok(()) => Ok(false),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),
@@ -212,7 +223,7 @@ impl Inbox {
                 break;
             }
             let Ok(file) = self.request(&path) else {
-                // Deletion tells a caller we accepted. Clear damaged files only when no caller is waiting.
+                // A missing request tells a caller we accepted. Clear damaged files only when no caller is waiting.
                 if let Ok(guard) = File::options().read(true).write(true).open(self.directory.join("folder"))
                     && guard.try_lock().is_ok()
                 {
@@ -221,7 +232,7 @@ impl Inbox {
                 continue;
             };
             // The caller may have taken it back while we checked.
-            if fs::remove_file(path).is_ok() {
+            if claim(&path).is_ok() {
                 files.extend(file.map(|(file, missing)| (file, Ok(missing))));
                 activate = true;
             }

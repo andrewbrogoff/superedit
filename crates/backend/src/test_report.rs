@@ -12,6 +12,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::process::{self, Command};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::SystemTime;
 
 const PLUGIN: &str = include_str!("superedit_pytest.py");
@@ -49,7 +50,10 @@ impl Drop for PrivateFolder {
 impl TestReport {
     pub fn new(command: &mut Command, node_reporter: Option<&str>) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let folder = env::temp_dir().join(format!("superedit-tests-{}-{now}", process::id()));
+        // Two of the same process can ask within one tick of the clock.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Relaxed);
+        let folder = env::temp_dir().join(format!("superedit-tests-{}-{now}-{number}", process::id()));
         #[cfg_attr(windows, expect(unused_mut, reason = "on Windows, the folder for such files is private already"))]
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
