@@ -57,6 +57,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 3. The caller writes a small file and renames it into place. One thread looks every 500 ms and wakes the window only for requests.
    The window checks each path against its own folder, including where links lead. It takes a request only if it can delete it.
    It leaves invalid requests alone while a caller waits. After 1.5 seconds the caller tries the same deletion.
+   If access is denied while the window finishes deleting, the caller retries for up to 465 ms before reporting the error.
    If the caller wins it checks the path again before opening its own window. If the window dies after
    taking a request and before showing the tab, ask again.
 4. A question keeps the keyboard. The window checks the waiting paths again when the question closes. In the active window,
