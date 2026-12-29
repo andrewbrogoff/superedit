@@ -109,7 +109,12 @@ impl TestRun {
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
             let all = cargo.is_none();
-            let forwarding = Arc::new(Mutex::new(Forwarding { send: Some(send.clone()), deadline: None }));
+            let forwarding = Arc::new(Mutex::new(Forwarding {
+                send: Some(send.clone()),
+                ended: None,
+                remaining: 1 << 20,
+                waited: Duration::ZERO,
+            }));
             let to_window = Arc::clone(&forwarding);
             let reader = thread::spawn(move || {
                 let forward = |event| to_window.lock().expect(NEVER_POISONED).forward(event);
@@ -130,7 +135,7 @@ impl TestRun {
             drop(is_running);
             // It fails only if the thread has panicked. Then the end of the report is missing, and the window says so.
             let _ = results.map(JoinHandle::join);
-            let (start, tests) = wait_for_output(&forwarding, || is_open.strong_count() == 0)
+            let (start, tests) = wait_for_output(&forwarding, &is_stopped, || is_open.strong_count() == 0)
                 .then(|| reader.join().ok())
                 .flatten()
                 .unwrap_or_default();
@@ -333,31 +338,46 @@ const NEVER_POISONED: &str = "no code panics while holding this lock";
 /// The same lock covers sending and giving up on the pipe, so the end cannot overtake a send.
 struct Forwarding {
     send: Option<SyncSender<ToUi>>,
-    deadline: Option<Instant>,
+    ended: Option<Instant>,
+    remaining: usize,
+    waited: Duration,
 }
 
 impl Forwarding {
     fn forward(&mut self, event: Event) {
-        if let Some(send) = &self.send {
-            let before = Instant::now();
-            tell(send, event);
-            // Time spent waiting for room in the window's queue says nothing about an open pipe.
-            if let Some(deadline) = &mut self.deadline {
-                *deadline += before.elapsed();
-            }
+        let Some(send) = &self.send else { return };
+        if self.ended.is_some()
+            && let Event::Output { text } = &event
+        {
+            // Bound the tail as for terminals. A detached child can still be filling the pipe.
+            let Some(left) = self.remaining.checked_sub(text.len()) else {
+                self.send = None;
+                return;
+            };
+            self.remaining = left;
+        }
+        let before = Instant::now();
+        tell(send, event);
+        if self.ended.is_some() {
+            self.waited += before.elapsed();
         }
     }
 }
 
 /// A program that has left the group can hold the pipe open for ever, even printing all the while.
-fn wait_for_output(forwarding: &Mutex<Forwarding>, finished: impl Fn() -> bool) -> bool {
+fn wait_for_output(forwarding: &Mutex<Forwarding>, stopped: &AtomicBool, finished: impl Fn() -> bool) -> bool {
     loop {
         let mut forwarding = forwarding.lock().expect(NEVER_POISONED);
+        if forwarding.send.is_none() {
+            return false;
+        }
         if finished() {
             return true;
         }
-        let deadline = forwarding.deadline.get_or_insert_with(|| Instant::now() + LAST_WORDS);
-        if Instant::now() >= *deadline {
+        // Cargo can send thousands of short lines at exit. Limit how long they can hold us up, not how many fit.
+        let wait = if stopped.load(SeqCst) { Duration::ZERO } else { forwarding.waited.min(Duration::from_secs(10)) };
+        let ended = forwarding.ended.get_or_insert_with(Instant::now);
+        if ended.elapsed().saturating_sub(wait) >= LAST_WORDS {
             forwarding.send = None;
             return false;
         }
