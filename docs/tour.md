@@ -459,7 +459,8 @@ What a recording does:
    In a folder without a repository, the store's Git makes the list, by the same rules. If Git cannot read a file that says what to ignore, nothing is recorded.
 3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
    Only what is in a folder that Git may not look into at the moment stays. `recheck` drops cached file details from the store's index for
-   the paths that changed. On opening the folder, after a failed recording, or when the list is missing or too long, it does this for all paths.
+   the paths that changed. It also checks spellings that differ only in case. On opening the folder, after a failed recording, or when
+   the list is missing, too long or has an unfamiliar non-ASCII spelling, it does this for all paths.
    Then `git diff` checks their contents even when a replacement has the same size and timestamps.
    Changed files and new ones go to `git update-index`. Files that cannot be opened are left out because Git would stop there.
    Before that, `make_room` looks at the size. If the new files do not fit into 1 GB, it deletes the older half of all recordings, again and again.
