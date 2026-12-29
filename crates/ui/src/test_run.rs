@@ -208,6 +208,14 @@ impl Workspace {
     /// Must be called for each file that has changed on disk.
     pub(crate) fn look_at_tests(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         let inside = self.path_inside(path);
+        // A file created while we save can be read by the tests. Remember its top-level name for a later deletion.
+        if let Some(tests) = &mut self.debugger.tests
+            && matches!(self.debugger.state, crate::debugger::State::Saving)
+            && stamp.is_some()
+            && let Some(top) = Path::new(&inside).iter().next().and_then(OsStr::to_str)
+        {
+            tests.names.insert(top.into());
+        }
         // News of what was saved for the tests comes only after their start.
         let is_known = self.debugger.started.is_same(path, stamp) == Some(true);
         let is_over = !self.debugger.is_active();
