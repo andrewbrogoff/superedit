@@ -451,7 +451,7 @@ Another folder gets another thread, and the old one records nothing new. When th
 What a recording does:
 
 1. `History::open` finds the store of a folder by a stamp of the folder's real path, or makes one. Only this user can read it.
-   It also deletes each history to which nothing was recorded for 30 days.
+   It also deletes each history to which nothing was recorded for 30 days, unless a window has its folder open.
 2. `record` refuses if the folder was opened through a link that leads somewhere else by now. Then it waits for the lock, so that two windows take turns.
    Once a day, `delete_old` deletes what was replaced more than 30 days ago, even if the folder has become too large to be recorded.
    A clock that is more than 30 days ahead makes that happen too early: only the newest recording of the open folder is left, and the histories that
