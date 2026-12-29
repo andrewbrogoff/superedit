@@ -65,8 +65,16 @@ impl Project {
     }
 
     fn superedit(&self) -> Command {
-        let packaged = std::env::var_os("SUPEREDIT_PROGRAM");
+        self.agent_command(false)
+    }
+
+    fn agent_command(&self, short_idle: bool) -> Command {
+        // Only the debug binary honours the one-second idle timeout. All other calls test the package when given.
+        let packaged = std::env::var_os("SUPEREDIT_PROGRAM").filter(|_| !short_idle);
         let mut command = Command::new(packaged.unwrap_or(env!("CARGO_BIN_EXE_superedit").into()));
+        if short_idle {
+            command.env("SUPEREDIT_TEST_SHORT_IDLE", "1");
+        }
         for variable in ["HOME", "USERPROFILE", "XDG_STATE_HOME", "LOCALAPPDATA"] {
             command.env(variable, &self.home);
         }
