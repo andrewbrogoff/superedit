@@ -446,6 +446,8 @@ impl Session {
             self.answer(question.id, Err(Failure::Failed(format!("{} was stopped.", self.server.name()))));
         }
         if self.process.is_ok() && self.initialized {
+            // A late refresh still needs its reply, but must not start another check or repeat stale problems.
+            self.reports_when_asked = false;
             self.call("shutdown", Value::Null, Purpose::Shutdown);
             // Other messages may still come before the answer, and can make us ask more. Only this answer counts.
             while self.calls.values().any(|call| matches!(call.purpose, Purpose::Shutdown))
