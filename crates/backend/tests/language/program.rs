@@ -87,7 +87,7 @@ fn main() {
         // Windows runs `zig.custom.exe`, and only `.exe` is taken off there.
         "zig" | "zig.custom" => {
             assert_eq!(arguments, ["version"]);
-            println!("0.17.1");
+            println!("{}", if Path::new("broken-zig").exists() { "unknown" } else { "0.17.1" });
             return;
         }
         "zls" if arguments == ["--version"] => {

@@ -1092,6 +1092,9 @@ fn round_corners_go_to_two_sides() {
             shown.corners.iter().any(|corner| (corner.x - end.x).abs() < px(1.1) && (corner.y - end.y).abs() < px(1.1))
         };
         assert!(has(x, 0.5) && has(0.5, y), "{corner} {:?}", shown.corners);
+        // The curve starts one radius from the centre, on the side of the vertical stroke.
+        let turn = (y - 0.5) * (CELL.width / CELL.height);
+        assert!(has(0.5, 0.5 + turn) && !has(0.5, 0.5 - turn), "{corner} {:?}", shown.corners);
         assert!(!has(1.0 - x, 0.5) && !has(0.5, 1.0 - y), "{corner} {:?}", shown.corners);
         assert_eq!(shown.letters(), []);
     }

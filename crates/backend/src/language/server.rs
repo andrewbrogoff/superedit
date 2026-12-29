@@ -271,7 +271,7 @@ impl Server {
         // Questions that arrived during this start get its answer too, unless they belong to another folder or to other tools.
         let waiting = {
             let mut news = self.inbox.news.lock().expect(NEVER_POISONED);
-            if news.folder.is_none() && !news.chose { std::mem::take(&mut news.questions) } else { Vec::new() }
+            if news.environment_changed() { Vec::new() } else { std::mem::take(&mut news.questions) }
         };
         if self.agent || self.missing.as_ref() != Some(&failure) {
             self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));

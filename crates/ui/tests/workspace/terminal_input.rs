@@ -168,6 +168,14 @@ impl Story {
     }
 }
 
+/// The system need not send a text event with Tab.
+#[test]
+fn tab_reaches_the_shell_without_a_text_event() {
+    let (mut story, id) = Story::on(OperatingSystem::Windows);
+    assert!(!story.leaves_to_system("tab", false));
+    assert_eq!(story.typed(id), "\t");
+}
+
 #[test]
 fn every_key_goes_to_the_program_and_none_to_the_window() {
     for (os, others) in
