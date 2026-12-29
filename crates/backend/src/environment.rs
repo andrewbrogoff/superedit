@@ -1,14 +1,27 @@
-//! Knows the tools of a project: for now which Python runs its files, and what other programs must be told to use the same one.
+//! Knows the tools of a project: which Python runs its files, which Rust builds them and whether Zig and ZLS agree.
 //!
-//! Language servers and the debugger all ask here, each time just before they start something, so they agree with each other, and a
-//! new environment counts from the next start on. No answer is kept, because finding it takes only a few looks at the disk.
+//! Language servers, the debugger and the terminal all ask here, each time just before they start something, so they agree with each other, and a
+//! new environment counts from the next start on.
 //! Nobody may ask before the user trusts the folder. See `Dispatcher` in `lib.rs`.
 
+mod rust;
+mod zig;
+
+pub use rust::toolchain;
+pub use zig::minimum_zig_version;
+
 use crate::files::read_start;
-use protocol::{Failure, Variables};
+use process_wrap::std::CommandWrap;
+use protocol::{Event, Failure, ToolCommand, Variables};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::thread;
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 /// What the programs of a project are started with. Nothing is set if they get what superedit itself was started with.
@@ -17,20 +30,131 @@ pub struct Environment {
     /// The program that runs the project's files.
     pub interpreter: Option<String>,
     pub variables: Variables,
+    /// Settings sent to a language server in its first message.
+    pub options: Option<serde_json::Value>,
     /// What the environment says about itself. If it is made again in the same place, for another version, only this is different.
     settings: Vec<u8>,
     /// The real folders of its libraries, without links. ty looks for them only when it starts, and a link can lead elsewhere later.
     libraries: BTreeSet<PathBuf>,
 }
 
-/// The environment for the language server with this name.
-///
-/// Ruff gets none. It neither runs Python nor looks for libraries, so a broken environment must not take it away.
-pub fn for_server(name: &str, folder: &Path) -> Result<Environment, Failure> {
+/// Only a start asks outside programs. The watcher can report thousands of unrelated changes during one build.
+pub fn for_server(
+    name: &str,
+    folder: &Path,
+    command: &ToolCommand,
+    cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(Event),
+) -> Result<(Environment, Option<String>), Failure> {
+    let check = Check { folder, cancelled, tell };
     match name {
-        "ty" => python(folder),
-        _ => Ok(Environment::default()),
+        "ty" => Ok((python(folder)?, None)),
+        "rust-analyzer" => rust::rust(command, &check),
+        "zls" => zig::zig(command, &check),
+        _ => Ok((Environment::default(), None)),
     }
+}
+
+/// What the user's shell gets in this folder. Nothing here can refuse a terminal, because the user may need this very one to repair what
+/// is broken. The Rust of the project is left to rustup, which looks at its pin each time. A choice made here would count more, also after a
+/// change of the pin and in the next project the user goes to.
+#[cfg_attr(windows, allow(dead_code, reason = "there is no terminal on Windows yet"))]
+pub fn for_terminal(folder: &Path) -> Variables {
+    let mut variables = python(folder).unwrap_or_default().variables;
+    if let Some(zig) = zig::for_terminal() {
+        // Behind the project's Python, which can be in the folder of this Zig too, and before the rest.
+        let inherited = env::var_os("PATH").unwrap_or_default();
+        let python = variables.iter().position(|(name, _)| *name == "PATH").map(|at| variables.remove(at).1);
+        let mut folders: Vec<_> = env::split_paths(python.as_ref().unwrap_or(&inherited)).collect();
+        folders.insert(folders.len() - env::split_paths(&inherited).count(), zig);
+        variables.extend(env::join_paths(folders).ok().or(python).map(|path| ("PATH", path)));
+    }
+    variables
+}
+
+impl Environment {
+    /// Whether a server needs to start again with different settings.
+    pub fn changed(&self, name: &str, folder: &Path, files: &BTreeSet<PathBuf>) -> bool {
+        let changed = |file: &str| files.contains(&folder.join(file));
+        match name {
+            "ty" => python(folder).as_ref() != Ok(self),
+            "rust-analyzer" => changed("rust-toolchain") || changed("rust-toolchain.toml"),
+            "zls" => changed("build.zig.zon"),
+            _ => false,
+        }
+    }
+}
+
+struct Check<'a> {
+    folder: &'a Path,
+    cancelled: &'a dyn Fn() -> bool,
+    tell: &'a dyn Fn(Event),
+}
+
+impl Check<'_> {
+    /// A wrapper may hang, flood either pipe or leave one open in another process.
+    fn run(&self, tool: &ToolCommand, args: &[&str]) -> Result<String, Failure> {
+        let failed = |error: io::Error| Failure::Failed(format!("Cannot check {}: {error}", tool.program));
+        let mut command = Command::new(&tool.program);
+        command
+            .args(&tool.args)
+            .args(args)
+            .current_dir(self.folder)
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut command = CommandWrap::from(command);
+        #[cfg(unix)]
+        command.wrap(process_wrap::std::ProcessGroup::leader());
+        #[cfg(windows)]
+        command.wrap(process_wrap::std::JobObject);
+        if (self.cancelled)() {
+            return Err(Failure::Stale);
+        }
+        let mut child = command.spawn().map_err(failed)?;
+        let group = child.id();
+        (self.tell)(Event::GroupStarted { group });
+        let too_long = Arc::new(AtomicBool::new(false));
+        let output = read_pipe(child.stdout().take().expect("stdout was piped"), too_long.clone());
+        let errors = read_pipe(child.stderr().take().expect("stderr was piped"), too_long.clone());
+        let start = Instant::now();
+        let result = loop {
+            let finished = output.is_finished() && errors.is_finished();
+            if too_long.load(Relaxed) || (self.cancelled)() || start.elapsed() >= Duration::from_secs(3) {
+                let _ = child.start_kill();
+                let _ = child.inner_mut().wait();
+                let reason = if too_long.load(Relaxed) { "the answer is too long" } else { "did not answer in time" };
+                break Err(io::Error::other(reason));
+            }
+            if finished && let Ok(Some(status)) = child.inner_mut().try_wait() {
+                let reader = if status.success() { output } else { errors };
+                break reader.join().expect("reading a pipe cannot panic").map(|text| (status, text));
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        (self.tell)(Event::GroupEnded { group });
+        let (status, text) = result.map_err(failed)?;
+        let text = text.trim_end();
+        if text.is_empty() {
+            return Err(Failure::Failed(format!("{} gave no answer.", tool.program)));
+        }
+        if !status.success() {
+            return Err(Failure::Failed(format!("{}: {text}", tool.program)));
+        }
+        Ok(text.into())
+    }
+}
+
+fn read_pipe(pipe: impl Read + Send + 'static, too_long: Arc<AtomicBool>) -> thread::JoinHandle<io::Result<String>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.take(8192).read_to_end(&mut bytes)?;
+        if bytes.len() == 8192 {
+            too_long.store(true, Relaxed);
+        }
+        String::from_utf8(bytes).map_err(io::Error::other)
+    })
 }
 
 /// Finds the Python that has the libraries of the project: the one of the environment in which superedit was started, or else of
@@ -74,9 +198,8 @@ pub fn python(folder: &Path) -> Result<Environment, Failure> {
         ))
     })?;
 
-    let inherited = env::var_os("PATH");
     // A folder with a `:` in its name cannot be on PATH. Its Python works all the same.
-    let path = env::join_paths(programs.into_iter().chain(inherited.iter().flat_map(env::split_paths))).ok();
+    let path = path_with(programs);
     let interpreter = Some(python.to_string_lossy().into_owned());
     let libraries = libraries(&place);
     let mut variables: Variables =
@@ -84,7 +207,12 @@ pub fn python(folder: &Path) -> Result<Environment, Failure> {
     if is_from_conda && env::var_os("VIRTUAL_ENV").is_some() {
         variables.push(("VIRTUAL_ENV", OsString::new())); // An empty one counts as none. ty would look only there otherwise.
     }
-    Ok(Environment { interpreter, variables, settings, libraries })
+    Ok(Environment { interpreter, variables, settings, libraries, options: None })
+}
+
+fn path_with(programs: Vec<PathBuf>) -> Option<OsString> {
+    let inherited = env::var_os("PATH");
+    env::join_paths(programs.into_iter().chain(inherited.iter().flat_map(env::split_paths))).ok()
 }
 
 /// The libraries are in `Lib/site-packages` on Windows, and elsewhere in a folder like `lib/python3.14/site-packages`.

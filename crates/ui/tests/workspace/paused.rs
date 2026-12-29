@@ -429,6 +429,7 @@ fn a_function_in_a_very_large_file_shows_its_line_too() {
     assert!(story.sees("front:b.py"));
     assert_eq!(story.screen.paused_line(), Some(0));
     story.screen.type_text("x").shows(crate::fake::LARGE);
+    story.fake.settle(&mut story.screen);
     let is_start = |message: &ToBackend| matches!(message, ToBackend::Sync(text) if text.path == path("b.py"));
     let is_sent = story.fake.state().received.iter().any(is_start);
     assert!(!is_sent, "language servers would find problems at the cut");

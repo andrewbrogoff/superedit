@@ -9,6 +9,8 @@
 
 mod roles;
 mod superedit;
+#[cfg(unix)]
+mod terminals;
 mod typist;
 
 use protocol::{Event, GitRequest, Request, Response, Side as Staged, ToBackend, ToUi, frame};
@@ -24,6 +26,16 @@ const PATIENCE: Duration = Duration::from_secs(60);
 fn main() {
     let arguments: Vec<_> = env::args().skip(1).collect();
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        #[cfg(unix)]
+        ["--terminal-child", ..] => {
+            let _connection = roles::report("starter");
+            let args = env::args_os().skip(2).collect::<Vec<_>>();
+            // On success exec does not return.
+            let _ = backend::terminal::child(&args);
+            std::process::exit(1);
+        }
+        #[cfg(unix)]
+        ["terminals"] => terminals::test(),
         ["--backend"] => ::superedit::run_backend(roles::backend_with_tools),
         ["interface"] => roles::interface(),
         ["silent interface"] => roles::silent_interface(),
@@ -68,6 +80,8 @@ fn run_tests() {
     if cfg!(target_os = "linux") {
         tests.push(("a_backend_can_be_started_after_an_update_deleted_the_program", updated_program));
     }
+    #[cfg(unix)]
+    tests.push(("terminal_sessions_are_guarded", terminals::test));
     #[cfg(unix)]
     tests.push(("a_hook_can_tidy_up_when_the_interface_leaves", hook_that_tidies_up_at_the_end));
     #[cfg(unix)]

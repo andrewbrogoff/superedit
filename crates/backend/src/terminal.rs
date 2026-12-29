@@ -1,9 +1,16 @@
 //! Start a program on a Unix terminal. The starter is this same executable, so it can check its own working
 //! directory and wait for registration before any code from the project runs. The worker reads through `unix`.
 
+mod control;
+mod flow;
+mod process;
+mod session;
 mod unix;
 
 pub use alacritty_terminal::event::WindowSize;
+pub use control::{Control, Terminals};
+pub use flow::{Flow, MOST_IN_PIECE};
+pub use session::{SWEEP, Session, end_sessions};
 pub use unix::{Activity, Terminal};
 
 use alacritty_terminal::tty;
@@ -41,27 +48,47 @@ pub fn shell() -> io::Result<ToolCommand> {
     Ok(ToolCommand { program, args })
 }
 
+/// Only a shell can have idle prompt helpers.
+pub enum Launch {
+    /// A prompt waiting for commands.
+    Shell(ToolCommand),
+    /// A program that counts as work even before the first key.
+    Program(ToolCommand),
+}
+
 /// Starts on a worker. `register` gets the session leader and must return success only after the interface
-/// records it and the caller rechecks trust and cancellation. An error or a lost connection cancels the start.
+/// records it. An error or a lost connection cancels the start. So does `cancelled`, which is asked last, right before the program runs.
 pub fn start(
     root: &Path,
     folder: &Path,
-    command: ToolCommand,
+    launch: Launch,
     mut changes: HashMap<String, Option<String>>,
     size: WindowSize,
     register: impl FnOnce(u32) -> io::Result<()>,
+    cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Terminal> {
+    let (command, shell) = match launch {
+        Launch::Shell(command) => (command, true),
+        Launch::Program(command) => (command, false),
+    };
     if !Path::new(&command.program).is_absolute() {
         return Err(Error::other("the terminal needs the full path to the program"));
     }
-    let project = root.canonicalize()?;
+    let shell = shell.then(|| {
+        let name = command.program.rsplit('/').next().unwrap();
+        // Linux stat records just the first 15 bytes, even if this cuts a character in two.
+        #[cfg(target_os = "linux")]
+        let name = String::from_utf8_lossy(&name.as_bytes()[..name.len().min(15)]);
+        name.to_string()
+    });
+    check_place(root)?;
     let directory = folder.canonicalize()?;
-    if !directory.starts_with(&project) {
+    if !directory.starts_with(root) {
         return Err(Error::other("the terminal folder is outside the project"));
     }
     // Hold the inode until the starter has entered it, so removal cannot free its number for a replacement.
     let hold = |path: &Path| open(path, OFlags::DIRECTORY.union(OFlags::CLOEXEC), Mode::empty()).map(File::from);
-    let project_handle = hold(&project)?;
+    let project_handle = hold(root)?;
     let held = hold(&directory)?;
     let mut args = vec!["--terminal-child".into(), text(&directory)?, identity(&held.metadata()?), command.program];
     args.extend(command.args);
@@ -78,17 +105,26 @@ pub fn start(
         env: HashMap::from([(CHANGES.into(), serde_json::to_string(&changes)?)]),
         ..Default::default()
     };
-    let terminal = Terminal::open(&options, size)?;
+    let mut terminal = Terminal::open(&options, size, shell)?;
     terminal.ready()?;
     register(terminal.leader())?;
-    if root.canonicalize()? != project
-        || identity(&project_handle.metadata()?) != identity(&project.metadata()?)
-        || folder.canonicalize()? != directory
-    {
+    check_place(root)?;
+    if identity(&project_handle.metadata()?) != identity(&root.metadata()?) || folder.canonicalize()? != directory {
         return Err(Error::other("the terminal folder changed while starting"));
+    }
+    if cancelled() {
+        return Err(Error::other("the terminal start was cancelled"));
     }
     terminal.go()?;
     Ok(terminal)
+}
+
+/// The user trusts the real folder with this path. By now a link to another one can have taken its place.
+fn check_place(root: &Path) -> io::Result<()> {
+    if root.canonicalize().is_ok_and(|real| real == root) {
+        return Ok(());
+    }
+    Err(Error::other("the open folder was moved or replaced. Open it again"))
 }
 
 fn text(path: &Path) -> io::Result<String> {
@@ -147,13 +183,19 @@ fn prepare(command: &mut Command, folder: &Path, expected: &OsStr) -> io::Result
     io::stderr().write_all(&[READY])
 }
 
+/// Waits until there is something to read, or until `end`. The news that some program of ours has ended interrupts this, but then the
+/// time does not begin again. Unlike a time limit of the socket itself, this also works on a Mac after the other side was closed.
+fn can_read(file: &impl AsFd, end: Instant) -> io::Result<bool> {
+    let rest = || Timespec::try_from(end.saturating_duration_since(Instant::now())).ok();
+    Ok(retry_on_intr(|| poll(&mut [PollFd::new(file, PollFlags::IN)], rest().as_ref()))? > 0)
+}
+
 /// Reads single bytes, so that nothing of the program's own input or output is taken.
 fn wait_until_ready(file: &impl AsFd) -> io::Result<()> {
     let end = Instant::now() + Duration::from_secs(10);
     let mut byte = [0];
     while byte != [READY] {
-        let rest = Timespec::try_from(end.saturating_duration_since(Instant::now())).map_err(Error::other)?;
-        if retry_on_intr(|| poll(&mut [PollFd::new(file, PollFlags::IN)], Some(&rest)))? == 0 {
+        if !can_read(file, end)? {
             return Err(Error::new(ErrorKind::TimedOut, "the terminal took too long to start"));
         }
         if !matches!(retry_on_intr(|| rustix::io::read(file, &mut byte)), Ok(1)) {
