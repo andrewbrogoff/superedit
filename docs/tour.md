@@ -594,7 +594,8 @@ then wait for the next thing. The dispatcher only puts orders into a queue and w
 3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
 4. When the shell has exited, or after Stop, `Terminal::stop` ends the other jobs. The worker goes on reading meanwhile, because an editor that saves its work at
-   the end can only do so if somebody takes what it prints. After Stop that is thrown away. What still waits in the backend when it sees the end of the shell is never written.
+   the end can only do so if somebody takes what it prints. After a normal exit, if the window falls behind, the worker keeps up to 1 MiB of final
+   output until the window catches up. After Stop that output is thrown away. What still waits in the backend when it sees the end of the shell is never written.
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
