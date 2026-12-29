@@ -195,6 +195,21 @@ fn real_python_servers_see_only_the_saved_text_of_their_own_copy() {
 }
 
 #[test]
+fn the_zig_warning_stays_with_the_unchecked_zig_report() {
+    let project = Project::trusted("zig-warning");
+    project.write("build.zig.zon", r#".{ .minimum_zig_version = "99.0.0", }"#);
+    project.write("a.zig", "const x = ;\n");
+    project.write("b.js", "");
+    let mut agent = project.missing();
+    let zig = agent.problems("a.zig");
+    assert!(zig.contains("build.zig.zon needs Zig 99.0.0"), "{zig}");
+    assert!(zig.contains("zls unchecked") && zig.contains("Check the saved file with Zig"), "{zig}");
+    let other = agent.problems("b.js");
+    assert!(other.contains("missing-server") && !other.contains("build.zig.zon"), "{other}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
 fn real_rust_reports_a_file_that_the_project_does_not_use() {
     let project = Project::trusted("rust");
     project.write("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n");
