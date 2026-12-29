@@ -108,22 +108,25 @@ struct Named {
     /// How they ended. With several, one that has not passed counts. In Rust, `parse` and `parse::fails` can be separate tests.
     exact: Option<TestOutcome>,
     /// Its place in the failed or the other results, for running the parent of a subtest again.
-    index: usize,
+    index: Option<usize>,
     /// Where all of them are that stand in this file.
     lines: Lines,
 }
 
 impl Group {
     /// The outermost test around this one, or else itself. Node cannot run one alone that is inside of another test and not of a suite.
-    pub fn outermost<'test>(&'test self, test: &'test TestResult) -> &'test TestResult {
-        // Only a test has a result of its own, or a suite that has failed as a whole.
-        let parent = |(depth, end): (usize, &u32)| {
-            let named = self.by_name.get(test.name.get(..*end as usize)?)?;
-            let cases = if is_failure(named.exact?) { &self.failed } else { &self.others };
-            let outer = &cases[named.index];
-            (outer.around == test.around[..depth]).then_some(outer)
-        };
-        test.around.iter().enumerate().find_map(parent).unwrap_or(test)
+    /// With two results of the same name, only the whole file is safe to run again.
+    pub fn outermost<'test>(&'test self, test: &'test TestResult) -> Option<&'test TestResult> {
+        for (depth, &end) in test.around.iter().enumerate() {
+            let named = self.by_name.get(test.name.get(..end as usize)?)?;
+            let Some(outcome) = named.exact else { continue };
+            let cases = if is_failure(outcome) { &self.failed } else { &self.others };
+            let outer = &cases[named.index?];
+            if outer.around == test.around[..depth] {
+                return Some(outer);
+            }
+        }
+        Some(test)
     }
 
     /// Whether this is only a helper of other files: Node found no test in it, but some that it has made for them.
@@ -157,8 +160,9 @@ impl Group {
                 |lines: Lines, line| lines.map_or((line, line), |(first, last)| (first.min(line), last.max(line)));
             if name == result.name {
                 named.own = Some(with(named.own, line.unwrap_or(u32::MAX)));
+                let index = if is_failure(result.outcome) { self.failed.len() } else { self.others.len() };
+                named.index = named.exact.is_none().then_some(index);
                 if named.exact.is_none_or(|exact| exact == TestOutcome::Passed) {
-                    named.index = if is_failure(result.outcome) { self.failed.len() } else { self.others.len() };
                     named.exact = Some(result.outcome);
                 }
             }

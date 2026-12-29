@@ -223,7 +223,7 @@ impl Workspace {
     }
 
     /// The tests that the chosen line stands for. `None` if their tool cannot run them without others.
-    fn chosen_tests(&self) -> Option<TestSelection> {
+    fn chosen_tests(&self, cx: &Context<Self>) -> Option<TestSelection> {
         let tests = self.debugger.tests.as_ref()?;
         let Some(results) = results_of(&self.debugger) else { return Some(tests.selected.clone()) };
         let group = match self.test_panel.chosen {
@@ -256,15 +256,45 @@ impl Workspace {
         if tests.runner != TestRunner::Node {
             return Some(TestScope::Named { path, name: test.name.clone() }.into());
         }
-        let test = group.outermost(test);
+        // A passing suite has no result of its own. A standalone test can have the same name.
+        let is_suite = |outcome| matches!(outcome, TestOutcome::SetupFailed | TestOutcome::CleanupFailed);
+        let parent = group.outermost(test).filter(|parent| {
+            if parent.name == test.name {
+                return true;
+            }
+            let Some((file, line)) = &parent.place else { return false };
+            let Some((child_file, child_line)) = &test.place else { return false };
+            let suite = is_suite(parent.outcome);
+            file == child_file
+                && !tests.changed.contains(file)
+                && self
+                    .position(file, cx)
+                    .is_some_and(|i| self.editors[i].read(cx).contains_subtest(&parent.name, *line, *child_line, suite))
+        });
+        let Some(test) = parent else { return Some(TestScope::File(path).into()) };
         let scope = TestScope::Named { path, name: test.name.clone() };
-        Some(TestSelection { scope, around: test.around.clone(), place: test.place.clone() })
+        // A repaired suite reports its children, with no result at the suite's own line.
+        let place =
+            test.place.as_ref().filter(|_| !is_suite(test.outcome)).map(|(path, line)| (path.clone(), Some(*line)));
+        Some(TestSelection { scope, around: test.around.clone(), place })
     }
 
     pub(crate) fn run_chosen_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match (self.debugger.tests.as_ref().map(|tests| tests.runner), self.chosen_tests()) {
+        match (self.debugger.tests.as_ref(), self.chosen_tests(cx)) {
             (None, _) => self.run_all_tests(&RunAllTests, window, cx),
-            (Some(runner), Some(scope)) => self.run_tests(runner, scope, window, cx),
+            (Some(tests), Some(mut selection)) => {
+                if let Some((path, line)) = &mut selection.place
+                    && tests.changed.contains(path)
+                {
+                    *line = self.position(path, cx).and_then(|i| {
+                        let editor = &self.editors[i];
+                        let old = *tests.node_states.get(&editor.entity_id())?;
+                        let text = &editor.read(cx).document;
+                        text.line_between((*line)?, old, text.state())
+                    });
+                }
+                self.run_tests(tests.runner, selection, window, cx);
+            }
             (Some(_), None) => self.tell(DOCS.into(), cx),
         }
     }
@@ -320,7 +350,7 @@ impl Workspace {
                     let name = &results.group(group).name;
                     (!name.contains(" · doc ")).then(|| name.clone())
                 }
-                _ => self.chosen_tests().map(|selected| self.name_of_tests(&selected.scope)),
+                _ => self.chosen_tests(cx).map(|selected| self.name_of_tests(&selected.scope)),
             };
             let name = what.as_ref().map_or(DOCS.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)

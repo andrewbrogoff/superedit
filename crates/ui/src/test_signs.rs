@@ -108,6 +108,17 @@ fn test_of_node(text: &Buffer, call: Node) -> Option<(bool, String)> {
     Some((is_suite, name.and_then(|name| node_name::plain_text(text, name)).unwrap_or_default()))
 }
 
+/// A call evaluated as an argument runs before the enclosing test or suite starts.
+fn in_arguments(mut node: Node) -> bool {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "arguments" && !matches!(node.kind(), "arrow_function" | "function_expression") {
+            return true;
+        }
+        node = parent;
+    }
+    false
+}
+
 /// A sign that is to be drawn.
 struct Signed {
     line: u32,
@@ -133,7 +144,7 @@ fn test_name(text: &Buffer, place: Range<usize>, class: Option<&LikelyTest>) -> 
 
 impl Highlighter {
     /// The tests that reach into a part of the text, from top to bottom. A class or suite comes before what is in it.
-    fn likely_tests(&self, text: &Buffer, part: Range<usize>) -> Vec<LikelyTest> {
+    fn likely_tests(&self, text: &Buffer, part: Range<usize>, require_known_calls: bool) -> Vec<LikelyTest> {
         if self.language == Language::Rust {
             let tests = self.rust_tests(text);
             return tests
@@ -187,6 +198,12 @@ impl Highlighter {
                 }
                 "call_expression" => {
                     let test = test_of_node(text, node);
+                    // A helper or a computed name can introduce another parent on the same line.
+                    if require_known_calls
+                        && (test.as_ref().is_none_or(|(_, name)| name.is_empty()) || in_arguments(node))
+                    {
+                        return Vec::new();
+                    }
                     let is_suite = matches!(test, Some((true, _)));
                     if let Some((_, mut name)) = test {
                         if let Some(suite) = around.last().map(|suite| &found[*suite].name)
@@ -202,16 +219,21 @@ impl Highlighter {
                         let kind = Kind::Node { is_suite, around: ends };
                         found.push(LikelyTest { name, sign_at: place.start, place, kind });
                     }
-                    // Node finds a test inside of another one only together with that.
-                    is_suite
+                    // Signs only need the suite's children. Parent lookup must check the arguments too.
+                    is_suite || require_known_calls
                 }
-                // Here is what a suite does.
-                "arguments" | "arrow_function" | "function_expression" => true,
-                // A test can also be below an `if` or a `try`. Expressions are not looked into, because they can be very large.
+                // Arguments run before the test starts. Only the callback belongs to the test.
+                "arrow_function" | "function_expression" => {
+                    let call = node.parent().filter(|args| args.kind() == "arguments").and_then(|args| args.parent());
+                    !matches!(call.and_then(|call| test_of_node(text, call)), Some((false, _)))
+                }
+                "arguments" => true,
+                // A test can also be below an `if` or a `try`.
                 "module" | "program" | "ERROR" | "block" | "statement_block" | "await_expression" => true,
                 // The part can end in a decorator, for example if the caret is there. That belongs to the test too.
                 "decorated_definition" if cursor.goto_last_child() => continue,
-                kind => kind.ends_with("_statement") || kind.ends_with("_clause"),
+                // Expressions can be large. Only the parent check needs to find calls inside them.
+                kind => require_known_calls || kind.ends_with("_statement") || kind.ends_with("_clause"),
             };
             if !(has_more && cursor.goto_first_child_for_byte(part.start).is_some()) {
                 while !cursor.goto_next_sibling() {
@@ -244,7 +266,22 @@ impl Editor {
     }
 
     fn likely_tests(&self, part: Range<usize>) -> Vec<LikelyTest> {
-        self.highlighter.as_ref().map_or(Vec::new(), |known| known.likely_tests(&self.document, part))
+        self.highlighter.as_ref().map_or(Vec::new(), |known| known.likely_tests(&self.document, part, false))
+    }
+
+    /// Only the enclosing test or suite can stand for a subtest in the panel.
+    pub(crate) fn contains_subtest(&self, name: &str, line: u32, child: u32, suite: bool) -> bool {
+        let Some(known) = self.highlighter.as_ref().filter(|known| known.is_read()) else { return false };
+        // Either edge of a test can share the child's line with another suite of the same name.
+        let Some(start) = self.document.offset(text::Point { line: child, utf16: 0 }) else { return false };
+        let tests = known.likely_tests(&self.document, start..self.whole_line(child).end, true);
+        let parent = tests
+            .iter()
+            .find(|test| test.name == name && matches!(test.kind, Kind::Node { is_suite, .. } if is_suite == suite));
+        let Some(parent) = parent else { return false };
+        // Node gives only a line. A separate call there may register the child through a callback.
+        self.line_of(parent.sign_at) == line
+            && tests.iter().all(|test| test.place.contains(&parent.sign_at) || parent.place.contains(&test.sign_at))
     }
 
     /// Whether what ran in some lines can be this test. A file can have several of one name, such as in the branches of an `if`, and only one
@@ -356,7 +393,7 @@ impl Editor {
             if let Kind::Node { is_suite, around } = test.kind
                 && !test.name.is_empty()
             {
-                let place = (!is_suite).then(|| (path.into(), self.line_of(test.sign_at)));
+                let place = (!is_suite).then(|| (path.into(), Some(self.line_of(test.sign_at))));
                 TestSelection { scope, around, place }
             } else {
                 scope.into()

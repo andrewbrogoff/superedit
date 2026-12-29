@@ -284,7 +284,9 @@ Rules for all of it:
   If one of these is not a plain text in the code, such as `` `takes ${count}` ``, a question offers to run the whole file instead. All tests in the file that Node calls the same run
   together: those of one name in one suite, which then have no sign of their own result, and for a name at the top also one like it in a suite. The panel says if others ran too. If the test itself has not passed, the run gets no tick.
   Tests that share a line share its sign too: it is a cross as soon as one has failed, and a tick only when all have a result. A click opens a list to choose one from. So does the key, unless the caret is inside of one of them.
-  If a function with another name has made the test, that has a result in the panel, but no sign.
+  If a function with another name has made the test, that has a result in the panel, but no sign. If the panel cannot tell which test a subtest belongs to, Run again offers the whole file.
+  If edits leave the test's line uncertain, the panel withholds the tick and suggests running the test from the file.
+  Node reports the line to the panel. Two declarations with the same name on that line can share a tick.
   One test alone needs Node 22.15, 23.9 or newer, because older ones do not tell enough to check the result. In TypeScript, only whole files run so far. A path with a `{` is refused, because Node would
   read it as a choice between several files.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.

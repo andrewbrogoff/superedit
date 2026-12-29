@@ -733,8 +733,13 @@ The tests take the place of a debugged program, in the window and in the backend
    [`plain_text`](../crates/ui/src/test_signs/node_name.rs) reads a literal Node test name from the syntax tree. If it cannot tell the name,
    `offer_file` asks about running the whole file.
    `tests_around` finds the test at the caret. If several share the line, `show_tests` fills the same box that also finds files.
-   Node chooses by name. `TestSelection` keeps the chosen file and line for a single test, also for Run again. `TestRun::others` says if others ran,
-   and `has_passed` requires the chosen declaration itself to pass. For a suite, a test inside it must pass.
+   Node chooses by name. `TestSelection` keeps the file and line. `Buffer::line_between` follows the first and last nonblank characters
+   from the earlier run to the current text, or back to the saved version when the user leaves edits out. Both must still be on one line.
+   If the line cannot be traced, another test with the same name cannot earn its tick.
+   A suite reports itself only when its setup or cleanup fails. The panel checks whether the child's line belongs to the reported suite or test.
+   Calls in arguments run before the callback. If another call on that line could have registered the child, or a call or name is unknown,
+   the panel offers to rerun the file.
+   `TestRun::others` says if other tests ran too.
 
 ## Inside the backend
 

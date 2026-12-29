@@ -488,10 +488,18 @@ test('t' + 1, () => {}); test('t' + 2, () => {});
 #[test]
 fn the_panel_runs_a_part_of_the_tests_of_node_again() {
     use TestOutcome::*;
-    let (fake, mut screen) = open("a.test.js", TESTS);
+    // The parent shares its opening line with another test. The child has its own line.
+    let text = "import { test, describe } from 'node:test';
+test('extra'); test('total', async t => {
+    await t.test('first', async t => t.test('second', () => { throw Error('failed'); }));
+});
+describe('prices', () => {
+    test('total');
+});";
+    let (fake, mut screen) = open("a.test.js", text);
     let results = || {
         vec![
-            ran(1, "total > first > second", Failed),
+            ran(2, "total > first > second", Failed),
             ran(1, "total", Failed),
             ran(5, "prices > total", Passed),
             ran(0, "", Unreadable),
@@ -510,6 +518,246 @@ fn the_panel_runs_a_part_of_the_tests_of_node_again() {
         assert_eq!(asked(&fake, &mut screen), scope);
         ends(&fake, &mut screen, results());
         screen.press("escape");
+    }
+}
+
+#[test]
+fn rerun_when_two_parents_have_the_same_name() {
+    use TestOutcome::Passed;
+    let text = "import { test } from 'node:test';\ntest('parent', async t => t.test('first'));\ntest('parent', async t => t.test('second'));\n";
+    let (fake, mut screen) = open("a.test.js", text);
+    let results = vec![
+        ran(1, "parent > first", Passed),
+        ran(1, "parent", Passed),
+        ran(2, "parent > second", Passed),
+        ran(2, "parent", Passed),
+    ];
+    assert_eq!(run_here(&fake, &mut screen, results), file());
+    screen.click("test:parent > first: passed, 12 ms");
+    screen.click("button:Run again: a.test.js");
+    assert_eq!(asked(&fake, &mut screen), file());
+}
+
+#[test]
+fn rerun_after_repair_of_a_suite() {
+    use TestOutcome::*;
+    let text = "import { test, describe, after } from 'node:test';
+describe('shop', () => {
+    describe('prices', () => {
+        after(() => {});
+        test('total');
+    });
+});";
+    let child = || ran(4, "shop > prices > total", Passed);
+    let suite = |outcome| ran(2, "shop > prices", outcome);
+    for (results, row) in [
+        (vec![suite(SetupFailed)], "test:shop > prices: failed in setup, 12 ms"),
+        (vec![suite(CleanupFailed)], "test:shop > prices: failed in cleanup, 12 ms"),
+        (vec![child(), suite(CleanupFailed)], "test:shop > prices > total: passed, 12 ms"),
+    ] {
+        let (fake, mut screen) = open("a.test.js", text);
+        assert_eq!(run_here(&fake, &mut screen, results), file());
+        screen.click(row).click("button:Run again: shop > prices");
+        assert_eq!(asked(&fake, &mut screen), named("shop prices"));
+        ends(&fake, &mut screen, vec![child()]);
+        assert!(screen.sees("tick before all"), "a repaired suite got no tick");
+    }
+}
+
+#[test]
+fn rerun_after_inserting_a_line() {
+    let (fake, mut screen) = open("a.test.js", TESTS);
+    screen.click("button:Run total");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
+    screen.press("ctrl-home enter ctrl-s");
+    fake.work(&mut screen);
+    assert!(fake.read("a.test.js").unwrap().starts_with('\n'));
+    screen.click("button:Run again: total");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(2, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("tick before all"), "same test moved to line 3");
+}
+
+#[test]
+fn rerun_with_an_unsaved_line_above_the_test() {
+    let (fake, mut screen) = open("a.test.js", TESTS);
+    screen.press("ctrl-home enter");
+    screen.click("button:Run total").click("button:Run saved files");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("tick before all"), "on disk the test remains on line 2");
+}
+
+#[test]
+fn a_moved_node_test_cannot_claim_the_other_branch() {
+    let text = "import { test, test as check } from 'node:test';\nif (WINDOWS) {\n test('total');\n} else {\n check('total');\n}\n";
+    let (fake, mut screen) = open("a.test.js", text);
+    screen.click("button:Run total");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(4, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("warning before all"));
+    screen.press("ctrl-home enter ctrl-s");
+    fake.work(&mut screen);
+    screen.click("button:Run again: total");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(5, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("warning before all"), "a different declaration took the credit");
+}
+
+#[test]
+fn a_suite_is_not_a_standalone_test_with_the_same_name() {
+    use TestOutcome::*;
+    let text =
+        "import { test, describe } from 'node:test';\ntest('parent');\ndescribe('parent', () => { test('child'); });\n";
+    let (fake, mut screen) = open("a.test.js", text);
+    let results = vec![ran(1, "parent", Passed), ran(2, "parent > child", Skipped)];
+    assert_eq!(run_here(&fake, &mut screen, results), file());
+    screen.click("test:parent > child: skipped, 12 ms");
+    screen.click("button:Run again: a.test.js");
+    assert_eq!(asked(&fake, &mut screen), file());
+}
+
+#[test]
+fn a_later_skip_is_visible_beside_the_test() {
+    use TestOutcome::*;
+    let text = "import { test } from 'node:test';\nfor (const skip of [false,true]) test('total', {skip});\n";
+    let (fake, mut screen) = open("a.test.js", text);
+    assert_eq!(run_here(&fake, &mut screen, vec![ran(1, "total", Passed), ran(1, "total", Skipped)]), file());
+    assert!(screen.sees("line before total"), "a skipped test has a tick");
+}
+
+#[test]
+fn splitting_a_line_does_not_borrow_the_saved_test() {
+    let text = "import { test, test as check } from 'node:test';\nif (true) check('total');\n";
+    let (fake, mut screen) = open("a.test.js", text);
+    screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string("false) test('total');\nif (".into()));
+    screen.press("ctrl-home down right right right right ctrl-v");
+    assert!(screen.text().contains("if (false) test('total');\nif (true) check('total');"), "{}", screen.text());
+    screen.click("button:Run total").click("button:Run saved files");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("warning before all"));
+    assert!(screen.sees("note:The test could not be traced through the edits. Run it again from the file."));
+}
+
+#[test]
+fn a_line_can_hold_the_end_of_one_parent_and_the_start_of_another() {
+    use TestOutcome::*;
+    for (source, line, target) in [
+        ("test('parent', async t => {\nawait t.test('child', {skip: true}); }); // done", 1, "parent"),
+        ("test('parent',\n  describe('parent', () => { test.skip('child'); }),\n  () => {});", 1, "a.test.js"),
+        ("test('parent', () => {\n}); describe('parent', () => { test.skip('child'); });", 1, "a.test.js"),
+        ("describe('parent', () => {\ntest.skip('child'); }); test('parent', async t => {\n});", 2, "a.test.js"),
+        ("test('parent', () => {\n}); group('parent', () => { test.skip('child'); });", 1, "a.test.js"),
+        ("group('parent', () => {\ntest.skip('child'); }); test('parent', () => {});", 2, "a.test.js"),
+        ("function make() {\ntest.skip('child'); } test('parent');\ndescribe('parent', make);", 2, "a.test.js"),
+        (
+            "const p = test('parent', () => {\n}); const f = () => test.skip('child');\ndescribe('parent', f);",
+            1,
+            "a.test.js",
+        ),
+        ("test('parent', () => {\n}); describe('par' + 'ent', () => { test.skip('child'); });", 1, "a.test.js"),
+        ("test('parent', () => {\n}); const s = describe('parent', () => { test.skip('child'); });", 1, "a.test.js"),
+    ] {
+        let text = format!("import {{ test, describe, describe as group }} from 'node:test';\n{source}\n");
+        let (fake, mut screen) = open("a.test.js", &text);
+        let results = vec![ran(line, "parent", Passed), ran(2, "parent > child", Skipped)];
+        assert_eq!(run_here(&fake, &mut screen, results), file());
+        screen.click("test:parent > child: skipped, 12 ms");
+        assert!(screen.sees(&format!("button:Run again: {target}")), "{source}");
+    }
+}
+
+#[test]
+fn a_suite_in_the_arguments_of_another_is_its_sibling() {
+    use TestOutcome::*;
+    let text = "import { describe, test, after } from 'node:test';
+describe('parent',
+    describe('parent', () => { test.skip('child'); }),
+    () => { after(() => { throw Error('cleanup'); }); test('other'); });";
+    let (fake, mut screen) = open("a.test.js", text);
+    let results =
+        vec![ran(2, "parent > child", Skipped), ran(3, "parent > other", Passed), ran(1, "parent", CleanupFailed)];
+    assert_eq!(run_here(&fake, &mut screen, results), file());
+    screen.click("test:parent > child: skipped, 12 ms").click("button:Run again: a.test.js");
+    assert_eq!(asked(&fake, &mut screen), file());
+}
+
+#[test]
+fn typing_during_save_all_keeps_the_saved_line_for_rerun() {
+    let text = "import { test } from 'node:test';\ntest('total');\n";
+    let (fake, mut screen) = open("a.test.js", text);
+    screen.press("ctrl-home enter");
+    screen.click("button:Run total").click("button:Save all and run");
+    screen.press("enter");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    assert_eq!(fake.read("a.test.js").unwrap(), format!("\n{text}"));
+    ends(&fake, &mut screen, vec![ran(2, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("tick before all"), "the first run read the saved file");
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.test.js").unwrap(), format!("\n\n{text}"));
+    screen.click("button:Run again: total");
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(3, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("tick before all"), "the second run lost the test on line four");
+}
+
+#[test]
+fn panel_reruns_a_test_fixed_after_opening_its_file() {
+    let text = "import { test } from 'node:test';\ntest('total', () => {\n    throw Error();\n});\n";
+    for replaced in [false, true] {
+        let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", text)]);
+        let mut screen = fake.open(&empty_folder("node-signs"));
+        screen.press("shift-f10");
+        assert_eq!(asked(&fake, &mut screen), TestScope::All);
+        ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Failed)]);
+        if replaced {
+            // The editor never saw the version Node read.
+            let other = text.replace("Error", "TypeError");
+            fake.write("a.test.js", Some(&other));
+            fake.say(
+                Event::FileChanged { path: path("a.test.js"), stamp: Some(crate::fake::stamp(&other)) },
+                &mut screen,
+            );
+        }
+        screen.double_click("test:total: failed, 12 ms");
+        fake.work(&mut screen);
+        assert_eq!(screen.text().contains("TypeError"), replaced);
+        screen.press("ctrl-home down down home shift-end backspace ctrl-s");
+        fake.work(&mut screen);
+        assert!(!screen.text().contains("throw"));
+        screen.click("button:Run again: total");
+        assert_eq!(asked(&fake, &mut screen), named("total"));
+        ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
+        assert_eq!(screen.sees("tick before all"), !replaced);
+        assert_eq!(screen.sees("warning before all"), replaced);
+    }
+}
+
+#[test]
+fn panel_reruns_after_an_external_change() {
+    let old = "import { test } from 'node:test';\ntest('total');\n";
+    let new = "import { test } from 'node:test';\ntest('new');\ntest('total');\n";
+    let below = "import { test } from 'node:test';\ntest('total');\ntest('new');\n";
+    let body = "import { test } from 'node:test';\ntest('total', () => {});\n";
+    for (before, after, moved) in
+        [(old, new, 2), (old, below, 1), (old, body, 1), (old.trim_end(), below.trim_end(), 1)]
+    {
+        let (fake, mut screen) = open("a.test.js", before);
+        screen.click("button:Run total");
+        assert_eq!(asked(&fake, &mut screen), named("total"));
+        ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
+        for (text, line) in [(after, moved), (before, 1)] {
+            fake.write("a.test.js", Some(text));
+            fake.work(&mut screen);
+            assert_eq!(screen.text(), text);
+            screen.click("button:Run again: total");
+            assert_eq!(asked(&fake, &mut screen), named("total"));
+            ends(&fake, &mut screen, vec![ran(line, "total", TestOutcome::Passed)]);
+            assert!(screen.sees("tick before all"), "the test moved or changed: {text:?}");
+        }
     }
 }
 

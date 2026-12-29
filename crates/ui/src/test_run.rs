@@ -11,7 +11,7 @@ use crate::keys::RunAllTests;
 use crate::test_results::{Lines, NODE, TestResults};
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
-use gpui::{Context, Entity, Window};
+use gpui::{Context, Entity, EntityId, Window};
 use protocol::{Stamp, TestOutcome, TestResult, TestRunner, TestScope};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -58,7 +58,8 @@ const ONLY_OTHERS: &str = "This test did not run, only others in this file with 
 pub(crate) struct TestSelection {
     pub scope: TestScope,
     pub around: Vec<u32>,
-    pub place: Option<(String, u32)>,
+    /// A suite has no place. A test whose line was lost must never match another declaration.
+    pub place: Option<(String, Option<u32>)>,
 }
 
 impl From<TestScope> for TestSelection {
@@ -93,7 +94,12 @@ impl TestSelection {
             return false;
         }
         if *name == result.name {
-            return self.around == result.around && self.place.is_some() && self.place == result.place;
+            return self.around == result.around
+                && self
+                    .place
+                    .as_ref()
+                    .zip(result.place.as_ref())
+                    .is_some_and(|((file, line), (reported, at))| file == reported && *line == Some(*at));
         }
         result.name.starts_with(name) && result.around.get(self.around.len()) == Some(&(name.len() as u32))
     }
@@ -125,6 +131,8 @@ pub(crate) struct TestRun {
     names: BTreeSet<String>,
     /// The files of the project whose text is another one than the tests have read, or may be.
     pub changed: HashSet<String>,
+    /// The state Node read in each open editor. Reopening a file gives it a new editor.
+    pub node_states: HashMap<EntityId, u64>,
 }
 
 impl TestRun {
@@ -175,6 +183,9 @@ impl TestRun {
     /// What to say if tests ran that were not asked for. Node takes all that have the name, also in a suite with another one around it.
     fn others(&self) -> Option<&'static str> {
         let TestScope::Named { .. } = &self.selected.scope else { return None };
+        if matches!(self.selected.place, Some((_, None))) {
+            return Some("The test could not be traced through the edits. Run it again from the file.");
+        }
         let has_others = self.runner == TestRunner::Node && self.results.has_others();
         has_others.then_some(if !self.results.has_selected() {
             ONLY_OTHERS
@@ -386,11 +397,22 @@ impl Workspace {
     fn start_tests(
         &mut self,
         runner: TestRunner,
-        selected: TestSelection,
+        mut selected: TestSelection,
         left_out: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((path, line)) = &mut selected.place
+            && left_out.contains(&self.path_inside(path))
+        {
+            *line = self.position(path, cx).and_then(|index| {
+                let text = &self.editors[index].read(cx).document;
+                if text.conflict().is_some() {
+                    return None;
+                }
+                text.line_between((*line)?, text.state(), text.saved_state())
+            });
+        }
         let what = self.name_of_tests(&selected.scope);
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
@@ -412,6 +434,7 @@ impl Workspace {
                 outdated: None,
                 names,
                 changed: HashSet::new(),
+                node_states: HashMap::new(),
             });
             workspace.forget_chosen_test();
         };
@@ -452,8 +475,16 @@ impl Workspace {
     /// Must be called after each edit. The tests never saw the text of a file that was left out, so there only a save counts.
     pub(crate) fn look_at_edit(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let document = &editor.read(cx).document;
-        let Some(path) = document.path().filter(|_| document.is_unsaved()) else { return };
-        self.debugger.tests.iter_mut().for_each(|tests| _ = tests.changed.insert(path.into()));
+        let Some(path) = document.path() else { return };
+        let Some(tests) = &mut self.debugger.tests else { return };
+        // A failed test can be opened for the first time from its result row.
+        if tests.runner == TestRunner::Node && !tests.changed.contains(path) && document.conflict().is_none() {
+            tests.node_states.entry(editor.entity_id()).or_insert(document.saved_state());
+        }
+        if !document.is_unsaved() {
+            return;
+        }
+        tests.changed.insert(path.into());
         let path = self.path_inside(path);
         if !self.debugger.tests.as_ref().is_some_and(|tests| tests.left_out.contains(&path)) {
             self.tests_are_outdated(&format!("{path} has changed since the start."), cx);
