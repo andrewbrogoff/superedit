@@ -326,8 +326,13 @@ fn node_selection(folder: &Path, scope: &TestScope, has_report: bool) -> Result<
 /// A regular expression for exactly this name, including any literal ` > `.
 fn exactly(name: &str) -> String {
     let mut pattern = String::from("^");
-    // Node takes the space around the whole name away.
-    for sign in name.trim().chars() {
+    // JavaScript trims the byte order mark but keeps NEXT LINE, unlike Rust.
+    let space = |c: char| match c {
+        '\u{feff}' => true,
+        '\u{85}' => false,
+        _ => c.is_whitespace(),
+    };
+    for sign in name.trim_matches(space).chars() {
         match sign {
             '\\' | '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
                 pattern.extend(['\\', sign])

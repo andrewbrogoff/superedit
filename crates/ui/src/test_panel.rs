@@ -246,8 +246,8 @@ impl Workspace {
             };
             return Some(TestScope::Cargo { group: target, names }.into());
         }
-        if group.is_helper() {
-            return Some(tests.selected.clone()); // Nobody knows which file has called it, and alone it has no tests.
+        if results.unknown_caller || group.is_helper() {
+            return Some(tests.selected.clone()); // The source can be a helper that registers nothing on its own.
         }
         let path = group.name.clone();
         let Some(test) = results.test(self.test_panel.chosen).filter(|test| !test.name.is_empty()) else {

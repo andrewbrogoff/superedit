@@ -701,7 +701,7 @@ The tests take the place of a debugged program, in the window and in the backend
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
    For Node, `TestSelection::for_runner` joins names with spaces only at the suite boundaries that the syntax tree or the reporter gave.
-   `node_selection` escapes that exact name for a pattern. Node takes the path for a pattern too, so its signs are escaped.
+   `node_selection` trims the full name as JavaScript does and escapes it for a pattern. Node takes the path for a pattern too, so its signs are escaped.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    After the tests end, `wait_for_output` allows a second for the pipe to close and at most one more mebibyte of text. Unless stopped, it discounts
    up to ten seconds spent sending output to a slow window. It keeps draining a detached child’s pipe after the cutoff without sending more to the window.
@@ -727,7 +727,9 @@ The tests take the place of a debugged program, in the window and in the backend
    checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
    the parents' names before each test. `around` says where each of these ends, because a name can contain ` > ` itself. Node tells about its files one after the other,
-   so a test that a helper has made is listed under the first file that is not over. With `--test-isolation=none` there are no such files, and a file that ends itself early can stay the first one until the next has its end. The final summary also counts files passed without tests. These get their own rows.
+   so a test that a helper has made is listed under the first file that is not over. When no calling file is known, as with `--test-isolation=none`,
+   the reporter sends `UnknownCaller` before the result. The panel then repeats the original selection for any row.
+   A file that ends itself early can stay the first one until the next has its end. The final summary also counts files passed without tests. These get their own rows.
    A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
    uses workers, the file summaries too, before the reporter writes `End`.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.

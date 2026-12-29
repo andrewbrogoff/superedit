@@ -1003,6 +1003,8 @@ pub enum TestScope {
 /// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestNews {
+    /// Node reported the source of a test but no calling file. A row cannot narrow this run.
+    UnknownCaller,
     /// So many tests will run. If this comes several times, the numbers add up. With Cargo, each comes only together with its results.
     Found(u32),
     /// One of them is over.

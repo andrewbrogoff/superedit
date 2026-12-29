@@ -761,6 +761,19 @@ fn panel_reruns_after_an_external_change() {
     }
 }
 
+#[test]
+fn without_a_caller_both_helper_rows_repeat_the_original_selection() {
+    let (fake, mut screen) = open("a.test.js", TESTS);
+    screen.press("ctrl-home").press(HERE);
+    for row in ["test:from helper: passed, 12 ms", "test:helper.js: 1 passed"] {
+        assert_eq!(asked(&fake, &mut screen), file());
+        tell(&fake, &mut screen, vec![TestNews::UnknownCaller]);
+        ends(&fake, &mut screen, vec![result("helper.js", "from helper", TestOutcome::Passed, "")]);
+        screen.click(row).press(HERE);
+    }
+    assert_eq!(asked(&fake, &mut screen), file());
+}
+
 /// Node takes every file in a folder `test` for one with tests.
 #[test]
 fn a_helper_is_not_run_again_alone() {

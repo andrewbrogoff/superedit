@@ -85,6 +85,8 @@ pub(crate) struct TestResults {
     found: usize,
     /// Whether there are more results than the backend sends.
     pub lack_room: bool,
+    /// Node may have registered the test through a helper in a different file.
+    pub unknown_caller: bool,
     /// Whether the tool has told everything.
     has_end: bool,
 }
@@ -190,6 +192,7 @@ impl TestResults {
 
     pub fn add(&mut self, news: TestNews, selected: &TestSelection) {
         match news {
+            TestNews::UnknownCaller => self.unknown_caller = true,
             TestNews::Found(count) => self.found += count as usize,
             TestNews::NoRoom => self.lack_room = true,
             TestNews::End => self.has_end = true,

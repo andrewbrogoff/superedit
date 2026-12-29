@@ -103,7 +103,13 @@ From top to bottom:
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
   number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
-  Node lists each test under the file that it ran, also if a helper in another file has made it, with the names of its parents. Three limits: with `--test-isolation=none`, a helper's test that is in no suite stands under the helper. So it does if Node starts the helper as a file of its own later in the run, as it does with everything in a folder `test`; "Run again" then repeats the whole run, because the helper alone has no tests. And if a file with a failed test ends itself early, Node does not say so, and a helper's tests for the next file can stand under it. Such a run gets no tick. Suites do not count, unless one is broken itself. If Node passes a file without reporting any tests,
+  Node lists each test with its parents under the file that ran it. A helper can register tests for another file.
+  With `--test-isolation=none`, Node can report a test without identifying its calling file. Once that happens,
+  "Run again" repeats the original selection for every row. A run of empty files alone can still rerun one file.
+  A test can also appear under a helper that Node starts later, as it does with every file in a folder `test`.
+  If the helper reports no tests of its own, its rows repeat the original selection too.
+  If a file with a failed test ends itself early, Node does not say so, and a helper's tests for the next file can
+  stand under it. Such a run gets no tick. Suites do not count, unless one is broken itself. If Node passes a file without reporting any tests,
   the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
   Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
   A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.

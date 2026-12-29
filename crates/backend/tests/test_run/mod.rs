@@ -204,6 +204,28 @@ fn node_options() {
     );
     let help = Command::new("node").arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
+    if help.contains("--test-isolation") {
+        home.set_tools(&json!({}));
+        write(
+            &project,
+            &[
+                ("a.test.cjs", "require('./helper.cjs')();"),
+                ("helper.cjs", "module.exports = () => require('node:test')('from helper', () => {});"),
+            ],
+        );
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", "--test-isolation=none"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        assert!(
+            matches!(&news[..], [TestNews::UnknownCaller, TestNews::Found(1), TestNews::Result(case), TestNews::End]
+            if case.name == "from helper" && case.place == Some((text_of(&project.join("helper.cjs")), 0))),
+            "{news:?}"
+        );
+        end(child, interface);
+        write(&project, &[("a.test.cjs", "require('node:test')('one', () => require('./sum.cjs'));")]);
+    }
     for flag in [
         "--experimental-default-config-file",
         "--env-file=.env",

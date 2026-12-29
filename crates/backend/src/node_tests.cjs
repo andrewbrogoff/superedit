@@ -45,6 +45,7 @@ module.exports = async function* report(source) {
     const files = new Map();
     // Those that are not over. Node tells about one after the other, in this order.
     const running = new Set();
+    let unknownCaller = false;
     const unfinished = new Map();
     const messages = new Map();
     let room = 1 << 20;
@@ -142,6 +143,11 @@ module.exports = async function* report(source) {
         // A helper can make a test or a suite. Whoever asks for the file or the suite must hear of them too.
         // Such a helper can be a file that Node starts too. A file that is over makes no tests any more.
         const [current] = running;
+        // Without file isolation a registration site may be a helper that runs no tests on its own.
+        if (!file && !current && !unknownCaller) {
+            fs.appendFileSync(results, '"UnknownCaller"\n');
+            unknownCaller = true;
+        }
         const own = [group, data.nesting && outermost].map(path => files.get(path));
         const caller = file ? group
             : running.values().find(path => own.includes(path)) || current || data.nesting && outermost || group;

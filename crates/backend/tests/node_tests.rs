@@ -58,6 +58,7 @@ fn follow(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String, boo
                 for item in items {
                     assert!(!complete);
                     match item {
+                        TestNews::UnknownCaller => panic!("isolated Node tests have a calling file"),
                         TestNews::Found(count) => found += count,
                         TestNews::Result(result) => results.push(result),
                         TestNews::End => complete = true,
@@ -506,6 +507,29 @@ async function isWhole(events) {
     );
     let output = Command::new("node").current_dir(&folder).arg("faults.cjs").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn node_trims_javascript_whitespace_only() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-whitespace");
+    let file = folder.join("a.test.cjs");
+    let code = r#"const {describe, test} = require('node:test');
+test('total', () => {});
+test('\u0085total\u0085', () => {});
+describe('\ufeffcost', () => test('tax\ufeff', () => {}));
+"#;
+    fs::write(&file, code).unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    for name in ["\u{85}total\u{85}", "total"] {
+        assert_eq!(run_part(&mut interface, named(&file, name), 0), [(name.into(), Passed)]);
+    }
+    let nested = named(&file, "\u{feff}cost tax\u{feff}");
+    assert_eq!(run_part(&mut interface, nested, 0), [("\u{feff}cost > tax\u{feff}".into(), Passed)]);
+    interface.end(end);
 }
 
 /// Node takes a pattern, and tests it against the name alone and with the names around it.
