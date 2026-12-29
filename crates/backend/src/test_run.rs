@@ -8,18 +8,18 @@ use crate::cargo_tests;
 use crate::environment::{self, Chosen, Environment, PYTHON};
 use crate::test_report::TestReport;
 use crate::tools::{find_on_path, find_or_explain};
-use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
+use git::{Group, LAST_WORDS, LOOK_AGAIN};
 use protocol::{
     Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToUi, ToolCommand, Variables,
 };
 use std::io::{BufReader, Cursor, Read};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, slice};
 
 /// How long results are collected before they are passed on. The window is drawn again each time.
@@ -108,14 +108,16 @@ impl TestRun {
         let python = (runner == TestRunner::Pytest).then_some(program);
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
-            let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
             let all = cargo.is_none();
+            let forwarding = Arc::new(Mutex::new(Forwarding { send: Some(send.clone()), deadline: None }));
+            let to_window = Arc::clone(&forwarding);
             let reader = thread::spawn(move || {
+                let forward = |event| to_window.lock().expect(NEVER_POISONED).forward(event);
                 if runner == TestRunner::Cargo {
-                    let tests = read_cargo(&folder, output, &output_send, &output_is_over, all);
+                    let tests = read_cargo(&folder, output, forward, all);
                     (String::new(), Some(tests))
                 } else {
-                    (pass_on(output, &output_send, &output_is_over), None)
+                    (pass_on(output, forward), None)
                 }
             });
             let (is_running, end) = mpsc::channel();
@@ -128,8 +130,7 @@ impl TestRun {
             drop(is_running);
             // It fails only if the thread has panicked. Then the end of the report is missing, and the window says so.
             let _ = results.map(JoinHandle::join);
-            // A program that has left the group can hold the output open for ever.
-            let (start, tests) = wait_until(LAST_WORDS, || is_open.strong_count() == 0)
+            let (start, tests) = wait_for_output(&forwarding, || is_open.strong_count() == 0)
                 .then(|| reader.join().ok())
                 .flatten()
                 .unwrap_or_default();
@@ -327,20 +328,47 @@ fn follow(mut report: TestReport, send: &SyncSender<ToUi>, end: &Receiver<()>, s
     }
 }
 
+const NEVER_POISONED: &str = "no code panics while holding this lock";
+
+/// The same lock covers sending and giving up on the pipe, so the end cannot overtake a send.
+struct Forwarding {
+    send: Option<SyncSender<ToUi>>,
+    deadline: Option<Instant>,
+}
+
+impl Forwarding {
+    fn forward(&mut self, event: Event) {
+        if let Some(send) = &self.send {
+            let before = Instant::now();
+            tell(send, event);
+            // Time spent waiting for room in the window's queue says nothing about an open pipe.
+            if let Some(deadline) = &mut self.deadline {
+                *deadline += before.elapsed();
+            }
+        }
+    }
+}
+
+/// A program that has left the group can hold the pipe open for ever, even printing all the while.
+fn wait_for_output(forwarding: &Mutex<Forwarding>, finished: impl Fn() -> bool) -> bool {
+    loop {
+        let mut forwarding = forwarding.lock().expect(NEVER_POISONED);
+        if finished() {
+            return true;
+        }
+        let deadline = forwarding.deadline.get_or_insert_with(|| Instant::now() + LAST_WORDS);
+        if Instant::now() >= *deadline {
+            forwarding.send = None;
+            return false;
+        }
+        drop(forwarding);
+        thread::sleep(LOOK_AGAIN);
+    }
+}
+
 /// Passes on what Cargo prints, and what became of the tests of each program as soon as it has ended. How many there are to come is not
 /// known before.
-fn read_cargo(
-    folder: &Path,
-    output: impl Read,
-    send: &SyncSender<ToUi>,
-    is_over: &AtomicBool,
-    all: bool,
-) -> cargo_tests::CargoTests {
-    let forward = |event| {
-        if !is_over.load(SeqCst) {
-            tell(send, event);
-        }
-    };
+fn read_cargo(folder: &Path, output: impl Read, forward: impl Fn(Event), all: bool) -> cargo_tests::CargoTests {
     cargo_tests::read_with_filter(
         Some(folder),
         !all,
@@ -348,7 +376,7 @@ fn read_cargo(
         |line| forward(Event::Output { text: line.into() }),
         |results| {
             if all {
-                send_results(results, forward);
+                send_results(results, &forward);
             }
         },
     )
@@ -382,8 +410,8 @@ fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
     }
 }
 
-/// Sends what is printed until the end of it, and nothing after the end was told. Returns the beginning, for [`lacks_pytest`].
-fn pass_on(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
+/// Sends what is printed until the end of it. Returns the beginning, for [`lacks_pytest`].
+fn pass_on(output: impl Read, forward: impl Fn(Event)) -> String {
     let mut start = String::new();
     let _ = pieces(output, |bytes| {
         let text = String::from_utf8_lossy(bytes).into_owned();
@@ -391,9 +419,7 @@ fn pass_on(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> 
         if start.len() < 1 << 13 {
             start += &text;
         }
-        if !is_over.load(SeqCst) {
-            tell(send, Event::Output { text });
-        }
+        forward(Event::Output { text });
     });
     start
 }
