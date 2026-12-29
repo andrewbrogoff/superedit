@@ -119,7 +119,7 @@ impl History {
         let known = names(&self.git(&["ls-files", "-z"], b"")?);
         // Before Git reads any file: what is ignored by now may hold a secret.
         self.update(&["--force-remove"], known.difference(&allowed).filter(|name| !self.is_out_of_sight(name)))?;
-        self.recheck(paths)?;
+        self.recheck(paths, &known)?;
         let changed = names(&self.git(&["diff", "--name-only", "-z"], b"")?);
         let is_news = |name: &&String| !known.contains(*name) || changed.contains(*name);
         // Git would stop at the first one that it cannot read. It does not follow a link. If another program has just put a pipe in the
@@ -137,17 +137,26 @@ impl History {
     }
 
     /// A replacement can have the same size and timestamps. Keep the blob IDs but discard Git's cached file details.
-    fn recheck(&self, paths: &[PathBuf]) -> Result<(), Failure> {
-        let mut list = vec!["ls-files", "--stage", "-z", "--"];
+    fn recheck(&self, paths: &[PathBuf], known: &HashSet<String>) -> Result<(), Failure> {
+        // The watcher can spell a name differently from the index. Even with core.ignoreCase, Git matches paths by case.
+        const PREFIX: &str = ":(literal,icase)";
+        let mut names = Vec::new();
         let mut room = 8192; // Leave space on the command line for quoting, especially on Windows.
         for path in paths {
             let relative = protocol::tree_path(&self.opened.root, path).ok().and_then(Path::to_str);
-            let Some(name) = relative.filter(|name| name.len() < room) else {
-                return self.recheck(&[]);
+            let Some(name) = relative.filter(|name| name.len() + PREFIX.len() < room) else {
+                return self.recheck(&[], known);
             };
-            room -= name.len() + 1;
-            list.push(name);
+            let name = name.replace(MAIN_SEPARATOR, "/");
+            // Git's icase can miss a non-ASCII alias such as Δ for δ.
+            if !name.is_ascii() && !known.contains(&name) {
+                return self.recheck(&[], known);
+            }
+            room -= PREFIX.len() + name.len() + 1;
+            names.push(format!("{PREFIX}{name}"));
         }
+        let mut list = vec!["--no-literal-pathspecs", "ls-files", "--stage", "-z", "--"];
+        list.extend(names.iter().map(String::as_str));
         let entries = self.git(&list, b"")?;
         self.git(&["update-index", "-z", "--index-info"], &entries)?;
         Ok(())

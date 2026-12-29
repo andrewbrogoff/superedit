@@ -1,8 +1,11 @@
 //! Names in the file tree on Windows, where a path cannot be taken from an open folder. So each folder above the name is held open instead.
 
-use super::no_folder;
+use super::{check_open, failed, no_folder};
+use protocol::Failure;
 use std::io;
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 use winsafe::{HFILE, co, guard::CloseHandleGuard};
 
 pub(super) struct Place {
@@ -84,5 +87,24 @@ impl Place {
             }
         }
         winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default()).map_err(io::Error::other)
+    }
+
+    pub(super) fn move_entry(&self, new: &Self, expected: &str, open: &[String]) -> Result<(), Failure> {
+        // A reader inside the folder can block the move briefly. Either name may change while we wait.
+        let start = Instant::now();
+        while let Err(error) = self.rename(new) {
+            let code = error.get_ref().and_then(|cause| cause.downcast_ref::<co::ERROR>()).copied();
+            if !matches!(code, Some(co::ERROR::ACCESS_DENIED | co::ERROR::SHARING_VIOLATION))
+                || start.elapsed().as_secs() > 0
+            {
+                return Err(failed(&new.path, error));
+            }
+            thread::sleep(Duration::from_millis(50));
+            if self.identity().map_err(|error| failed(&self.path, error))? != expected {
+                return Err(Failure::Failed(format!("{} changed while waiting to move it", self.path)));
+            }
+            check_open(&self.path, open)?;
+        }
+        Ok(())
     }
 }
