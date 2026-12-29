@@ -308,7 +308,7 @@ impl Control {
             self.commands(terminal)?;
             let count = self.flow.room().min(bytes.len());
             if count == 0 {
-                if can_read(&self.socket, Instant::now() + QUIET)? {
+                if terminal.wait(Some(&self.socket), &mut [], &[], Some(QUIET))?.control {
                     let _ = self.socket.read(&mut [0; 256])?;
                 }
             } else {
