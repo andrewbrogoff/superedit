@@ -560,6 +560,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Moving files to the trash | On Windows and macOS `trash` 5.4.2 (MIT), which asks the system. Its authors have ended the work on it. On Linux our own rename, because there the crate copies a file to another disk and then deletes it. `jiff` 0.2 (MIT or Unlicense), which GPUI brings too, gives the local time for the note |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
+| Waiting for Windows test programs and hooks to release files | `win32job` 2 lists the job members and `winsafe` waits on their process handles |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
 | Starting a shell in a terminal, and the rows that its programs print | `alacritty_terminal` =0.26.0 without default features (Apache 2.0) |
 | How many cells a character fills | `unicode-width` 0.2, which `alacritty_terminal` uses too, so both agree |

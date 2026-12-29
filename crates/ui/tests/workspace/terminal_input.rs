@@ -532,11 +532,20 @@ fn a_question_does_not_interrupt_a_composition() {
 #[test]
 fn a_terminal_does_not_close_under_a_paste() {
     let (mut story, id) = Story::with_shell();
-    story.screen.click("button:Close bash");
-    story.paste("ls\nrm x");
-    story.fake.settle(&mut story.screen);
-    story.screen.click("button:Paste");
-    assert!(story.sees("terminal front:bash"));
+    // Confirmation asks for the mode again. If the worker was busy, repeat the close as well as the paste.
+    story.until("the terminal accepts the confirmed paste", |story| {
+        story.screen.click("button:Close bash");
+        story.paste("ls\nrm x");
+        story.fake.settle(&mut story.screen);
+        story.screen.click("button:Paste");
+        assert!(story.sees("terminal front:bash"));
+        if !story.sees(BUSY) {
+            return true;
+        }
+        assert!(story.inputs(id).is_empty());
+        story.screen.click("button:Dismiss");
+        false
+    });
     assert_eq!(story.inputs(id), ["ls\rrm x"]);
 }
 
