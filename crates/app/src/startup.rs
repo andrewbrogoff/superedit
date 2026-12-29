@@ -80,7 +80,7 @@ pub(crate) fn private_state(place: Option<PathBuf>) -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 pub(crate) const MEMORY_SETTING: (&str, &str) = ("GLIBC_TUNABLES", "glibc.malloc.arena_max=256");
 
-/// Starts this program again in the same process, with [`MEMORY_SETTING`]. Does nothing if there is one already, perhaps the user's own.
+/// Restarts this process with more memory arenas unless the user has already set `GLIBC_TUNABLES`.
 /// Each area also reserves addresses, 64 MB at a time. So a user who limits either those or the areas gets no restart, because the window
 /// might not open under such a limit.
 #[cfg(target_os = "linux")]

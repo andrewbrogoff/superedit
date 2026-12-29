@@ -143,6 +143,7 @@ fn rustup_explains_an_unset_default_an_oversized_answer_and_a_helper_that_stays(
             editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name == "rust-analyzer"));
         let Event::Tool { state: ToolState::Stopped { last_error }, .. } = event else { panic!("{event:?}") };
         assert!(last_error.contains(explanation), "{last_error}");
+        assert_eq!(last_error.contains("rustup default"), channel == "none", "{last_error}");
     }
 }
 
@@ -291,6 +292,20 @@ fn the_usual_zig_name_leaves_zls_free_to_use_its_own_settings() {
     let mut zls = editor.silent_server();
     let hello = zls.expect("initialize");
     assert!(hello["params"]["initializationOptions"].get("zig_exe_path").is_none());
+}
+
+#[test]
+fn zls_can_find_its_own_zig_when_the_one_on_the_path_fails() {
+    let mut editor = Editor::start("broken zig", &["zig", "zls"]);
+    editor.write("broken-zig", "");
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.zig", 1, "text");
+    let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name != "file watcher"));
+    let Event::Tool { name, state: ToolState::Missing { hint } } = event else { panic!("{event:?}") };
+    assert_eq!(name, "Zig");
+    assert!(hint.contains("gave no version when asked: unknown"), "{hint}");
+    let mut zls = editor.silent_server();
+    assert!(zls.expect("initialize")["params"]["initializationOptions"].get("zig_exe_path").is_none());
 }
 
 #[test]

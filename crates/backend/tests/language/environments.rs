@@ -189,7 +189,8 @@ fn a_chosen_rust_toolchain_reaches_rustup_and_the_server() {
     assert!(told.contains("unknown binary 'rust-analyzer'") && told.ends_with(&format!("{advice}{WAY_OUT}")), "{told}");
     choose(&mut editor, "Rust", Some("gone"));
     let told = refusal(&mut editor, "rust-analyzer");
-    assert!(told.contains("'gone' is not installed") && !told.contains("rustup toolchain install"), "{told}");
+    assert!(told.contains("'gone' is not installed"), "{told}");
+    assert!(!told.contains("rustup toolchain install") && !told.contains("rustup component add"), "{told}");
     let told = told.trim_end_matches(WAY_OUT).to_owned();
     let (used, rows) = offers(&mut editor, "Rust");
     assert_eq!((used, &rows[1..]), (Err(told.clone()), &[stable, rows[2].clone(), row("gone", "", &told)][..]));
