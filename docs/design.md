@@ -512,6 +512,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Finding files | `ignore` 0.4, which reads the rules of Git without Git |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
+| Waiting for Windows test programs and hooks to release files | `win32job` 2 lists the job members and `winsafe` waits on their process handles |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
 | Asking for the session of a program | `nix` 0.32, which `process-wrap` uses too. In a container the answer can be 0, and `rustix` cannot return that |
 | Tests only | `proptest` 1 |
