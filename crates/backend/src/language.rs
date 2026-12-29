@@ -166,6 +166,12 @@ struct News {
     is_over: bool,
 }
 
+impl News {
+    fn environment_changed(&self) -> bool {
+        self.folder.is_some() || self.chose
+    }
+}
+
 /// Holds the [`News`] for one thread.
 #[derive(Default)]
 struct Inbox {
@@ -183,7 +189,7 @@ impl Inbox {
     /// taken that news yet. A start that is under way is no longer wanted then.
     fn wants_another_start(&self) -> bool {
         let news = self.news.lock().expect(NEVER_POISONED);
-        news.is_over || news.folder.is_some() || news.chose
+        news.is_over || news.environment_changed()
     }
 
     /// Waits until there is news, and takes all of it. Returns `None` once the thread must end.
