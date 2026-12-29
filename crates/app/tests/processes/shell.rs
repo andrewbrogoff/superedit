@@ -41,9 +41,10 @@ pub fn user() {
         screen.type_text(text).press("enter");
         until(screen, |screen| shown(screen, &format!("{text}\n{text}")));
     };
-    // That of macOS is too old to ask for marks.
+    // Let sh start cat after Bash exits. Typing the next command during the handoff can lose it.
+    let ready = "echo ready; cat";
     if cfg!(target_os = "linux") {
-        screen.type_text("PS1='bash> ' bash --norc").press("enter");
+        screen.type_text(&format!("PS1='bash> ' bash --norc; {ready}")).press("enter");
         until(&mut screen, |screen| shown(screen, "\nbash>"));
         paste(&mut screen, "echo first\necho $((40 + 2))\n");
         until(&mut screen, |screen| shown(screen, "echo $((40 + 2))"));
@@ -51,9 +52,9 @@ pub fn user() {
         screen.press("enter");
         until(&mut screen, |screen| shown(screen, "\nfirst\n42\nbash>"));
         screen.type_text("exit").press("enter");
+    } else {
+        screen.type_text(ready).press("enter");
     }
-    // Until the shell has let go of the keyboard, Enter would end no line for `cat`.
-    screen.type_text("echo ready; cat").press("enter");
     until(&mut screen, |screen| shown(screen, "\nready"));
     echoes(&mut screen, "one");
     paste(&mut screen, "three\nfour\n");
