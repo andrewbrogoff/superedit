@@ -461,7 +461,7 @@ fn names_after_a_disconnect_follow_only_the_same_file_and_never_move_twice() {
         let mut screen = fake.open(&empty_folder("interrupted"));
         screen.double_click("tree:a");
         fake.work(&mut screen);
-        screen.type_text("mine").press("alt-1 shift-f6 b enter");
+        screen.type_text("mine").press("alt-1 shift-f6 b enter escape ctrl-s");
         let id = moves(&fake)[0];
         if heard {
             fake.say(protocol::Event::Moving { id, identity: "original".into() }, &mut screen);
@@ -474,6 +474,10 @@ fn names_after_a_disconnect_follow_only_the_same_file_and_never_move_twice() {
         fake.end(&mut screen);
         fake.work(&mut screen);
         assert_eq!(moves(&fake), [id]);
+        assert_eq!(fake.saves().len(), usize::from(same));
+        if same {
+            assert_eq!(fake.read("b").as_deref(), Some("mine"));
+        }
         assert!(screen.shows("mine").sees(if same { "front:b" } else { "front:a" }));
         assert_eq!(screen.sees("not on disk:a"), moved && !same);
         let notice = format!("notice:The rename of {} did not finish. Look at {}.", path("a"), path("b"));
@@ -671,9 +675,11 @@ fn naming_a_file_after_an_existing_folder_names_the_folder_in_the_error() {
 }
 
 #[test]
-fn the_way_back_forgets_the_previous_file_at_the_new_name() {
-    let fake = Fake::with_files(&[("old", "from"), ("new", "gone"), ("other", "here")]);
+fn recent_files_and_the_way_back_forget_the_previous_file_at_the_new_name() {
+    let fake = Fake::with_files(&[("old", "from"), ("new", "gone"), ("other", "here"), ("kept", "")]);
     let mut screen = fake.open(&empty_folder("way back"));
+    screen.double_click("tree:kept");
+    fake.work(&mut screen);
     screen.double_click("tree:new");
     fake.work(&mut screen);
     screen.press("right ctrl-e").type_text("other").press("enter");
@@ -684,7 +690,9 @@ fn the_way_back_forgets_the_previous_file_at_the_new_name() {
     screen.click("tree:old").press("shift-f6").type_text("new").press("enter");
     fake.work(&mut screen);
     assert_eq!(fake.read("new").as_deref(), Some("from"));
-    screen.press("ctrl-alt-left");
+    assert!(screen.press("ctrl-e").sees("chosen:kept:"));
+    assert!(!screen.sees("choice:new:"));
+    screen.press("escape ctrl-alt-left");
     fake.work(&mut screen);
     screen.shows("here");
 }
