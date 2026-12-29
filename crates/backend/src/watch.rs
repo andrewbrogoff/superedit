@@ -3,7 +3,7 @@
 //! The system reports changes in different ways on Linux, macOS and Windows, so its reports only say where to look.
 //! What we tell comes from looking at the disk: a file has a new stamp, or it is gone.
 //!
-//! For Git it only tells that something changed, see [`GIT_FILES`]. The local history also hears only that.
+//! For Git it only tells that something changed, see [`GIT_FILES`]. Local history also gets the changed paths when the list is short and complete.
 //!
 //! What tools write for themselves is left out, see [`is_ignored`].
 //! Links to folders inside the open folder are not followed. A link to a file gets the stamp of the file it leads to, but only when
@@ -131,10 +131,10 @@ impl Watch {
             let (folders, files) = self.look_at(places.into_iter().collect());
             let is_own = |path: &PathBuf| self.own_folder.as_ref().is_some_and(|own| path.starts_with(own));
             if changes_were_lost || !folders.iter().chain(&files).all(is_own) {
-                let paths = if changes_were_lost || files.len() > history::MOST_PATHS {
+                let paths = if changes_were_lost {
                     Vec::new()
                 } else {
-                    files.iter().cloned().collect()
+                    history::history_paths(Vec::new(), files.iter().cloned()).unwrap_or_default()
                 };
                 history::tell(&self.history, Work::Record { paths, immediate: false });
             }
