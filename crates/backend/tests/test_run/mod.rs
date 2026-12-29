@@ -656,6 +656,22 @@ fn left_running() {
         assert_eq!(interface.ask(stop()), Ok(Response::Done));
         interface.has_news();
         assert!(!interface.news.iter().any(|event| matches!(event, Event::Output { .. })));
+
+        // A detached child can also keep writing. The window stops receiving it, but the child can finish.
+        let script = "friend = meet()\nfriend.recv(1)\nsys.stdout.buffer.write(b'x' * 4_000_000)\nsys.stdout.flush()\nfriend.sendall(b'y')";
+        pretend(&project, &listener, &format!("start({script:?}, start_new_session=True)"));
+        start(&mut interface, TestRunner::Pytest);
+        let mut free = accept(&listener);
+        let started = interface.wait_for(|event| matches!(event, Event::DebugStarted { .. }));
+        let Event::DebugStarted { pid: Some(pid) } = started else { panic!("{started:?}") };
+        assert!(git::wait_until(crate::support::PATIENCE, || !is_listed(pid)));
+        free.write_all(b"x").unwrap();
+        let (output, exit) = result(&mut interface);
+        assert_eq!(exit, Some(0));
+        assert!((1 << 19..4_000_000).contains(&output.len()), "received {} bytes", output.len());
+        let mut done = [0];
+        std::io::Read::read_exact(&mut free, &mut done).unwrap();
+        assert_eq!(done, *b"y");
     }
     end(child, interface);
 }
@@ -670,6 +686,10 @@ fn no_manifest() {
     end(child, interface);
 }
 
+fn is_listed(pid: u32) -> bool {
+    Command::new("kill").args(["-0", &pid.to_string()]).output().unwrap().status.success()
+}
+
 /// These programs do not hear polite requests. On Linux and macOS, a program whose end nobody has asked for stays in the list.
 #[cfg(unix)]
 pub fn killed_tests() {
@@ -680,11 +700,10 @@ pub fn killed_tests() {
     let started = interface.wait_for(|event| matches!(event, Event::DebugStarted { .. }));
     let Event::DebugStarted { pid: Some(pid) } = started else { panic!("{started:?}") };
     let tests = accept(&listener);
-    let is_listed = || Command::new("kill").args(["-0", &pid.to_string()]).output().unwrap().status.success();
-    assert!(is_listed());
+    assert!(is_listed(pid));
     assert_eq!(interface.ask(stop()), Ok(Response::Done));
     expect_end(tests);
-    assert!(!is_listed());
+    assert!(!is_listed(pid));
     end(child, interface);
 }
 

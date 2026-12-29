@@ -32,7 +32,6 @@ cargo run                                                   # open the editor
 cargo test --workspace                                      # opens a real window for a moment
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 cargo llvm-cov --workspace --lcov --output-path target/all.lcov && python3 ci/coverage.py target/all.lcov
-git diff main... > target/changes.diff && cargo mutants --in-diff target/changes.diff
 RUSTC_BOOTSTRAP=1 cargo fuzz run frame -- -max_total_time=120
 (cd lean && lake build --wfail)                             # checks the proofs
 cargo test --package oracle-test -- --include-ignored       # compares the Rust code with what is proved
@@ -41,6 +40,15 @@ cargo test --package oracle-test -- --include-ignored       # compares the Rust 
 Coverage, mutants and fuzzing need `cargo install cargo-llvm-cov cargo-mutants cargo-fuzz`. Fuzzing works on Linux and macOS.
 The last two need [Lean](https://lean-lang.org/install/). [lean/Superedit.lean](lean/Superedit.lean) says what is proved and how to read it.
 If you change how `text` makes edits, undoes them or merges selections, or how `git` chooses hunks, change the Lean definitions too.
+
+Run mutation tests on Linux with Bubblewrap (`bwrap`) installed. A mutation in terminal cleanup can signal unrelated programs.
+The [test runner](ci/run-mutant-test.sh) gives terminal and process tests their own process lists.
+
+```sh
+mkdir -p target && git diff main... > target/changes.diff &&
+host=$(rustc --print host-tuple | tr '[:lower:]-' '[:upper:]_') && test -n "$host" &&
+env "CARGO_TARGET_${host}_RUNNER=$PWD/ci/run-mutant-test.sh" cargo mutants --in-diff target/changes.diff
+```
 
 ## Rules for code
 
