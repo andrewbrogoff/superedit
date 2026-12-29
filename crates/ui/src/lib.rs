@@ -114,7 +114,9 @@ fn first_place(visible: Bounds<Pixels>) -> Bounds<Pixels> {
 /// What the system must know before it opens the window. Wayland names no screen, and places windows by itself.
 pub fn window_options(visible: Option<Bounds<Pixels>>) -> WindowOptions {
     let window_bounds = visible.map(|visible| WindowBounds::Windowed(first_place(visible)));
-    WindowOptions { window_bounds, window_min_size: Some(LEAST_SIZE), ..Default::default() }
+    // Linux finds the name and the icon of the window's program by this, in the file `packaging/ID.desktop`.
+    let app_id = Some("io.github.andrewbrogoff.superedit".into());
+    WindowOptions { window_bounds, window_min_size: Some(LEAST_SIZE), app_id, ..Default::default() }
 }
 
 /// Opens the window and stays here until it is closed.
