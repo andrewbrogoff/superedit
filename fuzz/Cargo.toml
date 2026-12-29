@@ -118,20 +118,26 @@ test = false
 doc = false
 
 [[bin]]
+name = "test_report"
+path = "fuzz_targets/test_report.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "tool_version"
 path = "fuzz_targets/tool_version.rs"
 test = false
 doc = false
 
 [[bin]]
-name = "toolchains"
-path = "fuzz_targets/toolchains.rs"
+name = "cargo_selection"
+path = "fuzz_targets/cargo_selection.rs"
 test = false
 doc = false
 
 [[bin]]
-name = "cargo_selection"
-path = "fuzz_targets/cargo_selection.rs"
+name = "toolchains"
+path = "fuzz_targets/toolchains.rs"
 test = false
 doc = false
 

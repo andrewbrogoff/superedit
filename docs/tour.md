@@ -698,6 +698,8 @@ The tests take the place of a debugged program, in the window and in the backend
    file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
    writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
    Stop keeps the results already sent. The reader ignores anything pytest or Node reports while shutting down.
+   The [report reader](../crates/backend/src/test_report/reader.rs) keeps partial lines between reads and counts names and messages
+   across batches. A malformed record stops the reader. If a message does not fit, a short notice takes its place.
    All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.

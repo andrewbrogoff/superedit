@@ -3,14 +3,16 @@
 //! The file and the plugin are in a private folder outside the project. The output of the tests goes elsewhere and can neither disturb
 //! nor imitate a result. A file works on every system, while Python on Windows gets no pipe besides the usual ones.
 
+mod reader;
+
 use lsp::address;
-use protocol::{TestNews, TestResult};
+use protocol::TestNews;
+use std::env;
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::process::{self, Command};
 use std::time::SystemTime;
-use std::{env, mem};
 
 const PLUGIN: &str = include_str!("superedit_pytest.py");
 
@@ -25,28 +27,12 @@ with open(os.path.join(os.path.dirname(__file__), "plugin"), encoding="utf-8") a
 /// The plugin writes shorter ones. If there is a longer one, somebody else has written into the file.
 const LONGEST_LINE: usize = 1 << 20;
 
-/// How many results are sent together.
-const MOST_AT_ONCE: usize = 500;
-/// After so many bytes no more is added, because the window refuses a message that is far longer.
-const ENOUGH_AT_ONCE: usize = 1 << 20;
-
 /// The window keeps what it is told. There is room for more than 100,000 tests, and for the messages of thousands that fail.
 const MOST_NAMES: usize = 32 << 20;
 const MOST_MESSAGES: usize = 16 << 20;
-/// What a test takes besides its names.
-const EACH: usize = 100;
-
-const NO_ROOM: &str = "Too many tests have a message. The output of all tests has this one too.";
 
 pub struct TestReport {
-    /// `None` after something that the plugin does not write, or too much. Then the end is never told, so nobody takes the rest for
-    /// all of it.
-    results: Option<BufReader<File>>,
-    /// The start of a line that was not written to its end yet.
-    line: Vec<u8>,
-    /// How many more bytes are passed on.
-    room_for_names: usize,
-    room_for_messages: usize,
+    reader: reader::Reader<BufReader<File>>,
     /// It comes last, because Windows deletes no file that is open.
     folder: PrivateFolder,
 }
@@ -93,13 +79,9 @@ impl TestReport {
         }
         let results = files.join("results");
         File::create(&results)?;
-        Ok(Self {
-            results: Some(BufReader::new(File::open(results)?)),
-            line: Vec::new(),
-            room_for_names: MOST_NAMES,
-            room_for_messages: MOST_MESSAGES,
-            folder,
-        })
+        let results = BufReader::new(File::open(results)?);
+        let reader = reader::Reader::new(results, LONGEST_LINE, MOST_NAMES, MOST_MESSAGES);
+        Ok(Self { reader, folder })
     }
 
     /// Lets this command, which must be pytest, load the plugin.
@@ -115,39 +97,6 @@ impl TestReport {
 
     /// Some of what was written since the last time. It is empty if there is nothing more yet.
     pub fn news(&mut self) -> Vec<TestNews> {
-        let mut news = Vec::new();
-        let mut room = ENOUGH_AT_ONCE;
-        while news.len() < MOST_AT_ONCE && room > 0 && self.reads_line() {
-            room = room.saturating_sub(self.line.len());
-            let one = serde_json::from_slice(&mem::take(&mut self.line)).ok();
-            let one = one.map(|one| self.within_limits(one).unwrap_or(TestNews::NoRoom));
-            if matches!(one, None | Some(TestNews::NoRoom)) {
-                self.results = None;
-            }
-            news.extend(one);
-        }
-        news
-    }
-
-    /// Whether there is a whole line now.
-    fn reads_line(&mut self) -> bool {
-        let Some(results) = &mut self.results else { return false };
-        let room = LONGEST_LINE.saturating_sub(self.line.len());
-        // What cannot be read counts as not written, and then the end is missing.
-        let _ = results.take(room as u64).read_until(b'\n', &mut self.line);
-        self.line.ends_with(b"\n")
-    }
-
-    fn within_limits(&mut self, mut news: TestNews) -> Option<TestNews> {
-        if let TestNews::Result(TestResult { group, name, message, place, .. }) = &mut news {
-            let place = place.as_ref().map_or(0, |(path, _)| path.len());
-            self.room_for_names =
-                self.room_for_names.checked_sub([EACH, group.len(), name.len(), place].iter().sum())?;
-            match self.room_for_messages.checked_sub(message.len()) {
-                Some(room) => self.room_for_messages = room,
-                None => *message = NO_ROOM.into(),
-            }
-        }
-        Some(news)
+        self.reader.news()
     }
 }
