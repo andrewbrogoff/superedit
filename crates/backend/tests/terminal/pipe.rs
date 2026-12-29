@@ -180,6 +180,8 @@ impl Window {
                 shell.pieces += 1;
                 shell.bytes += bytes.len();
                 shell.received += bytes.len();
+                // Fail before a broken shutdown loop fills memory with output from yes.
+                assert!(shell.output.len() + bytes.len() <= 32 << 20, "terminal output did not stop");
                 shell.output.extend(bytes);
             }
             Event::TerminalEnded { id, code, reason } => {
@@ -411,19 +413,41 @@ fn slow_window() {
 /// The last words are still there when the window comes back long after the end of the shell. That time does not count as silence.
 #[cfg(unix)]
 fn late_window() {
-    let mut window = Window::open("late-window");
+    resume_after_exit(128);
+    #[cfg(target_os = "linux")]
+    {
+        resume_after_exit(1536);
+        // With no buffered tail, a full window can look like a quiet terminal. Keep the device open past the shell.
+        let mut window = Window::open("quiet-while-full");
+        let id = exit_before_receipts(
+            &mut window,
+            "exec 3<&0; setsid sh -c ': > ready; exec cat' <&3 & while ! test -e ready; do :; done",
+        );
+        assert_eq!(window.finish(id), ended(7));
+        window.close();
+
+        // Fill the shutdown buffer before leaving the session. The detached writer gets no second allowance.
+        let mut window = Window::open("flood-while-full");
+        let id = exit_before_receipts(
+            &mut window,
+            "(trap '' HUP; trap 'head -c 1048576 /dev/zero; exec setsid yes' CONT; : > ready; while :; do :; done) & while ! test -e ready; do :; done",
+        );
+        let before = window.shells[&id].received;
+        let (code, reason) = window.finish(id);
+        assert_eq!(code, Some(7));
+        assert!(reason.contains("left out"), "{reason}");
+        assert_eq!(window.shells[&id].received - before, 1 << 20);
+        window.close();
+    }
+}
+
+#[cfg(unix)]
+fn exit_before_receipts(window: &mut Window, job: &str) -> u64 {
     let (id, leader) = window.begin();
     window.tell(id, TerminalAction::Registered);
     window.read_until(id, "R");
-    // On Linux a job that outlives the shell must be able to finish saving even with all 16 pieces outstanding.
-    let job = if cfg!(target_os = "linux") {
-        r#"(trap 'trap "" HUP; dd if=/dev/zero bs=1024 count=128 2>/dev/null; : > saved; exit' HUP; : > ready; while :; do :; done) & while ! test -e ready; do :; done;"#
-    } else {
-        ""
-    };
-    let program = format!(
-        "i=0; while test $i -lt 16; do read -r line; printf x; i=$((i+1)); done; read -r line; {job} printf LAST; exit 7"
-    );
+    let program =
+        format!("i=0; while test $i -lt 16; do read -r line; printf x; i=$((i+1)); done; read -r line; {job}; exit 7");
     window.tell(id, TerminalAction::Input(format!("{program}\n").into()));
     for pieces in 1..=16 {
         window.tell(id, TerminalAction::Input(b"\n".to_vec()));
@@ -433,7 +457,9 @@ fn late_window() {
     }
     window.tell(id, TerminalAction::Input(b"\n".to_vec()));
     // macOS keeps a program until its last output is read.
+    let start = Instant::now();
     while cfg!(target_os = "linux") && !is_gone(&leader.to_string()) {
+        assert!(start.elapsed() < PATIENCE, "shell did not exit");
         thread::yield_now();
     }
     // Hold receipts until after the job's one second to save.
@@ -441,13 +467,39 @@ fn late_window() {
     while window.interface.has_news() {
         window.receive();
     }
-    assert!(window.shells[&id].pieces == 16 && window.shells[&id].end.is_none());
+    assert_eq!(window.shells[&id].pieces, 16);
+    assert_eq!(window.shells[&id].end, None, "the window has not resumed reading yet");
     window.confirm(id);
-    assert_eq!(window.finish(id), ended(7));
-    let mut expected = b"xLAST".to_vec();
+    id
+}
+
+/// A job that outlives the shell must be able to finish saving even with all 16 pieces outstanding.
+#[cfg(unix)]
+fn resume_after_exit(kibibytes: usize) {
+    let mut window = Window::open("late-window");
+    let job = if cfg!(target_os = "linux") {
+        format!(
+            r#"(trap 'trap "" HUP; dd if=/dev/zero bs=1024 count={kibibytes} 2>/dev/null; : > saved; exit' HUP; : > ready; while :; do :; done) & while ! test -e ready; do :; done; printf LAST"#
+        )
+    } else {
+        "printf LAST".into()
+    };
+    let id = exit_before_receipts(&mut window, &job);
+    let end = window.finish(id);
     if cfg!(target_os = "linux") {
         assert!(window.folder.join("saved").exists());
-        expected.resize(expected.len() + (128 << 10), 0);
+    }
+    let mut expected = b"xLAST".to_vec();
+    if kibibytes >= 1024 {
+        // The final x was already sent. LAST counts towards the 1 MiB kept during shutdown.
+        expected.resize(1 + (1 << 20), 0);
+        assert_eq!(end.0, Some(7));
+        assert!(end.1.contains("left out"), "{end:?}");
+    } else {
+        assert_eq!(end, ended(7));
+        if cfg!(target_os = "linux") {
+            expected.resize(expected.len() + (kibibytes << 10), 0);
+        }
     }
     assert!(window.shells[&id].output.ends_with(&expected));
     window.close();
@@ -490,8 +542,9 @@ fn full_in_both_directions() {
 #[cfg(unix)]
 fn stop_while_full() {
     let mut window = Window::open("stop-while-full");
+    // Stop deliberately discards output, even beyond the shutdown buffer. It must not report truncation.
     let id = window.start(
-        "stty raw; trap 'dd if=/dev/zero bs=1024 count=128 2>/dev/null; : > saved; exit' HUP; while :; do echo flood; done",
+        "stty raw; trap 'dd if=/dev/zero bs=1024 count=1536 2>/dev/null; : > saved; exit' HUP; while :; do echo flood; done",
     );
     window.fill(id);
     window.tell(id, TerminalAction::Input(vec![b'x'; MOST_TERMINAL_INPUT]));
@@ -508,13 +561,16 @@ fn stop_while_full() {
 #[cfg(unix)]
 fn job_after_the_shell() {
     let mut window = Window::open("job-after-shell");
-    let id = window.start(
-        "(trap 'trap \"\" HUP; dd if=/dev/zero bs=1024 count=128 2>/dev/null; : > saved; exit' HUP; : > ready; while :; do :; done) & while ! test -e ready; do :; done; exit 5",
-    );
+    // The job prints one byte beyond the shutdown buffer. A responsive window must still get it all.
+    let bytes = (1 << 20) + 1;
+    // HUP can arrive before the worker sees the shell exit. Wait for CONT from end_sessions.
+    let id = window.start(&format!(
+        "(trap '' HUP; trap 'head -c {bytes} /dev/zero 2>/dev/null; : > saved; exit' CONT; : > ready; while :; do :; done) & while ! test -e ready; do :; done; exit 5",
+    ));
     assert_eq!(window.finish(id), ended(5));
     assert!(window.folder.join("saved").exists());
     // macOS takes the terminal away from it when the shell ends.
-    assert_eq!(window.shells[&id].output.len(), if cfg!(target_os = "macos") { 0 } else { 128 << 10 });
+    assert_eq!(window.shells[&id].output.len(), if cfg!(target_os = "macos") { 0 } else { bytes });
     window.close();
 }
 

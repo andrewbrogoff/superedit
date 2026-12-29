@@ -128,7 +128,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES bubblewrap
       - run: rustup toolchain install
       - run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
@@ -167,6 +167,7 @@ jobs:
           test "$(count timeout)" -le "$(($(count caught) + 2))"
         env:
           RUSTC_BOOTSTRAP: 1
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/ci/run-mutant-test.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
