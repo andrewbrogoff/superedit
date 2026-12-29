@@ -303,6 +303,8 @@ pub fn window_options(monitors: &[Monitor], state_dir: &Path) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(window_bounds),
         window_min_size: Some(LEAST_SIZE),
+        // Linux uses the desktop file with this name to find the window's icon.
+        app_id: Some("io.github.andrewbrogoff.superedit".into()),
         display_id: monitor.map(|monitor| monitor.id), // Windows wants to hear it for any screen but the main one.
         ..Default::default()
     }
