@@ -1,0 +1,57 @@
+//! What an agent may read through the backend, before and after a folder becomes a Git working copy.
+
+use crate::end;
+use crate::git::Home;
+use crate::support::text_of;
+use protocol::{Failure, Request, Response};
+use std::fs;
+
+pub fn read() {
+    let home = Home::new("agent-source", "");
+    let folder = home.0.join("project");
+    fs::create_dir_all(folder.join("src")).unwrap();
+    let source = folder.join("src/main.rs");
+    fs::write(&source, "saved").unwrap();
+    fs::write(folder.join("src/ignored.rs"), "").unwrap();
+    let rules = folder.join(".gitignore");
+    fs::write(&rules, "*.rs\n").unwrap();
+    fs::write(folder.join("src/.gitignore"), "!main.rs\n").unwrap();
+    let open = || Request::OpenAgentFolder { path: text_of(&folder), chosen: vec![] };
+    let read = |name: &str| Request::ReadSource { path: text_of(&folder.join(name)) };
+    let (child, mut editor) = home.backend();
+    editor.open(&folder, true);
+    assert_eq!(editor.ask(read("src/main.rs")), Err(Failure::Untrusted));
+    assert_eq!(editor.ask(open()), Ok(Response::Done));
+    let saved = editor.ask(read("src/main.rs"));
+    assert!(matches!(&saved, Ok(Response::File { text, .. }) if text == "saved"), "{saved:?}");
+    let refused = editor.ask(read("src/ignored.rs"));
+    assert!(matches!(refused, Err(Failure::Unsupported(_))));
+    for name in ["src", "missing.rs", "../settings"] {
+        assert_eq!(editor.ask(read(name)), refused, "{name}");
+    }
+    fs::hard_link(&source, folder.join("alias")).unwrap();
+    assert_eq!(editor.ask(read("alias")), refused);
+    fs::remove_file(folder.join("alias")).unwrap();
+    fs::create_dir(folder.join("src/.git")).unwrap();
+    assert_eq!(editor.ask(read("src/main.rs")), refused);
+    fs::remove_dir(folder.join("src/.git")).unwrap();
+
+    // Exactly the limit is readable. Above it the rules cannot be checked.
+    let limit = 256 * 1024;
+    fs::write(&rules, "#".repeat(limit)).unwrap();
+    assert_eq!(editor.ask(read("src/main.rs")), saved);
+    fs::write(&rules, "#".repeat(limit + 1)).unwrap();
+    assert_eq!(editor.ask(read("src/main.rs")), refused);
+    fs::remove_file(&rules).unwrap();
+    fs::create_dir(&rules).unwrap();
+    assert_eq!(editor.ask(read("src/main.rs")), refused);
+    fs::remove_dir(&rules).unwrap();
+    fs::write(&rules, "*.rs\n").unwrap();
+
+    home.git(&folder, &["init", "--quiet"]);
+    assert_eq!(editor.ask(read("src/main.rs")), Err(Failure::Stale));
+    assert_eq!(editor.ask(open()), Ok(Response::Done));
+    assert_eq!(editor.ask(read("src/main.rs")), saved);
+    assert_eq!(editor.ask(read("src/ignored.rs")), refused);
+    end(child, editor);
+}

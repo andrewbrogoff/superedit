@@ -1110,6 +1110,13 @@ fn a_window_with_strange_numbers_for_its_panels_and_tabs_works() {
 
 /// The test windows cannot be maximized, so this file is written by hand.
 #[test]
+fn linux_finds_the_file_that_describes_the_window() {
+    let id = window_options(&[], &empty_folder("desktop")).app_id.unwrap();
+    let file = format!("{}/../../packaging/{id}.desktop", env!("CARGO_MANIFEST_DIR"));
+    assert!(fs::read_to_string(file).unwrap().lines().any(|line| line == format!("Icon={id}")));
+}
+
+#[test]
 fn a_maximized_window_is_maximized_again() {
     let state_dir = empty_folder("place");
     fs::write(state_dir.join(WINDOW), "{\"is_maximized\": true}").unwrap();

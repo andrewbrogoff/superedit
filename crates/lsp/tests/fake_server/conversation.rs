@@ -410,6 +410,75 @@ fn shown(tool: &str, path: &str, version: Option<u64>, messages: &[&str]) -> ToU
 }
 
 #[test]
+fn an_agent_reuses_a_report_only_for_the_same_text_and_unchanged_project() {
+    let folder = Folder::with(&[]);
+    let (path, uri) = (folder.path("a.c"), folder.address("a.c"));
+    let mut fake = Fake::initialized("clangd", &folder, json!({}), true);
+    assert_eq!(fake.next_news(), tool("clangd", ToolState::Ready));
+    fake.open(&path, 10, "x");
+    let unchecked =
+        |version| ToUi::Event(Event::Unchecked { tool: "clangd".into(), path: path.clone(), version, items: vec![] });
+    let publish = "textDocument/publishDiagnostics";
+    fake.notify(publish, json!({"uri": uri, "version": 0, "diagnostics": [problem(0, "old")]}));
+    fake.notify(publish, json!({"uri": uri, "diagnostics": []}));
+    assert_eq!(fake.next_news(), unchecked(10));
+    fake.sync(&path, 11, "x");
+    assert_eq!(fake.next_news(), unchecked(11));
+    fake.notify(publish, json!({"uri": uri, "version": 1, "diagnostics": [problem(0, "here")]}));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(11), &["here"]));
+    fake.sync(&path, 12, "x");
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(12), &["here"]));
+
+    fake.sync(&path, 13, "y");
+    fake.expect("textDocument/didClose");
+    let opened = fake.expect("textDocument/didOpen");
+    assert_eq!(opened["params"]["textDocument"]["text"], "y");
+    fake.client().changed_on_disk(&[folder.path("b.h")]);
+    fake.expect("workspace/didChangeWatchedFiles");
+    fake.sync(&path, 14, "y");
+    fake.expect("textDocument/didClose");
+    fake.expect("textDocument/didOpen");
+    fake.stop();
+}
+
+#[test]
+fn an_agent_retries_a_failed_diagnostic_request_and_ignores_unversioned_pushes() {
+    let folder = Folder::with(&[("a.py", "x")]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 7, "x");
+    let first = fake.expect("textDocument/diagnostic");
+    let old = json!({"uri": folder.address("a.py"), "diagnostics": [problem(0, "old")]});
+    fake.notify("textDocument/publishDiagnostics", old);
+    fake.reply_error(&first, -32603, "failed");
+    let unchecked = Event::Unchecked { tool: "ty".into(), path: path.clone(), version: 7, items: vec![] };
+    assert_eq!(fake.next_news(), ToUi::Event(unchecked));
+    fake.sync(&path, 8, "x");
+    let retry = fake.expect("textDocument/diagnostic");
+    fake.reply(&retry, json!({ "kind": "full", "items": [] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(8), &[]));
+    fake.stop();
+}
+
+#[test]
+fn an_agent_waits_for_rust_analyzer_to_load_before_accepting_a_report() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.rs");
+    let mut fake = Fake::initialized("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Starting));
+    fake.open(&path, 1, "text");
+    let early = fake.expect("textDocument/diagnostic");
+    fake.reply_error(&early, -32603, "still loading");
+    fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Ready));
+    let current = fake.expect("textDocument/diagnostic");
+    fake.reply(&current, json!({ "kind": "full", "items": [problem(0, "checked")] }));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, Some(1), &["checked"]));
+    fake.stop();
+}
+
+#[test]
 fn problems_that_were_sent_and_asked_for_are_shown_together() {
     let folder = Folder::with(&[("a.rs", "text")]);
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));

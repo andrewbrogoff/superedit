@@ -1,4 +1,5 @@
 //! Talks to `superedit mcp` as the program of an AI agent does: with the real program, through its standard input and output.
+//! `SUPEREDIT_PROGRAM` can name another program, such as that of a package.
 
 #[path = "mcp/problems.rs"]
 mod problems;
@@ -64,7 +65,8 @@ impl Project {
     }
 
     fn superedit(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_superedit"));
+        let packaged = std::env::var_os("SUPEREDIT_PROGRAM");
+        let mut command = Command::new(packaged.unwrap_or(env!("CARGO_BIN_EXE_superedit").into()));
         for variable in ["HOME", "USERPROFILE", "XDG_STATE_HOME", "LOCALAPPDATA"] {
             command.env(variable, &self.home);
         }
