@@ -346,6 +346,11 @@ impl Workspace {
             }
             self.tell(notice, cx);
         } else {
+            self.search_saw_change(&from, None, cx);
+            // Drop the checking task even if its file has already been read and the answer is waiting.
+            if self.pending_rust_test_file().is_some_and(is_inside) {
+                self.not_started(": the Rust test file was moved to the trash.", cx);
+            }
             self.files.recent.retain(|path| !is_inside(path));
             self.way_back.retain(|(path, _)| !is_inside(path));
         }
