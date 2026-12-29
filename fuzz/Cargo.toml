@@ -72,6 +72,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "window_bounds"
+path = "fuzz_targets/window_bounds.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "printed"
 path = "fuzz_targets/printed.rs"
 test = false
