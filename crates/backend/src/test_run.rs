@@ -355,18 +355,21 @@ fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
     }
 }
 
-/// Sends what is printed until the end of it. Returns the beginning, for [`lacks_pytest`].
+/// Forward everything, but only a complete short message can tell us that pytest is missing.
 fn pass_on(output: impl Read, forward: impl Fn(Event)) -> String {
-    let mut start = String::new();
-    let _ = pieces(output, |bytes| {
+    let mut message = Some(String::new());
+    let read = pieces(output, |bytes| {
         let text = String::from_utf8_lossy(bytes).into_owned();
-        // A longer one is not that single line, and there can be very much of it.
-        if start.len() < 1 << 13 {
-            start += &text;
+        if let Some(line) = &mut message {
+            if text.len() <= 8192 - line.len() {
+                line.push_str(&text);
+            } else {
+                message = None;
+            }
         }
         forward(Event::Output { text });
     });
-    start
+    read.ok().and(message).unwrap_or_default()
 }
 
 /// Show even a partial line straight away, but never split a character between pieces.

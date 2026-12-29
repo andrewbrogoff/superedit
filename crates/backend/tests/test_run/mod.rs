@@ -704,9 +704,10 @@ fn without_pytest() {
     let interpreter = command.strip_suffix(" -m pytest").unwrap();
     assert!(Path::new(interpreter).starts_with(project.join(".venv")), "{command}");
     let (output, exit) = result(&mut interface);
-    let explanation =
-        format!("pytest is missing in the Python that was used:\n{interpreter}\nInstall pytest there, or choose");
-    assert!(output.contains(&explanation), "{output}");
+    let explanation = |interpreter: &str| {
+        format!("pytest is missing in the Python that was used:\n{interpreter}\nInstall pytest there, or choose")
+    };
+    assert!(output.contains(&explanation(interpreter)), "{output}");
     assert_eq!(exit, Some(1));
 
     // Here pytest is there, and one of the tests says the same about another Python.
@@ -738,6 +739,38 @@ fn without_pytest() {
     accept(&listener).write_all(b"x").unwrap();
     let (output, exit) = result(&mut interface);
     assert_eq!((output.trim(), exit), ("and more", Some(0)));
+
+    // Only a complete message of at most 8 KiB should prompt the user to install pytest.
+    let first = format!("{:x>8192}", ": No module named pytest");
+    pretend(
+        &project,
+        &listener,
+        &format!(
+            "sys.stdout.buffer.write(b{first:?})\nsys.stdout.flush()\nfriend = meet()\nsys.stdout.buffer.write(friend.recv(1))\nsys.exit(1)"
+        ),
+    );
+    for extra in ["", "\n", "!"] {
+        let command = start(&mut interface, TestRunner::Pytest);
+        let mut received = String::new();
+        while received.len() < first.len() {
+            match interface.next_news() {
+                Event::Output { text } => received += &text,
+                Event::DebugEnded { exit } => panic!("Python ended early with {exit:?}: {received}"),
+                _ => {}
+            }
+        }
+        assert_eq!(received, first);
+        accept(&listener).write_all(extra.as_bytes()).unwrap();
+        let (output, exit) = result(&mut interface);
+        assert_eq!(exit, Some(1));
+        if extra.is_empty() {
+            let interpreter = command.strip_suffix(" -m pytest").unwrap();
+            assert!(Path::new(interpreter).starts_with(project.join("other")), "{command}");
+            assert!(output.contains(&explanation(interpreter)), "{output}");
+        } else {
+            assert_eq!(output, extra);
+        }
+    }
     end(child, interface);
 }
 

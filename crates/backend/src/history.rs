@@ -24,7 +24,17 @@ const PAUSE: Duration = Duration::from_secs(3);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// Above this many paths a recording checks the whole folder instead of keeping a growing list.
-pub const MOST_PATHS: usize = 128;
+const MOST_PATHS: usize = 128;
+
+/// Add a watcher batch or a save to the paths waiting for a recording. No paths, or too many, require a full check.
+pub fn history_paths(mut pending: Vec<PathBuf>, more: impl ExactSizeIterator<Item = PathBuf>) -> Option<Vec<PathBuf>> {
+    let room = MOST_PATHS.saturating_sub(pending.len());
+    if !(1..=room).contains(&more.len()) {
+        return None;
+    }
+    pending.extend(more);
+    Some(pending)
+}
 
 /// What the thread is told.
 pub enum Work {
@@ -81,13 +91,7 @@ impl Recorder {
             let now = Instant::now();
             match next {
                 Ok(Work::Record { paths, immediate }) => {
-                    if let Some(changes) = &mut self.changes {
-                        if paths.is_empty() || changes.len() + paths.len() > MOST_PATHS {
-                            self.changes = None;
-                        } else {
-                            changes.extend(paths);
-                        }
-                    }
+                    self.changes = self.changes.take().and_then(|pending| history_paths(pending, paths.into_iter()));
                     let latest = if immediate { now } else { due.map_or(now + LONGEST_WAIT, |(_, latest)| latest) };
                     due = Some((latest.min(now + PAUSE), latest));
                 }
