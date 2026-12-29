@@ -266,6 +266,22 @@ fn crash_while_opening(fake: &Fake, state_dir: &Path) {
 }
 
 #[test]
+fn a_folder_that_cannot_be_marked_still_opens_with_a_warning() {
+    let state = empty_folder("cannot mark");
+    let marks = state.join("opening");
+    fs::write(&marks, "").unwrap();
+    let error = fs::create_dir_all(&marks).unwrap_err();
+    let fake = files();
+    let mut screen = fake.open(&state);
+    let message =
+        format!("notice:The next start will not know what is open now, because it could not be kept: {error}");
+    screen.wait_until_sees(&message, true);
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:a"));
+}
+
+#[test]
 fn after_a_start_that_crashed_the_tabs_stay_closed_and_the_window_says_so() {
     let state_dir = empty_folder("place");
     let fake = files();
