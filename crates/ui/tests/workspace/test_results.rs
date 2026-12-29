@@ -461,6 +461,26 @@ fn the_list_of_cargo_promises_no_more_than_it_tells() {
 }
 
 #[test]
+fn running_a_partial_cargo_group_again_keeps_the_same_tests() {
+    use crate::test_signs::{HERE, asked_of, ends};
+    use protocol::{TestRunner, TestScope};
+
+    let (fake, mut screen) = with_cargo();
+    let [_, right] = of_cargo("first · lib first", "right", TestOutcome::Passed, "");
+    screen.press(RUN);
+    assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), TestScope::All);
+    ends(&fake, &mut screen, vec![right.clone()]);
+    let one = TestScope::Cargo { group: "first · lib".into(), names: vec!["right".into()] };
+    screen.click("test:right: passed").press(HERE);
+    assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), one);
+    ends(&fake, &mut screen, vec![right]);
+    screen.click("test:first · lib first: 1 passed").press(HERE);
+    assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), one);
+    ends(&fake, &mut screen, vec![]);
+    assert!(screen.sees("why:No tests ran, exit code 0 after 0.0 s · right"));
+}
+
+#[test]
 fn cargo_has_a_tick_only_if_every_program_was_counted() {
     let (fake, mut screen) = with_cargo();
     let good = of_cargo("first · lib first", "right", TestOutcome::Passed, "");

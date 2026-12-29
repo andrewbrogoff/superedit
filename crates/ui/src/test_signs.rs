@@ -5,6 +5,7 @@
 //! pytest, rust-analyzer or Node can confirm them. For Python and JavaScript they are looked up anew for each frame, and only for the lines
 //! in view. `test_run` knows what became of each.
 
+mod node_name;
 mod rust;
 
 use crate::button::{line_id, sign_button};
@@ -35,9 +36,6 @@ pub(crate) const SIGN_COLUMNS: usize = 2;
 
 /// How many characters of a file are searched for `node:test`. What a file needs stands at its start, below a licence at most.
 const START: usize = 10_000;
-
-/// The names of longer ones are not looked at. No tool would take them.
-const LONGEST: usize = 1000;
 
 /// What looks like a test, a class of tests or a suite.
 #[derive(Clone)]
@@ -104,26 +102,7 @@ fn test_of_node(text: &Buffer, call: Node) -> Option<(bool, String)> {
         return None;
     }
     let name = call.child_by_field_name("arguments").and_then(|arguments| arguments.named_child(0));
-    Some((is_suite, name.and_then(|name| plain_text(text, name)).unwrap_or_default()))
-}
-
-/// What a text in the code of JavaScript stands for. `None` if it is put together, or has a sign that is written in a rare way.
-fn plain_text(text: &Buffer, node: Node) -> Option<String> {
-    if !["string", "template_string"].contains(&node.kind()) || node.byte_range().len() > LONGEST {
-        return None;
-    }
-    let read = |part: Node| {
-        let written = start_of(text, part.byte_range());
-        Some(match (part.kind(), &*written) {
-            // JavaScript reads each line ending as this one.
-            ("string_fragment", _) => written.replace("\r\n", "\n"),
-            ("escape_sequence", r"\n") => "\n".into(),
-            ("escape_sequence", r"\t") => "\t".into(),
-            ("escape_sequence", r"\'" | r#"\""# | r"\`" | r"\\") => written[1..].into(),
-            _ => return None,
-        })
-    };
-    node.named_children(&mut node.walk()).map(read).collect()
+    Some((is_suite, name.and_then(|name| node_name::plain_text(text, name)).unwrap_or_default()))
 }
 
 /// A sign that is to be drawn.

@@ -208,6 +208,10 @@ fn a_sign_shows_what_became_of_a_test_of_node() {
     let results = vec![ran(1, "total > inside of a test", Passed), ran(1, "total", Skipped)];
     assert_eq!(run_here(&fake, &mut screen, results), file());
     assert!(screen.sees("line before total"));
+
+    let results = vec![ran(1, "total > inside of a test", Failed), ran(1, "total", Skipped)];
+    assert_eq!(run_here(&fake, &mut screen, results), file());
+    assert!(screen.sees("cross before total"));
 }
 
 /// Node chooses by the name alone, so it can miss what was meant and still find something.
@@ -371,10 +375,10 @@ test('total > tax', () => {});
 /// JavaScript reads every line ending in a name as the same one.
 #[test]
 fn a_name_of_two_lines_is_the_same_on_every_system() {
-    let text = "import { test } from 'node:test';\r\ntest(`total\r\ntax`, () => {});\r\n";
+    let text = "import { test } from 'node:test';\r\ntest(`total\r\n\\ttax`, () => {});\r\n";
     let (fake, mut screen) = open("a.test.js", text);
-    screen.click("button:Run total\ntax");
-    assert_eq!(asked(&fake, &mut screen), named("total\ntax"));
+    screen.click("button:Run total\n\ttax");
+    assert_eq!(asked(&fake, &mut screen), named("total\n\ttax"));
 }
 
 /// Their signs would lie on each other, so they share one, and the user chooses.
@@ -482,7 +486,8 @@ fn a_helper_is_not_run_again_alone() {
         ("test:total: passed, 12 ms", "total", named("total")),
     ] {
         ends(&fake, &mut screen, results());
-        screen.click(row).click(&format!("button:Run again: {name}"));
+        let row = row.replace('/', std::path::MAIN_SEPARATOR_STR);
+        screen.click(&row).click(&format!("button:Run again: {name}"));
         assert_eq!(asked(&fake, &mut screen), scope, "{row}");
     }
 }
