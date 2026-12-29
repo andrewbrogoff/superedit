@@ -419,11 +419,11 @@ fn split_character() {
     let (child, mut interface, project) = start_backend("tests-split-character", &json!({}), None);
     let listener = listen();
     let print = |bytes| format!("sys.stdout.buffer.write(b'{bytes}')\nsys.stdout.flush()\n");
-    pretend(&project, &listener, &[&print("a\\xc3"), WAITS, "\n", &print("\\xa9b\\xffc")].concat());
+    pretend(&project, &listener, &[&print("a\\xc3"), WAITS, "\n", &print("\\xa9b\\xffc\\xc3")].concat());
     start(&mut interface, TestRunner::Pytest);
     interface.wait_for(|event| *event == Event::Output { text: "a".into() });
     accept(&listener).write_all(b"x").unwrap();
-    assert_eq!(result(&mut interface), ("éb\u{fffd}c".into(), Some(0)));
+    assert_eq!(result(&mut interface), ("éb\u{fffd}c\u{fffd}".into(), Some(0)));
     end(child, interface);
 }
 
