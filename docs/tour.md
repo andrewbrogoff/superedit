@@ -529,7 +529,8 @@ then wait for the next thing. The dispatcher only puts orders into a queue and w
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
-   Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
+   If the worker reaches the 1 MiB shutdown limit before it sees the end of the output, the reason says so.
+   It reports lost output only when it discarded bytes. It also names a signal that has ended the shell.
    On Unix, when the window has no room, `send_tail` calls `Terminal::wait` with empty buffers so only a command or the timeout wakes it.
 6. A size or a position that cannot be right ends its own terminal and no other.
 

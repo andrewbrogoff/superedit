@@ -290,9 +290,10 @@ impl Control {
         if let Some(signal) = signal {
             reasons.push(format!("Ended by signal {signal}"));
         }
-        if truncated || bytes_left == 0 && !terminal.is_drained() {
-            reasons
-                .push("A program that goes on without the shell printed more than 1 MiB. The rest was left out".into());
+        if truncated {
+            reasons.push("Terminal output exceeded the 1 MiB shutdown limit. Some output was left out".into());
+        } else if bytes_left == 0 && !terminal.is_drained() {
+            reasons.push("Terminal output reached the 1 MiB shutdown limit".into());
         }
         match left {
             Ok(names) => reasons.extend(names.into_iter().map(|name| format!("{name} is still running"))),
