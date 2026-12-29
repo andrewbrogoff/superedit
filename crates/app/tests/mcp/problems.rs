@@ -215,6 +215,19 @@ impl Server {
     }
 
     fn for_file(project: &Project, tool: &str, file: &str, short_idle: bool) -> (Agent, Self) {
+        let (listener, command) = Self::listen();
+        let agent = Self::check(project, file, short_idle, json!({tool:command}));
+        (agent, Self::accept(listener))
+    }
+
+    fn python(project: &Project) -> (Agent, Self, Self) {
+        let (ty, types) = Self::listen();
+        let (ruff, lint) = Self::listen();
+        let agent = Self::check(project, "a.py", false, json!({"ty":types,"ruff":lint}));
+        (agent, Self::accept(ty), Self::accept(ruff))
+    }
+
+    fn listen() -> (TcpListener, Value) {
         const FORWARD: &str = r#"
 import os, socket, sys, threading
 connection = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
@@ -228,7 +241,12 @@ while data := connection.recv(65536):
     sys.stdout.buffer.flush()
 "#;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        project.tools(json!({tool:["python","-c",FORWARD,listener.local_addr().unwrap().port().to_string()]}));
+        let command = json!(["python", "-c", FORWARD, listener.local_addr().unwrap().port().to_string()]);
+        (listener, command)
+    }
+
+    fn check(project: &Project, file: &str, short_idle: bool, tools: Value) -> Agent {
+        project.tools(tools);
         project.write(file, "first\r\n");
         let mut command = project.superedit();
         if short_idle {
@@ -237,11 +255,15 @@ while data := connection.recv(65536):
         let mut agent = Agent::start(&mut command);
         assert_eq!(agent.ask("tools/list", json!({}))["tools"][1]["name"], "problems");
         agent.send(json!({"method":"tools/call","id":1,"params":{"name":"problems","arguments":{"file":file}}}));
+        agent
+    }
+
+    fn accept(listener: TcpListener) -> Self {
         let (send, receive) = mpsc::channel();
         thread::spawn(move || drop(send.send(listener.accept().unwrap().0)));
         let socket = receive.recv_timeout(LIMIT).unwrap();
         socket.set_read_timeout(Some(LIMIT)).unwrap();
-        (agent, Self(BufReader::new(socket)))
+        Self(BufReader::new(socket))
     }
 
     fn until(&mut self, method: &str) -> Value {
@@ -451,6 +473,74 @@ fn an_empty_push_does_not_mean_the_server_is_done() {
     let mut agent = project.agent();
     let answer = agent.problems("a.c");
     assert!(answer.lines().any(|line| line.contains("clangd") && line.contains("more may follow")), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn a_refresh_withdraws_only_that_servers_report_until_the_replacement_arrives() {
+    let project = Project::trusted("refresh");
+    let (mut agent, mut ty, mut ruff) = Server::python(&project);
+    let pull = |server: &mut Server| {
+        let init = server.until("initialize");
+        server.send(json!({"id":init["id"],"result":{"capabilities":{"diagnosticProvider":{}}}}));
+        server.until("textDocument/diagnostic")
+    };
+    let report = |server: &mut Server, request: Value, message: &str| {
+        let point = json!({"line":0,"character":0});
+        let item = json!({"range":{"start":point,"end":point},"message":message});
+        server.send(json!({"id":request["id"],"result":{"kind":"full","items":[item]}}));
+    };
+    let refresh = |server: &mut Server| {
+        server.send(json!({"id":77,"method":"workspace/diagnostic/refresh"}));
+        server.until("textDocument/diagnostic")
+    };
+
+    // Hold Ruff's answer until ty has withdrawn its own, so the call cannot finish before the refresh.
+    let first = pull(&mut ty);
+    report(&mut ty, first, "withdrawn");
+    let types = refresh(&mut ty);
+    let lint = pull(&mut ruff);
+    report(&mut ruff, lint, &"still current ".repeat(3000));
+    let answer = agent.next();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("ty unchecked") && !text.contains("withdrawn"));
+    assert!(text.contains("still current"));
+    let (_, cursor) = text.split_once("More. Repeat with cursor ").unwrap();
+
+    // Ruff now withdraws the paginated answer while the same file is still open.
+    let lint = refresh(&mut ruff);
+    report(&mut ty, types, "new types");
+    report(&mut ruff, lint, "new lint");
+    let answer = agent.page(json!({"file":"a.py","cursor":cursor}));
+    assert!(answer.contains("Starting again") && !answer.contains("still current"));
+    assert!(answer.contains("new types") && answer.contains("new lint"), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn an_unfinished_pull_keeps_the_problems_sent_before_it_failed() {
+    let project = Project::trusted("unfinished");
+    let (mut agent, mut ty, mut ruff) = Server::python(&project);
+    let init = ty.until("initialize");
+    ty.send(json!({"id":init["id"],"result":{"capabilities":{"diagnosticProvider":{}}}}));
+    let doc = ty.until("textDocument/didOpen")["params"]["textDocument"].take();
+    let first = ty.until("textDocument/diagnostic");
+    ty.report(&doc, "before interruption");
+    ty.send(json!({"id":first["id"],"error":{"code":-32802,"message":"cancelled"}}));
+    ty.report(&doc, "after interruption");
+    // Keep Ruff pending until ty has processed the late push.
+    ty.send(json!({"id":88,"method":"window/workDoneProgress/create","params":{"token":"done"}}));
+    let reply: Value = content_length::read_frame(&mut ty.0).unwrap().unwrap();
+    assert_eq!(reply["id"], 88);
+    let doc = ruff.open();
+    ruff.report(&doc, "lint");
+    let answer = agent.next().to_string();
+    assert!(
+        answer.contains("ty incomplete")
+            && answer.contains("before interruption")
+            && !answer.contains("after interruption"),
+        "{answer}"
+    );
     assert!(agent.end().is_empty());
 }
 

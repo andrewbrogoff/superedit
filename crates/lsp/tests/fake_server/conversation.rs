@@ -538,6 +538,22 @@ fn problems_go_away_with_their_file() {
     assert_eq!(fake.next_news(), shown("zls", &folder.path("open.c"), None, &[]));
 }
 
+#[test]
+fn a_server_crash_does_not_withdraw_its_report_from_an_agent() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({"diagnosticProvider":{}}), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 1, "text");
+    let question = fake.expect("textDocument/diagnostic");
+    fake.reply(&question, json!({"kind":"full","items":[problem(0, "before crash")]}));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &["before crash"]));
+    fake.hang_up();
+    assert!(matches!(fake.next_news(), ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. })));
+    fake.client.take().unwrap().stop();
+    assert!(fake.news.try_recv().is_err());
+}
+
 /// The server that takes its place does not know what was on the screen.
 #[test]
 fn problems_go_away_with_the_server_that_found_them() {

@@ -301,8 +301,18 @@ impl Backend {
         let ToUi::Event(event) = message else { return };
         let here = |path: &str| self.open.as_ref().is_some_and(|(open, _)| open == path);
         match event {
-            Event::Diagnostics { tool, path, version, items } if here(&path) && version == Some(self.version) => {
-                self.reports.insert(tool, Report { items, incomplete: None });
+            Event::Diagnostics { tool, path, version, items } => {
+                if !here(&path) {
+                    return;
+                }
+                if version == Some(self.version) {
+                    self.reports.insert(tool, Report { items, incomplete: None });
+                } else if version.is_none() && self.reports.get(&tool).is_some_and(|report| report.incomplete.is_none())
+                {
+                    // A refresh withdraws a completed report. After an interrupted pull, later pushes also have no version.
+                    self.reports.remove(&tool);
+                    self.more = None;
+                }
             }
             Event::Unchecked { tool, path, version, items } if here(&path) && version == self.version => {
                 let reason = if tool == "zls" {
