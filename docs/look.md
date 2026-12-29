@@ -29,9 +29,10 @@ From top to bottom:
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
   the entry into another existing folder. The field above the list says which name or folder is meant. Enter confirms and Escape cancels.
   If the system refuses a name, it stays in the field for correction unless the user has gone on.
-  Moving to the trash asks first, with the whole path. Its tabs close, but one with unsaved text stays. Nothing is ever deleted for good:
-  where there is no trash, a line says why, and all stays as it was. On Linux each disk has its own trash, so nothing is copied to another.
-  It is a folder such as `.Trash-1000` at the top of the disk, so it shows in Files if the project is a disk by itself.
+  Moving to the trash asks first, with the whole path. Only tabs for files moved to the trash close, and any with unsaved text stay open.
+  On Linux the trash must be private to the user and on the same disk as the file. A folder such as `.Trash-1000` can show in Files
+  if the project is the whole disk. Some removable drives give every folder public permissions, so the trash cannot be used there.
+  If there is no usable trash, the file stays in place and a line says why.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.

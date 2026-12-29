@@ -125,10 +125,12 @@ They talk through two pipes, one for each direction. The interface does everythi
    if there is nothing, and stay if that cannot be told.
 6. [`trash`](../crates/backend/src/trash.rs) never copies or deletes. On Linux it renames into the trash of the same disk: the user's own, or
    else one at the top of that disk. The top is where the disk is mounted, because desktops look for a trash only there. So a project that is
-   mounted itself gets a `.Trash-1000`, with the number of the user. A folder in which something is mounted stays, because emptying the trash
-   would delete that too. That also counts if it is only seen at another path of the same disk. Before the rename, it writes the note that
-   says where the file was, which also takes the name. If that disk has no trash that the user can write to, a line says why
-   and the file stays. If the rename fails, the note goes away again. Windows and macOS do it themselves, and refuse too.
+   mounted itself can have a `.Trash-1000`, with the number of the user. The user's trash folder must belong to that user and grant no
+   permissions to the group or others. Moving a file out of a private project could otherwise let other users read it. If no private,
+   writable trash is available, the file stays in place and a line says why. The backend leaves existing permissions alone.
+   A folder in which something is mounted stays, because emptying the trash would delete that too. That also counts if it is only seen
+   at another path of the same disk. Before the rename, the backend writes the note that says where the file was and reserves its name.
+   If the rename fails, the note goes away again. Windows and macOS do it themselves, and refuse too.
 7. A name that is not Unicode is shown with replacement marks, and another file can really have that name. So `exact` in
    [`files`](../crates/backend/src/files.rs) refuses to open, rename or move anything by such a name.
 

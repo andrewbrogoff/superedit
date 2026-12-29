@@ -76,8 +76,9 @@ mod on_the_same_disk {
             }
             (disk_trash(top)?, top)
         };
-        let files = private_folder(&trash, "files")?;
-        let notes = private_folder(&trash, "info")?;
+        // Some desktops make these folders 0755. The private trash folder above them already keeps other users out.
+        let files = trash_folder(&trash, "files", false)?;
+        let notes = trash_folder(&trash, "info", false)?;
         for folder in [&files, &notes] {
             if std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))?.starts_with(&from) {
                 return Err(io::Error::other("the trash needs it, or is in it"));
@@ -178,7 +179,7 @@ mod on_the_same_disk {
             return Ok(None);
         }
         DirBuilder::new().recursive(true).mode(0o700).create(&trash)?;
-        Ok(Some(fs::open(&trash, FOLDER, Mode::empty())?))
+        Ok(Some(checked_folder(fs::open(&trash, FOLDER, Mode::empty())?, "Trash", true)?))
     }
 
     /// The user's part of the trash that all users of a disk share, or else a trash at its top for this user alone.
@@ -190,26 +191,36 @@ mod on_the_same_disk {
             |shared: &OwnedFd| fs::fstat(shared).is_ok_and(|info| info.st_mode & Mode::SVTX.as_raw_mode() != 0);
         let shared = fs::openat(&top, ".Trash", NO_LINK, Mode::empty()).ok().filter(is_safe);
         shared
-            .and_then(|shared| private_folder(&shared, &user.to_string()).ok())
-            .map_or_else(|| private_folder(&top, &format!(".Trash-{user}")), Ok)
+            .and_then(|shared| trash_folder(&shared, &user.to_string(), true).ok())
+            .map_or_else(|| trash_folder(&top, &format!(".Trash-{user}"), true), Ok)
     }
 
     /// Opens a folder of the trash, and makes it if it is not there. Nobody else can have prepared it to get at what goes in.
-    fn private_folder(parent: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
-        let open = || {
+    fn trash_folder(parent: &OwnedFd, name: &str, private: bool) -> io::Result<OwnedFd> {
+        let folder = (|| {
             match fs::mkdirat(parent, name, Mode::RWXU) {
                 Ok(()) | Err(Errno::EXIST) => (),
                 Err(error) => return Err(error.into()),
             }
-            let folder = fs::openat(parent, name, NO_LINK, Mode::empty())?;
-            if fs::fstat(&folder)?.st_uid != getuid().as_raw() {
-                return Err(io::Error::other("it belongs to someone else"));
-            }
-            Ok(folder)
-        };
-        open().map_err(|error| {
+            Ok(fs::openat(parent, name, NO_LINK, Mode::empty())?)
+        })()
+        .map_err(|error: io::Error| {
             io::Error::other(format!("its disk has no trash that you can write to. The folder {name} there: {error}"))
-        })
+        })?;
+        checked_folder(folder, name, private)
+    }
+
+    fn checked_folder(folder: OwnedFd, name: &str, private: bool) -> io::Result<OwnedFd> {
+        let info = fs::fstat(&folder)?;
+        if info.st_uid != getuid().as_raw() {
+            return Err(io::Error::other(format!(
+                "its disk has no trash that you can write to. The folder {name} there: it belongs to someone else"
+            )));
+        }
+        if private && info.st_mode & 0o077 != 0 {
+            return Err(io::Error::other(format!("the trash folder {name} is not private")));
+        }
+        Ok(folder)
     }
 
     /// As in an address: what could be misread becomes a `%` and two digits for each byte.
