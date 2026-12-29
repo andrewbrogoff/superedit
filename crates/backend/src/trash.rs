@@ -33,16 +33,18 @@ pub fn move_to_trash(place: &Place, path: &Path, identity: &str) -> io::Result<(
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
+mod mounts;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use on_the_same_disk::move_to_trash;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod on_the_same_disk {
-    use super::{Place, check};
+    use super::{Place, check, mounts};
     use rustix::fs::{self, AtFlags, Mode, OFlags, StatxFlags};
     use rustix::io::Errno;
     use rustix::process::getuid;
     use std::env;
-    use std::ffi::OsStr;
     use std::fs::{DirBuilder, File};
     use std::io::{self, ErrorKind, Write as _};
     use std::os::fd::{AsRawFd, OwnedFd};
@@ -61,7 +63,7 @@ mod on_the_same_disk {
         let folder = path.parent().unwrap().canonicalize()?;
         let from = folder.join(&place.name);
         let here = disk(&folder)?;
-        if has_mount(&from, here.mount)? {
+        if mounts::has_mount(&from, here.mount, &std::fs::read("/proc/self/mountinfo")?)? {
             let reason = "something else is mounted in it, and whoever empties the trash would delete that too";
             return Err(io::Error::other(reason));
         }
@@ -139,35 +141,6 @@ mod on_the_same_disk {
     fn disk(folder: &Path) -> io::Result<Disk> {
         let info = fs::statx(fs::CWD, folder, AtFlags::empty(), StatxFlags::MNT_ID)?;
         Ok(Disk { device: (info.stx_dev_major, info.stx_dev_minor), mount: info.stx_mnt_id })
-    }
-
-    /// Whether something is mounted at this path, which is on the mount `own`, or below it. A disk can be mounted twice, and something else only
-    /// below its other path. So places inside the file systems are compared, and not paths.
-    fn has_mount(path: &Path, own: u64) -> io::Result<bool> {
-        // The list of the system has some signs as `\040`.
-        let mut written = Vec::new();
-        for byte in path.as_os_str().as_bytes() {
-            if b" \t\n\\".contains(byte) {
-                write!(written, "\\{byte:03o}")?;
-            } else {
-                written.push(*byte);
-            }
-        }
-        let list = std::fs::read("/proc/self/mountinfo")?;
-        let lines = list.split(|byte| *byte == b'\n');
-        let words = lines.map(|line| line.split(|byte| *byte == b' ').map(OsStr::from_bytes).collect::<Vec<_>>());
-        // Each has a number, that of the mount around it, its device, a folder in the file system there, and the path where that is seen.
-        let mounts: Vec<_> = words.filter(|words| words.len() > 4).collect();
-        let place = |mount: &OsStr, path: &OsStr| {
-            let mount = mounts.iter().find(|words| words[0] == mount)?;
-            let below = Path::new(path).strip_prefix(mount[4]).ok()?;
-            Some((mount[2], Path::new(mount[3]).join(below)))
-        };
-        let Some((device, folder)) = place(OsStr::new(&own.to_string()), OsStr::from_bytes(&written)) else {
-            return Err(io::Error::other("the system does not say what is mounted there"));
-        };
-        let mut others = mounts.iter().filter_map(|words| place(words[1], words[4]));
-        Ok(others.any(|other| other.0 == device && other.1.starts_with(&folder)))
     }
 
     /// The trash of the user, if it is on this disk.

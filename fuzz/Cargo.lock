@@ -255,6 +255,8 @@ dependencies = [
  "protocol",
  "rustix",
  "text",
+ "win32job",
+ "winsafe",
 ]
 
 [[package]]

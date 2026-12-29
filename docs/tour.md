@@ -128,8 +128,10 @@ They talk through two pipes, one for each direction. The interface does everythi
    mounted itself can have a `.Trash-1000`, with the number of the user. The user's trash folder must belong to that user and grant no
    permissions to the group or others. Moving a file out of a private project could otherwise let other users read it. If no private,
    writable trash is available, the file stays in place and a line says why. The backend leaves existing permissions alone.
-   A folder in which something is mounted stays, because emptying the trash would delete that too. That also counts if it is only seen
-   at another path of the same disk. Before the rename, the backend writes the note that says where the file was and reserves its name.
+   A folder with a mount inside stays, because emptying the trash would delete the contents of the mount too.
+   [`mounts`](../crates/backend/src/trash/mounts.rs) reads the records from `/proc/self/mountinfo` and compares paths within each
+   file system. That catches a mount visible only under another name for the same folder. Before the rename, the backend writes
+   the note that says where the file was and reserves its name.
    If the rename fails, the note goes away again. Windows and macOS do it themselves, and refuse too.
 7. A name that is not Unicode is shown with replacement marks, and another file can really have that name. So `exact` in
    [`files`](../crates/backend/src/files.rs) refuses to open, rename or move anything by such a name.
@@ -545,6 +547,9 @@ and the interface hears `GitChanged` and asks again.
 5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
    and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
+   Windows can report an empty job while a child still holds a file. Before ending the job, [`Group`](../crates/git/src/group/windows.rs)
+   takes wait handles for the members it can see. It gives the job and those processes one second in total to finish. This also applies
+   to programs left running by tests. A process started after that snapshot is stopped with the job but has no separate wait.
    `was_made` then looks whether there is a new last commit with our message, and the window says what it found.
 6. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
    line of the message for a moment.
