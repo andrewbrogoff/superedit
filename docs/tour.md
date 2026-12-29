@@ -531,6 +531,7 @@ The tests take the place of a debugged program, in the window and in the backend
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
+   After the tests end, `wait_for_output` allows a second for the pipe to close. Time spent waiting for room in the window's queue does not count.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
 4. `TestRun::end` in the window puts the exit code and the time into words. `look_at_tests` hears of each changed file, during the run and later. If it is neither as it was
    at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and

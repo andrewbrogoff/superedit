@@ -5,16 +5,17 @@
 
 use crate::environment::{self, Environment, PYTHON};
 use crate::tools::{find_on_path, find_or_explain};
-use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
+use git::{Group, LAST_WORDS, LOOK_AGAIN};
 use protocol::{Event, Failure, TestRunner, ToUi, ToolCommand, Variables};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::slice;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 /// The tests and all that they have started. Dropping it ends that, and waits until it is told.
 pub struct TestRun {
@@ -39,11 +40,15 @@ impl TestRun {
         let python = (runner == TestRunner::Pytest).then_some(program);
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
-            let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
-            let reader = thread::spawn(move || pass_on(output, &output_send, &output_is_over));
+            let forwarding = Arc::new(Mutex::new(Forwarding { send: Some(send.clone()), deadline: None }));
+            let to_window = Arc::clone(&forwarding);
+            let reader = thread::spawn(move || {
+                pass_on(output, |event| {
+                    to_window.lock().expect(NEVER_POISONED).forward(event);
+                })
+            });
             let exit = wait_for_end(group, &is_stopped);
-            // A program that has left the group can hold the output open for ever.
-            let start = wait_until(LAST_WORDS, || reader.is_finished()).then(|| reader.join());
+            let start = wait_for_output(&forwarding, || reader.is_finished()).then(|| reader.join());
             if let (Some(python), Some(Ok(start))) = (python, start)
                 && lacks_pytest(&start)
             {
@@ -122,8 +127,46 @@ fn wait_for_end(mut group: Group, is_stopped: &AtomicBool) -> Option<i32> {
     None
 }
 
-/// Sends what is printed until the end of it, and nothing after the end was told. Returns the beginning, for [`lacks_pytest`].
-fn pass_on(mut output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
+const NEVER_POISONED: &str = "no code panics while holding this lock";
+
+/// The same lock covers sending and giving up on the pipe, so the end cannot overtake a send.
+struct Forwarding {
+    send: Option<SyncSender<ToUi>>,
+    deadline: Option<Instant>,
+}
+
+impl Forwarding {
+    fn forward(&mut self, event: Event) {
+        if let Some(send) = &self.send {
+            let before = Instant::now();
+            tell(send, event);
+            // Time spent waiting for room in the window's queue says nothing about an open pipe.
+            if let Some(deadline) = &mut self.deadline {
+                *deadline += before.elapsed();
+            }
+        }
+    }
+}
+
+/// A program that has left the group can hold the pipe open for ever, even printing all the while.
+fn wait_for_output(forwarding: &Mutex<Forwarding>, finished: impl Fn() -> bool) -> bool {
+    loop {
+        let mut forwarding = forwarding.lock().expect(NEVER_POISONED);
+        if finished() {
+            return true;
+        }
+        let deadline = forwarding.deadline.get_or_insert_with(|| Instant::now() + LAST_WORDS);
+        if Instant::now() >= *deadline {
+            forwarding.send = None;
+            return false;
+        }
+        drop(forwarding);
+        thread::sleep(LOOK_AGAIN);
+    }
+}
+
+/// Sends what is printed until the end of it. Returns the beginning, for [`lacks_pytest`].
+fn pass_on(mut output: impl Read, forward: impl Fn(Event)) -> String {
     let mut start = String::new();
     let mut part = vec![0; 1 << 16];
     let mut kept = 0;
@@ -140,9 +183,7 @@ fn pass_on(mut output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool)
         if start.len() < 1 << 13 {
             start += &text;
         }
-        if !is_over.load(SeqCst) {
-            tell(send, Event::Output { text });
-        }
+        forward(Event::Output { text });
     }
     start
 }
