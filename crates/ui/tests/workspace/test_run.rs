@@ -299,6 +299,21 @@ fn a_change_between_the_end_of_the_tests_and_the_answer_to_their_start_counts() 
     assert!(screen.sees(OUTDATED));
 }
 
+#[test]
+fn a_file_made_during_the_save_was_there_at_the_start() {
+    for file in ["test_late.py", "new/test_late.py"] {
+        let (fake, mut screen) = open(&["a.py"]);
+        screen.type_text("x").press(RUN).click("button:Save all and run");
+        fake.say(Event::FileChanged { path: path("never-seen"), stamp: None }, &mut screen);
+        fake.say(Event::FileChanged { path: path(file), stamp: Some(stamp("")) }, &mut screen);
+        fake.work(&mut screen);
+        assert_eq!(fake.debugging(), [PYTEST]);
+        runs(&fake, &mut screen);
+        assert!(!makes_outdated(&fake, &mut screen, "never-seen", None));
+        assert!(makes_outdated(&fake, &mut screen, file, None));
+    }
+}
+
 /// Cargo.lock counts for whoever does not run Cargo.
 #[test]
 fn only_cargo_writes_its_lock_file() {
