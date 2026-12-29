@@ -793,7 +793,8 @@ fn each_character_is_in_its_own_cell() {
 fn commands_are_shown_in_the_font_of_the_code() {
     let mut drawn = Drawn::new();
     drawn.window.with_app(|cx| cx.write_to_clipboard(ClipboardItem::new_string("ls\n".into())));
-    drawn.window.press(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
+    let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" };
+    drawn.window.press(paste);
     let start = Instant::now();
     // The terminal is still empty, so these stand in the question.
     let glyphs = loop {
@@ -803,6 +804,12 @@ fn commands_are_shown_in_the_font_of_the_code() {
             break glyphs;
         }
         assert!(start.elapsed() < PATIENCE, "the question was never painted");
+        // The terminal can refuse a paste when its thread has not answered in 200 ms.
+        let text: String = glyphs.iter().map(|glyph| glyph.character).collect();
+        if text.contains("It is busy. Paste again.") {
+            drawn.window.click("Dismiss");
+            drawn.window.press(paste);
+        }
         thread::sleep(Duration::from_millis(5));
     };
     let code = glyphs.iter().filter(|glyph| glyph.is_code).map(|glyph| glyph.character);
