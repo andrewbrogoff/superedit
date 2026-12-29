@@ -448,6 +448,7 @@ request names the state folder. The thread handles three kinds of requests.
 - A save asks to record its path at once, because another program could write over the file within those three seconds.
 - The interface asks for versions with `HistoryRequest`. If a recording is due, that comes first, so the answer has what was just saved.
 
+[`history_paths`](../crates/backend/src/history.rs) keeps up to 128 paths across batches. Missing changes or a longer list mean the next recording checks all files.
 After each recording, the event `Tool` for the "local history" says whether it worked, and `tool_changed` shows a line if not.
 If one fails, it is tried once more at once, unless the folder was closed or the user took back their trust meanwhile.
 Another folder gets another thread, and the old one records nothing new. When the backend ends, it does not wait for this thread, and `run_backend` kills its Git.
@@ -539,7 +540,8 @@ The tests take the place of a debugged program, in the window and in the backend
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    After the tests end, `wait_for_output` allows a second for the pipe to close and at most one more mebibyte of text. Unless stopped, it discounts
    up to ten seconds spent sending output to a slow window. It keeps draining a detached child’s pipe after the cutoff without sending more to the window.
-   News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
+   News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. The backend adds a hint naming Python
+   only if its entire output fits in 8 KiB and is the single line reporting that pytest is missing.
 4. `TestRun::end` in the window puts the exit code and the time into words. `look_at_tests` hears of each changed file, during the run and later. If it is neither as it was
    at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and
    `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.

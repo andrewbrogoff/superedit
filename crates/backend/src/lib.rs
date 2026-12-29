@@ -32,6 +32,7 @@ mod walk;
 mod watch;
 
 pub use environment::{home_of, minimum_zig_version, toolchain};
+pub use history::history_paths;
 pub use tools::find_tool;
 
 use history::Work;
