@@ -859,6 +859,8 @@ As an example, someone renames a function in a Rust file.
    comes only the first time.
 
 Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
+`tool_version` takes the first word after the expected prefix if it starts with an ASCII digit. Python can add a distribution
+name after the version. Zig and ZLS give no prefix and their version numbers are then checked by `semver`.
 For [Rust](../crates/backend/src/environment/rust.rs) it asks rustup which toolchain is active there. The server and the Cargo it runs
 get that choice in `RUSTUP_TOOLCHAIN`, with automatic installation turned off. If rust-analyzer is a link to rustup, it checks the
 component before starting the server. An explicit `rustup run` keeps the toolchain the user chose.

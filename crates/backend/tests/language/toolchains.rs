@@ -238,6 +238,17 @@ fn the_backend_reports_the_probes_group_and_revoking_trust_stops_it_quietly() {
 }
 
 #[test]
+fn a_tool_version_starts_at_the_first_word_after_the_exact_prefix() {
+    use backend::tool_version;
+    assert_eq!(tool_version("Python 3.12.1 :: Anaconda, Inc.", "Python "), Some("3.12.1"));
+    assert_eq!(tool_version("\t0.17.0-dev.123+abc\r\n", ""), Some("0.17.0-dev.123+abc"));
+    assert_eq!(tool_version("python 3.12", "Python "), None);
+    assert_eq!(tool_version("Python unknown 3.12", "Python "), None);
+    assert_eq!(tool_version("Python ３.12", "Python "), None);
+    assert_eq!(tool_version("Python \t", "Python "), None);
+}
+
+#[test]
 fn only_the_projects_own_minimum_counts_even_across_lines() {
     let manifest = r#".{
         .paths = .{ "a//b", "a\"}", },
