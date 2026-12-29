@@ -569,6 +569,24 @@ fn a_save_waits_for_a_program_that_has_the_file_open_for_a_moment() {
     assert_eq!(save_while_blocked(&file, block, drop), saved("b"));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_gets_its_new_name_although_a_program_reads_in_it_for_a_moment() {
+    let root = empty_folder("folder-read-elsewhere");
+    let (from, to) = (root.join("from"), root.join("to"));
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("file"), "mine").unwrap();
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    let reader = fs::File::open(from.join("file")).unwrap();
+    assert!(fs::rename(&from, &to).is_err(), "Windows allows it now, so nothing has to wait");
+    let id = backend.request(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![] });
+    thread::sleep(Duration::from_millis(300));
+    drop(reader);
+    assert_eq!(backend.answer(id), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(to.join("file")).unwrap(), "mine");
+}
+
 #[test]
 fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     let root = empty_folder("names");

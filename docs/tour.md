@@ -65,9 +65,10 @@ They talk through two pipes, one for each direction. The interface does everythi
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
-   backend for that pair at the new path. Only a match moves the tabs. The rename itself is never repeated.
+   backend for that pair at the new path. Only a match moves the tabs. The window never resends the rename after a disconnect.
 4. A change of case on a disk that treats both names as one is checked against the listing. On Windows, `FindFirstFile` checks
    the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
+   If Windows denies access or reports a sharing violation, the file worker retries for up to a second. A reader inside the folder can briefly block the move.
    On Unix disks without exclusive rename, the backend reserves the new name with an empty file or folder with no permissions.
    If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
    The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
