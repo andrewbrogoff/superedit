@@ -565,7 +565,7 @@ impl State {
         self.overwritten.extend(old.map(|old| (path.clone(), old)));
         // The watcher also sees the temporary file come and go.
         let name = Path::new(&path).file_name().unwrap().to_str().unwrap();
-        let temporary = Path::new(&path).with_file_name(format!(".{name}.superedit-0"));
+        let temporary = Path::new(&path).with_file_name(protocol::temporary_save_name(name, 0));
         self.change(temporary.to_str().unwrap().into(), None);
         self.change(path, Some(text));
         saved
