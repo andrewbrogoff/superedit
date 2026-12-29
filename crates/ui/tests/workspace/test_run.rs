@@ -305,19 +305,19 @@ fn a_change_between_the_end_of_the_tests_and_the_answer_to_their_start_counts() 
     assert!(screen.sees(OUTDATED));
 }
 
-/// A name that nobody knew at the start is one of the folders that the tools make for a moment.
 #[test]
 fn a_file_made_during_the_save_was_there_at_the_start() {
-    let (fake, mut screen) = open(&["a.py"]);
-    screen.type_text("x").press(RUN).click("button:Save all and run");
-    fake.say(Event::FileChanged { path: path("test_late.py"), stamp: Some(stamp("")) }, &mut screen);
-    fake.work(&mut screen);
-    assert_eq!(fake.debugging(), [PYTEST]);
-    runs(&fake, &mut screen);
-    for _ in 0..2 {
+    for file in ["test_late.py", "new/test_late.py"] {
+        let (fake, mut screen) = open(&["a.py"]);
+        screen.type_text("x").press(RUN).click("button:Save all and run");
+        fake.say(Event::FileChanged { path: path("never-seen"), stamp: None }, &mut screen);
+        fake.say(Event::FileChanged { path: path(file), stamp: Some(stamp("")) }, &mut screen);
+        fake.work(&mut screen);
+        assert_eq!(fake.debugging(), [PYTEST]);
+        runs(&fake, &mut screen);
         assert!(!makes_outdated(&fake, &mut screen, "never-seen", None));
+        assert!(makes_outdated(&fake, &mut screen, file, None));
     }
-    assert!(makes_outdated(&fake, &mut screen, "test_late.py", None));
 }
 
 /// Cargo.lock counts for whoever does not run Cargo.

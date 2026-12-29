@@ -118,6 +118,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "tool_version"
+path = "fuzz_targets/tool_version.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "toolchains"
 path = "fuzz_targets/toolchains.rs"
 test = false

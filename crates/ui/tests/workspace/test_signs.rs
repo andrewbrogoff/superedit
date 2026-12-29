@@ -1149,3 +1149,20 @@ fn a_loading_server_gets_one_more_chance_to_match_a_finished_cargo_run() {
         assert!(fake.questions().is_empty());
     }
 }
+
+#[test]
+fn a_file_created_while_waiting_for_rust_analyzer_counts_when_deleted() {
+    for file in ["fixture.txt", "new/fixture.txt"] {
+        let (fake, mut screen) = open("tax.rs", RUST);
+        screen.click("button:Run tests::one");
+        fake.work(&mut screen);
+        assert!(screen.sees("why:Waiting for rust-analyzer… · tests::one"));
+        fake.say(Event::FileChanged { path: path(file), stamp: Some(stamp("data")) }, &mut screen);
+        fake.answer(Ok(rust_cases()), &mut screen);
+        fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+        fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test --lib".into() }), &mut screen);
+        assert!(screen.sees("program is:Tests: Running · tests::one"));
+        fake.say(Event::FileChanged { path: path(file), stamp: None }, &mut screen);
+        assert!(screen.sees("program is:Tests, out of date: Running · tests::one"), "{file}");
+    }
+}
