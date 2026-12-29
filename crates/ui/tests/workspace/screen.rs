@@ -371,16 +371,22 @@ fn on_mac(key: &str) -> String {
 /// Set in the process of a test that runs alone, to the name of the test. Such a process counts its folders from 0 again.
 pub const ALONE: &str = "SUPEREDIT_TEST_IS_ALONE";
 
-/// Makes an empty folder that no other test uses. What an earlier run left there is deleted.
+/// Makes an empty folder that no other test uses. Skip a leftover folder if permissions prevent cleanup.
 pub fn empty_folder(name: &str) -> PathBuf {
     static NUMBER: AtomicUsize = AtomicUsize::new(0);
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
     let process = env::var(ALONE).unwrap_or_default();
-    let folder =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(process).join(format!("{name}-{number}"));
-    if let Err(error) = fs::remove_dir_all(&folder) {
-        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}: {error}", folder.display());
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(process);
+    loop {
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let folder = root.join(format!("{name}-{number}"));
+        if let Err(error) = fs::remove_dir_all(&folder) {
+            // A killed permissions test can leave a read-only folder in the build cache.
+            if error.kind() == io::ErrorKind::PermissionDenied && folder.is_dir() {
+                continue;
+            }
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}: {error}", folder.display());
+        }
+        fs::create_dir_all(&folder).unwrap();
+        return folder;
     }
-    fs::create_dir_all(&folder).unwrap();
-    folder
 }
