@@ -137,31 +137,37 @@ fn name_of(path: &Path) -> String {
 }
 
 /// What the user's shell gets in this folder, with the Python and the Zig that they chose for it: the variables, the folders that they put
-/// first on PATH, and why a Python environment that cannot be used is not among them. Nothing here can refuse a terminal, because the
+/// first on PATH, and why a tool that cannot be used is not among them. Nothing here can refuse a terminal, because the
 /// user may need this very one to repair what is broken. The Rust of the project is left to rustup, which looks at its pin each time. A
 /// toolchain named here, also the one that the user chose for this folder, would count more, also after a change of the pin and in the
 /// next project the user goes to.
 pub fn for_terminal(folder: &Path, chosen: &Chosen) -> (Variables, Option<OsString>, Option<String>) {
     let python = python(folder, chosen);
-    let left_out = if let Err(Failure::Failed(reason)) = &python { Some(reason.clone()) } else { None };
+    let mut warnings = Vec::new();
+    if let Err(Failure::Failed(reason)) = &python {
+        warnings.push(format!("The terminal does not use the project's Python. {reason}"));
+    }
     let mut variables = python.unwrap_or_default().variables;
     let inherited = env::var_os("PATH");
     let path = variables.iter().position(|(name, _)| *name == "PATH").map(|at| variables.remove(at).1);
     let mut folders: Vec<_> = path.as_ref().or(inherited.as_ref()).into_iter().flat_map(env::split_paths).collect();
     let mut first = folders.len() - inherited.iter().flat_map(env::split_paths).count();
-    // Behind the project's Python, which can be in the folder of this Zig too, and before the rest. One with a `:` cannot be on PATH,
-    // and one that is chosen already is not named twice.
-    if let Some(zig) = zig::for_terminal(choice(chosen, "Zig").as_deref(), folder)
-        .filter(|zig| env::join_paths([zig]).is_ok() && !folders[..first].contains(zig))
-    {
-        folders.insert(first, zig);
-        first += 1;
+    match zig::for_terminal(choice(chosen, "Zig").as_deref(), folder, &folders[..first]) {
+        Ok(Some(zig)) => {
+            folders.retain(|path| path != &zig);
+            folders.insert(first, zig);
+            first += 1;
+        }
+        Err(Failure::Failed(reason) | Failure::Unsupported(reason)) => {
+            warnings.push(format!("The terminal cannot use the selected Zig. {reason}"));
+        }
+        _ => {}
     }
     let first = env::join_paths(&folders[..first]).ok().filter(|first| !first.is_empty());
     if first.is_some() {
         variables.extend(env::join_paths(folders).ok().map(|path| ("PATH", path)));
     }
-    (variables, first, left_out)
+    (variables, first, (!warnings.is_empty()).then(|| warnings.join("\n")))
 }
 
 impl Environment {

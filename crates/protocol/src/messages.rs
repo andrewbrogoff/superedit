@@ -154,10 +154,17 @@ pub enum Request {
         /// What was there when the user was asked. If it is something else by now, it stays.
         identity: String,
     },
-    /// Ask what is at a path: before a question about it, and after an interrupted rename or move to the trash. Earlier saves come first.
+    /// Ask what is at a path: before a question about it, and after an interrupted move to the trash. Earlier saves come first.
     Identity {
         /// The path of a file or folder. Of a link, it is the link itself.
         path: String,
+    },
+    /// After an interrupted rename, answer with `Identity` only if the new name is listed and the old one is gone.
+    CheckMove {
+        /// The old path.
+        from: String,
+        /// The proposed new path.
+        to: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
@@ -353,7 +360,7 @@ pub enum Response {
     TerminalStarted {
         /// The path of the shell.
         shell: String,
-        /// Why the project's Python environment is not used in this terminal, if it is broken.
+        /// What to tell the user if the terminal cannot use the project's Python or Zig.
         left_out: Option<String>,
     },
     /// Programs besides the shell and its prompt helpers.
@@ -937,6 +944,9 @@ pub enum TestRunner {
     Node,
 }
 
+/// How many characters of a qualified test name our pytest plugin reports without shortening it.
+pub const LONGEST_PYTEST_NAME: usize = 1000;
+
 /// A test that rust-analyzer can place in a file and name exactly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RustTest {
@@ -962,8 +972,8 @@ pub fn cargo_group(group: &str) -> &str {
     group.split_once(" · lib ").map_or(group, |(package, _)| &group[..package.len() + " · lib".len()])
 }
 
-/// The longest test name that the reporters send whole, counted in UTF-16 as Node does.
-pub const LONGEST_TEST_NAME: usize = 1000;
+/// The longest test name Node reports whole, counted in UTF-16 code units.
+pub const LONGEST_NODE_NAME: usize = 1000;
 
 /// Which tests are to run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

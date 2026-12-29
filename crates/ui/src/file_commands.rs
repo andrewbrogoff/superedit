@@ -347,6 +347,11 @@ impl Workspace {
             }
             self.tell(notice, cx);
         } else {
+            self.search_saw_change(&from, None, cx);
+            // Drop the checking task even if its file has already been read and the answer is waiting.
+            if self.pending_rust_test_file().is_some_and(is_inside) {
+                self.not_started(": the Rust test file was moved to the trash.", cx);
+            }
             self.files.recent.retain(|path| !is_inside(path));
             self.way_back.retain(|(path, _)| !is_inside(path));
         }
@@ -463,12 +468,14 @@ impl Workspace {
         if pending.request.is_none() {
             return self.try_move(cx);
         }
-        let path = match &pending.to {
-            None => pending.from.clone(),
-            Some((to, _)) if pending.identity.is_some() => to.clone(),
+        let request = match &pending.to {
+            None => Request::Identity { path: pending.from.clone() },
+            Some((to, _)) if pending.identity.is_some() => {
+                Request::CheckMove { from: pending.from.clone(), to: to.clone() }
+            }
             Some(_) => return self.moved(Err(Failure::Stale), true, window, cx),
         };
-        self.ask(Request::Identity { path }, Asked::CheckMove, cx);
+        self.ask(request, Asked::CheckMove, cx);
     }
 
     /// A move succeeded, was refused, or lost its answer and has to be judged by the file identity.

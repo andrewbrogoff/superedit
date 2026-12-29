@@ -215,7 +215,11 @@ impl Dispatcher {
                 self.agent = None;
                 self.open_folder(id, path, trusted, chosen, history);
             }
-            Request::Create { .. } | Request::Move { .. } | Request::Trash { .. } | Request::Identity { .. } => {
+            Request::Create { .. }
+            | Request::Move { .. }
+            | Request::CheckMove { .. }
+            | Request::Trash { .. }
+            | Request::Identity { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
                 let worker = match body {

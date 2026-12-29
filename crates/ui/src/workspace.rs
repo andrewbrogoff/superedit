@@ -915,7 +915,7 @@ impl Workspace {
         self.environment_file_changed(path, cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         self.look_at_closed(path, cx);
-        self.search_saw_change(path, cx);
+        self.search_saw_change(path, stamp, cx);
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             let Some(own) = document.path() else { continue };

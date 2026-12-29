@@ -222,14 +222,18 @@ impl Document {
         }
     }
 
-    /// Whether news of the file only says what is known already, as it does after each of our own saves.
-    pub(crate) fn knows(&self, news: Option<Stamp>) -> bool {
-        let known = match &self.conflict {
+    /// What was last seen on disk, even if the text in the editor is based on an older file.
+    pub(crate) fn disk_stamp(&self) -> Option<Stamp> {
+        match &self.conflict {
             None => self.base,
             Some(Conflict::Changed(stamp)) => Some(*stamp),
             Some(Conflict::Unreadable(_)) => None,
-        };
-        news.is_some() && news == known && self.saving.is_none() && !self.reading
+        }
+    }
+
+    /// Whether news of the file only says what is known already, as it does after each of our own saves.
+    pub(crate) fn knows(&self, news: Option<Stamp>) -> bool {
+        news.is_some() && news == self.disk_stamp() && self.saving.is_none() && !self.reading
     }
 }
 

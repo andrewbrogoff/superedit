@@ -312,6 +312,14 @@ impl Fake {
                 let identity = state.identity(&path);
                 (path, identity)
             }
+            Request::CheckMove { from, to } => {
+                let identity = if !state.inside(&from).is_empty() || state.inside(&to).is_empty() {
+                    Err(Failure::Stale)
+                } else {
+                    state.identity(&to)
+                };
+                (to, identity)
+            }
             Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
             Request::ReadFile { path } => (path.clone(), state.read(&path)),

@@ -476,6 +476,30 @@ fn search_again_is_offered_when_a_file_of_the_list_has_changed() {
     assert!(!screen.sees("front:a.rs") && !changed(&mut screen), "its file is as the tab was");
 }
 
+#[test]
+fn search_again_is_offered_when_an_open_file_disappears() {
+    let (fake, mut screen, _) = search_one();
+    fake.write("a.rs", None);
+    fake.work(&mut screen);
+    assert!(screen.sees("not on disk:a.rs") && screen.sees("button:Search again"));
+
+    // The watcher can speak before the trash request is answered, or never speak at all.
+    for early in [false, true] {
+        let (fake, mut screen, _) = search_one();
+        screen.click("tree:a.rs").press(crate::trash::TRASH);
+        fake.work(&mut screen);
+        screen.click("button:Move to trash");
+        assert!(fake.take_messages() && fake.do_file_work());
+        if early {
+            fake.say(Event::FileChanged { path: path("a.rs"), stamp: None }, &mut screen);
+            assert!(screen.sees("front:a.rs") && screen.sees("button:Search again"));
+        }
+        assert!(fake.tell(true));
+        screen.cx.run_until_parked();
+        assert!(screen.tab_names().is_empty() && screen.sees("button:Search again"));
+    }
+}
+
 /// Another program gives `src` another name. The watcher names the folder alone, and the row of `src/b.rs` leads nowhere.
 #[test]
 fn search_again_is_offered_when_a_folder_above_a_file_has_changed() {

@@ -739,14 +739,18 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
         assert!(backend.ask(rename("src/a", "src/A")).is_err());
         fs::remove_file(path("src/A")).unwrap();
     }
+    let check = |to: &str| Request::CheckMove { from: path("src/a"), to: path(to) };
+    assert_eq!(backend.ask(check("link")), Err(Failure::Stale));
+    assert_eq!(backend.ask(check("src/A")), Err(Failure::Stale));
     backend.news.clear();
     let id = backend.request(rename("src/a", "src/A"));
     assert_eq!(backend.answer(id), Ok(Response::Done));
     assert_eq!(names_in(&root.join("src")), ["A"]);
-    let identity = backend.ask(Request::Identity { path: path("src/A") }).unwrap();
+    let identity = backend.ask(check("src/A")).unwrap();
     assert!(backend.news.iter().any(|event| matches!(event, protocol::Event::Moving { id: of, identity: old }
         if *of == id && identity == Response::Identity(Some(old.clone())))));
-    assert_ne!(backend.ask(Request::Identity { path: path("b") }).unwrap(), identity);
+    assert_ne!(backend.ask(check("b")).unwrap(), identity);
+    assert_eq!(backend.ask(check("missing")), Err(Failure::Stale));
     assert!(is_failure_about(&backend.ask(rename("src", "src/inside")), "into itself"));
     for name in ["", "../outside", "a/../../outside", "a\0b"] {
         assert!(backend.ask(create(name, false)).is_err(), "{name:?}");
@@ -754,6 +758,31 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     }
     assert!(is_failure_about(&backend.ask(rename("src/A", "src/missing/A")), "there is no folder missing"));
     assert_eq!(fs::read(path("src/A")).unwrap(), b"mine");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_blocked_move_rechecks_the_open_files_before_trying_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = empty_folder("moving-open-file");
+    let (from, to) = (root.join("from"), root.join("to"));
+    fs::create_dir(&from).unwrap();
+    let file = from.join("open");
+    fs::write(&file, "mine").unwrap();
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+
+    // Hold the folder in place while a second program changes the name of an open file in it.
+    let flags = winsafe::co::FILE_FLAG::BACKUP_SEMANTICS.raw();
+    let reader = fs::File::options().read(true).share_mode(3).custom_flags(flags).open(&from).unwrap();
+    let id = backend.request(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![text_of(&file)] });
+    backend.wait_for(|event| matches!(event, protocol::Event::Moving { id: of, .. } if *of == id));
+    fs::rename(file, from.join("other")).unwrap();
+    let answer = backend.answer(id);
+    drop(reader);
+    assert!(is_failure_about(&answer, "cannot be checked"), "{answer:?}");
+    assert_eq!(fs::read_to_string(from.join("other")).unwrap(), "mine");
+    assert!(!to.exists());
 }
 
 #[cfg(unix)]

@@ -208,10 +208,7 @@ fn only_what_the_question_was_about_goes() {
 }
 
 /// The real backend reads files and moves them to the trash side by side, so the text of a slow disk can come last.
-#[test]
-fn a_file_that_was_still_being_opened_gets_no_tab() {
-    let (fake, mut screen) = window(&[("src/a", "a"), ("b", "b")], &["src", "b"]);
-    screen.double_click("tree:a");
+fn trash_src_before_the_read_is_answered(fake: &Fake, screen: &mut Screen) {
     assert!(fake.take_messages() && fake.do_file_work());
     screen.click("tree:src").press(TRASH);
     let overtake = |screen: &mut Screen| {
@@ -220,12 +217,31 @@ fn a_file_that_was_still_being_opened_gets_no_tab() {
         assert!(fake.tell(true));
         screen.cx.run_until_parked();
     };
-    overtake(&mut screen);
+    overtake(screen);
     screen.click("button:Move to trash");
-    overtake(&mut screen);
-    fake.work(&mut screen);
-    assert_eq!((sent(&fake), screen.tab_names()), (vec![path("src")], vec!["b ".into()]));
+    overtake(screen);
+    fake.work(screen);
+    assert_eq!((sent(fake), screen.tab_names()), (vec![path("src")], vec!["b ".into()]));
+}
+
+#[test]
+fn a_file_that_was_still_being_opened_gets_no_tab() {
+    let (fake, mut screen) = window(&[("src/a", "a"), ("b", "b")], &["src", "b"]);
+    screen.double_click("tree:a");
+    trash_src_before_the_read_is_answered(&fake, &mut screen);
     assert!(screen.sees(&format!("notice:{} cannot be opened: it is not there any more", path("src/a"))));
+}
+
+#[test]
+fn a_late_read_for_rust_tests_cannot_reopen_a_trashed_file() {
+    let (fake, mut screen) = window(&[("src/a.rs", "#[test] fn one() {}"), ("b", "b")], &["src", "b"]);
+    let place = screen.place("tree:a.rs").unwrap();
+    screen.cx.simulate_mouse_down(place, MouseButton::Right, Modifiers::none());
+    screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
+    screen.click("command:Run its tests");
+    trash_src_before_the_read_is_answered(&fake, &mut screen);
+    assert!(screen.sees("notice:The tests were not started: the Rust test file was moved to the trash."));
+    assert!(fake.questions().is_empty() && fake.debugging().is_empty());
 }
 
 #[test]

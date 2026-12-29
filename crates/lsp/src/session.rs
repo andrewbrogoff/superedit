@@ -446,6 +446,8 @@ impl Session {
             self.answer(question.id, Err(Failure::Failed(format!("{} was stopped.", self.server.name()))));
         }
         if self.process.is_ok() && self.initialized {
+            // A late refresh still needs its reply, but must not start another check or repeat stale problems.
+            self.reports_when_asked = false;
             self.call("shutdown", Value::Null, Purpose::Shutdown);
             // Other messages may still come before the answer, and can make us ask more. Only this answer counts.
             while self.calls.values().any(|call| matches!(call.purpose, Purpose::Shutdown))
@@ -485,6 +487,7 @@ impl Session {
                 Value::Null
             }
             "workspace/diagnostic/refresh" => {
+                self.forget_reports();
                 self.ask_for_all_problems();
                 Value::Null
             }
@@ -942,8 +945,7 @@ impl Session {
         }
     }
 
-    /// The server loads the project again, so what it reported may be wrong by now. One that is not asked does not say it again, so what
-    /// that one said still counts.
+    /// A reload or refresh invalidates even reports on unchanged text. A server that only pushes may never repeat its report.
     fn forget_reports(&mut self) {
         if self.reports_when_asked {
             self.documents.values_mut().for_each(|document| document.reported = None);

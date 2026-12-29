@@ -442,6 +442,34 @@ fn an_agent_reuses_a_report_only_for_the_same_text_and_unchanged_project() {
 }
 
 #[test]
+fn an_agent_retry_waits_for_the_last_refresh_even_on_unchanged_text() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 1, "x");
+    let first = fake.expect("textDocument/diagnostic");
+    fake.reply(&first, json!({ "kind": "full", "items": [problem(0, "old")] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &["old"]));
+
+    let refresh = json!({ "jsonrpc": "2.0", "id": "again", "method": "workspace/diagnostic/refresh" });
+    fake.write(refresh.clone());
+    let pending = fake.expect("textDocument/diagnostic");
+    assert_eq!(fake.read()["id"], "again");
+    fake.sync(&path, 2, "x");
+    // Another refresh overtakes the pending answer. Neither old report can complete this retry.
+    fake.write(refresh);
+    assert_eq!(fake.read()["id"], "again");
+    fake.reply(&pending, json!({ "kind": "full", "items": [problem(0, "early")] }));
+    let latest = fake.expect("textDocument/diagnostic");
+    fake.reply(&latest, json!({ "kind": "full", "items": [] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, None, &["old"]));
+    assert_eq!(fake.next_news(), shown("ty", &path, None, &["early"]));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(2), &[]));
+    fake.stop();
+}
+
+#[test]
 fn an_agent_retries_a_failed_diagnostic_request_and_ignores_unversioned_pushes() {
     let folder = Folder::with(&[("a.py", "x")]);
     let path = folder.path("a.py");

@@ -2,7 +2,7 @@
 
 use super::{Check, Environment, chosen_path, name_of, path_with, with_way_out};
 use crate::files::read_start;
-use crate::tools::{find_on_path, find_tool};
+use crate::tools::{configured_tool, find_tool};
 use protocol::{Failure, Offer, ToolCommand};
 use semver::Version;
 use std::env::consts::EXE_SUFFIX;
@@ -74,15 +74,52 @@ pub(super) fn offers(check: &Check<'_>, choice: Option<&str>) -> (&'static str, 
     (rule, used, found)
 }
 
-/// The folder of the user's own Zig, if a shell would find another one or none. If its file has another name, a folder does not help.
-pub(super) fn for_terminal(choice: Option<&str>, folder: &Path) -> Option<PathBuf> {
-    let zig = choice.map_or_else(|| find_tool("zig", &[]), |choice| chosen(choice, folder)).ok()?.program;
-    if find_on_path("zig").as_ref() == Ok(&zig) {
-        return None;
+/// A shell can change PATH at startup, even when the chosen Zig is already first in our own PATH.
+pub(super) fn for_terminal(
+    choice: Option<&str>,
+    folder: &Path,
+    python: &[PathBuf],
+) -> Result<Option<PathBuf>, Failure> {
+    let compiler = if let Some(choice) = choice {
+        chosen(choice, folder)?
+    } else if let Some(compiler) = configured_tool("zig")? {
+        compiler
+    } else {
+        return Ok(None);
+    };
+    let program = Path::new(&compiler.program);
+    let name = format!("zig{EXE_SUFFIX}");
+    let wrong = |why: &str| Err(Failure::Failed(format!("{} {why}.", compiler.program)));
+    if !compiler.args.is_empty() {
+        return wrong("needs arguments in tools.json that PATH cannot supply");
     }
-    let zig = PathBuf::from(zig);
-    zig.file_name().filter(|name| *name == format!("zig{EXE_SUFFIX}").as_str())?;
-    zig.parent().map(Path::to_owned)
+    if program.file_name().is_none_or(|file| file != name.as_str()) {
+        return wrong(&format!("must be named {name} for the shell to find it"));
+    }
+    if !executable(program) {
+        return wrong("is missing or cannot be executed");
+    }
+    let directory = program.parent().expect("the program has a file name");
+    if std::env::join_paths([directory]).is_err() {
+        return wrong("is in a folder that cannot go on PATH");
+    }
+    for first in python {
+        if first == directory {
+            return Ok(None);
+        }
+        if executable(&first.join(&name)) {
+            return wrong("is hidden by the zig in the project's Python environment");
+        }
+    }
+    Ok(Some(directory.to_owned()))
+}
+
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    if rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_err() {
+        return false;
+    }
+    path.is_file()
 }
 
 fn versions(compiler: &ToolCommand, server: &ToolCommand, check: &Check<'_>) -> Result<Option<String>, Failure> {

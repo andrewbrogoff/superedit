@@ -332,6 +332,25 @@ fn a_window_without_tabs_and_panels_still_hears_the_keys() {
 }
 
 #[test]
+fn the_tests_panel_comes_back_without_running_anything() {
+    let state_dir = empty_folder("place");
+    let fake = Fake::with_files(&[("Cargo.toml", "")]);
+    let mut screen = open(&fake, &[], &state_dir);
+    screen.press("alt-4");
+    leave(screen, &state_dir);
+    let mut screen = fake.open(&state_dir);
+    assert!(screen.sees("lower title:Tests") && screen.sees("button:Run all tests"));
+    assert!(fake.debugging().is_empty() && fake.terminals().is_empty());
+
+    screen.press("alt-7");
+    assert_eq!(fake.terminals().len(), 1);
+    leave(screen, &state_dir);
+    let mut screen = fake.open(&state_dir);
+    assert!(!screen.sees("lower panel"));
+    assert_eq!(fake.terminals().len(), 1, "reopening the folder must not start another shell");
+}
+
+#[test]
 fn a_panel_of_a_newer_version_costs_nothing_else() {
     let state_dir = empty_folder("place");
     let fake = files();

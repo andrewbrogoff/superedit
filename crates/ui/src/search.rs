@@ -23,7 +23,7 @@ use gpui::{
     App, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, Role, ScrollStrategy, Stateful, StyledText,
     Task, Window, div, prelude::*, px, rgb,
 };
-use protocol::{Failure, FileMatches, MOST_FOUND_BYTES, MOST_FOUND_LINES, Request, Response};
+use protocol::{Failure, FileMatches, MOST_FOUND_BYTES, MOST_FOUND_LINES, Request, Response, Stamp};
 use std::collections::{HashMap, HashSet};
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::{mem, ops::Range, rc::Rc, sync::Arc, time::Duration};
@@ -394,9 +394,9 @@ impl Workspace {
         }
     }
 
-    /// Another program has changed a file or a folder. An open document follows its file, and then says so itself.
-    pub(crate) fn search_saw_change(&mut self, path: &str, cx: &mut Context<Self>) {
-        if self.position(path, cx).is_none() {
+    /// An open document reports edits as it follows its file. When the file disappears there is no edit to report.
+    pub(crate) fn search_saw_change(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        if stamp.is_none() || self.position(path, cx).is_none() {
             self.search_saw(path.into(), cx);
         }
     }

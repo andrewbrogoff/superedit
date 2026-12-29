@@ -242,7 +242,9 @@ pub fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
         depth += i32::from(sign == '{') - i32::from(sign == '}');
         sign == ',' && depth == 0
     };
-    let typed = if is_there(only.trim()) { vec![only] } else { only.split(is_between).collect() };
+    let only = only.trim();
+    let path = only.strip_prefix('!').unwrap_or(only);
+    let typed = if is_there(path) { vec![only] } else { only.split(is_between).collect() };
     let mut typed: Vec<_> =
         typed.iter().map(|typed| typed.trim()).map(|typed| (typed.starts_with('!'), typed)).collect();
     // The last pattern that fits a path decides, and what is left out stays out wherever it was typed.
@@ -276,7 +278,11 @@ pub fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
         let inside = if path.contains('/') { format!("{not}{path}/**") } else { format!("{not}**/{path}/**") };
         // With a `/` at its end, it fits folders alone. `may_take_below` asks for a folder that is not read.
         let name = format!("{not}{path}{}", if typed.ends_with('/') { "/" } else { "" });
-        for pattern in [name].into_iter().chain((!names_files).then_some(inside)) {
+        for mut pattern in [name].into_iter().chain((!names_files).then_some(inside)) {
+            // The matcher reads a leading # as a comment.
+            if pattern.starts_with('#') {
+                pattern.insert(0, '\\');
+            }
             let wrong = |error| Failure::Unsupported(format!("\u{201c}Only in\u{201d} cannot be read: {error}"));
             patterns.add(&pattern).map_err(wrong)?;
         }

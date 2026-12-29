@@ -208,15 +208,21 @@ impl Editor {
 }
 
 impl Workspace {
+    /// The file that may still get a tab before Cargo starts.
+    pub(crate) fn pending_rust_test_file(&self) -> Option<&str> {
+        if !matches!(self.debugger.state, State::Saving | State::Checking(_)) {
+            return None;
+        }
+        let run = self.debugger.current_tests().filter(|run| run.runner == TestRunner::Cargo)?;
+        match &run.selected.scope {
+            TestScope::Named { path, .. } | TestScope::File(path) => Some(path),
+            _ => None,
+        }
+    }
+
     /// Called after saving. Stop drops the checking task, so a late answer cannot launch Cargo.
     pub(crate) fn check_rust_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(run) = self.debugger.current_tests().filter(|run| run.runner == TestRunner::Cargo) else {
-            return false;
-        };
-        let path = match &run.selected.scope {
-            TestScope::Named { path, .. } | TestScope::File(path) => path.clone(),
-            _ => return false,
-        };
+        let Some(path) = self.pending_rust_test_file().map(String::from) else { return false };
         self.show_test_panel(window, cx);
         let Some(editor) = self.position(&path, cx).map(|i| self.editors[i].clone()) else {
             // The file menu works before the file has a tab. The server needs an open document.

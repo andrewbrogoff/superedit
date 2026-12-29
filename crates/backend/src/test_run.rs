@@ -263,6 +263,9 @@ fn cargo_selection(group: &str, names: Option<&[String]>) -> Result<Vec<String>,
 fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure> {
     let Some((inside, name)) = file_and_name(folder, scope)? else { return is_read_well(folder).map(|()| None) };
     is_read_well(inside)?;
+    if name.is_some_and(|name| name.chars().count() > protocol::LONGEST_PYTEST_NAME) {
+        return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
+    }
     // With the dot, a name that starts with `-` is no option.
     let mut selection = Path::new(".").join(inside).display().to_string();
     if let Some(name) = name {
@@ -287,10 +290,6 @@ fn file_and_name<'scope>(
     let Some(inside) = Path::new(path).strip_prefix(folder).ok().filter(is_below) else {
         return Err(Failure::Failed(format!("{path} is not in the open folder")));
     };
-    // Node counts as JavaScript does, where some characters count twice.
-    if name.is_some_and(|name| name.encode_utf16().count() > protocol::LONGEST_TEST_NAME) {
-        return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
-    }
     Ok(Some((inside, name)))
 }
 
@@ -298,6 +297,10 @@ fn file_and_name<'scope>(
 /// run, also those further in. The window looks for the one that was meant.
 fn node_selection(folder: &Path, scope: &TestScope, has_report: bool) -> Result<Vec<String>, Failure> {
     let Some((inside, name)) = file_and_name(folder, scope)? else { return Ok(Vec::new()) };
+    // Node counts as JavaScript does, where some characters count twice.
+    if name.is_some_and(|name| name.encode_utf16().count() > protocol::LONGEST_NODE_NAME) {
+        return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
+    }
     if name.is_some() && !has_report {
         let reason = "superedit can only check the result of a single test with Node 22.15, 23.9 or newer, and without other \
             reporters in NODE_OPTIONS. Run its file";

@@ -283,7 +283,7 @@ impl Workspace {
                     tab.name = free.next().expect("there are more numbers than tabs");
                 }
                 if let Some(reason) = left_out {
-                    self.tell(format!("The terminal does not use the project's Python. {reason}"), cx);
+                    self.tell(reason, cx);
                 }
             }
             Ok(_) => {}

@@ -74,7 +74,7 @@ impl TestSelection {
         // Keep an overlong name intact so the backend refuses it even if removing separators would make it fit.
         if let TestScope::Named { name, .. } = &mut scope
             && !self.around.is_empty()
-            && name.encode_utf16().count() <= protocol::LONGEST_TEST_NAME
+            && name.encode_utf16().count() <= protocol::LONGEST_NODE_NAME
         {
             for &end in self.around.iter().rev() {
                 let start = end as usize;

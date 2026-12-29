@@ -177,6 +177,8 @@ fn only_in_names_the_files_and_folders_to_search() {
 fn a_path_that_is_there_is_meant_letter_for_letter() {
     let names = [
         "!top/a",
+        "#other.bak",
+        "#x",
         "a, b/a",
         "ab/a",
         "app/[...slug]/a",
@@ -201,6 +203,11 @@ fn a_path_that_is_there_is_meant_letter_for_letter() {
         ("/app/{x}/", vec!["app/{x}/a"]),
         ("/app/a,b/", vec!["app/a,b/a"]),
         ("/a, b/", vec!["a, b/a"]),
+        ("!/a, b/", but("a, b/a")),
+        ("/#x", vec!["#x"]),
+        ("#x", vec!["#x"]),
+        ("#*.bak", vec!["#other.bak"]),
+        ("!#x", but("#x")),
         ("/!top/", vec!["!top/a"]),
         ("!/!top/", but("!top/a")),
         ("!/app/[id]/", but("app/[id]/a")),

@@ -402,7 +402,8 @@ fn stuck_recording() {
 /// It gets the signal of Ctrl+C before anything is killed, so it can bring back what it has put away.
 #[cfg(unix)]
 fn hook_that_tidies_up_at_the_end() {
-    let superedit = commit_with_hook("hook-tidy", "trap 'echo > tidy; exit 1' INT\necho > started\nsleep 60");
+    // If the parent signals readiness before forking, the child can miss Ctrl+C and hold up the trap.
+    let superedit = commit_with_hook("hook-tidy", "trap 'echo > tidy; exit 1' INT\n(echo > started; exec sleep 60)");
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("processes/hook-tidy");
     let start = Instant::now();
     while !folder.join("started").exists() {
