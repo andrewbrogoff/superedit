@@ -15,7 +15,7 @@ pub(super) fn plain_text(text: &Buffer, node: Node) -> Option<String> {
         let written = text.slice(part.byte_range())?;
         Some(match (part.kind(), &*written) {
             // JavaScript reads each line ending as this one.
-            ("string_fragment", _) => written.replace("\r\n", "\n"),
+            ("string_fragment", _) => written.replace("\r\n", "\n").replace('\r', "\n"),
             ("escape_sequence", r"\n") => "\n".into(),
             ("escape_sequence", r"\t") => "\t".into(),
             ("escape_sequence", r"\'" | r#"\""# | r"\`" | r"\\") => written[1..].into(),

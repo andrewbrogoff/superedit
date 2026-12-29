@@ -417,13 +417,15 @@ fn a_suite_separator_cannot_make_an_overlong_name_fit() {
     assert_eq!(asked(&fake, &mut screen), named(&format!("a > {name}")));
 }
 
-/// JavaScript reads every line ending in a name as the same one.
+/// JavaScript normalizes literal CR and CRLF in a template to LF.
 #[test]
 fn a_name_of_two_lines_is_the_same_on_every_system() {
-    let text = "import { test } from 'node:test';\r\ntest(`total\r\n\\ttax`, () => {});\r\n";
-    let (fake, mut screen) = open("a.test.js", text);
-    screen.click("button:Run total\n\ttax");
-    assert_eq!(asked(&fake, &mut screen), named("total\n\ttax"));
+    for ending in ["\r\n", "\r", "\n"] {
+        let text = format!("import {{ test }} from 'node:test';\r\ntest(`total{ending}\\ttax`, () => {{}});\r\n");
+        let (fake, mut screen) = open("a.test.js", &text);
+        screen.click("button:Run total\n\ttax");
+        assert_eq!(asked(&fake, &mut screen), named("total\n\ttax"), "{ending:?}");
+    }
 }
 
 /// Their signs would lie on each other, so they share one, and the user chooses.
