@@ -15,6 +15,7 @@ use std::io::Read;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,7 +38,11 @@ fn create(journals: &Journals, state: &Path, text: &str) -> (Journal, PathBuf) {
     (journal, folder)
 }
 
+// A child can briefly inherit the last reader of a pipe and let a write succeed after the reader has closed it.
+static STARTING_PROGRAM: Mutex<()> = Mutex::new(());
+
 fn make_pipe(path: &Path) {
+    let _starting = STARTING_PROGRAM.lock().unwrap();
     assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
 }
 
@@ -185,6 +190,7 @@ fn starting_a_program_does_not_keep_a_journal_locked() {
     let locked = thread::scope(|scope| {
         scope.spawn(|| {
             while !is_done.load(Ordering::Relaxed) {
+                let _starting = STARTING_PROGRAM.lock().unwrap();
                 Command::new("true").status().unwrap();
             }
         });
@@ -338,9 +344,11 @@ fn nothing_follows_an_edit_that_could_not_be_written_even_if_the_disk_works_agai
     make_pipe(&pipe);
     let start = document("new".into());
     let first_line = serde_json::to_vec(&start).unwrap().len() as u64 + 1;
+    let no_child = STARTING_PROGRAM.lock().unwrap();
     let reader = read(pipe.clone(), first_line);
     journal.replace(start);
     reader.join().unwrap(); // The disk took the whole text and broke.
+    drop(no_child);
     journal.append(&typed("lost "));
     let_write(&journals);
     assert!(journal.must_restart(), "{:?}", journal.error());
