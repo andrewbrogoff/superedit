@@ -433,6 +433,22 @@ fn moves(fake: &Fake) -> Vec<u64> {
 }
 
 #[test]
+fn neither_name_opens_a_tab_while_a_rename_is_pending() {
+    let fake = Fake::with_files(&[("a", "first"), ("b", "second")]);
+    let mut screen = fake.open(&empty_folder("open during rename"));
+    screen.click("tree:a").press("shift-f6 b enter");
+    assert_eq!(moves(&fake).len(), 1);
+    screen.double_click("tree:a").double_click("tree:b");
+    fake.work(&mut screen);
+    assert!(screen.texts().is_empty());
+
+    // The backend has now refused the rename because b exists. Both names work again.
+    screen.double_click("tree:a").double_click("tree:b");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), ["first", "second"]);
+}
+
+#[test]
 fn names_wait_for_saves_and_later_saves_wait_for_the_new_name() {
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&empty_folder("rename"));
