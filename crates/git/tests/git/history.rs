@@ -1321,9 +1321,13 @@ fn a_replacement_of_the_same_size_and_time_is_recorded() {
         write("a/b", "z\n");
         history.record().unwrap();
         assert_eq!(sandbox.contents("a/b"), [b"z\n", b"y\n", b"x\n"]);
-        // A change list that cannot fit on the command line must not hide a later entry.
+        // Each unknown ASCII path costs 64 bytes including the literal,icase prefix and a separator.
+        let mut paths: Vec<_> = (0..128).map(|number| sandbox.root.join(format!("{number:047}"))).collect();
         write("a/b", "w\n");
-        history.record_changes(&[sandbox.root.join("a".repeat(32_768)), sandbox.root.join("a/b")]).unwrap();
+        history.record_changes(&paths).unwrap();
+        assert_eq!(sandbox.contents("a/b")[0], b"z\n", "8192 bytes still leave unreported files alone");
+        paths[127].as_mut_os_string().push("x");
+        history.record_changes(&paths).unwrap();
         assert_eq!(sandbox.contents("a/b"), [b"w\n", b"z\n", b"y\n", b"x\n"]);
         // Git keeps the indexed spelling on a case-insensitive disk. A hard link gives us the same alias elsewhere.
         sandbox.git(&["config", "core.ignorecase", "true"]);
@@ -1334,12 +1338,19 @@ fn a_replacement_of_the_same_size_and_time_is_recorded() {
         write("a/B", "v\n");
         history.record_changes(&[sandbox.root.join("a/B")]).unwrap();
         assert_eq!(sandbox.contents("a/b")[0], b"v\n");
-        // A watcher may report an alias that Git's own case folding does not recognise.
         write("δ", "s\n");
+        write("unreported", "x\n");
         history.record().unwrap();
         write("δ", "t\n");
-        history.record_changes(&[sandbox.root.join("Δ")]).unwrap();
+        write("unreported", "y\n");
+        history.record_changes(&[sandbox.root.join("δ")]).unwrap();
         assert_eq!(sandbox.contents("δ"), [b"t\n", b"s\n"]);
+        assert_eq!(sandbox.contents("unreported"), [b"x\n"]);
+        // A watcher may report an alias that Git's own case folding does not recognise.
+        write("δ", "u\n");
+        history.record_changes(&[sandbox.root.join("Δ")]).unwrap();
+        assert_eq!(sandbox.contents("δ"), [b"u\n", b"t\n", b"s\n"]);
+        assert_eq!(sandbox.contents("unreported"), [b"y\n", b"x\n"]);
     });
 }
 

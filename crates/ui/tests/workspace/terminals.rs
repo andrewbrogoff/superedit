@@ -491,10 +491,13 @@ fn a_key_closes_the_terminal_and_not_the_document() {
         screen.press_exactly(close);
         fake.work(&mut screen);
         assert!(screen.sees("question:End node in bash?"));
+        assert!(!fake.told(id).contains(&TerminalAction::Stop));
         screen.click("button:End");
         assert!(!screen.sees("lower panel") && screen.sees("front:a"));
-        assert_eq!(fake.told(id).last(), Some(&TerminalAction::Stop));
-        assert!(!fake.told(id).iter().any(|action| matches!(action, TerminalAction::Input(_))));
+        // A resize already in progress on the terminal thread can arrive after Stop.
+        let mut actions = fake.told(id);
+        actions.retain(|action| !matches!(action, TerminalAction::Resize(_)));
+        assert_eq!(actions, [TerminalAction::Stop]);
     }
 }
 

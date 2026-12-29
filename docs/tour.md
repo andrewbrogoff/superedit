@@ -57,6 +57,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 3. The caller writes a small file and renames it into place. One thread looks every 500 ms and wakes the window only for requests.
    The window checks each path against its own folder, including where links lead. It takes a request only if it can delete it.
    It leaves invalid requests alone while a caller waits. After 1.5 seconds the caller tries the same deletion.
+   If access is denied while the window finishes deleting, the caller retries for up to 465 ms before reporting the error.
    If the caller wins it checks the path again before opening its own window. If the window dies after
    taking a request and before showing the tab, ask again.
 4. A question keeps the keyboard. The window checks the waiting paths again when the question closes. In the active window,
@@ -187,7 +188,8 @@ Diagnostics can quote source text, including secrets, and the host may send them
    It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
    Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
    has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
-   can finish the previous check. When the server requests a refresh, only the answer to a new request counts, even for unchanged text.
+   can finish the previous check. While the document is open, a refresh withdraws that server's report
+   and expires any remaining pages, even for unchanged text. Reports from the other servers still count.
    If the check was interrupted, the agent still sees problems already reported for this version,
    with a note that the check was incomplete.
    Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
@@ -570,6 +572,7 @@ request names the state folder. The thread handles three kinds of requests.
 - A save asks to record its path at once, because another program could write over the file within those three seconds.
 - The interface asks for versions with `HistoryRequest`. If a recording is due, that comes first, so the answer has what was just saved.
 
+[`history_paths`](../crates/backend/src/history.rs) keeps up to 128 paths across batches. Missing changes or a longer list mean the next recording checks all files.
 After each recording, the event `Tool` for the "local history" says whether it worked, and `tool_changed` shows a line if not.
 A recording can run while a save is on its way. The file that the save writes first, such as `.main.rs.superedit-0`, is not recorded.
 If one fails, it is tried once more at once, unless the folder was closed or the user took back their trust meanwhile.
@@ -707,7 +710,8 @@ The tests take the place of a debugged program, in the window and in the backend
    After the tests end, `wait_for_output` allows a second for the pipe to close and at most one more mebibyte of text. Unless stopped, it discounts
    up to ten seconds spent sending output to a slow window. It keeps draining a detached child’s pipe after the cutoff without sending more to the window.
    It tells `DebugEnded` only after everything else, so nothing about these tests comes later.
-   News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
+   News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. The backend adds a hint naming Python
+   only if its entire output fits in 8 KiB and is the single line reporting that pytest is missing.
 4. For pytest, `TestReport` in [`test_report`](../crates/backend/src/test_report.rs) first makes a private folder outside the project, with an empty file and our plugin
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
    file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin

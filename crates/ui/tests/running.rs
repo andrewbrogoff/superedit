@@ -137,3 +137,35 @@ fn a_thousand_requests_while_a_window_exits() {
     }
     assert_eq!(total, 1000);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_temporary_denial_does_not_decide_who_took_the_request() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (state, inbox, _lock) = listening("running-denied");
+    for accept in [true, false] {
+        thread::scope(|scope| {
+            let sender = scope.spawn(|| running::send(&state, Some(&state), None));
+            let start = Instant::now();
+            let request = loop {
+                if let Some(path) = requests(&inbox).next() {
+                    break path;
+                }
+                assert!(!sender.is_finished() && start.elapsed() < Duration::from_secs(10));
+                thread::sleep(Duration::from_millis(2));
+            };
+            // Deny access during polling, then in a second run through the first withdrawal attempt.
+            let original = inbox.metadata().unwrap().permissions();
+            fs::set_permissions(&inbox, fs::Permissions::from_mode(0o600)).unwrap();
+            thread::sleep(Duration::from_millis(if accept { 100 } else { 1600 }));
+            fs::set_permissions(&inbox, original).unwrap();
+            if accept {
+                assert!(!sender.is_finished());
+                fs::remove_file(&request).unwrap();
+            }
+            assert_eq!(sender.join().unwrap().unwrap(), accept);
+            assert!(!request.try_exists().unwrap());
+        });
+    }
+}

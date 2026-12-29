@@ -150,10 +150,23 @@ impl Inbox {
             return Ok(false);
         }
         let start = Instant::now();
-        while start.elapsed() < PATIENCE && request.try_exists()? {
-            thread::sleep(Duration::from_millis(15));
+        // A failed poll does not say who took the request. Only deletion decides.
+        while let Some(left) = PATIENCE.checked_sub(start.elapsed()) {
+            if let Ok(false) = request.try_exists() {
+                break;
+            }
+            thread::sleep(left.min(Duration::from_millis(15)));
         }
-        match fs::remove_file(request) {
+        // Windows can deny access while the window's deletion finishes. Keep the guard until we know.
+        let mut removed = fs::remove_file(&request);
+        for delay in [15, 30, 60, 120, 240] {
+            if !removed.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(delay));
+            removed = fs::remove_file(&request);
+        }
+        match removed {
             Ok(()) => Ok(false),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),

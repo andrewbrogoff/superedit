@@ -957,6 +957,10 @@ impl Session {
 
     /// Takes all problems off the screen. The next server does not know of them, so it would never say that one is solved.
     fn clear_problems(&mut self) {
+        if self.agent {
+            // A crash does not retract a report. The agent marks it incomplete when it hears Stopped.
+            return;
+        }
         for address in self.problems.keys().cloned().collect::<Vec<_>>() {
             self.forget_problems(&address);
         }
