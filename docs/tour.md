@@ -133,8 +133,9 @@ Diagnostics can quote source text, including secrets, and the host may send them
    It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
    Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
    has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
-   can finish the previous check. While the document is open, a refresh withdraws that server's report
-   and expires any remaining pages, even for unchanged text. Reports from the other servers still count.
+   can finish the previous check. While the document is open, a server refresh or a change on disk that triggers
+   a new check withdraws that server's completed report and expires any remaining pages, even for unchanged text.
+   Reports from servers that did not request or start a new check still count.
    If the check was interrupted, the agent still sees problems already reported for this version,
    with a note that the check was incomplete.
    Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
