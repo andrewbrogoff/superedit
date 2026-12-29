@@ -5,11 +5,26 @@ mod support;
 use proptest::prelude::*;
 use protocol::{Entry, Event, Request, Response, Stamp, ToolState};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use std::{array, fs, thread};
 use support::{Interface, PATIENCE, empty_folder, stamp, text_of};
+
+#[test]
+fn history_keeps_up_to_128_paths_across_watcher_batches_and_saves() {
+    let files: Vec<_> = (0..129).map(|n| PathBuf::from(n.to_string())).collect();
+    for count in [1, 127, 128, 129] {
+        for split in 0..count {
+            let pending = files[..split].to_vec();
+            let changes = backend::history_paths(pending, files[split..count].iter().cloned());
+            assert_eq!(changes.as_deref(), (count <= 128).then_some(&files[..count]));
+        }
+    }
+    // A missed batch cancels a partial list. An oversized batch need not even be copied.
+    assert!(backend::history_paths(vec![files[0].clone()], std::iter::empty()).is_none());
+    assert!(backend::history_paths(Vec::new(), files.iter().map(|_| panic!("copied"))).is_none());
+}
 
 /// What an interface knows about a folder if it only listens to the news: which entries each folder has, and each file's stamp.
 #[derive(Default)]
