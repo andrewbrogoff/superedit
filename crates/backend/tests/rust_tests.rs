@@ -58,6 +58,17 @@ fn run(interface: &mut Interface, group: &str, names: &[&str], exit: i32) -> Vec
 }
 
 #[test]
+fn windows_counts_utf16_units_and_a_separator_for_each_test() {
+    let group = "shop · lib";
+    let mut names = ["🦀".repeat(15_998), "ab".into()];
+    assert!(backend::cargo_selection(group, Some(&names), true).is_ok());
+    names[1].push('c');
+    let error = backend::cargo_selection(group, Some(&names), true).unwrap_err();
+    assert!(matches!(error, protocol::Failure::Failed(why) if why.contains("too long for one command")));
+    assert!(backend::cargo_selection(group, Some(&names), false).is_ok());
+}
+
+#[test]
 fn only_the_chosen_target_counts() {
     let folder = empty_folder("rust selection");
     for (path, contents) in [

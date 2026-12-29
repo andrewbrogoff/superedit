@@ -8,6 +8,7 @@ use crate::editor::Editor;
 use crate::workspace::Workspace;
 use gpui::{Context, Window};
 use protocol::{LanguageAsk, Place, Request, Response, RustTest, TestRunner, TestScope};
+use std::collections::HashSet;
 use text::{Buffer, Point};
 use tree_sitter::Node;
 
@@ -30,6 +31,20 @@ impl Highlighter {
                         found.pop();
                     }
                 }
+                // A query for this file cannot tell us what ran in another file.
+                let outside = match node.kind() {
+                    "mod_item" => node.child_by_field_name("body").is_none(),
+                    "macro_invocation" => node.child_by_field_name("macro").is_some_and(|path| {
+                        let name = path.child_by_field_name("name").unwrap_or(path);
+                        matches!(start_of(text, name.byte_range()).as_str(), "include" | "r#include")
+                    }),
+                    _ => false,
+                };
+                if outside {
+                    for &index in &modules {
+                        found[index].kind = Kind::SplitModule;
+                    }
+                }
                 if matches!(node.kind(), "mod_item" | "function_item")
                     && let Some(id) = node.child_by_field_name("name")
                 {
@@ -40,10 +55,6 @@ impl Highlighter {
                     } else if node.child_by_field_name("body").is_some() {
                         Some(Kind::Module)
                     } else {
-                        // A file query cannot tell us what ran in a module declared outside this file.
-                        for &index in &modules {
-                            found[index].kind = Kind::SplitModule;
-                        }
                         Some(Kind::Elsewhere(name.clone()))
                     };
                     if let Some(kind) = kind {
@@ -189,12 +200,26 @@ impl Editor {
         let start = self.document.point(item.place.start)?;
         let end = self.document.point(item.place.end)?;
         let first = tests.partition_point(|case| case.at < start);
-        let mut cases = tests[first..].iter().take_while(|case| case.at < end);
+        let cases = tests[first..].iter().take_while(|case| case.at < end);
         if item.kind == Kind::Function {
-            return run.results.rust_function(cases.filter(|case| self.in_item(item, case).is_some()));
+            return run.results.rust_cases(cases.filter(|case| self.in_item(item, case).is_some()), true);
         }
-        // A macro can generate the first case without a function in the syntax tree.
-        let (group, name) = cases.find_map(|case| Some((&case.group, self.in_item(item, case)?)))?;
+        // Cargo can report a failure rust-analyzer missed. Each target needs a known function to locate the module.
+        let mut complete = run.results.is_whole();
+        if run.results.has_failures() {
+            let mut checked = HashSet::new();
+            for case in cases.clone() {
+                if checked.contains(&case.group) {
+                    continue;
+                }
+                let Some(name) = self.in_item(item, case) else { continue };
+                if let Some(failure) = run.results.rust_module_failure(&case.group, &name) {
+                    return Some(failure);
+                }
+                checked.insert(&case.group);
+            }
+            complete &= cases.clone().all(|case| checked.contains(&case.group));
+        }
         let all = match &run.scope {
             TestScope::All | TestScope::CargoTarget(_) => true,
             TestScope::File(file) => file == path,
@@ -203,7 +228,7 @@ impl Editor {
             }
             TestScope::Cargo { .. } => false,
         };
-        run.results.became(group, &name, |_| true, all)
+        run.results.rust_cases(cases, all && complete)
     }
 }
 

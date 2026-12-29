@@ -953,7 +953,16 @@ fn a_module_in_another_file_never_gets_the_tick() {
 
 #[test]
 fn a_module_split_over_two_files_cannot_pass_without_its_child() {
-    let (fake, mut screen) = open("tax.rs", "mod tests {\n#[test] fn ok() {}\n\nmod inner;\n}");
+    check_split_module("mod inner;");
+    check_split_module(r#"include!("inner.rs");"#);
+    check_split_module(r#"std::include!("inner.rs");"#);
+    check_split_module(r#"std:: /* file */ include!("inner.rs");"#);
+    check_split_module(r#"r#include!("inner.rs");"#);
+}
+
+fn check_split_module(child: &str) {
+    let source = format!("mod tests {{\n#[test] fn ok() {{}}\n\n{child}\n}}");
+    let (fake, mut screen) = open("tax.rs", &source);
     screen.press("down down").press(HERE);
     fake.work(&mut screen);
     assert!(fake.questions().is_empty() && fake.debugging().is_empty());
@@ -979,6 +988,95 @@ fn an_external_module_and_a_test_can_share_a_name() {
     assert!(
         matches!(&fake.debugging()[..], [DebugRequest::RunTests(_, TestScope::Cargo { names, .. })] if names == &["root::parse"])
     );
+}
+
+#[test]
+fn a_module_checks_failures_that_only_cargo_knows_about() {
+    for (visible, sign) in [
+        ("#[test] fn inside() {}", "button:parse: 1 failed, 1 passed. Run again"),
+        ("     make!(inside);", "button:Run parse"),
+        ("#[cfg_attr(test, test)]\n        fn inside() {}", "button:Run parse"),
+    ] {
+        let source = format!("mod parse {{\n{visible}\n#[cfg(not(rust_analyzer))] #[test] fn hidden() {{}}\n}}");
+        let fake = Fake::with_files(&[("Cargo.toml", ""), ("lib.rs", &source)]);
+        let mut screen = fake.open(&empty_folder("test-signs"));
+        screen.double_click("tree:lib.rs");
+        fake.work(&mut screen);
+        screen.press("shift-f10");
+        let inside = rust_result("parse::inside", TestOutcome::Passed);
+        let hidden = rust_result("parse::hidden", TestOutcome::Failed);
+        let cases = [("parse::inside".into(), visible.lines().count() as u32)];
+        pass_rust_tests(&fake, &mut screen, &cases, vec![inside, hidden]);
+        assert!(screen.sees(sign), "{visible}");
+    }
+}
+
+#[test]
+fn a_module_shows_a_failure_even_when_another_target_has_not_reported() {
+    let source = "mod tests {\n#[test] fn one() {}\n#[test] fn two() {}\n}";
+    let fake = Fake::with_files(&[("Cargo.toml", ""), ("lib.rs", source)]);
+    let mut screen = fake.open(&empty_folder("test-signs"));
+    screen.double_click("tree:lib.rs");
+    fake.work(&mut screen);
+    screen.press("shift-f10");
+    fake.work(&mut screen);
+    let Response::RustTests(mut cases) = rust_answer(&[("tests::one".into(), 1), ("tests::two".into(), 2)]) else {
+        unreachable!()
+    };
+    cases[1].group = "other · lib".into();
+    fake.answer(Ok(Response::RustTests(cases)), &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+    tell(&fake, &mut screen, vec![TestNews::Found(2), rust_result("tests::one", TestOutcome::Failed)]);
+    assert!(screen.sees("cross before tests::one"));
+    assert!(screen.sees("cross before tests"));
+}
+
+#[test]
+fn a_module_counts_a_case_at_its_attribute_but_not_one_after_its_brace() {
+    // rust_answer places each generated case at column 11, the start of the attribute and of the next macro.
+    let source = "           #[generate]\nmod parse {\n#[test] fn inside() {}\n          }outside!();\n";
+    let (fake, mut screen) = open("lib.rs", source);
+    screen.press("ctrl-end").press(HERE);
+    let cases = [("parse::generated".into(), 0), ("parse::inside".into(), 2), ("outside".into(), 3)];
+    let results = vec![
+        rust_result("parse::generated", TestOutcome::Passed),
+        rust_result("parse::inside", TestOutcome::Passed),
+        rust_result("outside", TestOutcome::Failed),
+    ];
+    pass_rust_tests(&fake, &mut screen, &cases, results);
+    assert!(screen.sees("button:parse: 2 passed. Run again"));
+}
+
+#[test]
+fn a_module_does_not_take_the_result_of_a_sibling_function() {
+    let source = "mod parse {\n#[test] fn inside() {}\n}\n#[test] fn parse() {}\n";
+    let (fake, mut screen) = open("lib.rs", source);
+    let cases = [("parse::inside".into(), 1), ("parse".into(), 3)];
+    screen.press("ctrl-end").press(HERE);
+    let inside = rust_result("parse::inside", TestOutcome::Passed);
+    let sibling = rust_result("parse", TestOutcome::Failed);
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_answer(&cases)), &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+    tell(&fake, &mut screen, vec![TestNews::Found(2), inside, sibling]);
+    assert!(screen.sees("button:Run parse"), "the module waits for the end of the report");
+    tell(&fake, &mut screen, vec![TestNews::End]);
+    fake.say(Event::DebugEnded { exit: Some(101) }, &mut screen);
+    assert!(screen.place("tick before parse").unwrap().y < screen.place("cross before parse").unwrap().y);
+
+    screen.click("test:root::parse: failed").press(HERE);
+    fake.work(&mut screen);
+    assert!(matches!(
+        fake.debugging().as_slice(),
+        [DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { names, .. })] if names == &["root::parse"]
+    ));
+    fake.answer(Ok(rust_answer(&cases)), &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+    ends(&fake, &mut screen, vec![rust_result("parse", TestOutcome::Passed)]);
+    assert!(screen.place("button:Run parse").unwrap().y < screen.place("tick before parse").unwrap().y);
 }
 
 #[test]
@@ -1075,9 +1173,13 @@ fn a_module_declaration_and_its_attributes_never_run_another_test() {
 #[test]
 fn a_function_is_selected_at_its_own_place() {
     let source = "mod tests {\n#[test] fn third() {}\n}\n#[test] fn third() {}\n#[test] fn third_again() {}\n";
-    let Response::RustTests(cases) =
-        rust_answer(&[("tests::third".into(), 1), ("third".into(), 3), ("third_again".into(), 4)])
-    else {
+    // A macro can put another test at the same location. A suffix alone is not its full name.
+    let Response::RustTests(cases) = rust_answer(&[
+        ("tests::third".into(), 1),
+        ("third".into(), 3),
+        ("not_third".into(), 3),
+        ("third_again".into(), 4),
+    ]) else {
         unreachable!()
     };
     let (fake, mut screen) = open("tax.rs", source);

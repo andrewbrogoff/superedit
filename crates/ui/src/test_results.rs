@@ -227,13 +227,26 @@ impl TestResults {
         outcome(&named.counts, named.exact.is_some() || had_all_to_run && self.is_whole())
     }
 
-    /// A function can have several exact names, for example with `#[rstest]`.
-    pub fn rust_function<'a>(&self, cases: impl Iterator<Item = &'a RustTest>) -> Option<(TestOutcome, String)> {
+    /// Cargo counts a sibling function under the module's name. Only its descendants belong to the module.
+    pub fn rust_module_failure(&self, group: &str, path: &str) -> Option<(TestOutcome, String)> {
+        let named = self.groups[*self.places.get(group)?].by_name.get(path)?;
+        let mut below = named.counts;
+        if let Some(sibling) = named.exact {
+            below[sibling as usize] -= 1;
+        }
+        outcome(&below, false)
+    }
+
+    /// Each case has an exact name. A failure counts immediately, but every case must be known for a pass.
+    pub fn rust_cases<'a>(
+        &self,
+        cases: impl Iterator<Item = &'a RustTest>,
+        mut complete: bool,
+    ) -> Option<(TestOutcome, String)> {
         let mut counts = Counts::default();
-        let mut complete = true;
         for case in cases {
-            let group = &self.groups[*self.places.get(&case.group)?];
-            if let Some(result) = group.by_name.get(&case.name).and_then(|named| named.exact) {
+            let named = self.places.get(&case.group).and_then(|&i| self.groups[i].by_name.get(&case.name));
+            if let Some(result) = named.and_then(|named| named.exact) {
                 counts[result as usize] += 1;
             } else {
                 complete = false;
