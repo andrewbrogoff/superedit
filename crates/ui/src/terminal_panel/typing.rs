@@ -3,6 +3,7 @@
 //! Keys with a name become the bytes that a program knows from xterm. Text comes from the system, as in the editor (see `input.rs`), so dead
 //! keys and input methods work. A program keeps its text to itself, so the system can only add to it, and never replace a part.
 
+use crate::terminal::TermMode;
 use crate::workspace::Workspace;
 use gpui::{
     Bounds, Context, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, Pixels, Point, UTF16Selection, Window,
@@ -11,7 +12,7 @@ use protocol::TerminalAction;
 use std::ops::Range;
 
 /// Returns `None` if the key types text, or means nothing to a program.
-fn bytes_of(key: &Keystroke) -> Option<String> {
+fn bytes_of(key: &Keystroke, mode: TermMode) -> Option<String> {
     let Modifiers { control, alt, shift, platform, .. } = key.modifiers;
     // On a Mac, Cmd belongs to the window. On Windows, Alt and the number pad write a character, see `keys.rs`.
     if platform || alt {
@@ -22,18 +23,19 @@ fn bytes_of(key: &Keystroke) -> Option<String> {
     let named =
         |start, letter| if held == 1 { format!("\x1b{start}{letter}") } else { format!("\x1b[1;{held}{letter}") };
     let numbered = |number| if held == 1 { format!("\x1b[{number}~") } else { format!("\x1b[{number};{held}~") };
+    let arrow = if mode.contains(TermMode::APP_CURSOR) { 'O' } else { '[' };
     Some(match key.key.as_str() {
         "enter" => "\r".into(),
         "tab" if shift => "\x1b[Z".into(),
         "tab" => "\t".into(),
         "backspace" => "\x7f".into(),
         "escape" => "\x1b".into(),
-        "up" => named('[', 'A'),
-        "down" => named('[', 'B'),
-        "right" => named('[', 'C'),
-        "left" => named('[', 'D'),
-        "home" => named('[', 'H'),
-        "end" => named('[', 'F'),
+        "up" => named(arrow, 'A'),
+        "down" => named(arrow, 'B'),
+        "right" => named(arrow, 'C'),
+        "left" => named(arrow, 'D'),
+        "home" => named(arrow, 'H'),
+        "end" => named(arrow, 'F'),
         "f1" => named('O', 'P'),
         "f2" => named('O', 'Q'),
         "f3" => named('O', 'R'),
@@ -64,7 +66,11 @@ fn bytes_of(key: &Keystroke) -> Option<String> {
 
 impl Workspace {
     pub(super) fn press_in_terminal(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(bytes) = bytes_of(&event.keystroke).filter(|_| self.terminals.takes_keys(window)) {
+        if !self.terminals.takes_keys(window) {
+            return;
+        }
+        let terminal = &self.terminals.tabs[self.terminals.active].terminal;
+        if let Some(bytes) = bytes_of(&event.keystroke, terminal.mode()) {
             self.type_in_terminal(bytes);
             cx.stop_propagation(); // Or the system would type the character of the key too.
         }

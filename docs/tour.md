@@ -580,8 +580,9 @@ and then for a shell. Nothing else does, so no shell starts by itself. The answe
 `check_place` makes sure that no link to another folder has taken the place of the one that the user trusts.
 
 `for_terminal` in [`environment`](../crates/backend/src/environment.rs) says what the shell gets: the folders of the project's Python and of the user's own Zig at
-the start of `PATH`. A broken Python environment is left out here, though a language server would refuse it,
-because the user may need this very shell to repair it. `TerminalStarted` says why it was left out.
+the start of `PATH`. A Zig chosen for the folder or in `tools.json` keeps its place even if it was already first when superedit started.
+If the shell cannot find that Zig as `zig`, for example because its name includes a version, or if the Python environment is broken,
+`TerminalStarted` says why. The user may need this very shell to repair it.
 The Rust of the project is left to rustup, which looks at its pin at each call. A choice in `RUSTUP_TOOLCHAIN` would also count after a change of the pin.
 
 The user's own settings, such as `.bashrc`, run when the shell starts and often put other folders in front: pyenv and conda do, and so does
@@ -658,7 +659,8 @@ If the settings make `PATH` or one of the two names read-only, all of them stay 
 
 While a program takes the keys, `takes_keys` gives the whole window the name `Terminal` in place of `Workspace`, so [`keys`](../crates/ui/src/keys.rs) finds only the few
 shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter or a sign such as `[`, into what xterm
-sends for them. Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
+sends for them. `Terminal::mode` tells it when the program wants application cursor keys for the arrows, Home and End.
+Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
 then wait for the next thing. The dispatcher queues commands and wakes the worker through a Unix socket or a Windows channel.

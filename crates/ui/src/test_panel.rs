@@ -263,7 +263,8 @@ impl Workspace {
                 .size(LINE)
                 .rounded_md()
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
-        let buttons = div().flex_none().flex().child(run).child(self.stop_button("stop tests", cx));
+        let stop = self.debugger.is_testing.then(|| self.stop_button("stop tests", cx));
+        let buttons = div().flex_none().flex().child(run).children(stop);
         let sign = self.debugger.tests.as_ref().and_then(|tests| sign_of_all(tests, theme));
         let mut why = self.debugger.tests_doing();
         if is_outdated {

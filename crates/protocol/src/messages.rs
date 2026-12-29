@@ -287,7 +287,7 @@ pub enum Response {
     TerminalStarted {
         /// The path of the shell.
         shell: String,
-        /// Why the project's Python environment is not used in this terminal, if it is broken.
+        /// What to tell the user if the terminal cannot use the project's Python or Zig.
         left_out: Option<String>,
     },
     /// Programs besides the shell and its prompt helpers.

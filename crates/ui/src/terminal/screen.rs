@@ -7,7 +7,8 @@ use crate::CellColour;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::{Config, Term, TermMode, cell::Flags, test::TermSize};
+pub use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::{Config, Term, cell::Flags, test::TermSize};
 pub use alacritty_terminal::vte::ansi::CursorShape;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, Color, CursorStyle, Handler, LineClearMode, Mode, PrivateMode, Processor, Rgb,
@@ -231,6 +232,11 @@ impl Screen {
     /// The colours for programs that ask. The picture has only their numbers.
     pub fn set_colours(&mut self, colours: Colours) {
         self.grid.colours = colours;
+    }
+
+    /// What the program has asked for, such as other bytes for the arrow keys.
+    pub fn mode(&self) -> TermMode {
+        *self.grid.term.mode()
     }
 
     /// What the programs want to know, such as where the cursor is. They read it like something that the user types.

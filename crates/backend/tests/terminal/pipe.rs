@@ -94,7 +94,7 @@ struct Shell {
     pieces: usize,
     bytes: usize,
     end: Option<(Option<i32>, String)>,
-    /// Why the project's Python environment is not used.
+    /// Why the terminal cannot use a project tool.
     #[cfg(unix)]
     left_out: Option<String>,
 }
@@ -684,7 +684,8 @@ fn environment() {
     let (venv, bin, own) = (text_of(&place), text_of(&place.join("bin")), text_of(zig.parent().unwrap()));
     let (shown, left_out) = show(&mut window);
     assert_eq!(shown, format!("<none><><>\n{own}/python\n{own}/zig\n{own}:{rest}\n"));
-    assert!(left_out.unwrap().starts_with(&format!("The Python environment {venv} is broken")));
+    let broken = format!("The terminal does not use the project's Python. The Python environment {venv} is broken");
+    assert!(left_out.unwrap().starts_with(&broken));
     fs::write(place.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     // This shell is none that we know. It gets the folders as before and nothing more.
     assert_eq!(show(&mut window), (format!("<none><{venv}><>\n{bin}/python\n{own}/zig\n{bin}:{own}:{rest}\n"), None));
@@ -704,6 +705,18 @@ fn environment() {
     }
     let bin = format!("{other}/bin");
     assert_eq!(show(&mut window), (format!("<none><{other}><>\n{bin}/python\n{own}/zig\n{bin}:{own}:{rest}\n"), None));
+    install(&window.folder.join("other/bin/zig"), "");
+    assert!(show(&mut window).1.unwrap().contains("hidden by the zig in the project's Python environment"));
+
+    // A versioned executable works for ZLS, but the shell cannot find it under the name zig.
+    let versioned = window.home("chosen/zig-0.16");
+    install(&versioned, "");
+    let choice = Request::ChooseEnvironment { language: "Zig".into(), choice: Some(text_of(&versioned)) };
+    assert_eq!(window.interface.ask(choice), Ok(Response::Done));
+    fs::remove_file(window.folder.join("other/pyvenv.cfg")).unwrap();
+    let warning = show(&mut window).1.unwrap();
+    assert!(warning.contains("project's Python") && warning.contains("selected Zig"));
+    assert!(warning.contains(&format!("{} must be named zig", versioned.display())));
     assert_eq!(names_in(&window.folder.with_extension("run")), [""; 0]);
     window.close();
 }
@@ -927,9 +940,20 @@ pub fn login(program: &str, root: &Path) {
 #[cfg(unix)]
 fn no_environment() {
     let mut window = Window::with_shell("no-environment", &installed("bash").unwrap(), None);
+    let zig = window.home("bin/zig");
+    install(&zig, "");
     assert_eq!(window.type_line("ps -o args= -p $$ > out; exit 7"), ended(7));
     assert!(!fs::read_to_string(window.folder.join("out")).unwrap().contains("rcfile"));
     assert_eq!(names_in(&window.folder.with_extension("run")), [""; 0]);
+
+    // Now the user chooses the very Zig that is first on the backend's PATH. The shell's settings put another one first.
+    let profile = if cfg!(target_os = "macos") { ".bash_profile" } else { ".bashrc" };
+    install(&window.home(profile), "PATH=~/wrong:$PATH\n");
+    install(&window.home("wrong/zig"), "");
+    let choice = Request::ChooseEnvironment { language: "Zig".into(), choice: Some(text_of(&zig)) };
+    assert_eq!(window.interface.ask(choice), Ok(Response::Done));
+    assert_eq!(window.type_line("command -v zig > out; exit 7"), ended(7));
+    assert_eq!(fs::read_to_string(window.folder.join("out")).unwrap(), format!("{}\n", zig.display()));
     window.close();
 }
 

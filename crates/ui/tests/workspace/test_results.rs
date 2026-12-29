@@ -1,5 +1,6 @@
 //! What became of each test: the list, its words and signs, what a test says, and the way to it.
 
+use crate::buttons::hears;
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
@@ -254,6 +255,8 @@ fn the_results_stay_while_a_program_is_debugged() {
     screen.press("alt-4");
     assert!(screen.sees("why:1 passed after 3.2 s") && screen.sees("tick before all"));
     assert!(screen.sees("test:test_one: passed, 12 ms") && !beside(&mut screen).contains("by the program"));
+    let stops = hears(&mut screen, "Button").iter().filter(|button| button["label"] == "Stop").count();
+    assert_eq!(stops, 1, "only the bar can stop the program from here");
     fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
     assert!(screen.sees("why:1 passed after 3.2 s") && screen.sees("program is:Ended with exit code 1"));
     // Another file than at the start of the tests makes them out of date, whatever was started since.
