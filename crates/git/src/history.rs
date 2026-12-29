@@ -680,7 +680,11 @@ fn omit_trash(root: &Path, names: &mut HashSet<String>) {
             return true;
         }
         let path = root.join(name);
-        let folders = path.ancestors().skip(1).filter(|part| part.ends_with("files") || part.ends_with("info"));
+        let folders = path
+            .ancestors()
+            .skip(1)
+            .take_while(|part| part.parent() != Some(root))
+            .filter(|part| part.ends_with("files") || part.ends_with("info"));
         !folders
             .filter_map(Path::parent)
             .any(|folder| *checked.entry(folder.to_owned()).or_insert_with(|| is_trash(folder)))

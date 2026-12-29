@@ -693,7 +693,8 @@ The tests take the place of a debugged program, in the window and in the backend
    For Node, `TestSelection::for_runner` joins names with spaces only at the suite boundaries that the syntax tree or the reporter gave.
    `node_selection` escapes that exact name for a pattern. Node takes the path for a pattern too, so its signs are escaped.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
-   After the tests end, `wait_for_output` allows a second for the pipe to close. Time spent waiting for room in the window's queue does not count.
+   After the tests end, `wait_for_output` allows a second for the pipe to close and at most one more mebibyte of text. Unless stopped, it discounts
+   up to ten seconds spent sending output to a slow window. It keeps draining a detached child’s pipe after the cutoff without sending more to the window.
    It tells `DebugEnded` only after everything else, so nothing about these tests comes later.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
 4. For pytest, `TestReport` in [`test_report`](../crates/backend/src/test_report.rs) first makes a private folder outside the project, with an empty file and our plugin
@@ -869,6 +870,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
    Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
+   On Unix, when the window has no room, `send_tail` calls `Terminal::wait` with empty buffers so only a command or the timeout wakes it.
 6. A size or a position that cannot be right ends its own terminal and no other.
 
 ## Closing a tab or the window while a program runs in a terminal
