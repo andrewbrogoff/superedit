@@ -190,7 +190,7 @@ impl Dispatcher {
                 self.saves.run(id, move || {
                     let saved = save::save(&snapshot, expected)?;
                     language.saved(&snapshot.path);
-                    history::tell(&history, Work::Record);
+                    history::tell(&history, Work::Record { paths: vec![snapshot.path.into()], immediate: true });
                     Ok(saved)
                 });
             }

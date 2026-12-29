@@ -76,7 +76,7 @@ pub fn start(
         let state = watch.problem.take().map_or(ToolState::Ready, |last_error| ToolState::Stopped { last_error });
         watch.tell_state(state);
         // Not earlier, or nobody would record what changes between the recording and the watching.
-        history::tell(&watch.history, Work::Record);
+        history::tell(&watch.history, Work::Record { paths: Vec::new(), immediate: true });
         let _ = watch.send.send(ToUi::Response { id, result: Ok(Response::Done) });
         watch.run(news);
     });
@@ -131,7 +131,12 @@ impl Watch {
             let (folders, files) = self.look_at(places.into_iter().collect());
             let is_own = |path: &PathBuf| self.own_folder.as_ref().is_some_and(|own| path.starts_with(own));
             if changes_were_lost || !folders.iter().chain(&files).all(is_own) {
-                history::tell(&self.history, Work::Changed);
+                let paths = if changes_were_lost || files.len() > history::MOST_PATHS {
+                    Vec::new()
+                } else {
+                    files.iter().cloned().collect()
+                };
+                history::tell(&self.history, Work::Record { paths, immediate: false });
             }
             self.report(folders, files);
             if !self.folder.exists() {
