@@ -72,6 +72,7 @@ They talk through two pipes, one for each direction. The interface does everythi
    Further saves wait for the answer. Opening a new tab at either name has to wait too. On success `moved` gives
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
+   The debugger follows the move too, both for the last program it ran and for the last built program the user chose.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
    backend to check both names. Only if the old spelling is gone, the new one is listed and the numbers match do the tabs and journals follow.
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
