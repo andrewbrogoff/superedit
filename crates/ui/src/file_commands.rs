@@ -323,7 +323,8 @@ impl Workspace {
             self.files.recent.retain(|path| !Path::new(path).starts_with(&pending.to));
             self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&pending.to));
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
-            for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()) {
+            let programs = self.debugger.last.iter_mut().chain(&mut self.debugger.built);
+            for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()).chain(programs) {
                 if let Some(new) = pending.destination(path) {
                     *path = new;
                 }
