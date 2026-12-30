@@ -113,7 +113,10 @@ fuzz_target!(|input: ([u16; 4], Vec<Step>)| {
     // The third one is for selections. A program can take text away and bring it back, and only small pieces show that.
     let (mut whole, mut cut, mut selected) = (new(), new(), new());
     // There are older rows from the beginning, or most inputs would never scroll back.
-    [&mut whole, &mut cut, &mut selected].map(|screen| screen.print("one two\r\n".repeat(20).as_bytes()));
+    let history = "one two\r\n".repeat(20);
+    for screen in [&mut whole, &mut cut, &mut selected] {
+        screen.print(history.as_bytes());
+    }
     for step in steps.iter().take(20) {
         let text = selected.selected_text();
         take(step, &mut selected, usize::MAX);
