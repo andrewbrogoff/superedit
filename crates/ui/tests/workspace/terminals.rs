@@ -327,6 +327,17 @@ fn a_shell_that_cannot_start_says_why_and_can_be_tried_again() {
 }
 
 #[test]
+fn closing_a_starting_tab_gives_the_keyboard_to_the_other_shell() {
+    let (mut story, first) = Story::with_shell();
+    story.screen.press_exactly("ctrl-shift-t");
+    // While the new shell is starting, Shift+Tab moves the focus to a button.
+    story.screen.press("shift-tab").click("button:Close shell");
+    assert!(story.sees("terminal front:bash"));
+    story.screen.type_text("x");
+    assert_eq!(story.typed(first), "x");
+}
+
+#[test]
 fn a_start_can_be_stopped() {
     let mut story = Story::new();
     story.screen.press("alt-7").click("button:Stop");

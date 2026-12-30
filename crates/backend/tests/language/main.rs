@@ -45,6 +45,75 @@ fn a_server_starts_with_the_first_document_in_a_trusted_folder_and_never_before(
 }
 
 #[test]
+fn an_agent_can_check_a_file_in_a_nonempty_folder() {
+    let mut editor = Editor::start("agent-files", &["clangd"]);
+    editor.write("a.c", "int x;");
+    let header = file_with_two_names(&editor, "b.h");
+    let open = Request::OpenAgentFolder { path: text_of(&editor.folder), chosen: vec![] };
+    assert_eq!(editor.interface.ask(open), Ok(Response::Done));
+    editor.sync("a.c", 1, "int x;");
+    let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name == "clangd"));
+    assert!(matches!(event, Event::Tool { state: ToolState::Starting, .. }), "{event:?}");
+    let mut server = editor.server("clangd");
+    assert_eq!(server.expect_text("textDocument/didOpen"), ("a.c".into(), "int x;".into()));
+    // A retry must announce a changed import once, before checking the next version.
+    fs::write(header, "int y;").unwrap();
+    editor.sync("a.c", 2, "int z;");
+    let news = server.expect(NEWS);
+    assert_eq!(news["params"]["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(files_in(&news), BTreeMap::from([(address(&editor.path("b.h")), true)]));
+    assert_eq!(server.next()["method"], "textDocument/didClose");
+    assert_eq!(server.expect_text("textDocument/didOpen"), ("a.c".into(), "int z;".into()));
+    editor.close("a.c");
+    assert_eq!(server.next()["method"], "textDocument/didClose");
+    drop(server);
+    assert_eq!(editor.end(), ["clangd"]);
+}
+
+/// On Linux, 16,384 paths of 2 KiB each can fill the agent's 32 MiB list exactly.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_can_retry_when_the_file_names_fit_again() {
+    let mut editor = Editor::start("agent-many-files", &["clangd"]);
+    let mut folder = editor.folder.clone();
+    while folder.as_os_str().len() + 255 < 2048 {
+        folder.push("d".repeat(240));
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let width = 2048 - folder.as_os_str().len() - 3;
+    let file = |number| folder.join(format!("{number:0width$}.c"));
+    for number in 0..16_384 {
+        fs::write(file(number), "").unwrap();
+    }
+    let extra = editor.folder.join("extra");
+    fs::write(&extra, "").unwrap();
+    let open = Request::OpenAgentFolder { path: text_of(&editor.folder), chosen: vec![] };
+    assert_eq!(editor.interface.ask(open), Ok(Response::Done));
+    let path = text_of(&file(0));
+    assert_eq!(path.len(), 2048);
+    let mut check = |version| {
+        editor.sync(&path, version, "");
+        editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name == "clangd"))
+    };
+    let first = check(1);
+    assert!(
+        matches!(&first, Event::Tool { state: ToolState::Stopped { last_error }, .. } if last_error.contains("Too many files")),
+        "{first:?}"
+    );
+    fs::remove_file(extra).unwrap();
+    assert!(matches!(check(2), Event::Tool { state: ToolState::Starting, .. }));
+    // The watcher can start the server before the retry. Let it see the close before hanging up.
+    let mut server = editor.server("clangd");
+    server.expect("textDocument/didOpen");
+    editor.close(&path);
+    server.expect("textDocument/didClose");
+    drop(server);
+    let place = editor.place.clone();
+    assert_eq!(editor.end(), ["clangd"]);
+    fs::remove_dir_all(place).unwrap();
+}
+
+#[test]
 fn each_file_goes_to_the_servers_of_its_language() {
     let mut editor = Editor::trusted("languages", &["ty", "ruff", "tsc", "rustup", "rust-analyzer", "clangd", "zls"]);
     let clangd = ("clangd", &["--background-index", "--rename-file-limit=0"][..]);
@@ -238,12 +307,14 @@ fn texts_saves_and_closed_tabs_reach_the_server() {
     let path = editor.folder.join("a.py");
     assert_eq!(editor.interface.save(&path, "two", None), saved("two"));
     let file = address(&text_of(&path));
-    assert_eq!(ty.expect("textDocument/didSave")["params"]["textDocument"]["uri"], file);
+    let save = ty.next();
+    assert_eq!(save["method"], "textDocument/didSave");
+    assert_eq!(save["params"]["textDocument"]["uri"], file);
     let is_there = BTreeMap::from([(file, true)]);
     assert_eq!(news_until(&mut ty, &is_there), is_there);
 
     editor.close("a.py");
-    ty.expect("textDocument/didClose");
+    assert_eq!(ty.next()["method"], "textDocument/didClose");
     editor.sync("a.py", 1, "again");
     assert_eq!(ty.expect_text("textDocument/didOpen").1, "again");
 }

@@ -16,5 +16,8 @@ fn a_column_past_the_end_is_the_end_but_half_an_emoji_is_nothing() {
 fn parts_of_the_text_can_be_read() {
     let buffer = Buffer::new("a😀\nb").unwrap();
     assert_eq!(buffer.slice(1..6).as_deref(), Some("😀\n"));
+    assert_eq!(buffer.short_slice(1..6, 2).as_deref(), Some("😀\n"));
+    assert_eq!(buffer.short_slice(1..6, 1), None);
+    assert_eq!(buffer.short_slice(1..2, 2), None);
     assert_eq!([buffer.slice(1..2), buffer.slice(6..8), buffer.line(2)], [None, None, None]);
 }

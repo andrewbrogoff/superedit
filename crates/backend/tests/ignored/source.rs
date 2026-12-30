@@ -2,6 +2,8 @@
 
 use crate::end;
 use crate::git::Home;
+#[cfg(unix)]
+use crate::history::backend_with;
 use crate::support::text_of;
 use protocol::{Failure, Request, Response};
 use std::fs;
@@ -36,6 +38,10 @@ pub fn read() {
     assert_eq!(editor.ask(read("src/main.rs")), refused);
     fs::remove_dir(folder.join("src/.git")).unwrap();
 
+    // Ignoring the directory stops the walk before the exception in src/.gitignore.
+    fs::write(&rules, "src/\n").unwrap();
+    assert_eq!(editor.ask(read("src/main.rs")), refused);
+
     // Exactly the limit is readable. Above it the rules cannot be checked.
     let limit = 256 * 1024;
     fs::write(&rules, "#".repeat(limit)).unwrap();
@@ -54,4 +60,19 @@ pub fn read() {
     assert_eq!(editor.ask(read("src/main.rs")), saved);
     assert_eq!(editor.ask(read("src/ignored.rs")), refused);
     end(child, editor);
+
+    #[cfg(unix)]
+    {
+        // The name passes the first check, then becomes a link while Git checks the ignore rules.
+        let script = r#"case "$*" in *check-ignore*)
+            if [ -L project/src/replacement ]; then mv project/src/replacement project/src/main.rs; fi ;;
+        esac"#;
+        let (child, mut editor) = backend_with(&home, script);
+        assert_eq!(editor.ask(open()), Ok(Response::Done));
+        assert_eq!(editor.ask(read("src/main.rs")), saved);
+        std::os::unix::fs::symlink("ignored.rs", folder.join("src/replacement")).unwrap();
+        assert_eq!(editor.ask(read("src/main.rs")), refused);
+        assert!(source.is_symlink() && source.is_file());
+        end(child, editor);
+    }
 }

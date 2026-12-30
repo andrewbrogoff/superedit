@@ -70,19 +70,17 @@ struct Signed {
     place: Bounds<Pixels>,
 }
 
-/// A prefix can name a different test. Bound the copy even when every character takes four bytes.
+/// A prefix can name a different test. Refuse a long name instead of cutting it short.
 fn test_name(text: &Buffer, place: Range<usize>, class: Option<&LikelyTest>) -> Option<String> {
-    if place.len() > 4 * LONGEST_PYTEST_NAME {
-        return None;
-    }
-    let mut name = text.slice(place)?;
+    let mut name = text.short_slice(place, LONGEST_PYTEST_NAME)?;
     if let Some(class) = class {
         if class.kind == Kind::TooLong {
             return None;
         }
         name = format!("{}::{name}", class.name);
+        return (name.chars().count() <= LONGEST_PYTEST_NAME).then_some(name);
     }
-    (name.chars().count() <= LONGEST_PYTEST_NAME).then_some(name)
+    Some(name)
 }
 
 impl Highlighter {

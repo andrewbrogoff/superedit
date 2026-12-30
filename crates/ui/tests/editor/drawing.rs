@@ -345,6 +345,7 @@ fn the_pieces_of_a_long_line_fit_together_with_real_fonts() {
 #[test]
 fn what_follows_many_joined_letters_is_right_behind_them_with_real_fonts() {
     const LETTERS: &[&str] = &[
+        "ΑΤ.", // The period can pull the preceding Greek tau closer.
         "مرحبا،كيف،حالك؟أهلا،",
         "λόγος·ΑΥΤΑ·",
         "Հայերեն՝",
