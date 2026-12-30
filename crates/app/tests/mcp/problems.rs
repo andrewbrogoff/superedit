@@ -391,6 +391,26 @@ fn loading_goes_on_after_the_first_call_and_unversioned_reports_are_unchecked() 
 }
 
 #[test]
+fn two_files_with_the_same_text_do_not_share_an_unfinished_check() {
+    let project = Project::trusted("same-text");
+    project.write("b.js", "first\r\n");
+    let (mut agent, mut server) = Server::start(&project);
+    let first = server.open();
+    assert!(agent.next().to_string().contains("Still loading"));
+
+    let params = json!({"name":"problems","arguments":{"file":"b.js"}});
+    agent.send(json!({"method":"tools/call","id":2,"params":params}));
+    let second = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+    assert!(second["uri"].as_str().unwrap().ends_with("/b.js"));
+    assert_eq!(first["text"], second["text"]);
+    server.report(&first, "late report");
+    server.report(&second, "second file");
+    let answer = agent.next().to_string();
+    assert!(answer.contains("second file") && !answer.contains("late report"), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
 fn a_late_unversioned_report_ends_the_wait_on_retry() {
     let project = Project::trusted("late-unversioned");
     let (mut agent, mut server) = Server::start(&project);

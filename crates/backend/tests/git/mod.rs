@@ -455,7 +455,25 @@ fn missing_git() {
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("git-scm.com")), "{answer:?}");
     // The changes of files are told all the same.
     settle(&mut interface, &folder, "still here");
+
+    // An agent needs Git's ignore rules in a working copy. A plain folder can still be checked without Git.
+    let mut read = |root: &Path| {
+        let file = root.join("a.py");
+        fs::write(&file, "saved").unwrap();
+        let open = Request::OpenAgentFolder { path: text_of(root), chosen: vec![] };
+        assert_eq!(interface.ask(open), Ok(Response::Done));
+        interface.ask(Request::ReadSource { path: text_of(&file) })
+    };
+    let inside = folder.join("src");
+    fs::create_dir(&inside).unwrap();
+    assert_eq!(read(&inside), answer);
+    // Cargo's test folder can be inside superedit's own checkout.
+    let plain = env::temp_dir().join(format!("superedit-plain-{}", process::id()));
+    fs::create_dir(&plain).unwrap();
+    let saved = read(&plain);
     end(child, interface);
+    fs::remove_dir_all(plain).unwrap();
+    assert!(matches!(&saved, Ok(Response::File { text, .. }) if text == "saved"), "{saved:?}");
 }
 
 /// The settings of a repository can name programs that Git starts. The user has only trusted the open folder.

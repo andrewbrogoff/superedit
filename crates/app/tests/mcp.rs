@@ -354,6 +354,7 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
         assert_eq!((&answer["error"]["code"], answer.get("id")), (&json!(code), id.as_ref()), "{answer}");
         agent.send_line(&filled(limit - 1));
         assert_eq!(agent.next(), json!({ "jsonrpc": "2.0", "id": 7, "result": {} }));
+        answer
     };
     refuses("{", -32700, None);
     refuses("", -32700, None);
@@ -375,7 +376,8 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
     for arguments in [r#"{"path":"/"}"#, "[]", "1"] {
         let call =
             format!(r#"{{"id":"d","method":"tools/call","params":{{"name":"folder","arguments":{arguments}}}}}"#);
-        refuses(&call, -32602, Some(json!("d")));
+        let answer = refuses(&call, -32602, Some(json!("d")));
+        assert_eq!(answer["error"]["message"], "This tool takes no arguments");
     }
 
     // Nobody waits for an answer to these.
