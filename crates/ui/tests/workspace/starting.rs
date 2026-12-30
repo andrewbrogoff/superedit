@@ -106,6 +106,58 @@ fn the_last_program_starts_again_until_the_user_starts_another() {
     assert!(screen.sees("program:util.js"));
 }
 
+#[track_caller]
+fn ran(fake: &Fake, screen: &mut Screen, name: &str) {
+    assert_eq!(started(fake), path(name));
+    runs(fake, screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, screen);
+}
+
+#[test]
+fn renaming_the_last_script_changes_what_starts_again() {
+    let (fake, mut screen) = open(&["other.py", "main.py"]);
+    screen.press(START);
+    ran(&fake, &mut screen, "main.py");
+    screen.press("alt-left").click("tree:main.py").press("shift-f6").type_text("taken").press("enter");
+    fake.write("taken.py", Some("another program"));
+    fake.work(&mut screen);
+    assert!(screen.sees("program:main.py"));
+    screen.press("escape").click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
+    fake.work(&mut screen);
+    screen.press(START);
+    assert_eq!(started(&fake), path("renamed.py"));
+}
+
+#[test]
+fn renaming_a_folder_changes_the_built_program_in_the_chooser() {
+    let fake = Fake::with_files(&[("bin/tool", ""), ("bin.py", "")]);
+    let mut screen = fake.open(&empty_folder("starting"));
+    screen.double_click("tree:bin.py");
+    fake.work(&mut screen);
+    screen.click("program:bin.py").click("button:Choose a file…");
+    pick(&mut screen, Some(path("bin/tool").into()));
+    ran(&fake, &mut screen, "bin/tool");
+    screen.click("program:tool").click("button:Debug bin.py");
+    ran(&fake, &mut screen, "bin.py");
+    screen.press("ctrl-f4");
+    fake.work(&mut screen);
+    assert!(screen.texts().is_empty(), "the last program cannot come from the front tab");
+
+    screen.click("tree:bin").press("shift-f6").type_text("out").press("enter");
+    // The fake moves only a single entry. Give it the folder and move the contents with it.
+    fake.write("bin", Some(""));
+    fake.take_messages();
+    assert!(fake.do_file_work());
+    fake.write("out", None);
+    fake.write("bin/tool", None);
+    fake.write("out/tool", Some(""));
+    fake.work(&mut screen);
+
+    let built = format!("button:Debug {}", std::path::Path::new("out").join("tool").display());
+    screen.click("program:bin.py").click(&built);
+    assert_eq!(started(&fake), path("out/tool"));
+}
+
 #[test]
 fn if_nothing_in_front_can_run_it_asks_what_to_debug() {
     let (fake, mut screen) = open(&["notes.txt"]);
