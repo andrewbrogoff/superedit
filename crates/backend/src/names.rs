@@ -59,26 +59,25 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
 pub fn source(root: &Path, path: &Path) -> io::Result<std::fs::File> {
     let place = Place::new(root, path, false)?;
     #[cfg(unix)]
-    {
+    let (file, links, regular) = {
         let flags = OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
         let file = fs::openat(&place.parent, &place.name, flags, Mode::empty())?;
         let info = fs::fstat(&file)?;
-        if info.st_nlink != 1 || !fs::FileType::from_raw_mode(info.st_mode).is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(file.into())
-    }
+        (file.into(), info.st_nlink, fs::FileType::from_raw_mode(info.st_mode).is_file())
+    };
     #[cfg(windows)]
-    {
+    let (file, links, regular) = {
         use std::os::windows::fs::OpenOptionsExt;
         let flags = winsafe::co::FILE_FLAG::OPEN_REPARSE_POINT.raw();
         let file = std::fs::File::options().read(true).custom_flags(flags).open(&place.path)?;
-        let info = winapi_util::file::information(&file)?;
-        if info.number_of_links() != 1 || !file.metadata()?.is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(file)
+        let links = winapi_util::file::information(&file)?.number_of_links();
+        let regular = file.metadata()?.is_file();
+        (file, links, regular)
+    };
+    if links != 1 || !regular {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
+    Ok(file)
 }
 
 /// The system would only say that something was not found.

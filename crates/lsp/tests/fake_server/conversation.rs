@@ -461,8 +461,11 @@ fn an_agent_retries_a_failed_diagnostic_request_and_ignores_unversioned_pushes()
     assert_eq!(fake.next_news(), ToUi::Event(unchecked));
     fake.sync(&path, 8, "x");
     let retry = fake.expect("textDocument/diagnostic");
+    // The same text needs only the request already in flight.
+    fake.sync(&path, 9, "x");
     fake.reply(&retry, json!({ "kind": "full", "items": [] }));
-    assert_eq!(fake.next_news(), shown("ty", &path, Some(8), &[]));
+    assert!(fake.read_until_silence().is_empty());
+    assert_eq!(fake.news.try_recv(), Ok(shown("ty", &path, Some(9), &[])));
     fake.stop();
 }
 

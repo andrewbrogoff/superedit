@@ -562,6 +562,17 @@ fn a_question_that_loses_its_place_to_another_is_told() {
 }
 
 #[test]
+fn a_failed_shell_is_not_still_starting_when_text_is_pasted() {
+    let (mut story, _) = Story::with_shell();
+    story.screen.press_exactly("ctrl-shift-t");
+    let failed = story.answer(Err(protocol::Failure::Failed("no shell".into())));
+    // The reply can arrive before TerminalEnded.
+    story.paste_once("x");
+    assert!(story.sees("notice:shell did not get the text. No shell runs there."));
+    assert!(story.inputs(failed).is_empty());
+}
+
+#[test]
 fn a_paste_that_cannot_arrive_is_told() {
     let (mut story, id) = Story::with_shell();
     let refused = "detail:It is longer than a megabyte.";

@@ -132,6 +132,9 @@ fn a_sign_stands_beside_each_test_and_each_class_of_tests() {
     // The last line in view can be one of them.
     let (_, mut screen) = open("test_a.py", "class TestA:\n    def test_b(self): pass");
     assert_eq!(signs(&mut screen), ["TestA", "TestA::test_b"]);
+    let class = screen.cx.debug_bounds("button:Run TestA").unwrap();
+    let method = screen.cx.debug_bounds("button:Run TestA::test_b").unwrap();
+    assert_eq!(class.bottom(), method.top());
     // They follow what is typed.
     let (_, mut screen) = open("test_a.py", "def test_a(): pass\n");
     screen.press("enter up").type_text("def test_new(): pass");

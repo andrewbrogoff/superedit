@@ -38,6 +38,10 @@ pub fn read() {
     assert_eq!(editor.ask(read("src/main.rs")), refused);
     fs::remove_dir(folder.join("src/.git")).unwrap();
 
+    // Ignoring the directory stops the walk before the exception in src/.gitignore.
+    fs::write(&rules, "src/\n").unwrap();
+    assert_eq!(editor.ask(read("src/main.rs")), refused);
+
     // Exactly the limit is readable. Above it the rules cannot be checked.
     let limit = 256 * 1024;
     fs::write(&rules, "#".repeat(limit)).unwrap();

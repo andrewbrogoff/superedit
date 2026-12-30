@@ -36,6 +36,9 @@ journal.workspace = true
 lsp = { path = "../lsp" }
 text.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 # A plain program instead of a list of tests, because it also plays the processes that it kills.
 [[test]]
 name = "processes"
