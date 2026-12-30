@@ -60,7 +60,7 @@ pub fn source(root: &Path, path: &Path) -> io::Result<std::fs::File> {
     let place = Place::new(root, path, false)?;
     #[cfg(unix)]
     {
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let flags = OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
         let file = fs::openat(&place.parent, &place.name, flags, Mode::empty())?;
         let info = fs::fstat(&file)?;
         if info.st_nlink != 1 || !fs::FileType::from_raw_mode(info.st_mode).is_file() {

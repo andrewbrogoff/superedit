@@ -59,6 +59,44 @@ fn an_agent_can_check_a_file_in_a_nonempty_folder() {
     assert_eq!(editor.end(), ["clangd"]);
 }
 
+/// On Linux, 16,384 paths of 2 KiB each can fill the agent's 32 MiB list exactly.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_can_retry_when_the_file_names_fit_again() {
+    let mut editor = Editor::start("agent-many-files", &["clangd"]);
+    let mut folder = editor.folder.clone();
+    while folder.as_os_str().len() + 255 < 2048 {
+        folder.push("d".repeat(240));
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let width = 2048 - folder.as_os_str().len() - 3;
+    let file = |number| folder.join(format!("{number:0width$}.c"));
+    for number in 0..16_384 {
+        fs::write(file(number), "").unwrap();
+    }
+    let extra = editor.folder.join("extra");
+    fs::write(&extra, "").unwrap();
+    let open = Request::OpenAgentFolder { path: text_of(&editor.folder), chosen: vec![] };
+    assert_eq!(editor.interface.ask(open), Ok(Response::Done));
+    let path = text_of(&file(0));
+    assert_eq!(path.len(), 2048);
+    let mut check = |version| {
+        editor.sync(&path, version, "");
+        editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name == "clangd"))
+    };
+    let first = check(1);
+    assert!(
+        matches!(&first, Event::Tool { state: ToolState::Stopped { last_error }, .. } if last_error.contains("Too many files")),
+        "{first:?}"
+    );
+    fs::remove_file(extra).unwrap();
+    assert!(matches!(check(2), Event::Tool { state: ToolState::Starting, .. }));
+    drop(editor.server("clangd"));
+    let place = editor.place.clone();
+    assert_eq!(editor.end(), ["clangd"]);
+    fs::remove_dir_all(place).unwrap();
+}
+
 #[test]
 fn each_file_goes_to_the_servers_of_its_language() {
     let mut editor = Editor::trusted("languages", &["ty", "ruff", "tsc", "rustup", "rust-analyzer", "clangd", "zls"]);
