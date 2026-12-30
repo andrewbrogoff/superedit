@@ -621,13 +621,14 @@ fn a_folder_without_room_keeps_its_end() {
 fn an_input_method_gets_the_cursor_but_no_terminal_text() {
     let (mut story, id) = Story::with_shell();
     story.print(id, "shell\r");
-    let start = story.screen.cx.debug_bounds("terminal").unwrap().origin + point(px(18.0), px(4.0));
+    let terminal = story.screen.cx.debug_bounds("terminal").unwrap();
+    let start = terminal.origin + point(px(18.0), px(4.0));
     let cursor = Bounds::new(start, CELL);
     let workspace = story.screen.workspace.clone();
     story.screen.cx.update(|window, cx| {
         workspace.update(cx, |system, cx| {
             assert_eq!(system.text_for_range(0..5, &mut None, window, cx), None);
-            let place = system.bounds_for_range(0..0, cursor, window, cx).unwrap();
+            let place = system.bounds_for_range(0..0, terminal, window, cx).unwrap();
             assert!(is_near(place, cursor), "{place:?}");
         });
     });
