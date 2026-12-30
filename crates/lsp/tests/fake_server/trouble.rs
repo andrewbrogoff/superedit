@@ -125,6 +125,9 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
     let path = folder.path("a.py");
     thread::scope(|scope| {
         scope.spawn(|| {
+            // The agent can ask again while its server is still starting.
+            let mut agent = Fake::launch("ty", &folder, "", true);
+            let hello = agent.expect("initialize");
             // It never even starts.
             let fake = Fake::silent("ty", &folder, "");
             fake.sync(&path, 1, "old");
@@ -133,6 +136,12 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             news.sort();
             assert!(news[0].contains("did not start in time"), "{news:?}");
             assert!(news[1].contains("Response { id: 1, result: Err("), "{news:?}");
+
+            // The window has given up. The agent's older request must still succeed.
+            agent.reply(&hello, json!({ "capabilities": {} }));
+            agent.expect("initialized");
+            assert_eq!(agent.next_news(), tool("ty", ToolState::Ready));
+            agent.stop();
         });
         scope.spawn(|| {
             let mut fake = Fake::start_with("ty", &folder, json!({ "diagnosticProvider": {} }));

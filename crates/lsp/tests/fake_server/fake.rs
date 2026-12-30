@@ -55,7 +55,7 @@ impl Fake {
         fake
     }
 
-    fn launch(name: &str, folder: &Folder, last_words: &str, agent: bool) -> Self {
+    pub fn launch(name: &str, folder: &Folder, last_words: &str, agent: bool) -> Self {
         // A link needs no copying, but works only on the same disk as the program itself.
         let program = Folder::inside(Path::new(env!("CARGO_TARGET_TMPDIR")));
         let file = program.path(&format!("{name}{}", std::env::consts::EXE_SUFFIX));

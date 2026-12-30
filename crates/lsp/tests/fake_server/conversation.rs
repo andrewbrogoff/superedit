@@ -467,6 +467,25 @@ fn an_agent_retries_a_failed_diagnostic_request_and_ignores_unversioned_pushes()
 }
 
 #[test]
+fn a_versioned_report_for_an_agent_stays_on_the_line_the_server_named() {
+    let folder = Folder::with(&[("a.py", "new\nold\n")]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 7, "new\nold\n");
+    let question = fake.expect("textDocument/diagnostic");
+
+    // The first line on disk has moved to the second line in the text that the server checked.
+    folder.write("a.py", "old\n");
+    let sent = json!({ "uri": folder.address("a.py"), "version": 1, "diagnostics": [problem(0, "sent")] });
+    fake.notify("textDocument/publishDiagnostics", sent);
+    fake.reply(&question, json!({ "kind": "full", "items": [] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, None, &["sent"]));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(7), &["sent"]));
+    fake.stop();
+}
+
+#[test]
 fn an_agent_waits_for_rust_analyzer_to_load_before_accepting_a_report() {
     let folder = Folder::with(&[]);
     let path = folder.path("a.rs");

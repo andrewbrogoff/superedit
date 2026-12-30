@@ -45,6 +45,21 @@ fn a_server_starts_with_the_first_document_in_a_trusted_folder_and_never_before(
 }
 
 #[test]
+fn an_agent_can_check_a_file_in_a_nonempty_folder() {
+    let mut editor = Editor::start("agent-files", &["clangd"]);
+    editor.write("a.c", "int x;");
+    let open = Request::OpenAgentFolder { path: text_of(&editor.folder), chosen: vec![] };
+    assert_eq!(editor.interface.ask(open), Ok(Response::Done));
+    editor.sync("a.c", 1, "int x;");
+    let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name == "clangd"));
+    assert!(matches!(event, Event::Tool { state: ToolState::Starting, .. }), "{event:?}");
+    let mut server = editor.server("clangd");
+    assert_eq!(server.expect_text("textDocument/didOpen"), ("a.c".into(), "int x;".into()));
+    drop(server);
+    assert_eq!(editor.end(), ["clangd"]);
+}
+
+#[test]
 fn each_file_goes_to_the_servers_of_its_language() {
     let mut editor = Editor::trusted("languages", &["ty", "ruff", "tsc", "rustup", "rust-analyzer", "clangd", "zls"]);
     let clangd = ("clangd", &["--background-index", "--rename-file-limit=0"][..]);

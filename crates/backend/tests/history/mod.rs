@@ -213,7 +213,7 @@ fn state_folder_in_the_project() {
 
 /// A backend for which `script` stands before each call of Git. In it, `$*` are the arguments.
 #[cfg(unix)]
-fn backend_with(home: &Home, script: &str) -> (std::process::Child, Interface) {
+pub(crate) fn backend_with(home: &Home, script: &str) -> (std::process::Child, Interface) {
     let programs = home.0.join("programs");
     fs::create_dir_all(&programs).unwrap();
     let git = programs.join("git");
