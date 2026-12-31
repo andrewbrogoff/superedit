@@ -42,3 +42,13 @@ fn temporary_saves_match_only_the_names_the_writer_produces() {
         assert!(!protocol::is_temporary_save(Path::new(name)), "{name}");
     }
 }
+
+#[test]
+fn a_tool_path_can_be_resolved_before_the_tool_exists() {
+    let folder = Path::new("project");
+    let tool = Path::new("tools").join("zig.custom");
+    assert_eq!(protocol::chosen_path("tools/zig.custom", folder).as_os_str(), folder.join(&tool).as_os_str());
+    if let Some(home) = std::env::home_dir() {
+        assert_eq!(protocol::chosen_path("~/tools/zig.custom", folder), home.join(tool));
+    }
+}

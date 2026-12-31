@@ -145,7 +145,10 @@ impl Server {
         // Whether it stays broken shows, and is told, once a text or a question needs it.
         let ready = || {
             self.tool.name != "ty"
-                || self.folder.as_ref().is_some_and(|folder| environment::python(folder, &self.chosen).is_ok())
+                || self.folder.as_ref().is_some_and(|folder| {
+                    let python = environment::choice(&self.chosen, "Python");
+                    environment::python(folder, python.as_deref()).is_ok()
+                })
         };
         // What the user just chose is tried at once, so that they hear at once if it cannot be used.
         let may_start =

@@ -4,7 +4,7 @@
 //! exit code is learned. Each of the three has a case in which no test ran and the code is 0, so nobody may take that for success.
 
 use crate::cargo_tests;
-use crate::environment::{self, Chosen, Environment, PYTHON};
+use crate::environment::{self, Environment, PYTHON};
 use crate::test_report::TestReport;
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN};
@@ -35,10 +35,10 @@ impl TestRun {
     pub fn start(
         folder: &Path,
         runner: TestRunner,
-        chosen: &Chosen,
+        python: Option<&str>,
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
-        let (ToolCommand { program, args }, variables) = find_runner(folder, runner, chosen)?;
+        let (ToolCommand { program, args }, variables) = find_runner(folder, runner, python)?;
         let shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
@@ -132,7 +132,7 @@ impl Drop for TestRun {
 }
 
 /// The whole command, and what it gets besides the variables of superedit itself.
-fn find_runner(folder: &Path, runner: TestRunner, chosen: &Chosen) -> Result<(ToolCommand, Variables), Failure> {
+fn find_runner(folder: &Path, runner: TestRunner, python: Option<&str>) -> Result<(ToolCommand, Variables), Failure> {
     let (mut tool, args, variables): (_, &[&str], _) = match runner {
         TestRunner::Cargo => {
             let hint = "It comes with Rust, see https://rustup.rs";
@@ -149,7 +149,7 @@ fn find_runner(folder: &Path, runner: TestRunner, chosen: &Chosen) -> Result<(To
             (find_or_explain("node", &[], hint)?, &["--test"], Variables::default())
         }
         TestRunner::Pytest => {
-            let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;
+            let Environment { interpreter, variables, .. } = environment::python(folder, python)?;
             // The user's setting for Python is about the debugger, and names a whole command for that.
             let program = interpreter.map_or_else(|| find_on_path(PYTHON), Ok)?;
             (ToolCommand { program, args: Vec::new() }, &["-m", "pytest"], variables)

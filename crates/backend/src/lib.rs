@@ -39,7 +39,7 @@ pub use tools::find_tool;
 
 use history::Work;
 use language::Language;
-use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
+use protocol::{Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,7 +124,7 @@ struct Dispatcher {
     /// Stops what `environments` does for a folder that is no longer open or trusted.
     stop_search: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
-    debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
+    debug: Sender<debug::Work>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -144,8 +144,8 @@ impl Dispatcher {
     fn new(send: SyncSender<ToUi>, terminals: terminal::Terminals) -> Self {
         let (debug, debug_requests) = mpsc::channel();
         let chosen = environment::Chosen::default();
-        let (debug_send, debug_chosen) = (send.clone(), Arc::clone(&chosen));
-        thread::spawn(move || debug::run(debug_requests, &debug_chosen, debug_send));
+        let debug_send = send.clone();
+        thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
             terminals,
             questions: None,
@@ -268,7 +268,11 @@ impl Dispatcher {
                     self.files.run(id, || Err(failure));
                 }
             }
-            Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
+            Request::Debug(request) => {
+                // The next folder can be open by the time the debugger handles this request.
+                let python = environment::choice(&self.chosen, "Python");
+                self.debug.send(Some((id, folder, request, python))).expect(WORKER_CRASHED);
+            }
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
                     self.files.run(id, || Err(failure));
