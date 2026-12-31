@@ -475,8 +475,8 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
             if !cursor.goto_parent() {
                 break 'nodes;
             }
-            // Behind a node with all of the part in it, there is nothing more of it. The way up can be long.
-            if has_all(cursor.node(), part) {
+            // A later sibling starts at or after this node's end. The way up to the root can be long.
+            if part.end <= cursor.node().end_byte() {
                 mark(&mut around);
                 break 'nodes;
             }
@@ -485,10 +485,6 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
     }
     found.extend(around.into_iter().rev().filter_map(search));
     found
-}
-
-fn has_all(node: Node, part: &Range<usize>) -> bool {
-    node.start_byte() <= part.start && part.end <= node.end_byte()
 }
 
 /// Finds the nodes of a kind that reach into a part of the document or up to it, without those inside of others, from top to bottom.

@@ -40,7 +40,7 @@ exclude_re = [
     'delete ! in tree_path$',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
-    # These find the same colours more slowly, which shows only in the timed tests, or never end. What must hold is in `has_all`.
+    # These find the same colours more slowly, which shows only in the timed tests, or never end.
     'replace (&& with \|\||> with (==|<|>=)) in searched$',
     # Then plain characters and short words are measured like all others, which is only slower too.
     "(delete match arm (' '|\\.\\.= LONGEST_WORD)|replace match guard .* with false).* in Widths::(end_of|width_of)$",
