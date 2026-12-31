@@ -44,9 +44,9 @@ use language::Language;
 use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{mem, thread};
 
@@ -249,7 +249,8 @@ impl Dispatcher {
         chosen: Vec<(String, String)>,
         history: Option<String>,
     ) {
-        *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
+        // A search or terminal still starting in the previous folder holds its own map.
+        self.chosen = Arc::new(Mutex::new(chosen.into_iter().collect()));
         let folder = PathBuf::from(path);
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());

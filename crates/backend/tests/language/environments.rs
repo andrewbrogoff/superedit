@@ -152,7 +152,7 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
 }
 
 #[test]
-fn a_language_server_uses_the_choices_of_each_open_folder() {
+fn the_tool_picker_and_language_server_use_the_choices_of_each_open_folder() {
     let mut editor = Editor::start("folder choices", &["ty"]);
     let choices = ["first", "second"].map(|name| {
         let folder = editor.place.join(name);
@@ -176,6 +176,7 @@ fn a_language_server_uses_the_choices_of_each_open_folder() {
         };
         assert_eq!(editor.interface.ask(open), Ok(Response::Done));
         editor.folder = folder.clone();
+        assert_eq!(offers(&mut editor, "Python").1.last(), Some(&chosen_row(choice)));
         editor.sync("a.py", 1, "text");
         if let Some(server) = previous.take() {
             server.expect_stop();
