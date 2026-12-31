@@ -120,9 +120,9 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         // By default a Mac program stays open without windows. This one has a single window, so closing it is quitting.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
-        if !terminal_panel::ARE_OFFERED {
-            cx.set_global(NoTerminals);
-        }
+        // The Windows terminal must meet the two conditions in docs/plan.md before we offer it.
+        #[cfg(windows)]
+        cx.set_global(NoTerminals);
         load_fonts(fonts, cx);
         let place = window_options(&Monitor::all(cx), &options.state_dir);
         let window = cx.open_window(place, move |window, cx| {

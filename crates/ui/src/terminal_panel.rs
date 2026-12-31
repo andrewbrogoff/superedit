@@ -25,9 +25,6 @@ use std::path::Path;
 
 const MOST_TABS: usize = 8;
 
-/// Whether the program offers terminals on this system. docs/plan.md says what must work first on Windows.
-pub(crate) const ARE_OFFERED: bool = !cfg!(windows);
-
 /// While the app has this, there is no way to a terminal. The program sets it, and the tests use terminals on every system.
 pub struct NoTerminals;
 
