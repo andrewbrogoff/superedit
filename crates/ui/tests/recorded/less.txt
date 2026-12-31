@@ -1,0 +1,30 @@
+ c ab c
+0015  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0016  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0017  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0018  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0019  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0020  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0021  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0022  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0023  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0024  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0025  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0026  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0027  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+0028  file.rs:12  abc 界 café é ▶ 🙂  ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab c ab
+ c ab c
+:

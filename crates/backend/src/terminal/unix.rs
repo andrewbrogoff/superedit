@@ -88,6 +88,17 @@ impl Terminal {
         Ok(names)
     }
 
+    /// Call this before a key of the user goes to the program. What runs by the first one belongs to the prompt.
+    pub fn before_a_key(&mut self) {
+        if self.prompt.is_none()
+            && let Some(session) = &self.session
+        {
+            // Without a list, a helper is named too. A later list would take the user's own programs for helpers.
+            let members = session.members().unwrap_or_default();
+            self.prompt = Some(members.into_iter().map(|p| (p.number, p.start)).collect());
+        }
+    }
+
     /// End all jobs before reporting that the terminal ended. Keep the device for any last output.
     /// A job can only save something and go if its output is read meanwhile. So `pause` gets the terminal and the time to spend on that.
     pub fn stop(&mut self, mut pause: impl FnMut(&mut Self, Duration)) -> io::Result<Vec<String>> {
@@ -171,13 +182,6 @@ impl Terminal {
             }
         }
         if events.contains(PollFlags::OUT) {
-            if self.prompt.is_none()
-                && let Some(session) = &self.session
-            {
-                // Without a list, a helper is named too. A later list would take the user's own programs for helpers.
-                let members = session.members().unwrap_or_default();
-                self.prompt = Some(members.into_iter().map(|p| (p.number, p.start)).collect());
-            }
             match rustix::io::write(self.device().file(), input) {
                 Ok(count) => activity.written = count,
                 Err(Errno::AGAIN | Errno::INTR) => (),

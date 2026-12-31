@@ -1,13 +1,13 @@
 //! Runs all tests of the project, with the tool that its language has for that. What the tests print is passed on as it comes.
 //!
-//! The exit code is all that is learned from it here. Each of the three tools has a case in which no test ran and the code is 0, so nobody
-//! may take that for success.
+//! Cargo's results come from `cargo_tests`. The exit code alone cannot tell whether any tests ran.
 
+use crate::cargo_tests;
 use crate::environment::{self, Environment, PYTHON};
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN};
-use protocol::{Event, Failure, TestRunner, ToUi, ToolCommand, Variables};
-use std::io::Read;
+use protocol::{Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, ToUi, ToolCommand, Variables};
+use std::io::{BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::slice;
@@ -31,6 +31,14 @@ impl TestRun {
         let shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
+        if runner == TestRunner::Cargo {
+            // A project can still force its own environment or runner. Only complete libtest reports count.
+            command
+                .args(["--color", "never", "--message-format=json-render-diagnostics"])
+                .env("RUST_TEST_NOCAPTURE", "0")
+                .env("CARGO_TERM_VERBOSE", "false")
+                .env("CARGO_TERM_QUIET", "false");
+        }
         let (group, output) = Group::start(command)
             .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
@@ -48,13 +56,39 @@ impl TestRun {
             }));
             let to_window = Arc::clone(&forwarding);
             let reader = thread::spawn(move || {
-                pass_on(output, |event| {
-                    to_window.lock().expect(NEVER_POISONED).forward(event);
-                })
+                let forward = |event| to_window.lock().expect(NEVER_POISONED).forward(event);
+                if runner == TestRunner::Cargo {
+                    let tests = read_cargo(output, forward);
+                    (String::new(), Some(tests))
+                } else {
+                    (pass_on(output, forward), None)
+                }
             });
             let exit = wait_for_end(group, &is_stopped);
-            let start = wait_for_output(&forwarding, &is_stopped, || reader.is_finished()).then(|| reader.join());
-            if let (Some(python), Some(Ok(start))) = (python, start)
+            let (start, tests) = wait_for_output(&forwarding, &is_stopped, || reader.is_finished())
+                .then(|| reader.join().ok())
+                .flatten()
+                .unwrap_or_default();
+            if let Some(tests) = tests
+                && exit.is_some()
+            {
+                let report = tests.finish(exit);
+                if report.complete {
+                    tell(&send, Event::Tests(vec![TestNews::End]));
+                }
+                for group in report.unchecked {
+                    let result = TestResult {
+                        group,
+                        name: String::new(),
+                        outcome: TestOutcome::NotCounted,
+                        message: "Cargo did not give a complete report for this target. See the output.".into(),
+                        microseconds: 0,
+                        place: None,
+                    };
+                    tell(&send, Event::Tests(vec![TestNews::Found(1), TestNews::Result(result)]));
+                }
+            }
+            if let Some(python) = python
                 && lacks_pytest(&start)
             {
                 let text = format!(
@@ -185,6 +219,20 @@ fn wait_for_output(forwarding: &Mutex<Forwarding>, stopped: &AtomicBool, finishe
     }
 }
 
+fn read_cargo(output: impl Read, forward: impl Fn(Event)) -> cargo_tests::CargoTests {
+    cargo_tests::read(
+        BufReader::new(output),
+        |line| forward(Event::Output { text: line.into() }),
+        |results| {
+            for cases in results.chunks(cargo_tests::BATCH) {
+                let mut news = vec![TestNews::Found(cases.len() as u32)];
+                news.extend(cases.iter().cloned().map(TestNews::Result));
+                forward(Event::Tests(news));
+            }
+        },
+    )
+}
+
 /// Forward everything, but only a complete short message can tell us that pytest is missing.
 fn pass_on(output: impl Read, forward: impl Fn(Event)) -> String {
     let mut message = Some(String::new());
@@ -203,7 +251,7 @@ fn pass_on(output: impl Read, forward: impl Fn(Event)) -> String {
 }
 
 /// Show even a partial line straight away, but never split a character between pieces.
-fn pieces(mut output: impl Read, mut take: impl FnMut(&[u8])) -> std::io::Result<()> {
+pub(super) fn pieces(mut output: impl Read, mut take: impl FnMut(&[u8])) -> std::io::Result<()> {
     let mut part = vec![0; 1 << 16];
     let mut kept = 0;
     // It goes on after the end, or a program that was set free would wait at a full pipe.

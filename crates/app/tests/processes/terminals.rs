@@ -71,6 +71,7 @@ pub fn start(terminals: &mut Terminals, tool: &str, output: impl Fn(&ToUi) -> io
                 let mut byte = [0];
                 while terminal.wait(Some(&reader), &mut byte, &[], None).unwrap().read.is_none() {}
                 assert_eq!(byte, [b'R']);
+                terminal.before_a_key();
                 while terminal.wait(Some(&reader), &mut [], b"\n", None).unwrap().written == 0 {}
             }
             commands.run(result);

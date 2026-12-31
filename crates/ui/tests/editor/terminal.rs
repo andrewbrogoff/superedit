@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use std::collections::HashSet;
 use ui::{
     CellColour::{self, Default, Exact, Numbered},
-    cell_colours,
+    cell_colours, terminal_colours,
 };
 #[cfg(target_os = "linux")]
 use {
@@ -130,6 +130,25 @@ fn the_colours_from_16_on_are_the_usual_ones() {
             assert_eq!(draw(Numbered(number), Exact(0x123456), false, false), (colour, 0x123456), "{number}");
         }
     });
+}
+
+/// Some look at the background first, and then choose their own colours for dark or light.
+#[test]
+fn programs_that_ask_hear_the_colours_that_are_drawn() {
+    let cx = TestAppContext::single();
+    for choice in all_themes() {
+        cx.update(|cx| {
+            ui::choose(choice, cx);
+            let colours = terminal_colours(cx);
+            for number in 0..=255 {
+                let drawn = cell_colours(Numbered(number), Default, false, false, cx).0;
+                assert_eq!(colours[usize::from(number)], drawn, "{number}");
+            }
+            let [text, background, cursor] = colours[256..] else { panic!() };
+            assert_eq!((text, background), cell_colours(Default, Default, false, false, cx));
+            assert!(contrast_of((cursor, background)) > contrast_of((text, background)));
+        });
+    }
 }
 
 #[test]

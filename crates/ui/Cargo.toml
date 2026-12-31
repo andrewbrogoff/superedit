@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
@@ -31,6 +32,7 @@ tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-zig = "1"
 unicode-segmentation.workspace = true
+unicode-width = "0.2"
 
 [dev-dependencies]
 backend.workspace = true
@@ -38,3 +40,8 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 image = { version = "0.25", default-features = false }
 proptest = "1"
+
+# Also plays the backend and the program that starts the shell.
+[[test]]
+name = "shell"
+harness = false

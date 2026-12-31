@@ -167,6 +167,8 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
         output.clone(),
         #[cfg(unix)]
         terminals,
+        #[cfg(windows)]
+        backend::terminal::Terminals::default(),
     );
     endings.into_iter().for_each(|end| end());
     if is_slow {
