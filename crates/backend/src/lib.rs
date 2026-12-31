@@ -42,9 +42,9 @@ use language::Language;
 use protocol::{Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{mem, thread};
 
@@ -184,7 +184,8 @@ impl Dispatcher {
                 worker.run(id, self.terminals.running(terminals));
             }
             Request::OpenFolder { path, trusted, chosen, history } => {
-                *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
+                // A search or terminal still starting in the previous folder holds its own map.
+                self.chosen = Arc::new(Mutex::new(chosen.into_iter().collect()));
                 self.open_folder(id, path, trusted, history);
             }
             Request::Create { .. } | Request::Move { .. } | Request::CheckMove { .. } => {
