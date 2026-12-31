@@ -1031,6 +1031,9 @@ pub struct TestResult {
     pub group: String,
     /// Its name in there. It is empty if this is about the whole group. Long names can be shortened.
     pub name: String,
+    /// Node replaced an unpaired surrogate for display. This spelling cannot select the test again.
+    #[serde(default)]
+    pub name_repaired: bool,
     /// Byte offsets where the names of enclosing Node suites or tests short enough to run alone end, outermost first.
     /// A name can contain ` > ` itself.
     #[serde(default)]

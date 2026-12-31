@@ -15,8 +15,7 @@ function shorten(value, limit, keep = 0) {
     // A long suite still leaves room for the child's own name at the end.
     const last = limit / 2;
     const first = Math.max(last, keep);
-    // JSON strings with an unpaired surrogate cannot be read by serde.
-    return (text.length <= first + last ? text : text.slice(0, first) + ' … ' + text.slice(-last)).toWellFormed();
+    return text.length <= first + last ? text : text.slice(0, first) + ' … ' + text.slice(-last);
 }
 
 function anotherRunner() {
@@ -168,12 +167,16 @@ module.exports = async function* report(source) {
             bytes += separator.length;
             keep += parent.length + separator.length;
         }
+        // Serde cannot read unpaired surrogates. Repair after joining so we notice a change in a suite name too.
+        const joined = file ? '' : shorten([...parents, data.name].join(separator), longestName, keep);
+        const name = joined.toWellFormed();
         return {
             group: caller,
             around,
-            name: file ? '' : shorten([...parents, data.name].join(separator), longestName, keep),
+            name,
+            name_repaired: name !== joined,
             outcome,
-            message: shorten(message, 20000),
+            message: shorten(message, 20000).toWellFormed(),
             microseconds: Math.round(duration_ms * 1000),
             place: data.line > 0 ? [files.get(group) || group, data.line - 1] : null
         };

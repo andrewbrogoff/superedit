@@ -292,7 +292,9 @@ impl Workspace {
             return Some(tests.selected.clone()); // The source can be a helper that registers nothing on its own.
         }
         let path = group.name.clone();
-        let Some(test) = results.test(self.test_panel.chosen).filter(|test| !test.name.is_empty()) else {
+        let Some(test) =
+            results.test(self.test_panel.chosen).filter(|test| !test.name.is_empty() && !test.name_repaired)
+        else {
             return Some(TestScope::File(path).into());
         };
         if tests.runner != TestRunner::Node {
@@ -302,7 +304,7 @@ impl Workspace {
         let is_suite = |outcome| matches!(outcome, TestOutcome::SetupFailed | TestOutcome::CleanupFailed);
         let parent = group.outermost(test).filter(|parent| {
             // The reporter may have shortened this name, even before the first suite boundary.
-            if parent.name.encode_utf16().count() > protocol::LONGEST_NODE_NAME {
+            if parent.name_repaired || parent.name.encode_utf16().count() > protocol::LONGEST_NODE_NAME {
                 return false;
             }
             // Until the report is complete, a missing parent can still be a test that finishes after its children.

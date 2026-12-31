@@ -754,7 +754,9 @@ The tests take the place of a debugged program, in the window and in the backend
    checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
    the parents' names before each test. When the name needs shortening, the reporter keeps every parent whose full name fits in
-   1000 UTF-16 units. `around` gives their ends in bytes, because a name can contain ` > ` itself. Node tells about its files one after the other,
+   1000 UTF-16 units. `around` gives their ends in bytes, because a name can contain ` > ` itself. If the reporter replaces an
+   unpaired surrogate in the name, `name_repaired` tells the panel to offer the file instead of running the display name.
+   Node tells about its files one after the other,
    so a test that a helper has made is listed under the first file that is not over. When no calling file is known, as with `--test-isolation=none`,
    the reporter sends `UnknownCaller` before the result. The panel then repeats the original selection for any row.
    A file that ends itself early can stay the first one until the next has its end. The final summary also counts files passed without tests. These get their own rows.

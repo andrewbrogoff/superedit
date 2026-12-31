@@ -259,6 +259,7 @@ impl Window {
             TestNews::Result(TestResult {
                 group,
                 name,
+                name_repaired: false,
                 around: Vec::new(),
                 outcome,
                 microseconds: 2_000,

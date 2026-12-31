@@ -477,6 +477,7 @@ fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
         let result = TestResult {
             group,
             name: String::new(),
+            name_repaired: false,
             around: Vec::new(),
             outcome: TestOutcome::NotCounted,
             microseconds: 0,

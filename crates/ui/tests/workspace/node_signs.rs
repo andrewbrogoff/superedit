@@ -613,6 +613,19 @@ fn a_shortened_node_result_cannot_name_a_rerun() {
 }
 
 #[test]
+fn only_a_literal_replacement_character_can_name_a_node_rerun() {
+    for repaired in [true, false] {
+        let (fake, mut screen) = open("a.test.js", TESTS);
+        let mut case = told(ran_at_the_top(1, "x�", TestOutcome::Passed));
+        case.name_repaired = repaired;
+        assert_eq!(run_here(&fake, &mut screen, vec![TestNews::Result(case)]), file());
+        let target = if repaired { "a.test.js" } else { "x�" };
+        screen.click("test:x�: passed, 12 ms").click(&format!("button:Run again: {target}"));
+        assert_eq!(asked(&fake, &mut screen), if repaired { file() } else { named("x�") });
+    }
+}
+
+#[test]
 fn rerun_when_two_parents_have_the_same_name() {
     use TestOutcome::Passed;
     let text = "import { test } from 'node:test';\ntest('parent', async t => t.test('first'));\ntest('parent', async t => t.test('second'));\n";

@@ -813,6 +813,7 @@ fn rust_uses_exact_names_only_after_saving_and_asking_the_server() {
                 TestNews::Result(TestResult {
                     group: "shop · lib prices".into(),
                     name: name.clone(),
+                    name_repaired: false,
                     around: Vec::new(),
                     outcome: TestOutcome::Passed,
                     microseconds: 0,
@@ -954,6 +955,7 @@ fn a_rust_test_does_not_take_the_result_of_another_package() {
     let other = TestNews::Result(TestResult {
         group: "other · lib other".into(),
         name: "tax::tests::one".into(),
+        name_repaired: false,
         around: Vec::new(),
         outcome: TestOutcome::Passed,
         microseconds: 0,
@@ -999,6 +1001,7 @@ fn rust_result(name: &str, outcome: TestOutcome) -> TestNews {
     TestNews::Result(TestResult {
         group: "shop · lib shop".into(),
         name: format!("root::{name}"),
+        name_repaired: false,
         around: Vec::new(),
         outcome,
         place: None,

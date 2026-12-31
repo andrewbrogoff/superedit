@@ -742,6 +742,26 @@ test('f', async t => { await t.test('g', () => {}); });
     interface.end(end);
 }
 
+#[test]
+fn node_distinguishes_a_repaired_name_from_a_literal_replacement_character() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-unicode");
+    let code = r"const {describe, test} = require('node:test');
+test('x\ud800', () => {});
+test('x\ufffd', () => {});
+describe('y\udfff', () => test('child', () => {}));";
+    fs::write(folder.join("a.test.cjs"), code).unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let (results, _) = run(&mut interface, 0);
+    let names: Vec<_> = results.iter().map(|case| (&*case.name, case.name_repaired)).collect();
+    assert_eq!(names, [("x�", true), ("x�", false), ("y� > child", true)]);
+    assert_eq!(results[2].around, ["y�".len() as u32]);
+    interface.end(end);
+}
+
 /// A suite can run alone even when the names of the tests inside it have to be shortened.
 #[test]
 fn a_long_node_name_keeps_the_suites_that_can_run_alone() {

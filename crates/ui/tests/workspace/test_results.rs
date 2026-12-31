@@ -30,6 +30,7 @@ pub fn result(file: &str, name: &str, outcome: TestOutcome, message: &str) -> Te
     TestNews::Result(TestResult {
         group,
         name: name.into(),
+        name_repaired: false,
         around: Vec::new(),
         outcome,
         microseconds: 12_345,
@@ -89,6 +90,7 @@ fn the_list_fills_while_the_tests_run() {
     let whole = TestResult {
         group: "package (lib)".into(),
         name: String::new(),
+        name_repaired: false,
         around: Vec::new(),
         outcome: TestOutcome::Unreadable,
         microseconds: 1_500_000,
@@ -422,6 +424,7 @@ fn of_cargo(group: &str, name: &str, outcome: TestOutcome, message: &str) -> [Te
         TestNews::Result(TestResult {
             group,
             name,
+            name_repaired: false,
             around: Vec::new(),
             outcome,
             microseconds: 0,

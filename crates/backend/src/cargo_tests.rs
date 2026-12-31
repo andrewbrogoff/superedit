@@ -423,6 +423,7 @@ impl Target {
             results.push(TestResult {
                 group: self.group.clone(),
                 name: name.into(),
+                name_repaired: false,
                 around: Vec::new(),
                 outcome,
                 microseconds: 0,

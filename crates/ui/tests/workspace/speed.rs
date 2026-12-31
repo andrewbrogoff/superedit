@@ -311,7 +311,16 @@ fn twenty_thousand_results_do_not_slow_a_key_down() {
             (TestOutcome::Passed, String::new())
         };
         let place = Some((group.clone(), 7));
-        TestNews::Result(TestResult { group, name, around: Vec::new(), outcome, microseconds: 10, message, place })
+        TestNews::Result(TestResult {
+            group,
+            name,
+            name_repaired: false,
+            around: Vec::new(),
+            outcome,
+            microseconds: 10,
+            message,
+            place,
+        })
     };
     let mut measure = |what: &str, keys: &[&str], is_running: bool| {
         let mut times = Vec::new();
@@ -353,6 +362,7 @@ fn scrolling_result(file: &str, number: u32) -> TestNews {
         place: Some((group.clone(), line)),
         group,
         name,
+        name_repaired: false,
         around: Vec::new(),
         outcome: TestOutcome::Passed,
         microseconds: 10,
