@@ -198,6 +198,20 @@ fn a_chosen_rust_toolchain_reaches_rustup_and_the_server() {
 }
 
 #[test]
+fn the_rust_choices_report_a_bad_rustup_setting_even_with_rustc_on_path() {
+    let mut editor = Editor::trusted("bad rustup setting", &["rustc"]);
+    editor.write("../version", "1.90.0");
+    crate::toolchains::configure(&editor, serde_json::json!({ "rustup": [] }));
+    for choice in [None, Some("nightly")] {
+        choose(&mut editor, "Rust", choice);
+        let (used, rows) = offers(&mut editor, "Rust");
+        let reason = "tools.json gives no program for rustup";
+        assert_eq!(used, Err(reason.into()), "{choice:?}");
+        assert_eq!(rows.last().unwrap()[2], reason);
+    }
+}
+
+#[test]
 fn a_toolchain_chosen_by_name_needs_rustup_and_gives_way_to_one_named_in_tools_json() {
     let mut editor = Editor::start("rust alone", &["rustc"]);
     editor.write("../version", "1.90.0");
