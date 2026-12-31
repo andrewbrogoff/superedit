@@ -242,7 +242,7 @@ fn documentation(answer: Value) -> Result<Response, Refusal> {
     };
     let text = |content| match content {
         Content::Code { value, .. } => value,
-        Content::Text { kind, value } if kind.as_deref() == Some("plaintext") => without_long_lines(&value),
+        Content::Text { kind, value } if kind.as_deref() == Some("plaintext") => value,
         Content::Text { value, .. } | Content::Plain(value) => without_markup(&value),
     };
     let texts: Vec<_> = contents.into_iter().map(text).collect();
@@ -255,29 +255,71 @@ fn documentation(answer: Value) -> Result<Response, Refusal> {
     Ok(Response::Documentation(text))
 }
 
-/// Takes out the line of 45 dashes that ty puts below the code. A shorter one is from the user.
-fn without_long_lines(plain: &str) -> String {
-    let is_long = |line: &&str| line.len() >= 40 && line.trim_start_matches('-').is_empty();
-    plain.lines().map(|line| if is_long(&line) { "" } else { line }).collect::<Vec<_>>().join("\n")
-}
-
 /// Takes out what only a program needs that draws Markdown. The lines around code and those of `---` become empty lines, and `&lt;` and
 /// `\*` the signs that they stand for. Code stays letter for letter. Marks such as `**` stay too, because they do not disturb.
 fn without_markup(markdown: &str) -> String {
     let mut lines = vec![];
     let mut fence = None; // The signs that began the code.
-    for line in markdown.lines() {
+    // Within a paragraph this holds the open backticks, or an empty string for ordinary prose.
+    let mut paragraph = None;
+    let mut lists = Vec::new();
+    let mut input = markdown.lines().peekable();
+    while let Some(line) = input.next() {
         let text = line.trim();
-        let in_list = text.trim_start_matches(|sign: char| sign.is_ascii_digit() || "-*+.) ".contains(sign));
+        let mut indent = indentation(line, 0);
+        // An unindented continuation can still belong to the item. Only a new block leaves it.
+        let mut depth = if fence.is_some() || text.is_empty() {
+            lists.len()
+        } else {
+            lists.partition_point(|&column| column <= indent)
+        };
+        // Four spaces from the start of a list item are code too, even if the line looks like a closing fence.
+        let mut is_code = indent >= lists[..depth].last().copied().unwrap_or(0) + 4;
+        let mut in_list = text;
+        // A rule such as `- - -` takes precedence over a list.
+        let mut interrupts = paragraph.is_some() && depth == lists.len();
+        let mut separate = is_divider(text, interrupts);
+        while fence.is_none() && !is_code && !separate {
+            let width = in_list.find([' ', '\t']).unwrap_or(in_list.len());
+            let (marker, rest) = in_list.split_at(width);
+            if !is_list_marker(marker, interrupts) || interrupts && rest.is_empty() {
+                break;
+            }
+            lists.truncate(depth);
+            paragraph = None;
+            interrupts = false;
+            let end = indent + width;
+            if rest.is_empty() {
+                // A blank line ends an item that has no text yet.
+                if input.peek().is_some_and(|next| !next.trim().is_empty()) {
+                    lists.push(end + 1);
+                    depth = lists.len();
+                }
+                separate = true;
+                break;
+            }
+            indent = indentation(rest, end);
+            // A fifth space after the marker starts indented code within the item.
+            is_code = indent > end + 4;
+            lists.push(if is_code { end + 1 } else { indent });
+            depth = lists.len();
+            in_list = rest.trim_start();
+            // Removing another identical marker cannot turn the rest into a rule. Avoid scanning it all again.
+            if !in_list.starts_with(marker) {
+                separate = is_divider(in_list, false);
+            }
+        }
         let sign = if in_list.starts_with('~') { '~' } else { '`' };
         let signs = &in_list[..in_list.len() - in_list.trim_start_matches(sign).len()];
-        let is_code = line.starts_with("    ") || line.starts_with('\t'); // Markdown knows this kind too.
         let is_empty = match fence {
-            Some(start) if text.starts_with(start) && signs == text => {
+            Some(start) if !is_code && text.starts_with(start) && signs == text => {
                 fence = None;
                 true
             }
+            // Indentation alone cannot interrupt an existing paragraph.
+            _ if is_code && paragraph.is_some() => text.is_empty(),
             _ if fence.is_some() || is_code => {
+                lists.truncate(depth);
                 lines.push(line.to_owned());
                 continue;
             }
@@ -288,21 +330,66 @@ fn without_markup(markdown: &str) -> String {
             }
             _ => text.is_empty() || text.len() >= 3 && text.trim_start_matches('-').is_empty(),
         };
-        if !is_empty {
-            lines.push(without_escapes(line.trim_end()));
-        } else if lines.last().is_some_and(|last| !last.is_empty()) {
-            lines.push(String::new());
+        let standalone = !is_code && (separate || is_heading(in_list));
+        if paragraph.is_none() || is_empty || standalone {
+            lists.truncate(depth);
+        }
+        if is_empty {
+            paragraph = None;
+            if lines.last().is_some_and(|last| !last.is_empty()) {
+                lines.push(String::new());
+            }
+        } else if standalone {
+            paragraph = None;
+            lines.push(without_escapes(line, &mut ""));
+        } else {
+            lines.push(without_escapes(line, paragraph.get_or_insert("")));
         }
     }
     lines.join("\n")
 }
 
+fn indentation(line: &str, mut column: usize) -> usize {
+    for byte in line.bytes() {
+        match byte {
+            b' ' => column += 1,
+            b'\t' => column += 4 - column % 4,
+            _ => break,
+        }
+    }
+    column
+}
+
+fn is_heading(text: &str) -> bool {
+    let rest = text.trim_start_matches('#');
+    (1..=6).contains(&(text.len() - rest.len())) && (rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// An underline ends a heading. A rule can also stand on its own and have spaces between its signs.
+fn is_divider(text: &str, paragraph: bool) -> bool {
+    if paragraph && (text.trim_start_matches('=').is_empty() || text.trim_start_matches('-').is_empty()) {
+        return true;
+    }
+    let Some(sign @ ('-' | '*' | '_')) = text.chars().next() else { return false };
+    let mut marks = text.chars().filter(|c| !matches!(c, ' ' | '\t'));
+    marks.clone().nth(2).is_some() && marks.all(|c| c == sign)
+}
+
+/// Only a list starting at one can interrupt a paragraph. A sibling of an existing item can have any number.
+fn is_list_marker(marker: &str, interrupts: bool) -> bool {
+    matches!(marker, "-" | "*" | "+")
+        || marker.strip_suffix(['.', ')']).is_some_and(|number| {
+            (1..=9).contains(&number.len())
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && (!interrupts || number.trim_start_matches('0') == "1")
+        })
+}
+
 /// Puts the signs that are meant into a line of Markdown, except in code. TypeScript also says in which file each name is, which is left out.
-fn without_escapes(mut line: &str) -> String {
+fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str) -> String {
     const NAMES: [(&str, &str); 6] =
         [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("<code>", ""), ("</code>", "")];
     let mut result = String::new();
-    let mut code = ""; // The signs that began it.
     let mut name = None; // Where the last `[` is.
     while let Some(start) = line.find(['`', '\\', '&', '<', '[', ']']) {
         result.push_str(&line[..start]);
@@ -311,9 +398,9 @@ fn without_escapes(mut line: &str) -> String {
         let named = NAMES.iter().find(|(name, _)| line.starts_with(name));
         let (length, meant) = if !signs.is_empty() {
             if code.is_empty() {
-                code = signs;
-            } else if code == signs {
-                code = "";
+                *code = signs;
+            } else if *code == signs {
+                *code = "";
             }
             (signs.len(), signs)
         } else if let Some((name, sign)) = named.filter(|_| code.is_empty()) {
@@ -340,7 +427,7 @@ fn without_escapes(mut line: &str) -> String {
         result.push_str(meant);
         line = &line[length..];
     }
-    result + line
+    result + if code.is_empty() { line.trim_end() } else { line }
 }
 
 fn failed(reason: String) -> Refusal {

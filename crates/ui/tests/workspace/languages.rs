@@ -83,12 +83,15 @@ fn script(project: &Project, messy: &str, tidy: &str) {
     let caret = format!("caret:{}:{}", line + 1, column + 1);
     story.screen.press("ctrl-home").press(&"down ".repeat(line)).press(&"right ".repeat(column));
     assert!(story.screen.sees(&caret));
+    let asking = format!("note:Asking {}…", project.server);
     again_and_again(&mut story, "the documentation", |story| {
-        story.screen.press("ctrl-q");
-        story.until("an answer", |screen| screen.sees("popup"));
-        story.screen.documentation().is_some_and(|text| text.contains("foo"))
+        // Advance through SHORT in documentation.rs. A problem can open the popup before the progress note.
+        story.screen.press("ctrl-q").wait(500);
+        story.until("an answer", |screen| screen.sees("popup") && !screen.sees(&asking));
+        let documentation = story.screen.documentation();
+        story.screen.press("escape"); // A second Ctrl+Q would leave the old answer in view.
+        documentation.is_some_and(|text| text.contains("foo"))
     });
-    story.screen.press("escape");
     again_and_again(&mut story, "the definition", |story| {
         story.screen.press("ctrl-b");
         story.until("an answer", |screen| screen.sees("popup") || screen.sees("button:Go back"));

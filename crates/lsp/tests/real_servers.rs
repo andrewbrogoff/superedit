@@ -463,8 +463,9 @@ fn large_project(language: &Language) {
 
 /// What a function of the user's own is for stands in a comment above it, or in its first line.
 fn documentation(language: &Language) {
+    const DOCSTRING: &str = "Counts the *sheep*.\n---------------------------------------------\nAnd their lambs.";
     let documented = match language.command {
-        "ty server" => "def foo() -> int:\n    \"\"\"Counts the *sheep*.\"\"\"\n    return 1\n",
+        "ty server" => &format!("def foo() -> int:\n    \"\"\"{DOCSTRING}\"\"\"\n    return 1\n"),
         "tsc --lsp --stdio" => "/** Counts the *sheep*. */\nexport function foo() { return 1 }\n",
         CLANGD => "/// Counts the *sheep*.\nint foo() { return 1; }\n",
         "zls" => "/// Counts the *sheep*.\npub fn foo() void {}\n",
@@ -484,7 +485,12 @@ fn documentation(language: &Language) {
     };
     let text = say("foo");
     assert!(text.contains("foo()") && text.contains("Counts the *sheep*."), "{text}");
-    assert!(!text.contains("```") && !text.contains("---"), "{text}");
+    assert!(!text.contains("```"), "{text}");
+    if language.command == "ty server" {
+        assert!(text.contains(DOCSTRING), "{text}");
+    } else {
+        assert!(!text.contains("---"), "{text}");
+    }
     assert_eq!(say("\n"), "");
 }
 

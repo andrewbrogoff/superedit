@@ -152,7 +152,7 @@ fn without_documentation_only_the_key_says_why() {
         let mut page = Page::open(TEXT);
         page.screen.press("ctrl-q");
         page.fake.answer(answer.clone(), &mut page.screen);
-        assert!(page.screen.sees(note));
+        assert!(page.screen.sees(note) && page.documentation().is_none());
         page.report(0, (0, 3), "first");
         page.screen.press("ctrl-q");
         page.fake.answer(answer.clone(), &mut page.screen);
@@ -699,7 +699,7 @@ proptest! {
         let mut page = Page::open(TEXT);
         page.screen.press("ctrl-q");
         page.answer(&text);
-        prop_assert_eq!(page.documentation(), Some(text));
+        prop_assert_eq!(page.documentation(), (!text.is_empty()).then_some(text));
         page.screen.type_text("x").shows("xone two(three)\n\nfour");
     }
 }
