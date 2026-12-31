@@ -363,7 +363,7 @@ fn what_follows_a_long_call_has_its_colours() {
 /// The attribute gives everything inside of it its colour, however deep that is, also where there is nothing but empty lines.
 #[test]
 fn a_word_deep_inside_an_attribute_has_the_colour_of_the_attribute() {
-    let text = format!("#[a{}\n\n\n\nword\n{}]\nfn b() {{}}\n", "(\n".repeat(20), ")\n".repeat(20));
+    let text = format!("#[a{}\n\n\n\nword\n{}]\nfn b() {{}}\n", "(\n".repeat(120), ")\n".repeat(120));
     assert_eq!(open(&text, Language::Rust).syntax_of("word"), Syntax::Function);
     lines_have_their_colours(&text, Language::Rust, 1);
 }

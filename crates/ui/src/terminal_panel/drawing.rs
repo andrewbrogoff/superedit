@@ -17,7 +17,7 @@ use gpui::{
 use protocol::TerminalSize;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The height of a row.
 pub(super) const ROW: Pixels = px(22.0);
@@ -107,13 +107,21 @@ impl Grid {
         }
         for (row, runs) in picture.rows.iter().enumerate() {
             for run in runs {
-                self.paint_run(row, run, None, window, cx);
+                self.paint_run(row, run, None, width, window, cx);
             }
         }
     }
 
     /// Paints the characters, in the colours of the program or in this one.
-    fn paint_run(&self, row: usize, run: &Run, colour: Option<u32>, window: &mut Window, cx: &mut App) {
+    fn paint_run(
+        &self,
+        row: usize,
+        run: &Run,
+        colour: Option<u32>,
+        measure: fn(&Run) -> usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let of_letters = colour.unwrap_or_else(|| colours(run.style, false, cx).0);
         let weight = if run.style.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
         let style = TextStyleRefinement { font_weight: Some(weight), ..Default::default() };
@@ -135,7 +143,7 @@ impl Grid {
             run.text.graphemes(true).for_each(paint);
         }
         if run.style.underline {
-            let place = self.cells(row, run.column, width(run));
+            let place = self.cells(row, run.column, measure(run));
             let line = Bounds::new(place.bottom_left() - point(px(0.0), px(4.0)), size(place.size.width, px(1.0)));
             window.paint_quad(fill(line, rgb(of_letters)));
         }
@@ -144,8 +152,8 @@ impl Grid {
     /// Paints what an input method composes over what is there.
     fn paint_composed(&self, row: usize, runs: &[Run], window: &mut Window, cx: &mut App) {
         for run in runs {
-            window.paint_quad(fill(self.cells(row, run.column, width(run)), rgb(theme(cx).background)));
-            self.paint_run(row, run, None, window, cx);
+            window.paint_quad(fill(self.cells(row, run.column, composed_width(run)), rgb(theme(cx).background)));
+            self.paint_run(row, run, None, composed_width, window, cx);
         }
     }
 
@@ -169,7 +177,7 @@ impl Grid {
                 window.paint_quad(fill(place, caret));
                 let colour = theme(cx).background;
                 window.with_content_mask(Some(ContentMask { bounds: place }), |window| {
-                    below.into_iter().for_each(|run| self.paint_run(row, run, Some(colour), window, cx));
+                    below.into_iter().for_each(|run| self.paint_run(row, run, Some(colour), width, window, cx));
                 });
             }
             CursorShape::Beam | CursorShape::Underline | CursorShape::Block | CursorShape::HollowBlock => {
@@ -191,11 +199,11 @@ fn composed(text: &str, picture: &Picture) -> Vec<Run> {
     };
     let runs = text.graphemes(true).map(|sign| Run { column: 0, text: sign.into(), is_wide: false, style });
     let runs: Vec<_> = runs.collect();
-    let all: usize = runs.iter().map(width).sum();
+    let all: usize = runs.iter().map(composed_width).sum();
     let mut next = (picture.cursor.column as isize).min(picture.columns as isize - all as isize);
     let place = |run: Run| {
         let column = next;
-        next += width(&run) as isize;
+        next += composed_width(&run) as isize;
         Some(Run { column: usize::try_from(column).ok()?, ..run })
     };
     runs.into_iter().filter_map(place).collect()
@@ -212,7 +220,11 @@ pub(super) fn text_of(picture: &Picture) -> String {
     rows.collect::<Vec<_>>().join("\n").trim_end().into()
 }
 
-/// How many cells a run fills.
+/// An input method gives us whole signs, while the terminal assigns cells to each character a program prints.
+fn composed_width(run: &Run) -> usize {
+    run.text.width()
+}
+
 fn width(run: &Run) -> usize {
     run.text.chars().filter_map(UnicodeWidthChar::width).sum()
 }

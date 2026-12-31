@@ -377,6 +377,20 @@ fn closer_spacing_before_a_period_leaves_no_gap_at_the_next_piece() {
     }
 }
 
+#[test]
+fn a_single_greek_letter_also_sets_the_start_of_the_next_piece() {
+    let end = |prefix: &str| {
+        let text = format!("{prefix}{}y", "x".repeat(4999));
+        let (glyphs, _) = show_line(&text, &mut Studio::new());
+        glyphs.iter().find(|glyph| glyph.character == 'y').unwrap().place.x
+    };
+    // The test font pulls a period a quarter column closer to a Greek tau. A tab still ends on its stop.
+    for (alpha, tau) in [("Α.", "Τ."), ("aΑ.", "aΤ.")] {
+        assert!((f32::from(end(alpha) - end(tau)) - COLUMN / 4.0).abs() < 0.5, "{tau}");
+    }
+    assert_eq!(end("aaaΑ\t"), end("aaaa\t"));
+}
+
 /// The letter before a comma can be narrower than before another letter, also if the comma is drawn with another font.
 #[cfg(target_os = "linux")]
 #[test]
