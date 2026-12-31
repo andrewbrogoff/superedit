@@ -697,6 +697,7 @@ fn an_input_method_gets_the_cursor_but_no_terminal_text() {
     let workspace = story.screen.workspace.clone();
     story.screen.cx.update(|window, cx| {
         workspace.update(cx, |system, cx| {
+            assert_eq!(system.character_index_for_point(cursor.center(), window, cx), None);
             assert_eq!(system.text_for_range(0..5, &mut None, window, cx), None);
             let place = system.bounds_for_range(0..0, cursor, window, cx).unwrap();
             assert!(is_near(place, cursor), "{place:?}");
