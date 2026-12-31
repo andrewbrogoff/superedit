@@ -3,15 +3,20 @@ const { resolve, join } = require('node:path');
 const fs = require('node:fs');
 const { inspect } = require('node:util');
 
+const longestName = 1000; // LONGEST_NODE_NAME in protocol, in UTF-16 units.
+const separator = ' > ';
+
 function textOf(value) {
     return typeof value === 'string' ? value : inspect(value);
 }
 
-function shorten(value, limit) {
+function shorten(value, limit, keep = 0) {
     const text = textOf(value);
+    // A long suite still leaves room for the child's own name at the end.
+    const last = limit / 2;
+    const first = Math.max(last, keep);
     // JSON strings with an unpaired surrogate cannot be read by serde.
-    const half = limit / 2;
-    return (text.length <= limit ? text : text.slice(0, half) + ' … ' + text.slice(-half)).toWellFormed();
+    return (text.length <= first + last ? text : text.slice(0, first) + ' … ' + text.slice(-last)).toWellFormed();
 }
 
 function anotherRunner() {
@@ -87,7 +92,7 @@ module.exports = async function* report(source) {
         if (type === 'test:start') {
             if (!data.nesting) outermost = group;
             names.length = data.nesting;
-            names.push(shorten(data.name, 1000));
+            names.push(shorten(data.name, longestName));
             return;
         }
         // A cancellation can have no start, and a loop can start the same test more than once.
@@ -151,11 +156,21 @@ module.exports = async function* report(source) {
         const own = [group, data.nesting && outermost].map(path => files.get(path));
         const caller = file ? group
             : running.values().find(path => own.includes(path)) || current || data.nesting && outermost || group;
-        let end = -3;
+        // Keep every parent that can run alone. The window uses byte offsets into this same prefix.
+        const parents = names.slice(0, data.nesting);
+        const around = [];
+        let keep = 0, bytes = 0;
+        for (const parent of parents) {
+            if (keep + parent.length > longestName) break;
+            bytes += Buffer.byteLength(parent);
+            around.push(bytes);
+            bytes += separator.length;
+            keep += parent.length + separator.length;
+        }
         return {
             group: caller,
-            around: names.slice(0, data.nesting).map(name => end += 3 + Buffer.byteLength(name)),
-            name: file ? '' : shorten([...names.slice(0, data.nesting), data.name].join(' > '), 1000),
+            around,
+            name: file ? '' : shorten([...parents, data.name].join(separator), longestName, keep),
             outcome,
             message: shorten(message, 20000),
             microseconds: Math.round(duration_ms * 1000),

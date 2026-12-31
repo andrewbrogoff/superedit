@@ -18,8 +18,8 @@ use gpui::{
     AnyWindowHandle, HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, point, px, size,
 };
 use protocol::{
-    ChangeKind, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, TestNews, TestOutcome,
-    TestResult, ToBackend,
+    ChangeKind, DebugRequest, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, TestNews,
+    TestOutcome, TestResult, TestRunner, TestScope, ToBackend,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -337,46 +337,68 @@ fn twenty_thousand_results_do_not_slow_a_key_down() {
     assert!(fake.state().received.iter().any(is_open), "the keys have gone to the list");
 }
 
+fn node_lines(name: &str, count: u32) -> String {
+    let tests = (0..count).map(|number| format!("{name}('test_{number}', () => {{}});\n"));
+    iter::once("import test from 'node:test';\n".into()).chain(tests).collect::<String>()
+}
+
+fn scrolling_result(file: &str, number: u32) -> TestNews {
+    let (name, line) = if file == "test_a.py" {
+        (format!("test_{}[{}]", number / 2, number % 2), number / 2)
+    } else {
+        (format!("test_{number}"), number + 1) // The first line imports node:test.
+    };
+    let group = path(file);
+    TestNews::Result(TestResult {
+        place: Some((group.clone(), line)),
+        group,
+        name,
+        around: Vec::new(),
+        outcome: TestOutcome::Passed,
+        microseconds: 10,
+        message: String::new(),
+    })
+}
+
+/// The release build used for timing has no names on its buttons. Check the same sample in a test window.
+#[test]
+fn the_scrolling_test_matches_node_results_to_their_lines() {
+    use crate::test_signs::{HERE, asked_of, ends};
+    let (fake, mut screen) = crate::test_signs::open("test_a.js", &node_lines("test", 2));
+    screen.press(HERE);
+    asked_of(TestRunner::Node, &fake, &mut screen);
+    ends(&fake, &mut screen, vec![scrolling_result("test_a.js", 1)]);
+    assert!(screen.sees("button:test_1: passed. Run again") && screen.sees("button:Run test_0"));
+}
+
 /// Each line of the file is a test, in Python with two cases.
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
     let python = |name: &str| (0..10_000).map(|number| format!("def {name}_{number}(): pass\n")).collect::<String>();
-    let node = |name: &str| {
-        let tests = (0..10_000).map(|number| format!("{name}('test_{number}', () => {{}});\n"));
-        iter::once("import test from 'node:test';\n".into()).chain(tests).collect::<String>()
-    };
     let mut without = Duration::ZERO;
     for (project, file, name, text) in [
         ("pytest.ini", "test_a.py", "help", python("help")),
         ("pytest.ini", "test_a.py", "test", python("test")),
-        ("package.json", "test_a.js", "help", node("help")),
-        ("package.json", "test_a.js", "test", node("test")),
+        ("package.json", "test_a.js", "help", node_lines("help", 10_000)),
+        ("package.json", "test_a.js", "test", node_lines("test", 10_000)),
     ] {
         let fake = Fake::with_files(&[(project, ""), (file, &text)]);
         let mut opened = open(&fake, &empty_folder("speed"));
         for key in ["down", "down", "enter", "shift-f10"] {
             time_of(&[key], &fake, &mut opened);
         }
+        let (runner, command, count) = if file == "test_a.py" {
+            (TestRunner::Pytest, "python -m pytest", 20_000)
+        } else {
+            (TestRunner::Node, "node --test", 10_000)
+        };
+        assert_eq!(fake.debugging(), [DebugRequest::RunTests(runner, TestScope::All)]);
         fake.send(Event::DebugStarted { pid: None });
-        fake.send_from_debugger(Ok(Response::TestsStarted { command: "python -m pytest".into() }));
-        fake.send(Event::Tests(vec![TestNews::Found(20_000)]));
-        for part in 0..40 {
-            let result = |number: usize| {
-                let case = if file == "test_a.py" { format!("[{}]", number % 2) } else { String::new() };
-                let (file, name) = (path(file), format!("test_{}{case}", number / 2));
-                let (outcome, message) = (TestOutcome::Passed, String::new());
-                TestNews::Result(TestResult {
-                    group: file,
-                    name,
-                    around: Vec::new(),
-                    outcome,
-                    microseconds: 10,
-                    message,
-                    place: None,
-                })
-            };
-            fake.send(Event::Tests((part * 500..(part + 1) * 500).map(result).collect()));
+        fake.send_from_debugger(Ok(Response::TestsStarted { command: command.into() }));
+        fake.send(Event::Tests(vec![TestNews::Found(count)]));
+        for first in (0..count).step_by(500) {
+            fake.send(Event::Tests((first..first + 500).map(|number| scrolling_result(file, number)).collect()));
             opened.0.run_until_parked();
         }
         fake.send(Event::Tests(vec![TestNews::End]));

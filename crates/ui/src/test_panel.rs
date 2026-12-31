@@ -296,6 +296,14 @@ impl Workspace {
         // A passing suite has no result of its own. A standalone test can have the same name.
         let is_suite = |outcome| matches!(outcome, TestOutcome::SetupFailed | TestOutcome::CleanupFailed);
         let parent = group.outermost(test).filter(|parent| {
+            // The reporter may have shortened this name, even before the first suite boundary.
+            if parent.name.encode_utf16().count() > protocol::LONGEST_NODE_NAME {
+                return false;
+            }
+            // Until the report is complete, a missing parent can still be a test that finishes after its children.
+            if !parent.around.is_empty() && !results.is_whole() {
+                return false;
+            }
             if parent.name == test.name {
                 return true;
             }

@@ -104,6 +104,25 @@ fn a_sign_stands_beside_each_test_and_each_suite_of_node() {
 }
 
 #[test]
+fn a_declaration_can_register_a_test_or_a_suite_without_calling_a_helper() {
+    let text = "import { describe, it, test } from 'node:test';
+const pending = test('total', () => {});
+let group = describe('prices', () => {
+    var pending = it('tax', () => {});
+});
+const helper = () => test('trap');
+var other = function () { test('trap too'); };";
+    let (fake, mut screen) = open("a.test.js", text);
+    assert_eq!(signs(&mut screen), ["total", "prices", "prices > tax"]);
+    screen.press("down").press(HERE);
+    assert_eq!(asked(&fake, &mut screen), named("total"));
+    ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
+    assert!(screen.sees("button:total: passed. Run again"));
+    screen.click("button:Run prices > tax");
+    assert_eq!(asked(&fake, &mut screen), named("prices tax"));
+}
+
+#[test]
 fn the_key_runs_the_smallest_test_of_node_around_the_caret() {
     let (fake, mut screen) = open("a.test.js", TESTS);
     let mut line = 0;
@@ -407,6 +426,27 @@ fn node_keeps_literal_separators_in_a_suite_and_its_test() {
     assert_eq!(asked(&fake, &mut screen), named("é > a b > c"));
 }
 
+#[test]
+fn an_overlong_suite_and_its_children_offer_the_whole_file() {
+    let suite = "x".repeat(995); // The emoji and separator take five UTF-16 units.
+    let text = format!(
+        "import {{ describe, it }} from 'node:test';
+describe('🎉', () => {{
+    describe('{suite}', () => {{}});
+    describe('{suite}x', () => {{
+        it('total');
+    }});
+}});"
+    );
+    let (fake, mut screen) = open("a.test.js", &text);
+    screen.press("down down").press(HERE);
+    assert_eq!(asked(&fake, &mut screen), named(&format!("🎉 {suite}")));
+    ends(&fake, &mut screen, vec![]);
+    screen.press("ctrl-end up up home").press(HERE).click("button:Cancel");
+    screen.press("up home").press(HERE).click("button:Run the whole file");
+    assert_eq!(asked(&fake, &mut screen), file());
+}
+
 /// A name the reporter would shorten must still reach the backend's length check.
 #[test]
 fn a_suite_separator_cannot_make_an_overlong_name_fit() {
@@ -472,7 +512,7 @@ test('t' + 1, () => {}); test('t' + 2, () => {});
     // What is not known is not hidden behind a good result, and a failure shows at once.
     assert!(screen.sees("triangle before total, tax, a.test.js"));
     screen.click("button:total, tax: passed, a.test.js. Choose one to run");
-    let why = "choice:a.test.js:the whole file, because only a run can tell the name of the test";
+    let why = "choice:a.test.js:the whole file, because the test name is unknown or too long";
     screen.click(why);
     assert_eq!(asked(&fake, &mut screen), file());
     let results = [("total", Passed), ("tax", Failed)].map(|(name, outcome)| ran(1, name, outcome));
@@ -520,6 +560,49 @@ describe('prices', () => {
         assert_eq!(asked(&fake, &mut screen), scope);
         ends(&fake, &mut screen, results());
         screen.press("escape");
+    }
+}
+
+#[test]
+fn a_child_can_finish_before_its_enclosing_test() {
+    use TestOutcome::Passed;
+    let text = "import { test } from 'node:test';
+test('parent', async t => {
+    await t.test('child');
+});";
+    let (fake, mut screen) = open("a.test.js", text);
+    screen.press(HERE);
+    assert_eq!(asked(&fake, &mut screen), file());
+    tell(&fake, &mut screen, vec![TestNews::Found(1), ran(2, "parent > child", Passed)]);
+    screen.click("test:parent > child: passed, 12 ms");
+    assert!(screen.sees("button:Run again: a.test.js"));
+    tell(&fake, &mut screen, vec![TestNews::Found(1), ran(1, "parent", Passed)]);
+    assert!(screen.sees("button:Run again: parent"));
+}
+
+#[test]
+fn a_partial_node_report_cannot_confirm_that_a_parent_is_a_suite() {
+    let (fake, mut screen) = open("a.test.js", TESTS);
+    screen.press(HERE);
+    assert_eq!(asked(&fake, &mut screen), file());
+    tell(&fake, &mut screen, vec![TestNews::Found(1), ran(2, "total > inside of a test", TestOutcome::Passed)]);
+    fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
+    screen.click("test:total > inside of a test: passed, 12 ms").click("button:Run again: a.test.js");
+    assert_eq!(asked(&fake, &mut screen), file());
+}
+
+#[test]
+fn a_shortened_node_result_cannot_name_a_rerun() {
+    // A 1001-unit parent leaves no complete boundary in its child's reported name.
+    let child = format!("{} … {} > child", "a".repeat(500), "a".repeat(492));
+    let exact = "🎉".repeat(500);
+    for (name, target) in [(&child, "a.test.js"), (&exact, exact.as_str())] {
+        let (fake, mut screen) = open("a.test.js", TESTS);
+        screen.press(HERE);
+        assert_eq!(asked(&fake, &mut screen), file());
+        tell(&fake, &mut screen, vec![TestNews::Found(1), ran_at_the_top(1, name, TestOutcome::Passed)]);
+        screen.click(&format!("test:{name}: passed, 12 ms"));
+        assert!(screen.sees(&format!("button:Run again: {target}")));
     }
 }
 

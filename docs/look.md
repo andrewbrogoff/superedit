@@ -288,7 +288,9 @@ Rules for all of it:
   That is so even if the project names its `testpaths`. If a class is defined twice in a file and its first test comes from a class above it there, both definitions show the result.
   For Node, `test`, `it`, `describe` and `suite` count, also with `.only`, `.skip` and `.todo`, if `node:test` is within the first 10,000 characters of the file. The tests of
   other runners look the same, so without it there are no signs, and the key says that superedit runs only Node's own. Node finds a test by its name and the names of the suites around it.
-  If one of these is not a plain text in the code, such as `` `takes ${count}` ``, a question offers to run the whole file instead. All tests in the file that Node calls the same run
+  If one of these is not a plain text in the code, such as `` `takes ${count}` ``, a question offers to run the whole file instead.
+  A suite name longer than 1000 UTF-16 units, counting the suites around it and each ` > `, gets the same offer for itself and its tests.
+  All tests in the file that Node calls the same run
   together: those of one name in one suite, which then have no sign of their own result, and for a name at the top also one like it in a suite. The panel says if others ran too. If the test itself has not passed, the run gets no tick.
   Tests that share a line share its sign too: it is a cross as soon as one has failed, and a tick only when all have a result. A click opens a list to choose one from. So does the key, unless the caret is inside of one of them.
   If a function with another name has made the test, that has a result in the panel, but no sign. If the panel cannot tell which test a subtest belongs to, Run again offers the whole file.

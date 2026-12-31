@@ -25,7 +25,7 @@ use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, Div, Entity, Pixels, Stateful, Window, canvas, div, point, prelude::*,
 };
-use protocol::{LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope};
+use protocol::{LONGEST_NODE_NAME, LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope};
 use std::ops::Range;
 use std::path::Path;
 use text::Buffer;
@@ -40,7 +40,7 @@ const START: usize = 10_000;
 /// What looks like a test, a class of tests or a suite.
 #[derive(Clone)]
 pub(crate) struct LikelyTest {
-    /// As pytest or Node calls it, such as `TestPrices::test_total` or `prices > total`. Empty if only a run can tell.
+    /// As pytest or Node calls it, such as `TestPrices::test_total` or `prices > total`. Empty if no usable name is known.
     name: String,
     /// All of it, with its decorators.
     place: Range<usize>,
@@ -97,7 +97,7 @@ fn is_of_node(path: &str) -> bool {
 }
 
 /// What a call such as `describe.only('prices', …)` makes, if that is a test of Node: whether it is a suite, and its name.
-fn test_of_node(text: &Buffer, call: Node) -> Option<(bool, String)> {
+fn test_of_node(text: &Buffer, call: Node, suite: Option<&str>) -> Option<(bool, String)> {
     let called = start_of(text, call.child_by_field_name("function")?.byte_range());
     let (function, how) = called.split_once('.').unwrap_or((&called, ""));
     let is_suite = ["describe", "suite"].contains(&function);
@@ -105,7 +105,17 @@ fn test_of_node(text: &Buffer, call: Node) -> Option<(bool, String)> {
         return None;
     }
     let name = call.child_by_field_name("arguments").and_then(|arguments| arguments.named_child(0));
-    Some((is_suite, name.and_then(|name| node_name::plain_text(text, name)).unwrap_or_default()))
+    let mut name = name.and_then(|name| node_name::plain_text(text, name)).unwrap_or_default();
+    if let Some(suite) = suite
+        && !name.is_empty()
+    {
+        name = if suite.is_empty() { String::new() } else { format!("{suite}{NODE}{name}") };
+        // Otherwise each nested suite keeps another copy of all the names above it.
+        if is_suite && name.encode_utf16().count() > LONGEST_NODE_NAME {
+            name = String::new();
+        }
+    }
+    Some((is_suite, name))
 }
 
 /// A call evaluated as an argument runs before the enclosing test or suite starts.
@@ -195,20 +205,20 @@ impl Highlighter {
                     is_test_class
                 }
                 "call_expression" => {
-                    let test = test_of_node(text, node);
+                    let suite = around.last().map(|&(suite, _)| found[suite].name.as_str());
+                    let test = test_of_node(text, node, suite);
                     // A helper or a computed name can introduce another parent on the same line.
                     if require_known_calls
                         && (test.as_ref().is_none_or(|(_, name)| name.is_empty()) || in_arguments(node))
                     {
                         return Vec::new();
                     }
-                    if let Some((is_suite, mut name)) = test {
-                        if let Some(suite) = around.last().map(|&(suite, _)| &found[suite].name)
-                            && !name.is_empty()
-                        {
-                            name = if suite.is_empty() { String::new() } else { format!("{suite}{NODE}{name}") };
-                        }
-                        let ends = around.iter().map(|&(suite, _)| found[suite].name.len() as u32).collect();
+                    if let Some((is_suite, name)) = test {
+                        let ends = if name.is_empty() {
+                            Vec::new()
+                        } else {
+                            around.iter().map(|&(suite, _)| found[suite].name.len() as u32).collect()
+                        };
                         let place = node.byte_range();
                         let kind = Kind::Node { is_suite, around: ends };
                         found.push(LikelyTest { name, sign_at: place.start, place, kind });
@@ -228,10 +238,10 @@ impl Highlighter {
                             true
                         }
                         Some(_) => false,
-                        None => true,
+                        None => require_known_calls,
                     }
                 }
-                "arguments" => true,
+                "arguments" | "lexical_declaration" | "variable_declaration" | "variable_declarator" => true,
                 // A test can also be below an `if` or a `try`.
                 "module" | "program" | "ERROR" | "block" | "statement_block" | "await_expression" => true,
                 // The part can end in a decorator, for example if the caret is there. That belongs to the test too.
@@ -474,7 +484,7 @@ impl Workspace {
         let typed = open.view.read(cx).text(cx).to_lowercase();
         let row = |test: &TestSelection| {
             let detail = if matches!(test.scope, TestScope::File(_)) {
-                "the whole file, because only a run can tell the name of the test"
+                "the whole file, because the test name is unknown or too long"
             } else {
                 ""
             };
@@ -507,10 +517,10 @@ impl Workspace {
         }
     }
 
-    /// Node finds a test by its name, so it cannot run one alone if that is put together.
+    /// Node needs the whole name to run one test.
     fn offer_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.front_path(cx) else { return };
-        let detail = "Node finds a test by its name, and here only a run can tell the whole name.";
+        let detail = "The test name is too long or superedit cannot read it from the code.";
         let answers = ["Run the whole file", "Cancel"];
         self.ask_user(NAMELESS, detail, &answers, window, cx, move |workspace, answer, window, cx| {
             if answer == 0 {

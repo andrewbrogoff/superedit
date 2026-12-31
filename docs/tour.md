@@ -742,7 +742,8 @@ The tests take the place of a debugged program, in the window and in the backend
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
    checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
-   the parents' names before each test. `around` says where each of these ends, because a name can contain ` > ` itself. Node tells about its files one after the other,
+   the parents' names before each test. When the name needs shortening, the reporter keeps every parent whose full name fits in
+   1000 UTF-16 units. `around` gives their ends in bytes, because a name can contain ` > ` itself. Node tells about its files one after the other,
    so a test that a helper has made is listed under the first file that is not over. When no calling file is known, as with `--test-isolation=none`,
    the reporter sends `UnknownCaller` before the result. The panel then repeats the original selection for any row.
    A file that ends itself early can stay the first one until the next has its end. The final summary also counts files passed without tests. These get their own rows.
@@ -767,7 +768,8 @@ The tests take the place of a debugged program, in the window and in the backend
    a single test good at once, and a class, a suite or a test with several cases only if all of it was asked for and the tool came to its end. `can_be` compares the lines that the tool tells, because a file can have several tests of one name. A single test of Node must have run in its own place.
    `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript.
    [`plain_text`](../crates/ui/src/test_signs/node_name.rs) reads a literal Node test name from the syntax tree. If it cannot tell the name,
-   `offer_file` asks about running the whole file.
+   `offer_file` asks about running the whole file. The same goes for a suite whose full name exceeds 1000 UTF-16 units,
+   including the separators, and for everything inside it. Calls that give a variable its value can also register a test.
    `tests_around` finds the test at the caret. If several share the line, `show_tests` fills the same box that also finds files.
    Node chooses by name. `TestSelection` keeps the file and line. `Buffer::line_between` follows the first and last nonblank characters
    from the earlier run to the current text, or back to the saved version when the user leaves edits out. Both must still be on one line.
@@ -780,7 +782,9 @@ The tests take the place of a debugged program, in the window and in the backend
    There is a timing limit for a file first opened after the run. If another program changed it before that first read,
    a second write, a rename or a rerun before the notice arrives can hide the earlier change. Two tests with the same
    name at the same line in those versions can then be mistaken for one another.
-   A suite reports itself only when its setup or cleanup fails. The panel checks whether the child's line belongs to the reported suite or test.
+   A suite reports itself only when its setup or cleanup fails. Until the report is complete, a missing parent could also
+   be a test that has yet to finish. In that case Run again offers the file. When the parent has a result,
+   the panel checks whether the child's line belongs to the reported suite or test.
    Only calls in a suite's callback inherit its name. A test or suite passed as an argument is registered alongside the caller.
    If another call on that line could have registered the child, or a call or name is unknown,
    the panel offers to rerun the file.

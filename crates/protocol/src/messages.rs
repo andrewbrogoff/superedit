@@ -972,7 +972,7 @@ pub fn cargo_group(group: &str) -> &str {
     group.split_once(" · lib ").map_or(group, |(package, _)| &group[..package.len() + " · lib".len()])
 }
 
-/// The longest test name Node reports whole, counted in UTF-16 code units.
+/// The longest name the editor can ask Node to run alone, counted in UTF-16 code units.
 pub const LONGEST_NODE_NAME: usize = 1000;
 
 /// Which tests are to run.
@@ -1020,9 +1020,10 @@ pub enum TestNews {
 pub struct TestResult {
     /// What it belongs to: the path of a file, or a package and its target.
     pub group: String,
-    /// Its name in there. It is empty if this is about the whole group. A name of more than 1000 characters has lost its middle.
+    /// Its name in there. It is empty if this is about the whole group. Long names can be shortened.
     pub name: String,
-    /// Where in this name that of each suite or test around it ends, from the outermost one. A name can contain ` > ` itself. Only for Node.
+    /// Byte offsets where the names of enclosing Node suites or tests short enough to run alone end, outermost first.
+    /// A name can contain ` > ` itself.
     #[serde(default)]
     pub around: Vec<u32>,
     /// How it ended.

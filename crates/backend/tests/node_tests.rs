@@ -738,6 +738,43 @@ test('f', async t => { await t.test('g', () => {}); });
     interface.end(end);
 }
 
+/// A suite can run alone even when the names of the tests inside it have to be shortened.
+#[test]
+fn a_long_node_name_keeps_the_suites_that_can_run_alone() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-long-suite");
+    let file = folder.join("a.test.cjs");
+    let suite = "é > 🎉".repeat(100); // 600 UTF-16 units. The separator is part of this name.
+    let code = format!(
+        "const {{describe, test}} = require('node:test');
+describe('{suite}', () => {{
+    test('a'.repeat(600));
+    test('b'.repeat(397));
+    describe('c'.repeat(397), () => test('child'));
+    describe('d'.repeat(398), () => test('child'));
+}});"
+    );
+    fs::write(&file, code).unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    ask(&mut interface, named(&file, &suite)).unwrap();
+    let (results, output, complete) = follow(&mut interface, 0);
+    assert!(complete, "{results:?}\n{output}");
+    let [long, exact, nested, deeper] = &results[..] else { panic!("{results:?}") };
+    let inner = format!("{suite} > {}", "c".repeat(397));
+    assert!(long.name.starts_with(&format!("{suite} > ")) && long.name.contains('…'));
+    assert!(long.name.ends_with('a') && long.name.encode_utf16().count() > protocol::LONGEST_NODE_NAME);
+    assert_eq!(exact.name, format!("{suite} > {}", "b".repeat(397)));
+    assert_eq!(nested.name, format!("{inner} > child"));
+    assert_eq!(nested.around, [suite.len() as u32, inner.len() as u32]);
+    for case in [long, exact, deeper] {
+        assert_eq!(case.around, [suite.len() as u32]);
+    }
+    interface.end(end);
+}
+
 /// Node takes a path for a pattern too.
 #[test]
 fn a_path_with_signs_of_a_pattern_is_that_file_or_refused() {
