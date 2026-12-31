@@ -71,12 +71,12 @@ struct Health {
 }
 
 impl Server {
-    pub fn new(tool: &'static Tool, inbox: Arc<Inbox>, send: SyncSender<ToUi>, chosen: Chosen) -> Self {
+    pub fn new(tool: &'static Tool, inbox: Arc<Inbox>, send: SyncSender<ToUi>) -> Self {
         Self {
             tool,
             inbox,
             send,
-            chosen,
+            chosen: Chosen::default(),
             folder: None,
             agent: false,
             documents: BTreeMap::new(),
@@ -99,6 +99,9 @@ impl Server {
 
     fn handle(&mut self, mut news: News) {
         let was_opened = news.folder.is_some();
+        if let Some(chosen) = news.chosen {
+            self.chosen = Arc::new(Mutex::new(chosen));
+        }
         if let Some((folder, trusted, agent)) = news.folder {
             self.agent = agent;
             self.stop();
@@ -169,7 +172,10 @@ impl Server {
         // Whether it stays broken shows, and is told, once a text or a question needs it.
         let ready = || {
             self.tool.name != "ty"
-                || self.folder.as_ref().is_some_and(|folder| environment::python(folder, &self.chosen).is_ok())
+                || self.folder.as_ref().is_some_and(|folder| {
+                    let python = environment::choice(&self.chosen, "Python");
+                    environment::python(folder, python.as_deref()).is_ok()
+                })
         };
         // What the user just chose is tried at once, so that they hear at once if it cannot be used.
         let may_start =

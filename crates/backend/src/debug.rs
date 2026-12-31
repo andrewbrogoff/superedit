@@ -3,7 +3,7 @@
 //! The crate `dap` does the work for a program, and `test_run.rs` for tests. This file finds the right debugger for a program, and decides
 //! what happens to requests that come before, after and between them.
 
-use crate::environment::{self, Chosen, Environment};
+use crate::environment::{self, Environment};
 use crate::test_run::TestRun;
 use crate::tools::find_or_explain;
 use dap::{Adapter, PYTHON_HINT, Python, Session};
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Weak;
 use std::sync::mpsc::{Receiver, SyncSender};
 
-pub type Work = Option<(u64, PathBuf, DebugRequest, Weak<()>)>;
+pub type Work = Option<(u64, PathBuf, DebugRequest, Option<String>, Weak<()>)>;
 
 enum Running {
     Program(Session),
@@ -33,10 +33,10 @@ impl Running {
 ///
 /// A start while something runs is refused, because the user may be in the middle of looking at that one. To start it again, the
 /// interface sends `Stop` and then `Launch`, without waiting in between.
-pub fn run(requests: Receiver<Work>, chosen: &Chosen, send: SyncSender<ToUi>) {
+pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
     let mut running: Option<Running> = None;
     for request in requests {
-        let Some((id, folder, request, wanted)) = request else {
+        let Some((id, folder, request, python, wanted)) = request else {
             running = None;
             continue;
         };
@@ -57,20 +57,22 @@ pub fn run(requests: Receiver<Work>, chosen: &Chosen, send: SyncSender<ToUi>) {
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
             (DebugRequest::RunTests(runner, scope), None) => {
-                TestRun::start(&folder, runner, &scope, chosen, &|| wanted.strong_count() == 0, &send).map(
+                TestRun::start(&folder, runner, &scope, python.as_deref(), &|| wanted.strong_count() == 0, &send).map(
                     |(tests, command)| {
                         running = Some(Running::Tests(tests));
                         Response::TestsStarted { command }
                     },
                 )
             }
-            (DebugRequest::Launch(launch), None) => match find_adapter(&folder, Path::new(&launch.program), chosen) {
-                Ok(adapter) => {
-                    running = Some(Running::Program(Session::launch(id, adapter, launch, send.clone())));
-                    continue;
+            (DebugRequest::Launch(launch), None) => {
+                match find_adapter(&folder, Path::new(&launch.program), python.as_deref()) {
+                    Ok(adapter) => {
+                        running = Some(Running::Program(Session::launch(id, adapter, launch, send.clone())));
+                        continue;
+                    }
+                    Err(failure) => Err(failure),
                 }
-                Err(failure) => Err(failure),
-            },
+            }
             _ => Err(Failure::Failed("no program is being debugged".into())),
         };
         let _ = send.send(ToUi::Response { id, result });
@@ -78,11 +80,11 @@ pub fn run(requests: Receiver<Work>, chosen: &Chosen, send: SyncSender<ToUi>) {
 }
 
 /// Chooses the debugger by the ending of the program's name. If it is missing, the failure says how to get it.
-fn find_adapter(folder: &Path, program: &Path, chosen: &Chosen) -> Result<Adapter, Failure> {
+fn find_adapter(folder: &Path, program: &Path, python: Option<&str>) -> Result<Adapter, Failure> {
     match program.extension().and_then(|ending| ending.to_str()) {
         Some("py") => {
             let debugger = find_or_explain(environment::PYTHON, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)?;
-            let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;
+            let Environment { interpreter, variables, .. } = environment::python(folder, python)?;
             Ok(Adapter::Debugpy(debugger, interpreter.map(|interpreter| Python { interpreter, variables })))
         }
         Some("js" | "mjs" | "cjs") => find_or_explain("js-debug", &[], JS_DEBUG_HINT).map(Adapter::JsDebug),

@@ -67,12 +67,16 @@ pub(super) fn offers(check: &Check<'_>) -> (&'static str, Result<String, Failure
         // `rustc 1.95.0 (59807616e 2026-04-14)`
         Ok(answer.split(' ').nth(1).unwrap_or(&answer).to_owned())
     };
-    let Ok(rustup) = find_tool("rustup", &[]) else {
-        let used = match check.toolchain {
-            Some(chosen) => Err(needs_rustup(chosen)),
-            None => find_tool("rustc", &[]).and_then(version),
-        };
-        return (rule, used, Vec::new());
+    let rustup = match find_tool("rustup", &[]) {
+        Ok(rustup) => rustup,
+        Err(Failure::Unsupported(_)) => {
+            let used = match check.toolchain {
+                Some(chosen) => Err(needs_rustup(chosen)),
+                None => find_tool("rustc", &[]).and_then(version),
+            };
+            return (rule, used, Vec::new());
+        }
+        Err(other) => return (rule, Err(other), Vec::new()),
     };
     let offer = |(name, notes, folder): (&str, &str, &str)| {
         let rustc = Path::new(folder).join("bin").join(format!("rustc{EXE_SUFFIX}"));

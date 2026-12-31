@@ -152,6 +152,46 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
 }
 
 #[test]
+fn the_tool_picker_and_language_server_use_the_choices_of_each_open_folder() {
+    let mut editor = Editor::start("folder choices", &["ty"]);
+    let choices = ["first", "second"].map(|name| {
+        let folder = editor.place.join(name);
+        let programs = folder.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        fs::create_dir_all(&programs).unwrap();
+        Fake::install(&programs, "python");
+        fs::write(folder.join("pyvenv.cfg"), format!("home = {}\nversion_info = 3.12.1\n", text_of(&editor.place)))
+            .unwrap();
+        text_of(&folder)
+    });
+    let folders = [editor.folder.clone(), editor.place.join("another project")];
+    fs::create_dir(&folders[1]).unwrap();
+
+    let mut previous: Option<Fake> = None;
+    for (folder, choice) in folders.iter().zip(&choices) {
+        let open = Request::OpenFolder {
+            path: text_of(folder),
+            trusted: true,
+            chosen: vec![("Python".into(), choice.clone())],
+            history: None,
+        };
+        assert_eq!(editor.interface.ask(open), Ok(Response::Done));
+        editor.folder = folder.clone();
+        assert_eq!(offers(&mut editor, "Python").1.last(), Some(&chosen_row(choice)));
+        editor.sync("a.py", 1, "text");
+        if let Some(server) = previous.take() {
+            server.expect_stop();
+        }
+        let server = started(&mut editor, "ty");
+        assert_eq!(server.folder, *folder);
+        assert_eq!(server.variables[0].as_deref(), Some(choice.as_str()));
+        previous = Some(server);
+    }
+    let last = previous.unwrap();
+    assert_eq!(editor.end(), ["ty"; 2]);
+    last.wait_until_killed();
+}
+
+#[test]
 fn a_chosen_rust_toolchain_reaches_rustup_and_the_server() {
     let mut editor = Editor::start("chosen rust", &["rustup", "rust-analyzer"]);
     let folders = ["1.95.0", "1.96.0 beta"].map(|version| {
@@ -195,6 +235,20 @@ fn a_chosen_rust_toolchain_reaches_rustup_and_the_server() {
     let (used, rows) = offers(&mut editor, "Rust");
     assert_eq!((used, &rows[1..]), (Err(told.clone()), &[stable, rows[2].clone(), row("gone", "", &told)][..]));
     assert_eq!(editor.end(), ["rust-analyzer"; 2]);
+}
+
+#[test]
+fn the_rust_choices_report_a_bad_rustup_setting_even_with_rustc_on_path() {
+    let mut editor = Editor::trusted("bad rustup setting", &["rustc"]);
+    editor.write("../version", "1.90.0");
+    crate::toolchains::configure(&editor, serde_json::json!({ "rustup": [] }));
+    for choice in [None, Some("nightly")] {
+        choose(&mut editor, "Rust", choice);
+        let (used, rows) = offers(&mut editor, "Rust");
+        let reason = "tools.json gives no program for rustup";
+        assert_eq!(used, Err(reason.into()), "{choice:?}");
+        assert_eq!(rows.last().unwrap()[2], reason);
+    }
 }
 
 #[test]

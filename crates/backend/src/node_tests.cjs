@@ -95,7 +95,7 @@ module.exports = async function* report(source) {
             fileFailures++;
             outcome = 'Unreadable';
             message = (messages.get(group) || '') + '\n' + message;
-        } else if (suite) {
+        } else if (suite && data.todo === undefined) {
             suiteFailures++;
             outcome = error.failureType === 'hookFailed' && error.message.startsWith('failed running after')
                 ? 'CleanupFailed' : 'SetupFailed';
@@ -104,7 +104,9 @@ module.exports = async function* report(source) {
             outcome = 'Skipped';
             message = data.skip === true ? '' : data.skip;
         } else if (data.todo !== undefined) {
-            todo++;
+            // Node counts only cases in the summary, even when a suite itself fails as expected.
+            if (suite) suiteFailures++;
+            else todo++;
             outcome = error ? 'ExpectedFailure' : 'Skipped';
             const reason = data.todo === true ? 'TODO' : textOf(data.todo);
             if (!error) message = reason;

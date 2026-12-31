@@ -13,7 +13,7 @@ pub use zig::minimum_zig_version;
 
 use crate::files::read_start;
 use process_wrap::std::CommandWrap;
-use protocol::{Event, Failure, Offer, Response, ToolCommand, Variables};
+use protocol::{Event, Failure, Offer, Response, ToolCommand, Variables, chosen_path};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -24,10 +24,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{env, fs, iter, thread};
 
-/// What the user chose for the open folder, by language: `Python`, `Rust` or `Zig`. Whoever starts something looks here just before.
+/// What the user chose for the open folder, by language: `Python`, `Rust` or `Zig`.
 pub type Chosen = Arc<Mutex<BTreeMap<String, String>>>;
 
-fn choice(chosen: &Chosen, language: &str) -> Option<String> {
+pub fn choice(chosen: &Chosen, language: &str) -> Option<String> {
     chosen.lock().expect("no code panics while holding this lock").get(language).cloned()
 }
 
@@ -124,14 +124,6 @@ fn with_way_out(failure: Failure) -> Failure {
     Failure::Failed(reason + WAY_OUT)
 }
 
-/// The path that the user chose. A part of one counts from the open folder, wherever superedit was started, and `~` is their own
-/// folder.
-fn chosen_path(choice: &str, folder: &Path) -> PathBuf {
-    let in_home = choice.strip_prefix("~/").and_then(|rest| Some(env::home_dir()?.join(rest)));
-    // On Windows, a typed `/` becomes `\`, as in all other paths. Some tools compare them as text.
-    in_home.unwrap_or_else(|| folder.join(choice)).components().collect()
-}
-
 fn name_of(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
@@ -142,7 +134,7 @@ fn name_of(path: &Path) -> String {
 /// toolchain named here, also the one that the user chose for this folder, would count more, also after a change of the pin and in the
 /// next project the user goes to.
 pub fn for_terminal(folder: &Path, chosen: &Chosen) -> (Variables, Option<OsString>, Option<String>) {
-    let python = python(folder, chosen);
+    let python = python(folder, choice(chosen, "Python").as_deref());
     let mut warnings = Vec::new();
     if let Err(Failure::Failed(reason)) = &python {
         warnings.push(format!("The terminal does not use the project's Python. {reason}"));
@@ -175,7 +167,7 @@ impl Environment {
     pub fn changed(&self, name: &str, folder: &Path, files: &BTreeSet<PathBuf>, chosen: &Chosen) -> bool {
         let changed = |file: &str| files.contains(&folder.join(file));
         match name {
-            "ty" => python(folder, chosen).as_ref() != Ok(self),
+            "ty" => python(folder, choice(chosen, "Python").as_deref()).as_ref() != Ok(self),
             "rust-analyzer" => changed("rust-toolchain") || changed("rust-toolchain.toml"),
             "zls" => changed("build.zig.zon"),
             _ => false,
@@ -290,9 +282,9 @@ pub fn tool_version<'a>(answer: &'a str, prefix: &str) -> Option<&'a str> {
 /// The Python for those who may ask it. A file that the user chose has to say that it is a Python, or `activate` beside it would do
 /// as well. Debugging and pytest use the chosen Python directly and report any error at startup.
 fn asked_python(check: &Check<'_>, chosen: &Chosen) -> Result<Environment, Failure> {
-    let environment = python(check.folder, chosen)?;
-    let named =
-        choice(chosen, "Python").map(|choice| chosen_path(&choice, check.folder).to_string_lossy().into_owned());
+    let selected = choice(chosen, "Python");
+    let environment = python(check.folder, selected.as_deref())?;
+    let named = selected.map(|choice| chosen_path(&choice, check.folder).to_string_lossy().into_owned());
     if let Some(program) = named.filter(|named| environment.interpreter.as_ref() == Some(named)) {
         check.version(&ToolCommand { program, args: Vec::new() }, "--version", "Python ").map_err(with_way_out)?;
     }
@@ -315,8 +307,8 @@ fn read_pipe(pipe: impl Read + Send + 'static, too_long: Arc<AtomicBool>) -> thr
 ///
 /// Another Python would not do if this one is broken: the program would only fail later, for a reason that is hard to see. It is not
 /// started to find out, because a slow one would hold up the user's `Stop`.
-pub fn python(folder: &Path, chosen: &Chosen) -> Result<Environment, Failure> {
-    if let Some(choice) = &choice(chosen, "Python") {
+pub fn python(folder: &Path, choice: Option<&str>) -> Result<Environment, Failure> {
+    if let Some(choice) = choice {
         let typed = &*chosen_path(choice, folder);
         let is_environment = |place: &&Path| place.join("pyvenv.cfg").is_file() || place.join("conda-meta").is_dir();
         // `which python` names the Python of an environment: two folders further in, or with conda on Windows in its own folder.

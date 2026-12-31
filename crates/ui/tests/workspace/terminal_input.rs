@@ -414,10 +414,20 @@ fn a_program_that_asks_gets_a_paste_with_marks_and_no_control_characters() {
     story.screen.press_button();
     story.paste("first\nsecond");
     story.screen.type_text("x");
-    assert_eq!(story.inputs(id)[count..], ["\x1b[200~first\rsecond\x1b[201~", "x"]);
+    let marked = "\x1b[200~first\rsecond\x1b[201~";
+    assert_eq!(story.inputs(id)[count..], [marked, "x"]);
     if !cfg!(target_os = "macos") {
-        story.screen.press_exactly("shift-insert");
-        assert_eq!(story.inputs(id).pop().unwrap(), "\x1b[200~first\rsecond\x1b[201~");
+        // Shift+Insert asks for the mode too. Only a busy refusal permits another try with the same clipboard.
+        story.until("the terminal accepts Shift+Insert", |story| {
+            story.screen.press_exactly("shift-insert");
+            if !story.sees(BUSY) {
+                return true;
+            }
+            assert_eq!(story.inputs(id)[count..], [marked, "x"]);
+            story.screen.click("button:Dismiss");
+            false
+        });
+        assert_eq!(story.inputs(id)[count..], [marked, "x", marked]);
     }
 }
 

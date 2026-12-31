@@ -163,10 +163,13 @@ impl EntityInputHandler for Workspace {
         _: Option<Range<usize>>,
         text: &str,
         _: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.user_acted();
+        if !text.is_empty() && self.terminals.takes_keys(window) {
+            self.keep_terminal(self.terminals.tabs[self.terminals.active].id);
+        }
         self.terminals.composing = text.into();
         if !text.is_empty() {
             self.change_front(|screen| screen.scroll(Scroll::Bottom));

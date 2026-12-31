@@ -52,9 +52,9 @@ use language::Language;
 use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{mem, thread};
 
@@ -160,8 +160,8 @@ impl Dispatcher {
     fn new(send: SyncSender<ToUi>, terminals: terminal::Terminals) -> Self {
         let (debug, debug_requests) = mpsc::channel();
         let chosen = environment::Chosen::default();
-        let (debug_send, debug_chosen) = (send.clone(), Arc::clone(&chosen));
-        thread::spawn(move || debug::run(debug_requests, &debug_chosen, debug_send));
+        let debug_send = send.clone();
+        thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
             terminals,
             questions: None,
@@ -174,7 +174,7 @@ impl Dispatcher {
             stop_search: Arc::default(),
             debug,
             tests_wanted: Arc::default(),
-            language: Arc::new(Language::start(&send, &chosen)),
+            language: Arc::new(Language::start(&send)),
             chosen,
             watch: None,
             walk: None,
@@ -280,7 +280,8 @@ impl Dispatcher {
         chosen: Vec<(String, String)>,
         history: Option<String>,
     ) {
-        *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
+        // A search or terminal still starting in the previous folder holds its own map.
+        self.chosen = Arc::new(Mutex::new(chosen.into_iter().collect()));
         let folder = PathBuf::from(path);
         // Answering the trust question opens the same folder again.
         if self.folder.as_ref() != Some(&folder) {
@@ -293,7 +294,7 @@ impl Dispatcher {
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
-        self.language.open_folder(&folder, trusted, self.agent.is_some());
+        self.language.open_folder(&folder, trusted, self.agent.is_some(), &self.chosen);
         let state = history.filter(|_| trusted).map(PathBuf::from);
         let start = |state| history::start(state, folder.clone(), Arc::downgrade(&self.send));
         self.history = state.clone().map(start);
@@ -334,7 +335,9 @@ impl Dispatcher {
                 if matches!(request, DebugRequest::Stop) {
                     self.tests_wanted = Arc::default();
                 }
-                let work = (id, folder, request, Arc::downgrade(&self.tests_wanted));
+                // The next folder can be open by the time the debugger handles this request.
+                let python = environment::choice(&self.chosen, "Python");
+                let work = (id, folder, request, python, Arc::downgrade(&self.tests_wanted));
                 self.debug.send(Some(work)).expect(WORKER_CRASHED);
             }
             Request::Language { at, ask } => {
@@ -357,7 +360,7 @@ impl Dispatcher {
                     None => chosen.remove(&language),
                 };
                 drop(chosen);
-                self.language.chose(&language);
+                self.language.chose(&language, &self.chosen);
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::History(request) => match &self.history {

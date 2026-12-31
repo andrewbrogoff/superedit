@@ -317,6 +317,33 @@ fn a_part_of_a_name_filters_and_a_typed_path_can_be_taken() {
 }
 
 #[test]
+fn the_bar_checks_a_deleted_zig_chosen_from_home_or_the_open_folder() {
+    let folder = std::env::home_dir().unwrap().join("shop");
+    let fake = Fake::default();
+    fake.state().disk.insert(folder.join("main.zig").to_str().unwrap().into(), String::new());
+    let mut screen = Screen::open(fake.connect(), &empty_folder("environments-zig"), folder.to_str().unwrap());
+    screen.click("button:Trust");
+    fake.work(&mut screen);
+    show("main.zig", &fake, &mut screen);
+    let found = Response::Environment { used: Ok("0.17.1".into()), offers: Vec::new() };
+    respond(&fake, asked(&fake)[0].0, Ok(found), &mut screen);
+
+    let gone = |subfolder: &str| {
+        let path = folder.join(subfolder).join("zig.custom");
+        Event::FileChanged { path: path.to_str().unwrap().into(), stamp: None }
+    };
+    for choice in ["~/shop/tools/zig.custom", "tools/zig.custom"] {
+        screen.press("ctrl-alt-s").type_text(choice).press("enter");
+        assert_eq!(choices(&fake).last().unwrap().1.as_deref(), Some(choice));
+        let before = asked(&fake).len();
+        fake.say(gone("other"), &mut screen);
+        assert_eq!(asked(&fake).len(), before);
+        fake.say(gone("tools"), &mut screen);
+        assert_eq!(asked(&fake).len(), before + 1, "{choice}");
+    }
+}
+
+#[test]
 fn without_trust_the_box_says_why_and_nothing_is_asked() {
     let fake = Fake::with_files(&[("a.py", "")]);
     let mut screen = Screen::open(fake.connect(), &empty_folder("environments"), FOLDER);

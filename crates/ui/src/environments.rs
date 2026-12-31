@@ -148,10 +148,10 @@ impl Workspace {
     /// chose, what was found can be out of date.
     pub(crate) fn environment_file_changed(&mut self, path: &str, cx: &mut Context<Self>) {
         let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        // A part of a path counts from the open folder.
+        let folder = Path::new(&self.tree.root);
         let is_chosen = |language: &str| {
             let chosen = self.environments.chosen.get(language);
-            chosen.is_some_and(|choice| Path::new(&self.tree.root).join(choice) == Path::new(path))
+            chosen.is_some_and(|choice| protocol::chosen_path(choice, folder) == Path::new(path))
         };
         let concerns = |(_, language, files): &&(Language, &str, &[&str])| files.contains(&name) || is_chosen(language);
         let Some((_, language, _)) = LANGUAGES.iter().find(concerns) else { return };

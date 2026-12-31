@@ -173,13 +173,20 @@ fn proc_file(id: &str, name: &str) -> std::io::Result<String> {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_restart_that_fails_changes_nothing() {
+    use rustix::process::{Resource, getrlimit};
+    if getrlimit(Resource::As).maximum.is_some() {
+        writeln!(std::io::stderr(), "skipping failed restart test: the hard address space limit prevents a restart")
+            .unwrap();
+        return;
+    }
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-restart");
     fs::create_dir_all(&home).unwrap();
     let program = home.join("deleted-program");
     let _ = fs::remove_file(&program);
     fs::hard_link(env!("CARGO_BIN_EXE_superedit"), &program).unwrap();
     let mut command = Command::new("sh");
-    command.args(["-c", "exec 3<\"$0\"; rm \"$0\"; exec /proc/self/fd/3 \"$1\""]).args([&program, &home]);
+    let script = "ulimit -Sv unlimited && exec 3<\"$0\" && rm \"$0\" && exec /proc/self/fd/3 \"$1\"";
+    command.args(["-c", script]).args([&program, &home]);
     command.env_remove("GLIBC_TUNABLES").env_remove("MALLOC_ARENA_MAX").env("HOME", &home).env("XDG_STATE_HOME", &home);
     let mut window = command.stdin(Stdio::null()).spawn().unwrap();
     let id = window.id().to_string();

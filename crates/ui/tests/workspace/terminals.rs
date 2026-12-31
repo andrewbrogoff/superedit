@@ -537,7 +537,7 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
 #[test]
 fn the_terminal_shows_why_it_cannot_use_a_tool() {
     let (mut story, _) = Story::with_shell();
-    story.screen.press("ctrl-shift-t");
+    story.screen.press_exactly("ctrl-shift-t");
     let reason = "The terminal cannot use the selected Zig. /bin/zig-0.16 must be named zig.";
     let left_out = Some(reason.into());
     let id = story.answer(Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into(), left_out }));
@@ -630,6 +630,7 @@ fn an_input_method_gets_the_cursor_but_no_terminal_text() {
     let workspace = story.screen.workspace.clone();
     story.screen.cx.update(|window, cx| {
         workspace.update(cx, |system, cx| {
+            assert_eq!(system.character_index_for_point(cursor.center(), window, cx), None);
             assert_eq!(system.text_for_range(0..5, &mut None, window, cx), None);
             let place = system.bounds_for_range(0..0, terminal, window, cx).unwrap();
             assert!(is_near(place, cursor), "{place:?}");
@@ -1316,9 +1317,32 @@ fn another_theme_colours_what_is_there_and_what_programs_ask_for() {
     assert!(colours.contains(&(red, white)), "{colours:x?}");
 
     drawn.print("\x1b]11;?\x07");
-    let [red, green, blue] = [white >> 16, white >> 8, white].map(|part| format!("{0:02x}{0:02x}", part as u8));
-    let expected = format!("\x1b]11;rgb:{red}/{green}/{blue}\x07");
-    let is_answer = |action: &TerminalAction| *action == TerminalAction::Answer(expected.clone().into());
     let told = drawn.window.fake.told(drawn.id);
-    assert!(told.iter().any(is_answer), "{told:?}");
+    assert!(told.contains(&background_answer(white)), "{told:?}");
+}
+
+fn background_answer(colour: u32) -> TerminalAction {
+    let [red, green, blue] = [colour >> 16, colour >> 8, colour].map(|part| format!("{0:02x}{0:02x}", part as u8));
+    TerminalAction::Answer(format!("\x1b]11;rgb:{red}/{green}/{blue}\x07").into())
+}
+
+#[test]
+fn even_hidden_terminals_answer_with_the_new_background() {
+    let (mut story, first) = Story::with_shell();
+    story.screen.press_exactly("ctrl-shift-t");
+    let second = story.answer(started());
+    assert_ne!(first, second);
+    story.screen.press("alt-7");
+    assert!(!story.sees("lower panel"));
+    for mode in [Mode::Dark, Mode::Light] {
+        let background = story.screen.cx.update(|_, cx| {
+            ui::choose(Choice { theme: ThemeName::Paper, mode }, cx);
+            cell_colours(Default, Default, false, false, false, cx).1
+        });
+        for id in [first, second] {
+            story.print(id, "\x1b]11;?\x07");
+            let told = story.fake.told(id);
+            assert!(told.contains(&background_answer(background)), "{mode:?} {id}: {told:?}");
+        }
+    }
 }

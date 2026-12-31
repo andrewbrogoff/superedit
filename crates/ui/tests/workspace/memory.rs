@@ -90,7 +90,7 @@ async fn typing_needs_little(fake: Fake, window: AnyWindowHandle, cx: &mut Async
     open_file(&fake, window, cx).await;
     let first = type_and_rest(600, 30, &fake, window, cx).await;
     let again = type_and_rest(600, 30, &fake, window, cx).await;
-    first <= MOST && again <= first + first / 10
+    first <= MOST && again <= MOST && again <= first + first / 10
 }
 
 /// Shows a text in a real window, and tries whether something is right there.
