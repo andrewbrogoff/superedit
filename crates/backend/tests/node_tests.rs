@@ -327,6 +327,9 @@ t('object', () => { throw {stack: 5}; });
 t('cause', () => { throw new Error('outer', {cause: new Error('inner')}); });
 t(__filename, () => {});
 t('a.test.cjs', () => {});
+t('empty skip', context => context.skip(''));
+t('empty todo', context => context.todo(''));
+t('failing todo', context => { context.todo(''); throw Error('unfinished'); });
 "#,
     )
     .unwrap();
@@ -335,13 +338,14 @@ t('a.test.cjs', () => {});
     let (results, _) = run(&mut interface, 1);
     assert_eq!(
         results.iter().map(|case| case.outcome).collect::<Vec<_>>(),
-        [Passed, Skipped, Skipped, Skipped, Failed, Failed, Passed, Passed]
+        [Passed, Skipped, Skipped, Skipped, Failed, Failed, Passed, Passed, Skipped, Skipped, ExpectedFailure]
     );
     assert_eq!(results[6].name, text_of(&folder.join("a.test.cjs")));
     assert_eq!(results[7].name, "a.test.cjs");
     assert_eq!(results[1].message, "404");
     assert!(results[4].message.contains('5'));
     assert!(results[5].message.contains("outer") && results[5].message.contains("inner"));
+    assert!(results[10].message.contains("unfinished") && !results[10].message.starts_with('\n'));
     interface.end(end);
 }
 

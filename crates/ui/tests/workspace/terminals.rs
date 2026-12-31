@@ -883,6 +883,9 @@ fn a_program_chooses_how_its_text_looks() {
         Bounds { size: size(line.size.width, CELL.height), origin: point(line.left(), px(0.0)) },
         cells(0, 7, 3)
     ));
+
+    let heart = drawn.print("\x1b[44m❤️\x1b[0m");
+    assert_near(&heart.boxes_in(blue), &[cells(0, 0, 1)], "the variation selector takes no extra cell in output");
 }
 
 #[test]
@@ -946,6 +949,9 @@ fn what_is_composed_is_drawn_at_the_cursor_with_a_line_below() {
     });
     let columns = columns.unwrap();
     let end = format!("\x1b[1;{columns}H");
+    let family = drawn.compose("👨‍👩‍👧‍👦", &end);
+    assert_near(&family.boxes_in(background), &[cells(0, columns - 2, 2)], "only two cells are cleared");
+    assert_near(&family.boxes_in(letters), &[line(columns - 2, 2)], "one line under the family");
     let mut shown = drawn.compose("名x", &end).letters();
     shown.sort();
     assert_eq!(shown, [(0, columns - 3, '名'), (0, columns - 1, 'x')]);
@@ -965,6 +971,8 @@ fn what_is_composed_is_drawn_at_the_cursor_with_a_line_below() {
         ((place.origin.x - first.x) / CELL.width).round() as usize
     };
     assert_eq!([place_of("", 'Q'), place_of("名x", 'Q')], [columns - 1, columns - 3]);
+    let full_row = format!("👨‍👩‍👧‍👦{}", "x".repeat(columns - 2));
+    assert_eq!(place_of(&full_row, 'Q'), 0, "the family still fits");
 }
 
 /// Lines and corners reach the edges of their cells, and go only to the sides where a neighbour goes on.

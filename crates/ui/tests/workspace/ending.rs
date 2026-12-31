@@ -313,17 +313,152 @@ fn a_copy_for_after_a_crash_stays_until_the_window_closes() {
 /// A save that is still under way when the user tries again must not answer for them.
 #[test]
 fn a_save_does_not_close_the_window_under_the_question() {
+    for save_first in [false, true] {
+        let mut story = Story::new();
+        story.run(&[(0, "node")]);
+        story.screen.click("tab:a").type_text("1");
+        assert!(story.close(None));
+        story.screen.click("button:End").click("button:Save");
+        story.fake.state().is_stuck = true;
+        assert!(!story.screen.cx.simulate_close());
+        if save_first {
+            assert!(!story.work() && story.screen.is_open());
+        }
+        story.answer_check(&[(0, "node")]);
+        assert!(story.work() && story.screen.sees("question:End node in bash?"));
+        assert_eq!(story.fake.read("a").unwrap(), "1text");
+        story.screen.click("button:Cancel").click("tab:a").press("ctrl-s");
+        assert!(!story.work() && story.screen.is_open(), "nor does a later one");
+        story.fake.state().is_stuck = false;
+        assert!(story.close(None));
+        story.screen.click("button:End");
+        assert!(!story.screen.is_open());
+    }
+}
+
+/// A second check starts while the first question about the texts is still open.
+#[test]
+fn neither_save_nor_discard_can_skip_a_later_check() {
+    for (button, running) in [
+        ("button:Save", true),
+        ("button:Discard", true),
+        ("button:Cancel", true),
+        ("button:Save", false),
+        ("button:Discard", false),
+    ] {
+        let mut story = Story::new();
+        story.screen.click("tab:a").type_text("1");
+        assert!(story.close(None) && story.screen.sees("question:Save the changes in a?"));
+        story.fake.state().is_stuck = true;
+        assert!(!story.screen.cx.simulate_close());
+        story.screen.click(button);
+        assert!(!story.work() && story.screen.is_open(), "{button}");
+        let saved = button == "button:Save";
+        assert_eq!(story.fake.read("a").unwrap(), if saved { "1text" } else { "text" });
+        story.answer_check(if running { &[(0, "node")] } else { &[] });
+        if !running && saved {
+            assert!(!story.screen.is_open());
+            continue;
+        }
+        if button == "button:Cancel" {
+            assert!(!story.screen.sees("words"));
+        } else {
+            let question = if running { "question:End node in bash?" } else { "question:Save the changes in a?" };
+            assert!(story.screen.sees(question), "{button}");
+            story.screen.click("button:Cancel");
+        }
+        assert!(story.screen.is_open() && story.screen.has_unsaved_text() != saved);
+    }
+}
+
+#[test]
+fn a_tab_check_cannot_hold_up_quitting_after_all_shells_exit() {
+    for save_first in [false, true] {
+        let mut story = Story::new();
+        story.screen.click("tab:a").type_text("1").press("ctrl-s");
+        story.fake.state().is_stuck = true;
+        story.screen.click("button:Close bash");
+        for id in story.shells {
+            story.fake.send(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
+        }
+        story.screen.cx.run_until_parked();
+        assert!(!story.screen.cx.simulate_close());
+        if !save_first {
+            story.answer_check(&[]);
+        }
+        assert!(!story.work() && !story.screen.is_open(), "{save_first}");
+        assert_eq!(story.fake.read("a").unwrap(), "1text");
+    }
+}
+
+#[test]
+fn an_earlier_question_cannot_end_a_new_shell() {
+    for (button, unsaved) in [
+        ("button:Save", true),
+        ("button:Discard", true),
+        ("button:End", false),
+        ("button:End", true),
+        ("button:End anyway", false),
+    ] {
+        let mut story = Story::new();
+        if unsaved {
+            story.screen.click("tab:a").type_text("1");
+        }
+        if button == "button:End" {
+            story.run(&[(0, "cargo")]);
+        }
+        story.screen.click("button:New terminal");
+        let new = story.fake.terminals()[2];
+        if button == "button:End anyway" {
+            story.fake.state().is_stuck = true;
+            assert!(!story.close(None));
+            story.screen.wait(2000);
+        } else {
+            assert!(story.close(None));
+        }
+        assert!(story.screen.sees(button));
+        story.fake.state().is_stuck = true;
+        assert!(!story.screen.cx.simulate_close());
+        story.fake.respond(new, started());
+        story.screen.cx.run_until_parked();
+        story.answer_check(&[]);
+        story.fake.state().is_stuck = false;
+        story.fake.state().programs = vec![(new, "node".into())];
+        story.screen.click(button);
+        assert!(story.work() && story.screen.sees("question:End node in bash 3?"), "{button}");
+        assert!(story.checks().last().unwrap().contains(&new));
+        story.screen.click("button:Cancel");
+        assert!(story.screen.is_open() && story.screen.has_unsaved_text() == unsaved);
+    }
+}
+
+#[test]
+fn closing_just_a_terminal_tab_cancels_a_quit_that_waits_for_a_save() {
     let mut story = Story::new();
-    story.run(&[(0, "node")]);
     story.screen.click("tab:a").type_text("1");
     assert!(story.close(None));
-    story.screen.click("button:End").click("button:Save");
-    assert!(!story.screen.cx.simulate_close());
-    story.answer_check(&[(0, "node")]);
-    assert!(story.work() && story.screen.sees("question:End node in bash?"));
+    story.fake.state().is_stuck = true;
+    story.screen.click("button:Save").click("button:Close bash");
+    story.answer_check(&[]);
+    assert!(story.was_stopped(0));
+    assert!(!story.work() && story.screen.is_open());
     assert_eq!(story.fake.read("a").unwrap(), "1text");
-    story.screen.click("button:Cancel").click("tab:a").press("ctrl-s");
-    assert!(!story.work() && story.screen.is_open(), "nor does a later one");
+}
+
+/// When no program runs, the first close waits for the save, and the second asks what to do about it.
+#[test]
+fn a_second_close_can_give_up_waiting_for_a_save() {
+    let mut story = Story::new();
+    story.screen.click("tab:a").type_text("1").press("ctrl-s");
+    story.fake.state().is_stuck = true;
+    assert!(!story.screen.cx.simulate_close());
+    story.answer_check(&[]);
+    assert!(!story.screen.sees("words"));
+    assert!(!story.screen.cx.simulate_close());
+    story.answer_check(&[]);
+    assert!(story.screen.sees("question:Save the changes in a?"));
+    story.screen.click("button:Cancel");
+    assert!(!story.work() && story.screen.is_open());
 }
 
 /// What is lost must have been named. Here `b` is moved away while the question is about `a` alone.
@@ -433,6 +568,48 @@ fn cancel_ends_the_check_under_the_question_too() {
         story.screen.wait(5000);
         assert!(!story.screen.sees("words"), "{is_committing}");
     }
+}
+
+/// Neither a new shell nor one that replaces another was among those the backend was asked about.
+#[test]
+fn a_shell_that_starts_during_a_check_keeps_the_window_open() {
+    for button in ["button:New terminal", "button:Start again"] {
+        let mut story = Story::new();
+        let [first, second] = story.shells;
+        story.fake.say(Event::TerminalEnded { id: second, code: Some(0), reason: String::new() }, &mut story.screen);
+        story.fake.state().is_stuck = true;
+        assert!(!story.close(None));
+        story.screen.click(button);
+        let new = *story.fake.terminals().last().unwrap();
+        story.answer_check(&[]);
+        assert!(story.screen.is_open() && story.screen.sees("terminal says:The shell is starting…"));
+
+        // Another check begins before the new shell is ready.
+        assert!(!story.close(None));
+        story.fake.respond(new, started());
+        story.screen.cx.run_until_parked();
+        story.answer_check(&[]);
+        assert!(story.screen.is_open() && !story.screen.sees("words"));
+
+        story.fake.state().is_stuck = false;
+        story.fake.state().programs = vec![(new, "node".into())];
+        assert!(story.close(None));
+        assert_eq!(story.checks(), [vec![first], vec![first], vec![first, new]]);
+        story.screen.click("button:End");
+        assert!(!story.screen.is_open());
+    }
+}
+
+#[test]
+fn a_new_shell_does_not_keep_another_tab_open() {
+    let mut story = Story::new();
+    story.fake.state().is_stuck = true;
+    assert!(!story.close(Some("button:Close bash")));
+    story.screen.click("button:New terminal");
+    story.fake.respond(story.fake.terminals()[2], started());
+    story.screen.cx.run_until_parked();
+    story.answer_check(&[]);
+    assert!(story.was_stopped(0) && story.screen.sees("terminal front:bash 3"));
 }
 
 /// The program was started after the backend was asked, so its answer knows nothing of it.

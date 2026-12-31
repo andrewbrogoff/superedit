@@ -33,7 +33,7 @@ impl Copy {
                 Some([open(top)?, open(git)?])
             }
             None => {
-                // Even outside Git, honour .gitignore as the file picker does.
+                // Outside Git, use the same ignore rules as the file picker.
                 if ignored(root, file).map_err(|_| refused())? {
                     return Err(refused());
                 }
@@ -74,7 +74,13 @@ fn check(root: &Path, path: &Path) -> io::Result<()> {
 }
 
 fn ignored(root: &Path, file: &Path) -> io::Result<bool> {
-    let mut rules = Vec::new();
+    // A local exception takes precedence over the user's global rules.
+    let (global, error) = ignore::gitignore::GitignoreBuilder::new(root).build_global();
+    if let Some(error) = error {
+        // As with .gitignore below, a partial set of rules cannot tell us what may be read.
+        return Err(io::Error::other(error));
+    }
+    let mut rules = vec![global];
     let mut parent = root.to_owned();
     for part in protocol::tree_path(root, file)? {
         let path = parent.join(".gitignore");

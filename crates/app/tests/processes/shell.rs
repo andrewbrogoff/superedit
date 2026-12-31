@@ -21,7 +21,7 @@ pub fn user() {
     screen.click("button:Trust").press("alt-7");
     until(&mut screen, |screen| screen.sees("terminal front:sh"));
     screen.type_text("echo $((6 * 7)) in ${PWD##*/}").press("enter");
-    let shown = |screen: &mut Screen, text: &str| screen.fields().iter().any(|[_, _, value]| value.contains(text));
+    let shown = |screen: &mut Screen, text: &str| terminal_text(screen).contains(text);
     until(&mut screen, |screen| shown(screen, "\n42 in project\n"));
     screen.type_text("exit 3").press("enter");
     until(&mut screen, |screen| screen.sees("terminal says:Ended with exit code 3"));
@@ -45,28 +45,31 @@ pub fn user() {
     if cfg!(target_os = "linux") {
         screen.type_text("PS1='bash> ' bash --norc").press("enter");
         until(&mut screen, |screen| shown(screen, "\nbash>"));
-        paste(&mut screen, "echo first\necho $((40 + 2))\n");
+        paste(&mut screen, "echo first\necho $((40 + 2))\n", None);
         until(&mut screen, |screen| shown(screen, "echo $((40 + 2))"));
         assert!(!shown(&mut screen, "\nfirst"), "nothing runs before Enter");
         screen.press("enter");
         until(&mut screen, |screen| shown(screen, "\nfirst\n42\nbash>"));
+        assert_eq!(terminal_text(&mut screen).lines().filter(|line| *line == "first").count(), 1);
         screen.type_text("exit").press("enter");
     }
     // Until the shell has let go of the keyboard, Enter would end no line for `cat`.
     screen.type_text("echo ready; cat").press("enter");
     until(&mut screen, |screen| shown(screen, "\nready"));
     echoes(&mut screen, "one");
-    paste(&mut screen, "three\nfour\n");
-    screen.click("button:Cancel");
-    paste(&mut screen, "five\nsix\n");
-    assert!(screen.sees("question:Paste 2 lines into sh?"));
-    screen.click("button:Paste");
+    paste(&mut screen, "three\nfour\n", Some("button:Cancel"));
+    paste(&mut screen, "five\nsix\n", Some("button:Paste"));
     until(&mut screen, |screen| shown(screen, "\nsix\nsix") || shown(screen, "\nsix\nfive\nsix"));
     assert!(!shown(&mut screen, "three"), "the user has said no");
     screen.click("button:Close sh");
     until(&mut screen, |screen| screen.sees("question:End cat in sh?"));
     screen.click("button:Cancel");
     echoes(&mut screen, "two");
+    // By now both the terminal and cat have echoed each pasted line once.
+    let output = terminal_text(&mut screen);
+    for word in ["five", "six"] {
+        assert_eq!(output.lines().filter(|line| *line == word).count(), 2, "{output}");
+    }
     assert!(!screen.cx.simulate_close());
     until(&mut screen, |screen| screen.sees("question:End cat in sh?"));
     screen.click("button:End");
@@ -75,9 +78,30 @@ pub fn user() {
     ::superedit::finish_cleanup();
 }
 
-fn paste(screen: &mut Screen, text: &str) {
+fn terminal_text(screen: &mut Screen) -> String {
+    screen.fields().into_iter().find_map(|[role, _, text]| (role == "Terminal").then_some(text)).unwrap_or_default()
+}
+
+fn paste(screen: &mut Screen, text: &str, choice: Option<&str>) {
+    const BUSY: &str = "detail:It is busy. Paste again.";
     screen.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
-    screen.press_exactly(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
+    until(screen, |screen| {
+        screen.press_exactly(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
+        if !screen.sees(BUSY)
+            && let Some(button) = choice
+        {
+            assert!(screen.sees("question:Paste 2 lines into sh?"));
+            screen.click(button);
+        }
+        // Confirming asks the terminal for its mode a second time.
+        if !screen.sees(BUSY) {
+            return true;
+        }
+        screen.click("button:Dismiss");
+        let output = terminal_text(screen);
+        assert!(!text.lines().any(|line| output.contains(line)), "{output}");
+        false
+    });
 }
 
 pub fn test() {

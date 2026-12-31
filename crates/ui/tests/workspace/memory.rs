@@ -170,6 +170,6 @@ fn a_change_in_every_line_leaves_nothing_behind() {
         let needed = memory();
         println!("after a change in every line: {needed} MB");
         let later = type_and_rest(2, 30, &fake, window, cx).await;
-        needed <= later + later / 10
+        needed.max(later) <= MOST && needed <= later + later / 10
     });
 }

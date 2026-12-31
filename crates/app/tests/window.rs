@@ -129,13 +129,17 @@ fn backend_of(window: &str) -> String {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_window_has_a_setting_for_its_memory_unless_the_user_limits_that() {
+    use rustix::process::{Resource, getrlimit};
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("memory");
     fs::create_dir_all(&home).unwrap();
     let typed = home.join("typed");
     let _ = fs::remove_file(&typed);
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_superedit"), &typed).unwrap();
-    let setting = "GLIBC_TUNABLES=glibc.malloc.arena_max=";
-    for (limit, has_setting) in [("", true), ("ulimit -v 100000000;", false), ("export MALLOC_ARENA_MAX=2;", false)] {
+    let inherited = getrlimit(Resource::As).current;
+    let kilobytes = (inherited.unwrap_or(u64::MAX) / 1024).min(100_000_000);
+    let limited = format!("ulimit -Sv {kilobytes} &&");
+    let setting = inherited.is_none().then_some("glibc.malloc.arena_max=256");
+    for (limit, expected) in [("", setting), (limited.as_str(), None), ("export MALLOC_ARENA_MAX=2;", None)] {
         let mut command = Command::new("sh");
         command.args(["-c", &format!("{limit} exec \"$0\" \"$1\"")]).args([&typed, &home]);
         command.env_remove("GLIBC_TUNABLES").env_remove("MALLOC_ARENA_MAX");
@@ -149,9 +153,14 @@ fn the_window_has_a_setting_for_its_memory_unless_the_user_limits_that() {
         window.kill().unwrap();
         window.wait().unwrap();
         assert!(name.unwrap().starts_with(typed.to_str().unwrap()), "{limit}");
-        assert_eq!(of_window.unwrap().contains(setting), has_setting, "{limit}");
-        assert!(!of_backend.unwrap().contains("GLIBC_TUNABLES"), "{limit}");
+        assert_eq!(tunables(&of_window.unwrap()), expected, "{limit}");
+        assert_eq!(tunables(&of_backend.unwrap()), None, "{limit}");
     }
+}
+
+#[cfg(target_os = "linux")]
+fn tunables(environment: &str) -> Option<&str> {
+    environment.split('\0').find_map(|entry| entry.strip_prefix("GLIBC_TUNABLES="))
 }
 
 /// What the system tells about a program. The user's variables need not be UTF-8.
@@ -178,7 +187,7 @@ fn a_restart_that_fails_changes_nothing() {
     let (variables, status) = (proc_file(&id, "environ"), proc_file(&id, "status"));
     window.kill().unwrap();
     window.wait().unwrap();
-    assert!(!backend.is_empty() && !variables.unwrap().contains("GLIBC_TUNABLES"));
+    assert!(!backend.is_empty() && tunables(&variables.unwrap()).is_none());
     let status = status.unwrap();
     let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:")).unwrap();
     const BROKEN_PIPE: u32 = 13;

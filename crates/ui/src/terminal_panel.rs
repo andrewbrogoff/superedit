@@ -210,6 +210,7 @@ impl Workspace {
     fn start_terminal(&mut self, name: String, cx: &mut Context<Self>) -> Option<Tab> {
         let (size, colours) = (self.terminals.size, terminal_colours(cx));
         let id = self.ask(Request::StartTerminal { size }, Asked::Terminal, cx)?;
+        self.keep_terminal(id);
         let (terminal, mut pictures) = Terminal::new(id, size, colours, self.backend.outbox.clone()?);
         let drawing = cx.spawn(async move |workspace, cx| {
             while pictures.next().await.is_some() {
@@ -279,6 +280,7 @@ impl Workspace {
                         Some(shell.to_string()).into_iter().chain(numbered).filter(|name| !names.contains(name));
                     tab.name = free.next().expect("there are more numbers than tabs");
                 }
+                self.keep_terminal(id); // A check that began while this shell was starting does not know about it either.
                 if let Some(reason) = left_out {
                     self.tell(reason, cx);
                 }

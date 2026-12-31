@@ -123,10 +123,12 @@ From top to bottom:
   and its tab says `bash (ended)`.
   Closing the last tab closes the panel.
   If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo and rustc in bash and node in bash 2?" Cancel is chosen.
-  "End" is about all that runs there, also what has started since.
+  "End" applies to everything running in the checked shells, including programs started since the question appeared.
+  If a new shell has started, superedit checks again before closing the window.
   A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about last, once nothing else keeps the window open,
   and once more if another one is unsaved by the time of "Discard".
-  Typing in a terminal in the meantime means that it stays open, and the window with it.
+  Starting a shell or typing in a terminal while superedit checks what is running or waits for a save keeps that terminal and the window open.
+  If the window is waiting for a save, checking whether a terminal tab can close cancels the window close.
   If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
   named and goes on running.
   A helper of the prompt is named like a program of the user if it starts after the first key, or if it keeps starting programs itself.

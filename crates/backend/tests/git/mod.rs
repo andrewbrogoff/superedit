@@ -44,6 +44,11 @@ impl Home {
         Self::at(empty_folder(name), settings)
     }
 
+    /// Outside superedit's own repository, even when Cargo puts its tests inside it.
+    pub fn outside() -> Self {
+        Self::at(temporary_folder(), "")
+    }
+
     fn at(home: PathBuf, settings: &str) -> Self {
         fs::write(home.join("ignored"), "note\n").unwrap();
         fs::write(home.join("settings"), format!("{SETTINGS}{settings}")).unwrap();
@@ -260,7 +265,7 @@ fn news_of_every_kind_of_repository() {
     let outer = home.repository("outer");
     home.git(&outer, &["submodule", "--quiet", "add", &text_of(&plain), "inner"]);
     // Git's folder does not have to be called `.git`. This one is not inside Cargo's `target`, or the watcher would leave it out anyway.
-    let elsewhere = Home::at(temporary_folder(), "");
+    let elsewhere = Home::outside();
     let apart = elsewhere.repository("apart");
     elsewhere.git(&apart, &["init", "--quiet", "--separate-git-dir=../store"]);
     // Git before 2.45 does not know this setting, and then this is one more plain repository.

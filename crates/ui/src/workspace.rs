@@ -1079,6 +1079,7 @@ impl Workspace {
             _ => format!("Save the changes in {} files?", unsaved.len()),
         };
         let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
+        let checked = self.shells_in(Ending::Window);
         self.ask_user(
             &question,
             detail,
@@ -1086,10 +1087,15 @@ impl Workspace {
             window,
             cx,
             move |workspace, answer, window, cx| match answer {
+                0 | 1 if workspace.has_new_shell(Ending::Window, &checked) => {
+                    workspace.end(Ending::Window, window, cx);
+                }
                 0 => {
                     workspace.quitting = true;
                     workspace.save_and_quit(window, cx);
                 }
+                // The user has tried to close again. Ask about the texts last, once it is known what runs.
+                1 if workspace.terminals.check.is_some() => {}
                 1 if workspace.unsaved(cx).iter().all(|editor| unsaved.contains(editor)) => {
                     for editor in unsaved {
                         editor.update(cx, |editor, _| editor.document.discard());
@@ -1109,9 +1115,10 @@ impl Workspace {
 
     /// Saves one document after the other, because each may have a question for the user. Then it closes the window.
     fn save_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.unsaved(cx).first() {
-            Some(editor) => self.save(editor, window, cx),
-            None => window.remove_window(),
+        if let Some(editor) = self.unsaved(cx).first() {
+            self.save(editor, window, cx);
+        } else if self.terminals.check.is_none() {
+            window.remove_window();
         }
     }
 
@@ -1133,8 +1140,8 @@ impl Workspace {
         self.terminals.check = None;
     }
 
-    /// What the user types in a terminal can start a program, and the backend may not have seen it when it was asked. So it ends the wish to
-    /// close this terminal, by its tab or with the window, also while the window waits for a save.
+    /// Starting a shell or sending it input can start a program that the backend was not asked about. This terminal and
+    /// the window stay open then, also while the window waits for a save.
     pub(crate) fn keep_terminal(&mut self, id: u64) {
         self.quitting = false;
         self.terminals.check.take_if(|(ending, _)| [Ending::Window, Ending::Tab(id)].contains(ending));
