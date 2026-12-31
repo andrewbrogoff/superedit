@@ -364,6 +364,19 @@ fn what_follows_many_joined_letters_is_right_behind_them_with_real_fonts() {
     }
 }
 
+#[test]
+fn closer_spacing_before_a_period_leaves_no_gap_at_the_next_piece() {
+    let text = "ΑΤ.".repeat(8) + &"x".repeat(4100);
+    let painted = paint(&text, None, 50_000.0);
+    let mut columns = painted.iter().filter(|letter| letter.character == 'x').map(|letter| letter.column);
+    let start = painted.iter().find(|letter| letter.character == 'Α').unwrap().column;
+    // In the test font eight periods after Greek tau save two columns.
+    let first = start + 8 * 3 - 2;
+    for step in 0..4100 {
+        assert_eq!(columns.next(), Some(first + step));
+    }
+}
+
 /// The letter before a comma can be narrower than before another letter, also if the comma is drawn with another font.
 #[cfg(target_os = "linux")]
 #[test]
@@ -452,6 +465,11 @@ fn no_piece_ends_inside_an_emoji() {
         let text = "a".repeat(4100) + &sign.repeat(550);
         Screen::open(&format!("|{text}")).press("end").shows(&format!("{text}|"));
     }
+
+    // The prefix puts the second cut inside a flag. Only then is the offset relative to an earlier cut.
+    let (_, flag) = real_glyphs("🇩🇪");
+    let (glyphs, _) = real_glyphs(&format!("é{}", "🇩🇪".repeat(2050)));
+    assert_eq!(glyphs.iter().filter(|glyph| glyph.character == flag).count(), 2050);
 }
 
 /// The font for signs has no shape for letters.
@@ -474,7 +492,7 @@ fn real_glyphs(text: &str) -> (Vec<Glyph>, char) {
 /// Shows a text of one line. Returns the signs that are drawn, and where the boxes for the others begin and end.
 fn show_line(text: &str, studio: &mut Studio) -> (Vec<Glyph>, Vec<(f32, f32)>) {
     let open = |_: &mut Window, cx: &mut App| cx.new(|cx| Editor::new(document(Buffer::new(text).unwrap()), None, cx));
-    let window = studio.cx.open_window(size(px(10_000.0), px(LINE)), open).unwrap().into();
+    let window = studio.cx.open_window(size(px(50_000.0), px(LINE)), open).unwrap().into();
     let glyphs = studio.take_picture(window).glyphs;
     let (quads, scale) =
         studio.cx.update_window(window, |_, window, _| (window.painted_quads(), window.scale_factor())).unwrap();
