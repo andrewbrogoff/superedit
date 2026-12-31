@@ -33,11 +33,17 @@ impl Workspace {
     pub(crate) fn may_end(&mut self, ending: Ending, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let terminals = self.shells_in(ending);
         if terminals.is_empty() {
+            if ending == Ending::Window {
+                self.terminals.check = None; // A late answer for a tab must not hold up a save and quit.
+            }
             return true;
         }
         // Otherwise someone who tries again and again would wait for ever.
         if self.terminals.check.as_ref().is_some_and(|(pending, _)| *pending == ending) {
             return false;
+        }
+        if ending != Ending::Window {
+            self.quitting = false; // This check is only about a tab, even if a save was about to close the window.
         }
         let answer = Box::pin(self.request(Request::Running { terminals }, cx));
         let late = cx.background_executor().timer(LONGEST_CHECK);
@@ -53,9 +59,14 @@ impl Workspace {
     }
 
     /// The shells that would end. One that is still starting has nothing to lose.
-    fn shells_in(&self, ending: Ending) -> Vec<u64> {
+    pub(crate) fn shells_in(&self, ending: Ending) -> Vec<u64> {
         let tabs = self.terminals.tabs.iter().filter(|tab| tab.takes_input()).map(|tab| tab.id);
         tabs.filter(|id| ending == Ending::Window || ending == Ending::Tab(*id)).collect()
+    }
+
+    /// A shell can finish starting while a question about programs or unsaved text is open.
+    pub(crate) fn has_new_shell(&self, ending: Ending, checked: &[u64]) -> bool {
+        self.shells_in(ending).iter().any(|id| !checked.contains(id))
     }
 
     fn ask_to_end(
@@ -67,7 +78,8 @@ impl Workspace {
     ) {
         self.terminals.check = None;
         // The shells can be gone by now, also because the backend is.
-        if self.shells_in(ending).is_empty() {
+        let checked = self.shells_in(ending);
+        if checked.is_empty() {
             return self.end_now(ending, window, cx);
         }
         let (question, detail, answers): (_, _, &[_]) = match answer {
@@ -84,6 +96,7 @@ impl Workspace {
         };
         self.stop_closing(); // Or a save that ends now would close the window under the question.
         self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| match answer {
+            1 if workspace.has_new_shell(ending, &checked) => workspace.end(ending, window, cx),
             1 => {
                 workspace.quitting = ending == Ending::Window; // So nobody waits for a save any more. It may never end.
                 workspace.end_now(ending, window, cx);
