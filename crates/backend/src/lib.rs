@@ -162,7 +162,7 @@ impl Dispatcher {
             stop_search: Arc::default(),
             debug,
             tests_wanted: Arc::default(),
-            language: Arc::new(Language::start(&send, &chosen)),
+            language: Arc::new(Language::start(&send)),
             chosen,
             watch: None,
             walk: None,
@@ -258,7 +258,7 @@ impl Dispatcher {
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
-        self.language.open_folder(&folder, trusted, self.agent.is_some());
+        self.language.open_folder(&folder, trusted, self.agent.is_some(), &self.chosen);
         let state = history.filter(|_| trusted).map(PathBuf::from);
         let start = |state| history::start(state, folder.clone(), Arc::downgrade(&self.send));
         self.history = state.clone().map(start);
@@ -324,7 +324,7 @@ impl Dispatcher {
                     None => chosen.remove(&language),
                 };
                 drop(chosen);
-                self.language.chose(&language);
+                self.language.chose(&language, &self.chosen);
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::History(request) => match &self.history {

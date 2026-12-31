@@ -71,12 +71,12 @@ struct Health {
 }
 
 impl Server {
-    pub fn new(tool: &'static Tool, inbox: Arc<Inbox>, send: SyncSender<ToUi>, chosen: Chosen) -> Self {
+    pub fn new(tool: &'static Tool, inbox: Arc<Inbox>, send: SyncSender<ToUi>) -> Self {
         Self {
             tool,
             inbox,
             send,
-            chosen,
+            chosen: Chosen::default(),
             folder: None,
             agent: false,
             documents: BTreeMap::new(),
@@ -99,6 +99,9 @@ impl Server {
 
     fn handle(&mut self, mut news: News) {
         let was_opened = news.folder.is_some();
+        if let Some(chosen) = news.chosen {
+            self.chosen = Arc::new(Mutex::new(chosen));
+        }
         if let Some((folder, trusted, agent)) = news.folder {
             self.agent = agent;
             self.stop();
