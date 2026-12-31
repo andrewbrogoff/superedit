@@ -506,15 +506,15 @@ fn blocked_search(interface: &mut Interface, folder: &Path) -> (u64, fs::File) {
 #[cfg(unix)]
 #[test]
 fn only_opening_a_different_folder_ends_the_search() {
-    let other = empty_folder("search-next");
-    for (name, same) in [("search-same", true), ("search-change", false)] {
-        let folder = empty_folder(name);
+    let other = tempfile::tempdir().unwrap();
+    for same in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
         let (mut interface, end) = Interface::with_backend();
-        interface.open(&folder, false);
-        let (id, writer) = blocked_search(&mut interface, &folder);
+        interface.open(folder.path(), false);
+        let (id, writer) = blocked_search(&mut interface, folder.path());
         // Trust can also start Git. Only the search should wait for this pipe.
-        fs::remove_file(folder.join("commondir")).unwrap();
-        interface.open(if same { &folder } else { &other }, true);
+        fs::remove_file(folder.path().join("commondir")).unwrap();
+        interface.open(if same { folder.path() } else { other.path() }, true);
         drop(writer);
         if same {
             assert_eq!(interface.answer(id), all_searched());
@@ -532,12 +532,13 @@ fn only_opening_a_different_folder_ends_the_search() {
 #[cfg(unix)]
 #[test]
 fn a_long_search_holds_up_no_other_request_and_a_new_one_ends_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
     let (mut interface, end) = Interface::with_backend();
-    let (first, writer) = blocked_search(&mut interface, &empty_folder("search-stuck"));
+    let (first, writer) = blocked_search(&mut interface, folder.path());
     // No save here: it waits for the disk, which can take a minute on a busy computer.
-    let other = empty_folder("search-other");
-    fs::write(other.join("new"), "needle").unwrap();
-    let (messages, answer) = search(&mut interface, request(&other, plain("needle"), ""));
+    fs::write(other.path().join("new"), "needle").unwrap();
+    let (messages, answer) = search(&mut interface, request(other.path(), plain("needle"), ""));
     assert_eq!((places(&messages), answer), (vec!["new:1".into()], all_searched()));
     assert!(!interface.is_answered(first));
     drop(writer);

@@ -864,8 +864,13 @@ Text comes from the system through `replace_text_in_range`, as in the editor. Un
 The program may have asked in output that is not read yet, so `Terminal::newest_mode` waits until it is. Nothing else on the window's thread waits for that of a terminal. It usually takes
 about a millisecond, because the backend sends only 256 KiB ahead, and never more than `LONGEST_WAIT`. After that nothing is pasted, and a question says so, which also catches an Enter that was meant for the text. A key that comes meanwhile waits in the queue of the system.
 All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
-`type_in_terminal` also scrolls to the end. What the mouse does is in [`mouse`](../crates/ui/src/terminal_panel/mouse.rs). It only tells the thread which cell is meant, with `Terminal::change`, and the next picture shows
-what came of it. The thread supplies the selected text. A new copy or cut cancels the pending clipboard task, even across views.
+`type_in_terminal` also scrolls to the end. On a press or drag, [`mouse`](../crates/ui/src/terminal_panel/mouse.rs) sends the cell
+and the picture the user saw to the terminal thread. `painted_point` follows the row into history, even when the history is full,
+and checks for a row that stayed put. A press on replaced or ambiguous text selects nothing. If the program printed more
+before a drag reached the thread, `check_span` checks the visible rows between the two ends too. A word or line may have
+grown below the old picture. Only text already selected there can stay, because `watch_selection` has checked it.
+The thread supplies the selected text.
+A new copy or cut cancels the pending clipboard task, even across views.
 The Linux primary selection has its own task. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
 Switching or closing the active terminal ends the drag. A scrollbar thumb that fills its track stays still.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.

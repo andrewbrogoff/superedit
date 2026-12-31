@@ -73,6 +73,12 @@ pub struct Picture {
     pub history: usize,
     /// How many rows the user has scrolled back.
     pub back: usize,
+    /// Rows that have left the top of the screen, including rows since forgotten.
+    pub scrolled: usize,
+    /// The second screen has its own rows, even if they show the same letters.
+    pub alternate: bool,
+    /// When output has arrived since this picture, a drag has to check the rows between its ends too.
+    pub revision: usize,
     /// What the program calls itself. Empty if it says nothing.
     pub title: String,
 }
@@ -139,6 +145,7 @@ pub struct Screen {
     unfinished: Vec<u8>,
     held: Held,
     has_changed: bool,
+    revision: usize,
     has_focus: bool,
     update_ends: Option<Instant>,
 }
@@ -209,10 +216,11 @@ impl Screen {
         let term = Term::new(config(history(size)), &cells(size), said.clone());
         Self {
             parser: Processor::new(),
-            grid: Limited { term, said, size, colours, keeps_first: false },
+            grid: Limited { term, said, size, colours, keeps_first: false, scrolled: 0 },
             unfinished: Vec::new(),
             held: Held::Nothing,
             has_changed: true,
+            revision: 0,
             has_focus: false,
             update_ends: None,
         }
@@ -224,6 +232,8 @@ impl Screen {
     }
 
     fn parse(&mut self, bytes: &[u8]) {
+        // Counting bytes keeps the picture independent of where the input was cut.
+        self.revision = self.revision.wrapping_add(bytes.len());
         let text = self.decode(bytes);
         let waiting = self.parser.sync_bytes_count();
         let read = self.advance(text.as_bytes());
@@ -242,6 +252,7 @@ impl Screen {
 
     /// Shows what there is of the picture.
     pub fn end_update(&mut self) {
+        self.revision = self.revision.wrapping_add(self.parser.sync_bytes_count());
         self.watch_selection(|screen| screen.parser.stop_sync(&mut screen.grid));
         self.update_ends = None;
         self.has_changed = true;
@@ -287,21 +298,94 @@ impl Screen {
         self.scroll(Scroll::Delta(back.try_into().unwrap_or(i32::MAX)));
     }
 
+    /// Output ahead of a mouse event can already have moved the row the user saw into history.
+    fn painted_point(&self, picture: &Picture, place: Place) -> Option<(Point, Side)> {
+        let back = picture.back.saturating_add(self.grid.scrolled.wrapping_sub(picture.scrolled));
+        let (point, side) = self.grid.point(place, 0);
+        let row = point.line.0 as usize;
+        if picture.columns != self.grid.term.columns()
+            || picture.rows.len() != self.grid.term.screen_lines()
+            || picture.alternate != self.mode().contains(TermMode::ALT_SCREEN)
+            || back.saturating_sub(row) > self.grid.term.history_size()
+        {
+            return None;
+        }
+        // Only part of the screen may have scrolled. A status row can stay put, or a program can replace the text altogether.
+        let matching = |offset: usize| {
+            let line = point.line - offset;
+            self.grid.shows(line, &picture.rows[row]).then_some((Point { line, ..point }, side))
+        };
+        let shifted = matching(back);
+        // If two different rows match, either choice could copy the wrong lines in a drag.
+        if back == picture.back { shifted } else { shifted.xor(matching(picture.back)) }
+    }
+
+    /// Begins or extends a selection on the picture that the user pressed.
+    pub fn press(&mut self, picture: &Picture, clicks: usize, place: Place, extends: bool) {
+        let Some(at) = self.painted_point(picture, place) else {
+            self.grid.term.selection = None;
+            self.has_changed = true;
+            return;
+        };
+        let held = if extends { self.grid.selection() } else { None };
+        if !extends || !self.extend_to(at) {
+            self.select_at(clicks, at);
+        }
+        self.check_span(picture, place, at.0, held);
+    }
+
+    /// Moves the other end of a selection if its destination is still there.
+    pub fn drag(&mut self, picture: &Picture, place: Place) {
+        if let Some(at) = self.painted_point(picture, place) {
+            let held = self.grid.selection();
+            self.extend_to(at);
+            self.check_span(picture, place, at.0, held);
+        }
+    }
+
+    /// Matching endpoints can hide a changed row in between, for instance if only the top half scrolled.
+    fn check_span(&mut self, picture: &Picture, place: Place, at: Point, held: Option<SelectionRange>) {
+        if picture.revision == self.revision {
+            return;
+        }
+        let Some(range) = self.grid.selection() else { return };
+        let top = at.line - self.grid.point(place, 0).0.line;
+        // A word or line can wrap below the picture. Only an unbroken span already held there was checked by watch_selection.
+        let below = Point::new(top + picture.rows.len(), Column(0));
+        if range.end.line >= below.line && !held.is_some_and(|old| old.contains(below) && old.contains(range.end)) {
+            self.grid.term.selection = None;
+            return;
+        }
+        for (row, runs) in picture.rows.iter().enumerate() {
+            let line = top + row;
+            if (range.start.line..=range.end.line).contains(&line) && !self.grid.shows(line, runs) {
+                self.grid.term.selection = None;
+                break;
+            }
+        }
+    }
+
     /// Begins another selection. One click selects nothing yet, two a word and three a line.
     pub fn select(&mut self, clicks: usize, place: Place) {
+        self.select_at(clicks, self.grid.point(place, self.grid.term.grid().display_offset()));
+    }
+
+    fn select_at(&mut self, clicks: usize, (point, side): (Point, Side)) {
         let kind = match clicks {
             1 => SelectionType::Simple,
             2 => SelectionType::Semantic,
             _ => SelectionType::Lines,
         };
-        let (point, side) = self.grid.point(place);
         self.grid.term.selection = Some(Selection::new(kind, point, side));
         self.has_changed = true;
     }
 
     /// Makes the selection reach from where it began to this place, and returns whether there is one.
     pub fn extend_selection(&mut self, place: Place) -> bool {
-        let (point, side) = self.grid.point(place);
+        self.extend_to(self.grid.point(place, self.grid.term.grid().display_offset()))
+    }
+
+    fn extend_to(&mut self, (point, side): (Point, Side)) -> bool {
         let Some(selection) = &mut self.grid.term.selection else { return false };
         selection.update(point, side);
         self.has_changed = true;
@@ -384,6 +468,9 @@ impl Screen {
             cursor: Cursor { row: line.0 as usize + back, column, shape },
             history: term.grid().history_size(),
             back,
+            scrolled: self.grid.scrolled,
+            alternate: self.mode().contains(TermMode::ALT_SCREEN),
+            revision: self.revision,
             title: self.grid.said.0.borrow().title.clone(),
         }
     }
@@ -481,6 +568,7 @@ struct Limited {
     colours: Colours,
     /// The program has only lower rows scroll, so the first one stays.
     keeps_first: bool,
+    scrolled: usize,
 }
 
 impl Limited {
@@ -520,11 +608,11 @@ impl Limited {
     }
 
     /// Where a place of the picture is among all rows.
-    fn point(&self, place: Place) -> (Point, Side) {
+    fn point(&self, place: Place, back: usize) -> (Point, Side) {
         let row = place.row.min(self.term.screen_lines() - 1);
         let column = Column(place.column.min(self.term.columns() - 1));
         let side = if place.is_right || place.column > column.0 { Side::Right } else { Side::Left };
-        (Point::new(Line::from(row) - self.term.grid().display_offset(), column), side)
+        (Point::new(Line::from(row) - back, column), side)
     }
 
     fn selection(&self) -> Option<SelectionRange> {
@@ -587,7 +675,18 @@ impl Limited {
     /// stays and none becomes an older one.
     fn push_up(&mut self, keeps_first: bool, change: impl FnOnce(&mut Term<Said>)) {
         let back = self.term.grid().display_offset();
+        // Give one operation room to show how many rows moved, even at the history limit.
+        let before = self.term.history_size();
+        let primary = !self.term.mode().contains(TermMode::ALT_SCREEN);
+        if primary {
+            let room = before + self.term.screen_lines();
+            self.term.grid_mut().update_history(room);
+        }
         change(&mut self.term);
+        self.scrolled = self.scrolled.wrapping_add(self.term.history_size().saturating_sub(before));
+        if primary {
+            self.term.grid_mut().update_history(history(self.size));
+        }
         let now = self.term.grid().display_offset();
         if keeps_first && now != back {
             self.term.scroll_display(Scroll::Delta(back as i32 - now as i32));
@@ -603,6 +702,12 @@ impl Limited {
         if is_older {
             self.term.selection = selection;
         }
+    }
+
+    fn shows(&self, line: Line, seen: &[Run]) -> bool {
+        // A change to the highlight can split a run or make trailing spaces visible.
+        let text = |runs: &[Run]| runs.iter().map(|run| run.text.as_str()).collect::<String>();
+        text(&self.row(line, None)).trim_end_matches(' ') == text(seen).trim_end_matches(' ')
     }
 
     fn row(&self, line: Line, selection: Option<SelectionRange>) -> Vec<Run> {
@@ -663,7 +768,12 @@ impl Handler for Limited {
     fn input(&mut self, character: char) {
         use unicode_width::UnicodeWidthChar;
         if character.width() != Some(0) || self.marks() < MOST_MARKS {
-            self.push_up(self.keeps_first, |term| term.input(character));
+            let cursor = &self.term.grid().cursor;
+            if cursor.input_needs_wrap || cursor.point.column == self.term.last_column() {
+                self.push_up(self.keeps_first, |term| term.input(character));
+            } else {
+                self.term.input(character);
+            }
         }
     }
 
@@ -730,6 +840,10 @@ impl Handler for Limited {
         self.push_up(self.keeps_first, |term| term.linefeed());
     }
 
+    fn clear_screen(&mut self, mode: ClearMode) {
+        self.push_up(false, |term| term.clear_screen(mode));
+    }
+
     fn scroll_up(&mut self, rows: usize) {
         self.push_up(self.keeps_first, |term| term.scroll_up(rows));
     }
@@ -761,7 +875,7 @@ impl Handler for Limited {
         set_horizontal_tabstop(), clear_tabs(mode: TabulationClearMode),
         backspace(), carriage_return(), newline(), bell(), substitute(),
         insert_blank(count: usize),
-        erase_chars(count: usize), clear_line(mode: LineClearMode), clear_screen(mode: ClearMode),
+        erase_chars(count: usize), clear_line(mode: LineClearMode),
         terminal_attribute(attribute: Attr), set_color(number: usize, colour: Rgb), reset_color(number: usize),
         set_active_charset(index: CharsetIndex), configure_charset(index: CharsetIndex, charset: StandardCharset),
         set_mode(mode: Mode), unset_mode(mode: Mode), report_mode(mode: Mode),

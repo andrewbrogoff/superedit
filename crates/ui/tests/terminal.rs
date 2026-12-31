@@ -818,6 +818,191 @@ fn marked(screen: &Screen) -> Vec<(usize, String)> {
 }
 
 #[test]
+fn a_delayed_press_selects_the_row_in_the_picture_even_when_history_is_full() {
+    for earlier in [0, 12, 10_000] {
+        let mut screen = screen_with("old\r\n".repeat(earlier));
+        screen.print(b"first\r\nsecond\r\nthird\r\nfourth\r\nlast");
+        let seen = screen.picture();
+        screen.print(b"\r\nnew\r\nnewer");
+        screen.press(&seen, 2, at(0, 1), false);
+        assert_eq!(screen.selected_text().as_deref(), Some("first"), "{earlier}");
+        screen.press(&seen, 1, at(1, 6), true);
+        assert_eq!(screen.selected_text().as_deref(), Some("first\nsecond"));
+        screen.press(&seen, 2, at(3, 1), false);
+        assert_eq!(screen.selected_text().as_deref(), Some("fourth"));
+    }
+}
+
+#[test]
+fn a_delayed_press_respects_scrollback_and_cannot_select_a_replacement_row() {
+    let mut screen = screen_with("one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+    screen.scroll(Scroll::Top);
+    let seen = screen.picture();
+    screen.print(b"\r\nseven");
+    screen.press(&seen, 2, at(0, 0), false);
+    assert_eq!(screen.selected_text().as_deref(), Some("one"));
+    screen.scroll(Scroll::Bottom);
+    screen.print("other\r\n".repeat(10_000).as_bytes());
+    screen.press(&seen, 2, at(0, 0), false);
+    assert_eq!(screen.selected_text(), None);
+}
+
+#[test]
+fn a_delayed_press_respects_fixed_rows_and_drops_replaced_text() {
+    for (change, row, wanted) in [
+        ("\x1b[1;3r\x1b[S", 4, Some("five")),
+        ("\x1b[1;3r\x1b[S", 1, Some("two")),
+        ("\x1b[2;5r\x1b[S", 2, None),
+        ("\x1b[T", 2, None),
+        ("\x1b[?1049h\x1b[Hother", 0, None),
+        ("\x1b[Hother", 0, None),
+    ] {
+        let mut screen = screen_with("one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        let seen = screen.picture();
+        screen.print(change.as_bytes());
+        screen.press(&seen, 2, at(row, 1), false);
+        assert_eq!(screen.selected_text().as_deref(), wanted, "{change:?} at {row}");
+    }
+}
+
+#[test]
+fn a_delayed_press_does_not_guess_between_identical_rows_or_screens() {
+    let mut screen = screen_with("one\r\ntwo\r\nthree\r\nsame\r\nsame");
+    let seen = screen.picture();
+    screen.print(b"\x1b[1;3r\x1b[S");
+    screen.press(&seen, 2, at(4, 1), false);
+    assert_eq!(screen.selected_text(), None, "both the fixed row and the row above match");
+    let seen = screen.picture();
+    screen.print(b"\x1b[?1049h\x1b[Htwo");
+    screen.press(&seen, 2, at(0, 1), false);
+    assert_eq!(screen.selected_text(), None, "the same word is on the second screen");
+}
+
+#[test]
+fn a_delayed_drag_cannot_cross_rows_that_moved_without_adding_history() {
+    for (setup, shift, row) in [("\x1b[?1049h", "\x1b[2S", 0), ("", "\x1b[2;5r\x1b[2S", 0), ("", "\x1b[2T", 2)] {
+        let mut screen = screen_with(format!("{setup}same\r\nold\r\nsame\r\nnew\r\nsame"));
+        let seen = screen.picture();
+        screen.print(shift.as_bytes());
+        screen.press(&seen, 1, at(row, 0), false);
+        screen.drag(&seen, at(row + 2, 4));
+        assert_eq!(screen.selected_text(), None, "{setup:?} {shift:?}");
+    }
+}
+
+#[test]
+fn a_delayed_press_survives_moving_the_cursor_without_scrolling() {
+    for change in ["\x1b[H\n", "\x1b[2H\x1bM", "\x1b[1;20Hx", "\x1b[H\t", "\x1b[5H\x1b[J"] {
+        let mut screen = screen_with("\x1b[?1049hone\r\ntwo\r\nthree\r\nfour\r\nfive");
+        let seen = screen.picture();
+        screen.print(change.as_bytes());
+        screen.press(&seen, 2, at(2, 0), false);
+        assert_eq!(screen.selected_text().as_deref(), Some("three"), "{change:?}");
+    }
+}
+
+#[test]
+fn a_delayed_drag_cannot_pick_up_new_output_above_a_fixed_footer() {
+    let mut screen = screen_with("one\r\ntwo\r\nthree\r\nfour\r\nfive");
+    let seen = screen.picture();
+    screen.print(b"\x1b[1;3r\x1b[S\x1b[3;1Hnew");
+    screen.press(&seen, 1, at(1, 0), false);
+    screen.drag(&seen, at(3, 4));
+    assert_eq!(screen.selected_text(), None);
+}
+
+#[test]
+fn a_delayed_press_cannot_include_the_unseen_continuation_of_a_line() {
+    for clicks in [2, 3] {
+        let mut screen = screen_with("\r\n\r\n\r\n\r\nabcdefghijklmnopqrst");
+        let seen = screen.picture();
+        screen.print(b"XYZ");
+        screen.press(&seen, clicks, at(4, 1), false);
+        assert_eq!(screen.selected_text(), None, "{clicks} clicks");
+        let now = screen.picture();
+        screen.press(&now, clicks, at(3, 1), false);
+        assert_eq!(screen.selected_text().as_deref(), Some("abcdefghijklmnopqrstXYZ"));
+        screen.scroll(Scroll::Top);
+        let back = screen.picture();
+        screen.press(&back, clicks, at(4, 1), false);
+        assert_eq!(screen.selected_text().as_deref(), Some("abcdefghijklmnopqrstXYZ"));
+        screen.print(b"MORE");
+        screen.press(&back, clicks, at(4, 1), false);
+        assert_eq!(screen.selected_text(), None, "the continuation below the picture changed");
+    }
+}
+
+#[test]
+fn a_delayed_extension_keeps_the_end_that_was_scrolled_out_of_view() {
+    for shift in [false, true] {
+        let mut screen = screen_with("one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten");
+        let live = screen.picture();
+        screen.press(&live, 1, at(3, 4), false);
+        screen.scroll_to(2);
+        assert!(screen.extend_selection(at(0, 0)));
+        let seen = screen.picture();
+        screen.print(b"\r\nnext");
+        if shift {
+            screen.press(&seen, 1, at(0, 1), true);
+        } else {
+            screen.drag(&seen, at(0, 1));
+        }
+        assert_eq!(screen.selected_text().as_deref(), Some("our\nfive\nsix\nseven\neight\nnine"));
+    }
+}
+
+#[test]
+fn an_extension_cannot_cross_unselected_output_below_the_old_picture() {
+    let mut screen = screen_with("one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten");
+    screen.select(1, at(3, 4));
+    screen.extend_selection(at(3, 0));
+    screen.scroll_to(3);
+    let seen = screen.picture();
+    screen.print(b"\x1b[3;1HOTHER\x1b[5;1H\r\nnext");
+    assert_eq!(screen.selected_text().as_deref(), Some("nine"));
+    screen.press(&seen, 1, at(0, 0), true);
+    assert_eq!(screen.selected_text(), None, "the hidden row before nine was never selected");
+}
+
+#[test]
+fn a_delayed_press_and_drag_follow_the_same_row() {
+    let mut screen = screen_with("first word\r\nsecond\r\nthird\r\nfourth\r\nlast");
+    let seen = screen.picture();
+    screen.print(b"\r\nnew");
+    screen.press(&seen, 1, at(0, 0), false);
+    screen.print(b"\r\nnewer");
+    screen.drag(&seen, at(0, 5));
+    assert_eq!(screen.selected_text().as_deref(), Some("first"));
+    screen.print(b"\x1b[?1049h\x1b[Hother\r\nreplacement\r\ntext\r\nfour\r\nfive");
+    let other = screen.picture();
+    screen.print(b"\r\nsix");
+    screen.press(&other, 2, at(0, 1), false);
+    assert_eq!(screen.selected_text(), None);
+    assert_eq!(screen.picture().history, 0);
+}
+
+#[test]
+fn a_delayed_press_follows_a_row_that_a_wide_character_pushed_up() {
+    let mut screen = screen_with("first\r\nsecond\r\nthird\r\nfourth\r\n1234567890123456789");
+    let seen = screen.picture();
+    screen.print("界".as_bytes());
+    screen.press(&seen, 2, at(0, 1), false);
+    assert_eq!(screen.selected_text().as_deref(), Some("first"));
+}
+
+#[test]
+fn a_press_from_before_a_resize_cannot_land_in_another_cell() {
+    for size in [sized(20, 6), sized(21, 5)] {
+        let mut screen = screen_with("first\r\nsecond");
+        let seen = screen.picture();
+        screen.resize(size);
+        screen.select(2, at(1, 1));
+        screen.press(&seen, 2, at(0, 1), false);
+        assert_eq!(screen.selected_text(), None);
+    }
+}
+
+#[test]
 fn a_selection_has_the_cells_of_which_it_reaches_the_middle() {
     let mut screen = screen_with("one two-three\r\n名前 (a b)\r\n\r\n\r\nlast");
     let right = |row, column| Place { row, column, is_right: true };

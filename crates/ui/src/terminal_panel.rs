@@ -354,6 +354,7 @@ impl Workspace {
             note(why).border_t_1().border_color(rgb(theme(cx).border)).child(start)
         });
         let picture = tab.terminal.picture();
+        let painted = picture.clone();
         let is_back = picture.back > 0;
         let latest = is_back.then(|| {
             let latest = button("latest", "Latest", cx).on_click(
@@ -370,7 +371,12 @@ impl Workspace {
             .when(window.is_a11y_active(), |screen| screen.aria_value(drawing::text_of(&picture)))
             .track_focus(&self.terminals.focus)
             .on_key_down(cx.listener(Self::press_in_terminal))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_mouse_in_terminal))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, event, _, cx| {
+                    workspace.press_mouse_in_terminal(id, &painted, event, cx);
+                }),
+            )
             .on_scroll(cx.listener(Self::turn_wheel_in_terminal))
             .cursor_text()
             .relative()

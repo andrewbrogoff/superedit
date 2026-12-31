@@ -55,7 +55,7 @@ impl Workspace {
                 grid
             },
             move |bounds, grid, window, cx| {
-                follow_mouse(&painted, window);
+                follow_mouse(&painted, picture.clone(), window);
                 if takes_keys {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, painted), cx);
                 }
