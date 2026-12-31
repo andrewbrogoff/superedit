@@ -103,6 +103,10 @@ fn walker(folder: PathBuf) -> ignore::Walk {
     // home folder, was meant for something else.
     let is_in_repository = folder.ancestors().any(|above| above.join(".git").exists());
     builder.require_git(is_in_repository).parents(is_in_repository);
+    if !is_in_repository {
+        // A global pattern such as /src/private.py starts at the open folder, wherever the editor was launched.
+        builder.current_dir(&folder);
+    }
     // Names with a dot at the start count, and files named `.ignore` are not Git's.
     builder.hidden(false).ignore(false);
     let has_rules = !folder.ancestors().any(has_too_many_rules);
