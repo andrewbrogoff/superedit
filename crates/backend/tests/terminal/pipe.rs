@@ -1077,16 +1077,19 @@ fn too_early() {
 #[cfg(unix)]
 fn too_late() {
     let mut window = Window::open("too-late");
-    let id = window.start(
-        "stty raw; exec 3<&0; (trap 'trap \"\" HUP; test $(head -c 100000 <&3 | wc -c) -ge 100000 && : > stolen' HUP; : > ready; while :; do :; done) & while ! test -e ready; do :; done; printf R; while ! test -e go; do :; done; exit 5",
-    );
+    // HUP can arrive while the worker still takes input. As in job_after_the_shell, wait for CONT from end_sessions.
+    let bytes = 100_000;
+    let id = window.start(&format!(
+        "stty raw; exec 3<&0; (trap '' HUP; trap 'exec head -c {bytes} <&3 > received' CONT; : > ready; while :; do :; done) & while ! test -e ready; do :; done; printf R; while ! test -e go; do :; done; exit 5",
+    ));
     window.read_until(id, "R");
     window.tell(id, TerminalAction::Input(vec![b'x'; MOST_TERMINAL_INPUT]));
     // The answer shows that the worker has the input. The system takes only a small part of it.
     assert!(window.interface.ask(Request::Running { terminals: vec![id] }).is_ok());
     fs::write(window.folder.join("go"), "").unwrap();
     assert_eq!(window.finish(id), ended(5));
-    assert!(!window.folder.join("stolen").exists());
+    let received = fs::metadata(window.folder.join("received")).unwrap().len();
+    assert!(received < bytes, "the background job read {received} bytes");
     window.close();
 }
 
