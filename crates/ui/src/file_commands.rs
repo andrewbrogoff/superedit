@@ -2,6 +2,7 @@
 
 use crate::backend::Asked;
 use crate::button::floating;
+use crate::debugger::State;
 use crate::document::{explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, LeavePanel, OpenSelected, shortcut};
@@ -232,6 +233,10 @@ impl Workspace {
             }
             let input = self.tree.input.take().unwrap();
             if let Some(from) = input.from.clone() {
+                // Drop the timestamp check and repeat it with the names we have after the move.
+                if matches!(self.debugger.state, State::Checking(_)) {
+                    self.debugger.state = State::Saving;
+                }
                 self.tree.moving =
                     Some(Moving { from, to: path, input, acts: self.acts, request: None, identity: None });
                 self.try_move(cx);
@@ -246,14 +251,12 @@ impl Workspace {
     }
 }
 
-impl Moving {
-    fn destination(&self, path: &str) -> Option<String> {
-        let rest = Path::new(path).strip_prefix(&self.from).ok()?;
-        if rest.as_os_str().is_empty() {
-            return Some(self.to.clone());
-        }
-        Some(Path::new(&self.to).join(rest).to_str().unwrap().into())
+pub(crate) fn destination(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = Path::new(path).strip_prefix(from).ok()?;
+    if rest.as_os_str().is_empty() {
+        return Some(to.into());
     }
+    Some(Path::new(to).join(rest).to_str().unwrap().into())
 }
 
 impl Workspace {
@@ -319,22 +322,35 @@ impl Workspace {
         } else {
             result == Ok(Response::Done)
         };
+        let new_path = |path: &str| destination(path, &pending.from, &pending.to);
         if worked {
+            if self.debugger.has_debugger() {
+                self.debugger.started.moves.push((pending.from.clone(), pending.to.clone()));
+            }
             self.files.recent.retain(|path| !Path::new(path).starts_with(&pending.to));
             self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&pending.to));
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
-            let programs = self.debugger.last.iter_mut().chain(&mut self.debugger.built);
-            for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()).chain(programs) {
-                if let Some(new) = pending.destination(path) {
+            let programs =
+                self.debugger.last.iter_mut().chain(&mut self.debugger.built).chain(&mut self.debugger.choices);
+            for path in self
+                .files
+                .recent
+                .iter_mut()
+                .chain(way_back)
+                .chain(self.place.paths())
+                .chain(programs)
+                .chain(self.paused.source_paths())
+            {
+                if let Some(new) = new_path(path) {
                     *path = new;
                 }
             }
             self.closed_breakpoints.retain(|path, _| !Path::new(path).starts_with(&pending.to));
             for (path, points) in std::mem::take(&mut self.closed_breakpoints) {
-                self.closed_breakpoints.insert(pending.destination(&path).unwrap_or(path), points);
+                self.closed_breakpoints.insert(new_path(&path).unwrap_or(path), points);
             }
             for path in self.tree.open.keys().cloned().collect::<Vec<_>>() {
-                if let Some(new) = pending.destination(&path) {
+                if let Some(new) = new_path(&path) {
                     self.tree.open.remove(&path);
                     self.tree.open.insert(new, None);
                 }
@@ -352,7 +368,7 @@ impl Workspace {
             self.tell(format!("The rename of {} did not finish. Look at {}.", pending.from, pending.to), cx);
         }
         for editor in self.editors.clone() {
-            let Some(path) = editor.read(cx).document.path().and_then(|path| pending.destination(path)) else {
+            let Some(path) = editor.read(cx).document.path().and_then(new_path) else {
                 continue;
             };
             if worked {
@@ -375,7 +391,7 @@ impl Workspace {
             self.retry_name(pending.input, pending.acts, error, window, cx);
         }
         self.sync_now(cx);
-        cx.notify();
+        self.go_on_starting(window, cx); // Even a closed script may have been waiting for its name.
     }
 
     pub(crate) fn show_entry(&mut self, path: &str, cx: &mut Context<Self>) {

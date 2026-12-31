@@ -10,11 +10,14 @@
 use crate::backend::Asked;
 use crate::document::explain;
 use crate::editor::Editor;
+use crate::file_commands::destination;
 use crate::test_run::TestRun;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Task, Window};
 use protocol::{DebugRequest, Event, Failure, Request, Response, Stamp};
+use std::borrow::Cow;
 use std::collections::{HashMap, hash_map::Entry};
+use std::path::Path;
 use std::time::SystemTime;
 
 pub(crate) struct Debugger {
@@ -32,6 +35,8 @@ pub(crate) struct Debugger {
     pub is_testing: bool,
     /// The built program that the user chose for this folder.
     pub built: Option<String>,
+    /// A rename can finish while the user chooses a program or confirms a restart.
+    pub choices: Vec<String>,
     /// Why the last start did not happen, as the window says it.
     pub failure: Option<String>,
     /// The files whose breakpoints were sent since the start and not answered yet, or not taken. What is said about those is about an
@@ -44,17 +49,46 @@ pub(crate) struct Started {
     /// What those held that we know, by path. `None` if we do not know it.
     pub files: HashMap<String, Option<Stamp>>,
     pub at: SystemTime,
+    /// The adapter and the stamps keep the names at launch. A later stack can mention a file we have never opened.
+    pub moves: Vec<(String, String)>,
 }
 
 impl Started {
     /// Before anything was started.
     pub fn nothing() -> Self {
-        Self { files: HashMap::new(), at: SystemTime::UNIX_EPOCH }
+        Self { files: HashMap::new(), at: SystemTime::UNIX_EPOCH, moves: Vec::new() }
+    }
+
+    pub fn current_path(&self, mut path: String) -> String {
+        for (from, to) in &self.moves {
+            if let Some(new) = destination(&path, from, to) {
+                path = new;
+            }
+        }
+        path
+    }
+
+    /// A file that has taken a vacated name has no place in the running program.
+    pub fn original_path<'a>(&self, path: &'a str) -> Option<Cow<'a, str>> {
+        let mut path = Cow::Borrowed(path);
+        for (from, to) in self.moves.iter().rev() {
+            if let Some(old) = destination(&path, to, from) {
+                path = Cow::Owned(old);
+            } else if Path::new(&*path).starts_with(from) {
+                return None;
+            }
+        }
+        Some(path)
     }
 
     /// Whether a file held this. `None` if nobody knows.
     pub fn is_same(&self, path: &str, stamp: Option<Stamp>) -> Option<bool> {
-        self.files.get(path).map(|then| then.is_some() && *then == stamp)
+        let Some(path) = self.original_path(path) else { return Some(false) };
+        self.matches_original(&path, stamp)
+    }
+
+    pub fn matches_original(&self, original: &str, stamp: Option<Stamp>) -> Option<bool> {
+        self.files.get(original).map(|then| then.is_some() && *then == stamp)
     }
 }
 
@@ -130,6 +164,7 @@ impl Debugger {
             tests: None,
             is_testing: false,
             built: None,
+            choices: Vec::new(),
             failure: None,
             sent_breakpoints: HashMap::new(),
         }
@@ -258,10 +293,11 @@ impl Workspace {
             if sent.get().count > 0 {
                 return;
             }
+            let path = self.debugger.started.current_path(path.into());
             if let Err(failure) = result {
-                self.breakpoints_failed(path, failure, cx);
+                self.breakpoints_failed(&path, failure, cx);
             } else if let Some(lines) = sent.remove().placed {
-                self.breakpoints_were_placed(path, &lines, cx);
+                self.breakpoints_were_placed(&path, &lines, cx);
             }
         }
     }
@@ -274,7 +310,7 @@ impl Workspace {
             Event::Breakpoints { path, lines } if self.debugger.has_debugger() => {
                 match self.debugger.sent_breakpoints.get_mut(&path) {
                     Some(sent) => sent.placed = Some(lines),
-                    None => self.breakpoints_were_placed(&path, &lines, cx),
+                    None => self.breakpoints_were_placed(&self.debugger.started.current_path(path), &lines, cx),
                 }
             }
             Event::DebugStarted { .. } if matches!(self.debugger.state, State::Starting) => {
@@ -310,6 +346,7 @@ impl Workspace {
             tests.how = how.into();
         }
         self.debugger.sent_breakpoints.clear();
+        self.debugger.started.moves.clear();
         self.forget_placed_breakpoints(cx);
         self.paused.end();
         self.mark_paused_lines(cx);
@@ -340,7 +377,9 @@ impl Workspace {
 
     pub(crate) fn send_lines(&mut self, path: String, lines: Vec<u32>, cx: &mut Context<Self>) {
         if self.debugger.has_debugger() {
+            let Some(original) = self.debugger.started.original_path(&path) else { return };
             let run = self.debugger.run;
+            let path = original.into_owned();
             let request = DebugRequest::Breakpoints { path: path.clone(), lines };
             self.ask_debugger(request, DebugAsk::Breakpoints { run, path }, cx);
         }
