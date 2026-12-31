@@ -152,6 +152,45 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
 }
 
 #[test]
+fn a_language_server_uses_the_choices_of_each_open_folder() {
+    let mut editor = Editor::start("folder choices", &["ty"]);
+    let choices = ["first", "second"].map(|name| {
+        let folder = editor.place.join(name);
+        let programs = folder.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        fs::create_dir_all(&programs).unwrap();
+        Fake::install(&programs, "python");
+        fs::write(folder.join("pyvenv.cfg"), format!("home = {}\nversion_info = 3.12.1\n", text_of(&editor.place)))
+            .unwrap();
+        text_of(&folder)
+    });
+    let folders = [editor.folder.clone(), editor.place.join("another project")];
+    fs::create_dir(&folders[1]).unwrap();
+
+    let mut previous: Option<Fake> = None;
+    for (folder, choice) in folders.iter().zip(&choices) {
+        let open = Request::OpenFolder {
+            path: text_of(folder),
+            trusted: true,
+            chosen: vec![("Python".into(), choice.clone())],
+            history: None,
+        };
+        assert_eq!(editor.interface.ask(open), Ok(Response::Done));
+        editor.folder = folder.clone();
+        editor.sync("a.py", 1, "text");
+        if let Some(server) = previous.take() {
+            server.expect_stop();
+        }
+        let server = started(&mut editor, "ty");
+        assert_eq!(server.folder, *folder);
+        assert_eq!(server.variables[0].as_deref(), Some(choice.as_str()));
+        previous = Some(server);
+    }
+    let last = previous.unwrap();
+    assert_eq!(editor.end(), ["ty"; 2]);
+    last.wait_until_killed();
+}
+
+#[test]
 fn a_chosen_rust_toolchain_reaches_rustup_and_the_server() {
     let mut editor = Editor::start("chosen rust", &["rustup", "rust-analyzer"]);
     let folders = ["1.95.0", "1.96.0 beta"].map(|version| {

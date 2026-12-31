@@ -58,10 +58,10 @@ pub struct Language {
 
 impl Language {
     /// Starts a thread for each server. No server runs until a document of its language is open in a trusted folder.
-    pub fn start(send: &SyncSender<ToUi>, chosen: &Chosen) -> Self {
+    pub fn start(send: &SyncSender<ToUi>) -> Self {
         let start = |tool: &'static Tool| {
             let inbox = Arc::new(Inbox::default());
-            let server = server::Server::new(tool, Arc::clone(&inbox), send.clone(), Arc::clone(chosen));
+            let server = server::Server::new(tool, Arc::clone(&inbox), send.clone());
             thread::spawn(move || server.run());
             (tool.name, inbox)
         };
@@ -69,14 +69,23 @@ impl Language {
     }
 
     /// Another folder is open now, or the same one again. The servers of the old one are stopped.
-    pub fn open_folder(&self, path: &Path, trusted: bool) {
-        self.tell_all(|news| news.folder = Some((path.to_owned(), trusted)));
+    pub fn open_folder(&self, path: &Path, trusted: bool, chosen: &Chosen) {
+        let chosen = chosen.lock().expect(NEVER_POISONED).clone();
+        self.tell_all(|news| {
+            news.folder = Some((path.to_owned(), trusted));
+            news.chosen = Some(chosen.clone());
+            news.chose = false;
+        });
     }
 
     /// The user chose other tools for a language, so its server starts again.
-    pub fn chose(&self, language: &str) {
+    pub fn chose(&self, language: &str, chosen: &Chosen) {
         if let Some(server) = server_of(language) {
-            self.inboxes[server].put(|news| news.chose = true);
+            let chosen = chosen.lock().expect(NEVER_POISONED).clone();
+            self.inboxes[server].put(|news| {
+                news.chosen = Some(chosen);
+                news.chose = true;
+            });
         }
     }
 
@@ -152,6 +161,8 @@ impl Language {
 struct News {
     /// The folder that was opened, and whether the user trusts it.
     folder: Option<(PathBuf, bool)>,
+    /// The choices when that folder opened or its language was chosen again.
+    chosen: Option<BTreeMap<String, String>>,
     /// Whether the user chose other tools for the language.
     chose: bool,
     /// Documents that were closed. If one is in `texts` too, it was opened again after that.

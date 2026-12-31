@@ -836,10 +836,11 @@ What the user chose for a language comes before all of that. [`environments`](..
 for each folder in `environments.json` of the state folder, and sends it with every `OpenFolder`, so a backend that was started again never
 starts a server with other tools. The bar asks with `Environment` what the language of the file in front uses. `offers` in `environment`
 answers on a thread of its own: what is used, or why it cannot be, and what else there is. The box is the `Picker` of "Going to a file".
-`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map the servers and a new
-terminal read at startup. It sends the folder and its Python choice together to the debugger, so a queued program or test keeps the
-choice even if another folder opens. `Language::chose` starts the server of that language again, even if it failed too often or is
-still starting. `Inbox::wants_another_start` gives up a start that nobody wants any more. Only the newest
+`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map a new
+terminal reads at startup. It sends a snapshot of those choices with each folder opening or choice change to the language servers,
+so a queued start uses the choices of its folder. It sends the folder and its Python choice together to the debugger, so a queued
+program or test keeps the choice even if another folder opens. `Language::chose` starts the server of that language again, even if it
+failed too often or is still starting. `Inbox::wants_another_start` gives up a start that nobody wants any more. Only the newest
 `Environment` is answered. An older one ends as outdated, because it may not know the newest choice, and the interface asks again.
 The backend looks at the disk only when asked, so the interface asks again when a file changes that decides it, such as
 `rust-toolchain.toml`, `.venv` or the chosen program itself. If what was chosen is gone, the failure says so and how to choose again.
