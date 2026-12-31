@@ -33,8 +33,8 @@ struct LikelyTest {
     place: Range<usize>,
     /// Where its own name is.
     sign_at: usize,
-    /// The number of the node in which it stands, such as the text of a class or one branch of an `if`.
-    parent: Option<usize>,
+    /// The module or block in which it stands, such as the body of a class or one branch of an `if`.
+    parent: Range<usize>,
 }
 
 /// Whether pytest looks for tests in a file with this name. `tests.py` and names that end in `_tests` are for Django, whose projects have
@@ -98,7 +98,7 @@ impl Highlighter {
                             around.push(found.len());
                         }
                         let whole = decorated.unwrap_or(node);
-                        let parent = whole.parent().map(|parent| parent.id());
+                        let parent = whole.parent().unwrap_or(whole).byte_range();
                         found.push(LikelyTest { name, place: whole.byte_range(), sign_at, parent });
                     }
                     is_test_class
@@ -171,7 +171,8 @@ impl Editor {
         // pytest would run the later one. This looks through the rest of the file, so it is not done for each sign that is drawn.
         let is_replaced = |test: &LikelyTest| {
             let later = self.likely_tests(test.place.end..self.document.len());
-            later.iter().any(|other| other.parent == test.parent && other.name == test.name)
+            // A definition after an `if` replaces one in either branch, but the branches do not replace each other.
+            later.iter().any(|other| other.name == test.name && other.parent.contains(&test.sign_at))
         };
         let around = self.likely_tests(self.whole_line(line));
         let Some(test) = around.last() else { return Ok(TestScope::File(path)) };

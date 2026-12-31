@@ -439,9 +439,10 @@ fn check_link_after_move(config: &str) {
 #[test]
 fn a_part_of_the_tests_runs_with_pytest() {
     let python = if cfg!(windows) { "python" } else { "python3" };
-    if !Command::new(python).args(["-c", "import pytest"]).output().unwrap().status.success() {
-        return; // Not everybody has it.
-    }
+    assert!(
+        Command::new(python).args(["-c", "import pytest"]).status().is_ok_and(|status| status.success()),
+        "This test needs pytest. Run ci/install-debuggers.sh as described in AGENTS.md."
+    );
     let folder = empty_folder("python");
     let code = "import pytest\n\n@pytest.mark.parametrize('count', ['a b', 'c'])\ndef test_total(count):\n    \
         assert ' ' in count\n\ndef test_other():\n    pass\n";
