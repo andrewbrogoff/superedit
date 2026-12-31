@@ -621,7 +621,8 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    whether it may be run, which is all that Git keeps of its rights, and `create_whole` in `names.rs` writes it: beside its place, under the
    name of a save on its way, and for the user alone, because nobody knows any more whether it was private. Once the disk has all of it,
    it gets its name, with the folders that are missing, but only if nothing has that name, and never through a link.
-   On Unix this takes an exclusive rename or a hard link. If neither works the restore fails without reserving an empty file. A backend that is
+   On Unix this takes an exclusive rename or a hard link. Before reporting success, it checks that the new name still belongs to the file it wrote.
+   Another program can change the name after that check. If neither publication method works, the restore fails without reserving an empty file. A backend that is
    killed in the middle leaves the file to be put back again. Then the window opens the file if it is text, unless the user did something
    else meanwhile. A line in the window says that it is back, and on Unix that only the user can read it, or what was refused, also if the
    user looks at another file by then: that view stays.
