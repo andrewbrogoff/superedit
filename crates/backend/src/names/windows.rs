@@ -15,12 +15,12 @@ pub struct Place {
 }
 
 impl Place {
-    fn open(path: &str) -> io::Result<CloseHandleGuard<HFILE>> {
+    fn open(path: &str, access: co::GENERIC) -> io::Result<CloseHandleGuard<HFILE>> {
         let flags = co::FILE_FLAG::BACKUP_SEMANTICS | co::FILE_FLAG::OPEN_REPARSE_POINT;
         let share = co::FILE_SHARE::READ | co::FILE_SHARE::WRITE;
         let (file, _) = HFILE::CreateFile(
             path,
-            Default::default(),
+            access,
             Some(share),
             None,
             co::DISPOSITION::OPEN_EXISTING,
@@ -37,7 +37,7 @@ impl Place {
         let relative = protocol::tree_path(root, path)?;
         let mut folder = root.to_owned();
         let open_folder = |path: &Path| {
-            let handle = Self::open(path.to_str().unwrap())?;
+            let handle = Self::open(path.to_str().unwrap(), co::GENERIC::READ)?;
             // Name surrogates include junctions. Other reparse points, such as cloud folders, can stay.
             if path.symlink_metadata()?.is_symlink() {
                 return Err(io::Error::other(format!("the folder {} is a link", path.display())));
@@ -69,7 +69,8 @@ impl Place {
 
     pub fn identity(&self) -> io::Result<String> {
         Path::new(&self.path).symlink_metadata()?; // Its error says whether there is nothing. The one below does not.
-        let info = Self::open(&self.path)?.GetFileInformationByHandle().map_err(io::Error::other)?;
+        let info =
+            Self::open(&self.path, Default::default())?.GetFileInformationByHandle().map_err(io::Error::other)?;
         Ok(format!("{}:{}", info.dwVolumeSerialNumber, info.nFileIndex()))
     }
 

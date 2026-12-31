@@ -836,6 +836,32 @@ fn rust_reports_why_the_server_could_not_list_tests() {
 }
 
 #[test]
+fn renaming_while_waiting_for_rust_analyzer_repeats_the_check_at_the_new_path() {
+    let (fake, mut screen) = open("tax.rs", RUST);
+    screen.click("button:Run tests::one");
+    fake.work(&mut screen);
+    assert!(screen.sees("why:Waiting for rust-analyzer… · tests::one"));
+    assert!(
+        matches!(fake.questions().as_slice(), [(at, protocol::LanguageAsk::RustTests)] if at.path == path("tax.rs"))
+    );
+    screen.click("tree:tax.rs").press("shift-f6").type_text("cost").press("enter");
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_cases()), &mut screen);
+    assert!(fake.debugging().is_empty());
+    assert!(
+        matches!(fake.questions().as_slice(), [(at, protocol::LanguageAsk::RustTests)] if at.path == path("cost.rs"))
+    );
+    let case = protocol::RustTest {
+        group: "shop · lib".into(),
+        name: "cost::tests::one".into(),
+        at: text::Point { line: 3, utf16: 7 },
+    };
+    fake.answer(Ok(Response::RustTests(vec![case])), &mut screen);
+    let scope = TestScope::Cargo { group: "shop · lib".into(), names: vec!["cost::tests::one".into()] };
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
+}
+
+#[test]
 fn closing_the_rust_file_while_waiting_for_its_tests_prevents_the_run() {
     let (fake, mut screen) = open("tax.rs", RUST);
     screen.click("button:Run tests");
