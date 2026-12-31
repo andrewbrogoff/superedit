@@ -570,6 +570,8 @@ The tests take the place of a debugged program, in the window and in the backend
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   Before launch, `go_on_starting` follows renames confirmed during a question or a save. The report keeps the names the tool used.
+   To open a result or run it again, `follow_moves` applies the renames confirmed since launch.
    For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.

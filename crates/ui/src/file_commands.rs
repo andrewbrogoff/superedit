@@ -253,14 +253,13 @@ impl Workspace {
     }
 }
 
-impl Moving {
-    fn destination(&self, path: &str) -> Option<String> {
-        let rest = Path::new(path).strip_prefix(&self.from).ok()?;
-        if rest.as_os_str().is_empty() {
-            return Some(self.to.clone());
-        }
-        Some(Path::new(&self.to).join(rest).to_str().unwrap().into())
+/// Where a path leads once `from` has become `to`, if it is in there.
+pub(crate) fn destination(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = Path::new(path).strip_prefix(from).ok()?;
+    if rest.as_os_str().is_empty() {
+        return Some(to.into());
     }
+    Some(Path::new(to).join(rest).to_str().unwrap().into())
 }
 
 impl Workspace {
@@ -321,27 +320,31 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self.tree.moving.take() else { return };
+        let destination = |path: &str| destination(path, &pending.from, &pending.to);
         let worked = if checking {
             matches!(result, Ok(Response::Identity(ref identity)) if pending.identity.as_ref() == Some(identity))
         } else {
             result == Ok(Response::Done)
         };
         if worked {
+            if let Some(moves) = &mut self.test_panel.moves {
+                moves.push((pending.from.clone(), pending.to.clone()));
+            }
             self.files.recent.retain(|path| !Path::new(path).starts_with(&pending.to));
             self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&pending.to));
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
             let programs = self.debugger.last.iter_mut().chain(&mut self.debugger.built);
             for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()).chain(programs) {
-                if let Some(new) = pending.destination(path) {
+                if let Some(new) = destination(path) {
                     *path = new;
                 }
             }
             self.closed_breakpoints.retain(|path, _| !Path::new(path).starts_with(&pending.to));
             for (path, points) in std::mem::take(&mut self.closed_breakpoints) {
-                self.closed_breakpoints.insert(pending.destination(&path).unwrap_or(path), points);
+                self.closed_breakpoints.insert(destination(&path).unwrap_or(path), points);
             }
             for path in self.tree.open.keys().cloned().collect::<Vec<_>>() {
-                if let Some(new) = pending.destination(&path) {
+                if let Some(new) = destination(&path) {
                     self.tree.open.remove(&path);
                     self.tree.open.insert(new, None);
                 }
@@ -359,7 +362,7 @@ impl Workspace {
             self.tell(format!("The rename of {} did not finish. Look at {}.", pending.from, pending.to), cx);
         }
         for editor in self.editors.clone() {
-            let Some(path) = editor.read(cx).document.path().and_then(|path| pending.destination(path)) else {
+            let Some(path) = editor.read(cx).document.path().and_then(destination) else {
                 continue;
             };
             if worked {

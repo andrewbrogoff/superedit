@@ -485,6 +485,77 @@ fn ticks_in_order(ticks: &[&'static str]) -> Vec<&'static str> {
 }
 
 #[test]
+fn a_rerun_waiting_for_a_save_uses_the_new_name() {
+    for (choice, before_answer) in [("Save all and run", true), ("Save all and run", false), ("Run saved files", true)]
+    {
+        let (fake, mut screen) = open("test_a.py", TESTS);
+        screen.press(HERE);
+        assert_eq!(asked(&fake, &mut screen), TestScope::File(path("test_a.py")));
+        ends(&fake, &mut screen, vec![passed("test_total")]);
+        screen.press("ctrl-end enter");
+        screen.click("tree:test_a.py").press("shift-f6").type_text("test_b").press("enter");
+        screen.click("button:Run again: test_a.py");
+        if before_answer {
+            fake.work(&mut screen);
+        }
+        screen.click(&format!("button:{choice}"));
+        assert_eq!(asked(&fake, &mut screen), TestScope::File(path("test_b.py")));
+        assert!(screen.sees("chosen test:test_b.py"));
+        if choice == "Run saved files" {
+            ends(&fake, &mut screen, vec![result("test_b.py", "test_total", TestOutcome::Passed, "")]);
+            assert!(screen.sees("note:Tested without what is not saved in test_b.py."));
+        }
+    }
+}
+
+#[test]
+fn a_restart_follows_a_move_confirmed_while_asking_to_stop() {
+    let (fake, mut screen) = open("test_a.py", TESTS);
+    screen.click("button:Run test_total");
+    assert_eq!(asked(&fake, &mut screen), named("test_total"));
+    screen.click("tree:test_a.py").press("shift-f6").type_text("test_b").press("enter");
+    screen.click("button:Run again: test_total");
+    fake.work(&mut screen);
+    screen.click("button:Stop and start again");
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    assert_eq!(asked(&fake, &mut screen), TestScope::Named { path: path("test_b.py"), name: "test_total".into() });
+}
+
+#[test]
+fn a_rerun_follows_successful_moves_but_the_report_keeps_the_original_name() {
+    let file = TestScope::File(path("test_c.py"));
+    let test = TestScope::Named { path: path("test_c.py"), name: "test_total".into() };
+    for (row, label, scope) in [
+        (None, "test_c.py", file.clone()),
+        (Some("test:test_a.py: 1 passed"), "test_c.py", file),
+        (Some("test:test_total: passed, 12 ms"), "test_total", test),
+    ] {
+        let (fake, mut screen) = open("test_a.py", TESTS);
+        screen.press(HERE);
+        assert_eq!(asked(&fake, &mut screen), TestScope::File(path("test_a.py")));
+        ends(&fake, &mut screen, vec![passed("test_total")]);
+        for (from, to) in [("test_a", "taken"), ("test_a", "test_b"), ("test_b", "test_c")] {
+            screen.click(&format!("tree:{from}.py")).press("shift-f6").type_text(to).press("enter");
+            if to == "taken" {
+                fake.write("taken.py", Some(""));
+            }
+            fake.work(&mut screen);
+            screen.press("escape");
+        }
+        assert!(screen.sees("test:test_a.py: 1 passed"));
+        if let Some(row) = row {
+            screen.press("ctrl-f4");
+            assert!(screen.texts().is_empty());
+            screen.click(row).press("enter");
+            fake.work(&mut screen);
+            assert!(screen.sees("front:test_c.py"));
+        }
+        screen.click(&format!("button:Run again: {label}"));
+        assert_eq!(asked(&fake, &mut screen), scope);
+    }
+}
+
+#[test]
 fn the_panel_runs_again_what_is_chosen() {
     let (fake, mut screen) = open("test_a.py", TESTS);
     screen.press("alt-4");

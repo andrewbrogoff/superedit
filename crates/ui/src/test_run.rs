@@ -261,21 +261,23 @@ impl Workspace {
 
     /// The tests read the files on disk.
     fn ask_about_unsaved(&mut self, runner: TestRunner, scope: TestScope, window: &mut Window, cx: &mut Context<Self>) {
+        // The previous report still needs its old names if either question is cancelled.
+        let since = self.test_panel.moves.get_or_insert_default().len();
         let documents = self.editors.iter().map(|editor| &editor.read(cx).document);
         // A new document without a place is no part of the project. What is being saved already will be there.
         let unsaved = documents.filter(|document| document.is_unsaved() && !document.is_being_saved());
         let unsaved: Vec<_> =
             unsaved.filter_map(|document| document.path()).map(|path| self.path_inside(path)).collect();
         let question = match &unsaved[..] {
-            [] => return self.start_tests(runner, scope, Vec::new(), window, cx),
+            [] => return self.start_tests(runner, scope, Vec::new(), since, window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
         let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
         let answers = ["Save all and run", "Run saved files", "Cancel"];
         self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
-            0 => workspace.start_tests(runner, scope, Vec::new(), window, cx),
-            1 => workspace.start_tests(runner, scope, unsaved, window, cx),
+            0 => workspace.start_tests(runner, scope, Vec::new(), since, window, cx),
+            1 => workspace.start_tests(runner, scope, unsaved, since, window, cx),
             _ => {}
         });
     }
@@ -286,12 +288,15 @@ impl Workspace {
         runner: TestRunner,
         scope: TestScope,
         left_out: Vec<String>,
+        since: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let what = self.name_of_tests(&scope);
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
+            workspace.test_panel.moves.get_or_insert_default().drain(..since);
+            workspace.test_panel.at_launch = 0;
             let names = workspace.tree.names().map(String::from).collect();
             workspace.debugger.is_testing = true;
             workspace.debugger.tests = Some(TestRun {

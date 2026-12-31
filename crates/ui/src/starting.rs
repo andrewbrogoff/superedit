@@ -15,7 +15,7 @@ use crate::keys::{StartDebugging, StopDebugging};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Entity, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
-use protocol::{DebugRequest, Launch, TestRunner};
+use protocol::{DebugRequest, Launch, TestRunner, TestScope};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -206,6 +206,22 @@ impl Workspace {
         let must_wait = documents().any(|document| document.saving.is_some() || document.reading);
         if must_wait || self.backend.is_reading_closed() {
             return;
+        }
+        // Renames may finish during a question or a save. The tool will report the new names from the start.
+        if self.debugger.is_testing
+            && let Some(mut tests) = self.debugger.tests.take()
+        {
+            if let TestScope::File(path) | TestScope::Named { path, .. } = &mut tests.scope {
+                self.test_panel.follow_moves(path);
+                tests.what = self.name_of_tests(&tests.scope);
+            }
+            for name in &mut tests.left_out {
+                let mut path = Path::new(&self.tree.root).join(&*name).display().to_string();
+                self.test_panel.follow_moves(&mut path);
+                *name = self.path_inside(&path);
+            }
+            self.test_panel.at_launch = self.test_panel.moves.get_or_insert_default().len();
+            self.debugger.tests = Some(tests);
         }
         let program = self.debugger.last.clone().unwrap_or_default();
         let is_built = !self.debugger.is_testing && !is_script(&program);

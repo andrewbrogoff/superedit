@@ -48,6 +48,10 @@ pub(crate) struct TestPanel {
     pub focus: FocusHandle,
     list: List,
     chosen: Row,
+    /// Renames since the tests were chosen. A new choice can be waiting for an answer when the previous run starts.
+    pub moves: Option<Vec<(String, String)>>,
+    /// The tool already knows the names from moves before this index.
+    pub at_launch: usize,
     double_click: DoubleClick,
     /// What all tests have printed.
     pub output: Entity<Printout>,
@@ -62,9 +66,19 @@ impl TestPanel {
             focus: cx.focus_handle(),
             list: List::new(cx),
             chosen: Row::All,
+            moves: None,
+            at_launch: 0,
             double_click: DoubleClick::default(),
             output: cx.new(Printout::new),
             message: cx.new(Printout::new),
+        }
+    }
+
+    pub fn follow_moves(&self, path: &mut String) {
+        for (from, to) in self.moves.iter().flatten().skip(self.at_launch) {
+            if let Some(new) = crate::file_commands::destination(path, from, to) {
+                *path = new;
+            }
         }
     }
 
@@ -214,7 +228,8 @@ impl Workspace {
                 .and_then(|test| test.place.clone())
                 .map(|(path, line)| (path, Some(Goal::Point(Point { line, utf16: 0 })))),
         };
-        if let Some((path, goal)) = place.filter(|(path, _)| Path::new(path).is_absolute()) {
+        if let Some((mut path, goal)) = place.filter(|(path, _)| Path::new(path).is_absolute()) {
+            self.test_panel.follow_moves(&mut path);
             self.open_file(path, goal, window, cx);
         } else if self.test_panel.chosen != Row::All {
             self.tell(NO_PLACE.into(), cx);
@@ -225,12 +240,19 @@ impl Workspace {
     fn chosen_tests(&self) -> Option<TestScope> {
         let tests = self.debugger.tests.as_ref()?;
         let results = results_of(&self.debugger).filter(|_| self.test_panel.chosen != Row::All);
-        let Some(results) = results else { return Some(tests.scope.clone()) };
+        let Some(results) = results else {
+            let mut scope = tests.scope.clone();
+            if let TestScope::File(path) | TestScope::Named { path, .. } = &mut scope {
+                self.test_panel.follow_moves(path);
+            }
+            return Some(scope);
+        };
         let (path, name) = match self.test_panel.chosen {
             Row::Group(group) => (&results.group(group).name, ""),
             row => results.test(row).map(|test| (&test.group, test.name.as_str()))?,
         };
-        let path = (tests.runner == TestRunner::Pytest).then(|| path.clone())?;
+        let mut path = (tests.runner == TestRunner::Pytest).then(|| path.clone())?;
+        self.test_panel.follow_moves(&mut path);
         Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
     }
 
