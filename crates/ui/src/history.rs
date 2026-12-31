@@ -375,11 +375,12 @@ impl Workspace {
     pub(crate) fn compare_with_earlier(&mut self, cx: &mut Context<Self>) {
         let Some(Difference { view, path, source: Source::History(earlier) }) = &self.difference else { return };
         let (Some(theirs), is_gone) = (earlier.text.clone(), earlier.is_gone) else { return };
-        let document = self.position(path, cx).filter(|_| !is_gone).map(|index| &self.editors[index].read(cx).document);
-        let (version, mine) = match document {
-            Some(document) => (document.version(), document.text()),
-            None if is_gone => (0, String::new()),
-            None => return,
+        let (version, mine) = if is_gone {
+            (0, String::new())
+        } else {
+            let Some(index) = self.position(path, cx) else { return };
+            let document = &self.editors[index].read(cx).document;
+            (document.version(), document.text())
         };
         if earlier.shown.as_ref().is_some_and(|(shown, _)| *shown == version) {
             return;

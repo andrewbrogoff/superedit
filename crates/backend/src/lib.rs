@@ -225,10 +225,12 @@ impl Dispatcher {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
                 let worker = match body {
-                    Request::Trash { .. } if cfg!(any(windows, target_os = "macos")) => &Worker::start(send.clone()),
                     Request::Trash { .. } | Request::Identity { .. } => &self.saves,
                     _ => &self.files,
                 };
+                // The system trash can wait for the desktop. It must not hold up other saves.
+                #[cfg(any(windows, target_os = "macos"))]
+                let worker = if let Request::Trash { .. } = body { &Worker::start(send.clone()) } else { worker };
                 worker.run(id, move || {
                     names::change(folder.as_deref(), body, |identity| {
                         let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));

@@ -21,8 +21,9 @@ pub const TESTS: [(&str, fn()); 6] = [
 ];
 
 #[cfg(unix)]
-pub const ONLY_ON_UNIX: [(&str, fn()); 7] = [
+pub const ONLY_ON_UNIX: [(&str, fn()); 8] = [
     ("a_put_back_that_stops_in_the_middle_leaves_the_file_to_be_put_back_again", put_back_that_stops),
+    ("an_interrupted_restore_keeps_a_replacement_of_its_temporary_file", replaced_temporary),
     ("the_watcher_rechecks_replacements_with_the_same_file_details", same_details),
     ("a_recording_is_not_tried_again_without_trust", trust_taken_back),
     ("a_question_right_after_a_save_waits_for_its_recording", question_after_a_save),
@@ -573,4 +574,57 @@ fn put_back_that_stops() {
     let answer = put_back(&mut interface);
     assert_eq!((interface.answer(answer), fs::read(&large).unwrap().len()), (Ok(Response::Done), 1 << 20));
     end(child, interface);
+}
+
+/// A restore must not publish or remove another file that takes its private temporary name while it is writing.
+#[cfg(unix)]
+fn replaced_temporary() {
+    let home = Home::new("history-replaced-temporary", "");
+    let project = home.repository("project");
+    let (file, state) = (project.join("large"), state(&home));
+    fs::write(&file, "a".repeat(1 << 20)).unwrap();
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    fs::remove_file(&file).unwrap();
+    let [Version { at, path, .. }] = &gone(&mut interface)[..] else { panic!() };
+    let (at, path) = (at.clone(), path.clone());
+    end(child, interface);
+
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    let temporary = project.join(protocol::temporary_save_name("large", 0));
+    let aside = home.0.join("interrupted");
+    let mut observed = None;
+    // A fast restore can finish before the backend stops; another request gives us another chance.
+    for _ in 0..100 {
+        let id = interface.request(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }));
+        let start = Instant::now();
+        while !temporary.exists() && !interface.is_answered(id) && start.elapsed() < PATIENCE {
+            thread::yield_now();
+        }
+        let frozen = crate::freeze(&child);
+        let interrupted = temporary.is_file() && !file.exists();
+        if interrupted {
+            fs::rename(&temporary, &aside).unwrap();
+            fs::write(&temporary, "replacement").unwrap();
+        }
+        drop(frozen);
+        let answer = interface.answer(id);
+        if interrupted {
+            observed = Some((answer, fs::read(&temporary).ok(), !file.exists()));
+            let _ = fs::remove_file(&temporary);
+            let _ = fs::remove_file(&file);
+            fs::remove_file(&aside).unwrap();
+            break;
+        }
+        let _ = fs::remove_file(&file);
+    }
+    end(child, interface);
+    let Some((answer, replacement, target_absent)) = observed else {
+        panic!("restore never stopped with its temporary file")
+    };
+    assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("temporary file was replaced")), "{answer:?}");
+    assert_eq!(replacement.as_deref(), Some(&b"replacement"[..]));
+    assert!(target_absent);
 }

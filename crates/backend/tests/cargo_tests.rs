@@ -2,7 +2,7 @@
 
 mod support;
 
-use backend::cargo_tests::{Report, read};
+use backend::cargo_tests::{Report, read, read_with_filter};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Request, TestNews, TestOutcome::*, TestRunner, TestScope};
 use std::io::{self, BufReader};
@@ -134,6 +134,16 @@ fn no_green_for_no_tests_or_only_skips() {
     for block in [empty, skipped] {
         let report = parse(&format!("{ARTIFACT}{block}"), Some(0));
         assert!(report.complete && !report.passed(), "{report:?}");
+    }
+}
+
+#[test]
+fn a_selection_still_needs_a_count_of_filtered_tests() {
+    for (count, valid) in [("12", true), ("", false), ("1x", false)] {
+        let text = format!("{ARTIFACT}{PASS}").replace("0 filtered", &format!("{count} filtered"));
+        let report = read_with_filter(None, true, text.as_bytes(), |_| {}, |_| {}).finish(Some(0));
+        assert_eq!(report.complete, valid, "{count:?}: {report:?}");
+        assert_eq!(report.results.len(), usize::from(valid));
     }
 }
 

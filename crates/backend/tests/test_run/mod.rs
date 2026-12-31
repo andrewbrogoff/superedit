@@ -711,11 +711,15 @@ fn missing_runners() {
     // It is there, but nothing that this computer can run.
     let wrong = empty_folder("wrong-runner").join(format!("node{}", env::consts::EXE_SUFFIX));
     fs::write(&wrong, "\0").unwrap();
-    let tools = json!({ "node": [text_of(&wrong)] });
-    let (child, mut interface, _) = start_backend("wrong-runner-setting", &tools, None);
-    let answer = interface.ask(run_tests(TestRunner::Node));
-    let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
-    assert!(reason.starts_with(&format!("{} could not be started: ", text_of(&wrong))), "{reason}");
+    let tools = json!({ "node": [text_of(&wrong)], "cargo": [text_of(&wrong)] });
+    let (child, mut interface, project) = start_backend("wrong-runner-setting", &tools, None);
+    write(&project, &[("Cargo.toml", "")]);
+    let selected = DebugRequest::RunTests(TestRunner::Cargo, TestScope::CargoTarget("shop · lib".into()));
+    for request in [run_tests(TestRunner::Node), Request::Debug(selected)] {
+        let answer = interface.ask(request);
+        let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
+        assert!(reason.starts_with(&format!("{} could not be started: ", text_of(&wrong))), "{reason}");
+    }
     end(child, interface);
 }
 

@@ -685,6 +685,12 @@ fn rust_cases() -> Response {
 }
 
 #[test]
+fn rust_modules_without_tests_have_no_sign_even_at_the_end_of_the_file() {
+    let (_, mut screen) = open("lib.rs", "mod prelude {}\n#[test] fn parse() {}\nmod tools {}");
+    assert_eq!(signs(&mut screen), ["parse"]);
+}
+
+#[test]
 fn rust_uses_exact_names_only_after_saving_and_asking_the_server() {
     for (key, count) in [("ctrl-home", 3), ("ctrl-home down", 2), ("ctrl-home down down", 1), ("", 1)] {
         let (fake, mut screen) = open("tax.rs", RUST);
@@ -746,6 +752,27 @@ fn rust_does_not_widen_the_selection_when_a_test_is_missing_or_the_check_stopped
         fake.answer(Ok(if stop { rust_cases() } else { Response::RustTests(Vec::new()) }), &mut screen);
         assert!(fake.debugging().is_empty());
     }
+}
+
+#[test]
+fn rust_reports_why_the_server_could_not_list_tests() {
+    let (fake, mut screen) = open("tax.rs", RUST);
+    screen.click("button:Run tests");
+    fake.work(&mut screen);
+    fake.answer(Err(protocol::Failure::Failed("Project is loading.".into())), &mut screen);
+    assert!(screen.sees("notice:The tests were not started: rust-analyzer could not list tests. Project is loading."));
+    assert!(fake.debugging().is_empty());
+}
+
+#[test]
+fn closing_the_rust_file_while_waiting_for_its_tests_prevents_the_run() {
+    let (fake, mut screen) = open("tax.rs", RUST);
+    screen.click("button:Run tests");
+    fake.work(&mut screen);
+    screen.click("close:tax.rs");
+    fake.answer(Ok(rust_cases()), &mut screen);
+    assert!(screen.sees("notice:The tests were not started: the Rust file changed. Try again."));
+    assert!(fake.debugging().is_empty());
 }
 
 #[test]
@@ -856,6 +883,11 @@ fn generated_before_normal(first: &str) {
         ("tests::normal".into(), first.lines().count() as u32 + 1),
     ];
     fake.answer(Ok(rust_answer(&cases)), &mut screen);
+    assert!(matches!(
+        &fake.debugging()[..],
+        [DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { names, .. })]
+            if names == &["root::tests::generated", "root::tests::normal"]
+    ));
     fake.say(Event::DebugStarted { pid: Some(1) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
     let failed = rust_result("tests::generated", TestOutcome::Failed);
@@ -930,25 +962,31 @@ proptest! {
 
 #[test]
 fn a_module_in_another_file_never_gets_the_tick() {
-    for whole_file in [false, true] {
+    for sign in [None, Some("tests"), Some("tests::one")] {
         let fake = Fake::with_files(&[
+            ("other.rs", RUST),
             ("tax.rs", "mod tests {\n#[test] fn one() {}\n}\n"),
             ("lib.rs", "mod tests {\n#[test] fn untouched() {}\n}"),
         ]);
         let mut screen = fake.open(&empty_folder("test-signs"));
+        screen.double_click("tree:other.rs");
+        fake.work(&mut screen);
         screen.double_click("tree:tax.rs");
         fake.work(&mut screen);
-        if whole_file {
-            screen.press("ctrl-end").press(HERE);
+        if let Some(name) = sign {
+            screen.click(&format!("button:Run {name}"));
         } else {
-            screen.click("button:Run tests");
+            screen.press("ctrl-end").press(HERE);
         }
         let passed = rust_result("tests::one", TestOutcome::Passed);
         pass_rust_tests(&fake, &mut screen, &[("tests::one".into(), 1)], vec![passed]);
-        assert!(screen.sees("tick before tests"));
+        assert!(fake.questions().is_empty());
+        assert!(screen.sees("tick before tests::one"));
+        assert_eq!(screen.sees("tick before tests"), sign != Some("tests::one"));
 
         screen.double_click("tree:lib.rs");
         fake.work(&mut screen);
+        assert!(matches!(&fake.questions()[..], [(at, protocol::LanguageAsk::RustTests)] if at.path == path("lib.rs")));
         fake.answer(Ok(rust_answer(&[("tests::untouched".into(), 1)])), &mut screen);
         assert!(screen.sees("button:Run tests"));
     }
@@ -997,6 +1035,8 @@ fn an_external_module_and_a_test_can_share_a_name() {
 fn a_module_checks_failures_that_only_cargo_knows_about() {
     for (visible, sign) in [
         ("#[test] fn inside() {}", "button:parse: 1 failed, 1 passed. Run again"),
+        // Column 11 points to the attribute here. Only the function's name confirms the module's path.
+        ("           #[test] fn inside() {}", "button:Run parse"),
         ("     make!(inside);", "button:Run parse"),
         ("#[cfg_attr(test, test)]\n        fn inside() {}", "button:Run parse"),
     ] {
@@ -1142,11 +1182,24 @@ fn documentation_on_a_test_runs_just_that_test() {
 }
 
 #[test]
+fn the_blank_line_after_crate_documentation_runs_the_file() {
+    let (fake, mut screen) = open("lib.rs", "//! Crate\n\n#[test] fn one() {}\n#[test] fn two() {}");
+    screen.press("down").press(HERE);
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_answer(&[("one".into(), 2), ("two".into(), 3)])), &mut screen);
+    assert!(matches!(
+        &fake.debugging()[..],
+        [DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { names, .. })] if names == &["root::one", "root::two"]
+    ));
+}
+
+#[test]
 fn documentation_on_anything_else_never_starts_a_test() {
     for (source, keys) in [
         ("/// Module\nmod tests {\n#[test] fn one() {}\n}", "ctrl-home"),
         ("#[doc = \"Module.\"]\nmod tests {\n#[test] fn one() {}\n}", "ctrl-home"),
         ("#[doc = \"Module.\"]\nmod tests {\n#[test] fn one() {}\n}", "end"),
+        ("mod tests {\n    #[doc = \"Helper.\"]\n    fn helper() {}\n}", "down end"),
         ("//! Crate\n#[test] fn one() {}", "ctrl-home"),
         ("/** Helper */\nfn helper() {}\n#[test] fn one() {}", "ctrl-home"),
         ("/** Module */\nmod inner;\n#[test] fn one() {}", "ctrl-home"),
@@ -1171,6 +1224,23 @@ fn a_module_declaration_and_its_attributes_never_run_another_test() {
         assert!(fake.questions().is_empty() && fake.debugging().is_empty(), "{decl}");
         assert!(screen.sees("notice:Open the file of module inner to run its tests."), "{decl}");
     }
+}
+
+#[test]
+fn the_caret_picks_between_rust_tests_on_the_same_line() {
+    let (fake, mut screen) = open("lib.rs", "mod tests {\n#[test] fn one() {} #[test] fn two() {}\n}");
+    screen.press("down").press(HERE);
+    fake.work(&mut screen);
+    assert!(screen.sees("why:Waiting for rust-analyzer… · tests::one"));
+}
+
+#[test]
+fn the_blank_line_after_an_unfinished_rust_module_runs_the_file() {
+    // The documentation ends with a newline. The missing brace is at the start of the next line.
+    let (fake, mut screen) = open("lib.rs", "mod tests {\n#[test] fn two() {}\n//! In progress.\n");
+    screen.press("ctrl-end").press(HERE);
+    fake.work(&mut screen);
+    assert!(screen.sees("why:Waiting for rust-analyzer… · lib.rs"));
 }
 
 #[test]
@@ -1209,6 +1279,8 @@ fn a_file_needs_one_target() {
 fn opening_a_file_while_a_question_is_pending_does_not_ask_twice() {
     let fake = Fake::with_files(&[("Cargo.toml", ""), ("tax.rs", RUST), ("other.rs", RUST)]);
     let mut screen = fake.open(&empty_folder("test-signs"));
+    screen.double_click("tree:Cargo.toml");
+    fake.work(&mut screen);
     screen.double_click("tree:tax.rs");
     fake.work(&mut screen);
     screen.press("shift-f10");

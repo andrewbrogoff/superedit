@@ -309,13 +309,16 @@ impl Workspace {
         let key = self.test_panel.focus.contains_focused(window, cx).then_some(&RunTest as &dyn Action);
         let again = self.debugger.tests.as_ref().map(|tests| {
             let why = if tests.runner == TestRunner::Cargo { DOCS } else { ONLY_ALL };
-            let what = match (tests.runner, self.test_panel.chosen, results_of(&self.debugger)) {
-                (_, Row::All, _) => Some(tests.what.clone()),
-                (TestRunner::Cargo, Row::Group(group), Some(results)) => {
-                    let name = &results.group(group).name;
-                    (!name.contains(" · doc ")).then(|| name.clone())
-                }
-                _ => self.chosen_tests().map(|scope| self.name_of_tests(&scope)),
+            let what = if self.test_panel.chosen == Row::All {
+                // The original selection can hold thousands of names. Only its label is needed here.
+                Some(tests.what.clone())
+            } else if let (TestRunner::Cargo, Row::Group(group), Some(results)) =
+                (tests.runner, self.test_panel.chosen, results_of(&self.debugger))
+            {
+                let name = &results.group(group).name;
+                (!name.contains(" · doc ")).then(|| name.clone())
+            } else {
+                self.chosen_tests().map(|scope| self.name_of_tests(&scope))
             };
             let name = what.as_ref().map_or(why.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)

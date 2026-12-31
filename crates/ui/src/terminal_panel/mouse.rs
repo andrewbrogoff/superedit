@@ -122,16 +122,17 @@ impl Workspace {
         let Some(tab) = self.front() else { return };
         let (id, mode) = (tab.id, tab.terminal.mode());
         // On the second screen there are no older rows, so programs such as less scroll by themselves. But if one asks for the mouse, arrows are keys to it.
-        let wants_arrows = mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+        let wants_arrows = mode.contains(TermMode::ALT_SCREEN)
+            && mode.contains(TermMode::ALTERNATE_SCROLL)
             && !mode.intersects(TermMode::MOUSE_MODE)
             && tab.takes_input();
         if !wants_arrows {
             return self.scroll_terminal(rows);
         }
         let whole = self.whole_rows(rows);
-        let (start, letter) =
-            (if mode.contains(TermMode::APP_CURSOR) { 'O' } else { '[' }, if whole > 0 { 'A' } else { 'B' });
         if whole != 0 {
+            let start = if mode.contains(TermMode::APP_CURSOR) { 'O' } else { '[' };
+            let letter = if whole.is_positive() { 'A' } else { 'B' };
             self.type_in_terminal(id, format!("\x1b{start}{letter}").repeat(whole.unsigned_abs() as usize), cx);
         }
     }

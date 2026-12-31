@@ -264,7 +264,8 @@ fn files_that_are_no_text_or_too_large_are_counted_and_not_searched() {
     let large = format!("{}needle ", " ".repeat(text::MAX_BYTES - 6));
     fs::write(folder.join("full"), &large[..text::MAX_BYTES]).unwrap();
     fs::write(folder.join("large"), &large).unwrap();
-    fs::write(folder.join("data"), "needle\0").unwrap();
+    // A zero near the start stops the read before the size limit.
+    fs::File::create(folder.join("data")).unwrap().set_len(large.len() as u64).unwrap();
     fs::write(folder.join("data at the end"), format!("needle{}\0", " ".repeat(10_000))).unwrap();
     fs::write(folder.join("latin"), b"needle \xff").unwrap();
     let utf_16: Vec<u8> = "\u{feff}needle".encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -418,11 +419,13 @@ fn many_lines_come_in_messages_of_at_most_256_kib() {
     let line = "\u{1}".repeat(250);
     let place = text::Point { line: 1000, utf16: 0 };
     let found = text::Match { start: place, end: text::Point { utf16: 1, ..place }, text: line.clone(), cut: 0 };
-    // With `"b",` and what is around its lines, this many fill the 255 KiB that lines get in a message.
-    let fit = ((255 << 10) - 4 - 21) / (serde_json::to_string(&found).unwrap().len() + 1);
+    // After the file, quotes and comma, the lines and name together fill exactly 255 KiB.
+    let room = (255 << 10) - 21 - 3;
+    let bytes = serde_json::to_string(&found).unwrap().len() + 1;
+    let (fit, name) = (room / bytes, "b".repeat(room % bytes));
     fs::write(folder.join("a"), "\u{1}").unwrap();
     // The numbers of all its lines are as long.
-    fs::write(folder.join("b"), "\n".repeat(1000) + &format!("{line}\n").repeat(2 * fit)).unwrap();
+    fs::write(folder.join(&name), "\n".repeat(1000) + &format!("{line}\n").repeat(2 * fit)).unwrap();
     fs::write(folder.join("c"), "\u{1}\n\u{1}").unwrap();
     let (mut interface, _end) = Interface::with_backend();
     let (messages, answer) = search(&mut interface, request(&folder, plain("\u{1}"), ""));
@@ -435,7 +438,7 @@ fn many_lines_come_in_messages_of_at_most_256_kib() {
     let part = |path: &str, lines| vec![(path.to_string(), lines)];
     assert_eq!(lines[0].0, part("a", 1));
     for (files, size) in &lines[1..3] {
-        assert_eq!((files, (254 << 10..=256 << 10).contains(size)), (&part("b", fit), true), "{size}");
+        assert_eq!((files, (254 << 10..=256 << 10).contains(size)), (&part(&name, fit), true), "{size}");
     }
     // The first line of the last file does not fit, and a file without lines would be one with unsaved text.
     assert_eq!(lines[3..].iter().map(|(files, _)| files).collect::<Vec<_>>(), [&part("c", 2)]);
@@ -446,16 +449,24 @@ fn many_lines_come_in_messages_of_at_most_256_kib() {
 fn a_file_with_unsaved_text_comes_without_lines() {
     let folder = empty_folder("search-unsaved");
     let unsaved = ["b", "c", "out/e", "gone"].map(String::from).to_vec();
-    for name in ["a", "b", "d", "out/e"] {
+    for name in ["a", "b", "out/e"] {
         fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
         fs::write(folder.join(name), "needle").unwrap();
     }
     fs::write(folder.join("c"), "nothing").unwrap();
+    let mut expected = vec![("a".to_owned(), 1), ("b".to_owned(), 0), ("c".to_owned(), 0)];
+    // Enough small files to notice a message per file even on a slow machine.
+    for name in ('d'..='z').map(|letter| letter.to_string()) {
+        fs::write(folder.join(&name), "needle").unwrap();
+        expected.push((name, 1));
+    }
     let (mut interface, _end) = Interface::with_backend();
     let body = Request::Search { path: text_of(&folder), query: plain("needle"), only: "!out".into(), unsaved };
+    let start = std::time::Instant::now();
     let (messages, answer) = search(&mut interface, body);
-    let expected = [("a", 1), ("b", 0), ("c", 0), ("d", 1)];
-    assert_eq!(sizes(&messages, |_| 1), expected.map(|(path, lines)| (path.to_string(), lines)));
+    // Only the first and last small messages can go at once. In between, at most one goes every 100 ms.
+    assert!(messages.len() as u128 <= 2 + start.elapsed().as_millis() / 100);
+    assert_eq!(sizes(&messages, |_| 1), expected);
     assert_eq!(answer, all_searched());
 }
 

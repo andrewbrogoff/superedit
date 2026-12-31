@@ -17,9 +17,10 @@ fn a_new_window_prefers_the_deepest_recent_folder_and_keeps_the_file_name() {
     let (state, _, _lock) = listening("running-folder");
     let project = ui::real_folder(&state).join("project");
     let source = project.join("src");
-    fs::create_dir_all(&source).unwrap();
+    let child = source.join("child");
+    fs::create_dir_all(&child).unwrap();
     fs::write(project.join(".git"), "worktree").unwrap();
-    let path = source.join("Example.rs");
+    let path = child.join("Example.rs");
     let mut file = OpenFile { path: path.display().to_string(), point: None };
     assert_eq!(file.for_new_window(&state).unwrap(), project);
     assert_eq!(Path::new(&file.path), path);
@@ -28,10 +29,30 @@ fn a_new_window_prefers_the_deepest_recent_folder_and_keeps_the_file_name() {
     fs::write(state.join("folders.json"), recent.to_string()).unwrap();
     assert_eq!(file.for_new_window(&state).unwrap(), source);
     assert_eq!(Path::new(&file.path), path);
-    let other_case = source.join("example.rs");
+    let other_case = child.join("example.rs");
     if other_case.exists() {
         assert_eq!(ui::disk_spelling(&other_case), path);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_file_uses_the_resolved_parent_for_its_window() {
+    let (state, _, _lock) = listening("running-parent");
+    let project = ui::real_folder(&state);
+    fs::create_dir(project.join("src")).unwrap();
+    fs::create_dir(project.join(".git")).unwrap();
+    let path = project.join("src/../new");
+    let mut file = OpenFile { path: path.display().to_string(), point: None };
+    assert_eq!(file.for_new_window(&state).unwrap(), project);
+    assert_eq!(Path::new(&file.path), project.join("new"));
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn disk_spelling_keeps_the_callers_path_on_case_sensitive_systems() {
+    let path = Path::new("src/./Example.rs");
+    assert_eq!(ui::disk_spelling(path).as_os_str(), path.as_os_str());
 }
 
 #[test]
@@ -52,7 +73,7 @@ fn a_file_request_rejects_a_directory_and_preserves_lookup_errors() {
 #[test]
 fn a_stuck_window_does_not_get_a_file_that_the_caller_has_taken_back() {
     let (state, inbox, _lock) = listening("running-stuck");
-    let relative = OpenFile { path: "src/file".into(), point: None };
+    let relative = OpenFile { path: "file".into(), point: None };
     assert!(!running::send(&state, None, Some(&relative)).unwrap());
     assert!(!running::send(&state, None, None).unwrap());
     let now = Instant::now();

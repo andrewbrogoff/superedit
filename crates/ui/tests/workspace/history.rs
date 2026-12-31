@@ -481,6 +481,9 @@ fn the_list_goes_at_once_when_its_file_is_read_through_a_link() {
     let (fake, mut screen) = open(&KEPT);
     sees(&mut screen, &["version:2 h ago", "version:3 days ago"]);
     fake.state().history_waits = true;
+    fake.write("a.rs", Some("still a regular file"));
+    fake.work(&mut screen);
+    sees(&mut screen, &["version:2 h ago", "version:3 days ago"]);
     fake.state().links.insert(path("a.rs"));
     fake.write("a.rs", Some("the text of actual.rs"));
     fake.work(&mut screen);
@@ -531,6 +534,7 @@ fn only_one_question_about_the_list_is_under_way() {
         fake.work(&mut screen);
     }
     sees(&mut screen, &["front:b.rs"]);
+    sees_none(&mut screen, &[WAITS]);
     assert_eq!(questions(&fake), before + 1, "the one about a.rs");
     fake.state().history_waits = false;
     fake.work(&mut screen);
@@ -603,6 +607,14 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
         hears(&mut screen, "Button").iter().any(|button| button["label"] == name && button["toggled"] == "True")
     };
     assert_eq!(["This file", "Deleted files"].map(is_on), [false, true]);
+    let highlighted = ["button:This file", "button:Deleted files"].map(|name| {
+        let bounds = screen.cx.debug_bounds(name).unwrap();
+        screen.cx.update(|window, _| {
+            let button = bounds.scale(window.scale_factor());
+            window.painted_quads().iter().any(|quad| quad.bounds == button && quad.border_color.a > 0.0)
+        })
+    });
+    assert_eq!(highlighted, [false, true]);
     // The whole path is there for whoever asks, because a narrow panel shows the name and cuts off the folder.
     let place = screen.place(&format!("deleted:{deep}")).unwrap();
     screen.cx.simulate_mouse_move(place, None, Modifiers::none());
@@ -644,6 +656,20 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
     sees_none(&mut screen, &[&is_back("gone.rs")]);
     assert_eq!(fake.read("picture").unwrap(), NOT_TEXT);
     screen.check_keyboard();
+}
+
+#[test]
+fn an_empty_deleted_file_can_be_put_back() {
+    let (fake, mut screen) = open(&[(MINUTE, "")]);
+    fake.write("a.rs", None);
+    screen.click("button:Deleted files");
+    fake.work(&mut screen);
+    screen.double_click("deleted:a.rs");
+    fake.work(&mut screen);
+    sees(&mut screen, &["instead:This file was empty.", "button:Put back file"]);
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").as_deref(), Some(""));
 }
 
 /// Its tab can still be there, such as after another branch was checked out.

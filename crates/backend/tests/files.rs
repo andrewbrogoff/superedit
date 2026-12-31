@@ -682,6 +682,31 @@ fn only_what_is_missing_in_a_folder_that_can_be_read_is_gone() {
     fs::set_permissions(folder.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn an_identity_error_other_than_not_found_is_reported() {
+    let folder = empty_folder("identity-long-name");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    let path = folder.join("x".repeat(4096));
+    assert!(matches!(interface.ask(Request::Identity { path: text_of(&path) }), Err(Failure::Failed(_))));
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn trash_refuses_a_stale_identity() {
+    let folder = empty_folder("trash-stale-identity");
+    let file = folder.join("file");
+    fs::write(&file, "stays").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    assert!(is_failure_about(
+        &interface.ask(Request::Trash { path: text_of(&file), identity: String::new() }),
+        "it was replaced after you were asked"
+    ));
+    assert_eq!(fs::read(&file).unwrap(), b"stays");
+}
+
 /// Python, for one, opens files in a way that stops others from replacing them.
 #[cfg(windows)]
 #[test]

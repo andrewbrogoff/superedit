@@ -761,7 +761,7 @@ fn marked(screen: &Screen) -> Vec<(usize, String)> {
 
 #[test]
 fn a_selection_has_the_cells_of_which_it_reaches_the_middle() {
-    let mut screen = screen_with("one two-three\r\n名前 (a b)\r\n");
+    let mut screen = screen_with("one two-three\r\n名前 (a b)\r\n\r\n\r\nlast");
     let right = |row, column| Place { row, column, is_right: true };
     let mut select = |clicks, from, to: Option<Place>| {
         screen.select(clicks, from);
@@ -785,6 +785,7 @@ fn a_selection_has_the_cells_of_which_it_reaches_the_middle() {
     assert_eq!(select(3, at(0, 5), None).0, Some("one two-three".into()));
     assert_eq!(select(4, at(0, 5), Some(at(1, 0))).0, Some("one two-three\n名前 (a b)".into()));
     assert_eq!(select(1, at(9, 90), None), (None, vec![]), "outside is the last cell");
+    assert_eq!(select(1, at(4, 0), Some(at(9, 2))), some("la", &[(4, "la")]), "below the last row");
     let mut screen = screen_with("a row of 20 letters!");
     screen.select(1, at(0, 15));
     screen.extend_selection(at(0, 20));

@@ -36,6 +36,14 @@ exclude_re = [
     'Place::listed',
     # Every disk that the tests can use on Linux has an exclusive rename. The tests were run by hand on SSHFS, which has none.
     'Place::rename_without_exclusive',
+    # The system trash is only built on Windows and macOS. Linux tests on_the_same_disk::move_to_trash.
+    'backend/src/trash\.rs:\d+:5: replace move_to_trash -> io::Result<\(\)> with Ok\(\(\)\)$',
+    'backend/src/trash\.rs:\d+:9: delete match arm trash::Error::Os.* in move_to_trash$',
+    # Only Windows strips drive and network prefixes. There a junction can give the file a different project name.
+    'ui/src/running\.rs:\d+:23: replace match guard (name\.starts_with|Path::new\(name\)\.is_absolute).* in real$',
+    'ui/src/running\.rs:\d+:(41|12): delete ! in OpenFile::for_new_window$',
+    # On Linux disk_spelling returns the input before the walk for Windows and macOS.
+    'ui/src/place\.rs:\d+:(12: delete !|(23|56): replace == with !=) in disk_spelling$',
     # Then the terminals are ended at once from here too, and not only if the backend is frozen. What happens to them is the same.
     'replace >= with < in Guard::run$',
     # This is only looked at on Windows, and the breaks are tried on Linux.

@@ -221,13 +221,11 @@ impl Editor {
                     return Err("Run all tests to include Rust documentation tests.".into());
                 }
             }
-            if around.len() > 1
-                && let Some(index) = around.iter().rposition(|test| test.place.contains(&self.lead().head))
+            // Several declarations can share one line. Indentation still belongs to the item on its right.
+            if let Some(index) = around.iter().rposition(|test| test.place.contains(&self.lead().head))
+                && around[index].place.end <= self.whole_line(line).end
             {
-                // Several declarations can share one line. Indentation still belongs to the item on its right.
-                if around[index].place.end <= self.whole_line(line).end {
-                    around.truncate(index + 1);
-                }
+                around.truncate(index + 1);
             }
             match around.last() {
                 Some(LikelyTest { kind: Kind::Elsewhere(name), .. }) => {

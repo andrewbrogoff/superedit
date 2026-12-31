@@ -31,6 +31,15 @@ fn the_icon_does_what_its_shortcut_does() {
 }
 
 #[test]
+fn the_search_button_looks_pressed_only_while_its_panel_is_open() {
+    let (_, mut screen) = open(1000.0);
+    screen.click("button:Search");
+    assert!(screen.pressed().contains(&"Search".into()));
+    screen.press("alt-3");
+    assert!(!screen.pressed().contains(&"Search".into()));
+}
+
+#[test]
 fn without_a_folder_there_is_no_icon() {
     let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("panel"));
     assert!(!screen.sees("button:Files"));
