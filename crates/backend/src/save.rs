@@ -23,7 +23,7 @@ use protocol::{Failure, RealPlace, Response, Snapshot, Stamp};
 use std::fs::{self, File, OpenOptions};
 #[cfg(unix)]
 use std::fs::{Metadata, Permissions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -139,7 +139,7 @@ pub fn create_temporary(target: &Path, replaces_a_file: bool) -> io::Result<(Pat
 }
 
 /// Gives the new file the rights of the old one, writes the text and waits until it is really on the disk.
-pub fn fill(mut file: File, old: Option<File>, text: &[u8]) -> io::Result<()> {
+pub fn fill(mut file: File, old: Option<File>, mut text: impl Read) -> io::Result<()> {
     if let Some(old) = old {
         let old = old.metadata()?;
         let permissions = old.permissions();
@@ -147,7 +147,7 @@ pub fn fill(mut file: File, old: Option<File>, text: &[u8]) -> io::Result<()> {
         let permissions = keep_group(&old, &file, permissions);
         file.set_permissions(permissions)?;
     }
-    file.write_all(text)?;
+    io::copy(&mut text, &mut file)?;
     file.sync_all()
 }
 

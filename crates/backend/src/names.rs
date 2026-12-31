@@ -72,7 +72,7 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
 
 /// Makes a file with this content, for the user alone, and the folders on the way to it. Whenever the backend ends, the file is
 /// whole or not there. It never takes the place of something, and no link leads to it.
-pub fn create_whole(root: &Path, path: &Path, content: &[u8], may_run: bool) -> io::Result<()> {
+pub fn create_whole(root: &Path, path: &Path, content: impl io::Read, may_run: bool) -> io::Result<()> {
     let place = Place::new(root, path, true)?;
     let (temporary, file) = save::create_temporary(path, true)?;
     let temporary = Place::new(root, &temporary, false)?;
@@ -241,10 +241,13 @@ impl Place {
                     )
                 })?;
                 self.remove_if_same(file);
-                Ok(())
             }
-            result => result.map_err(Into::into),
+            result => result?,
         }
+        if !new.still_names(file)? {
+            return Err(io::Error::other("the restored file was replaced"));
+        }
+        Ok(())
     }
 
     pub fn rename(&self, new: &Self) -> io::Result<()> {

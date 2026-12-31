@@ -181,7 +181,9 @@ impl Recorder {
                     }
                     _ => Failure::Failed(save::reason(&error, &file)),
                 };
-                names::create_whole(history.root(), &file, &content, may_run).map(|()| Response::Done).map_err(refused)
+                names::create_whole(history.root(), &file, content.as_slice(), may_run)
+                    .map(|()| Response::Done)
+                    .map_err(refused)
             }
         }
     }

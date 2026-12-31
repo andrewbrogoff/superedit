@@ -285,12 +285,46 @@ fn a_save_works_beside_temporary_files_of_others_and_leaves_them_alone() {
 mod unix {
     use super::*;
     use std::fs::File;
-    use std::io::Write;
+    use std::io::{self, Read, Write};
     use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
     use std::process::Command;
 
     fn set_mode(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A restore must not publish or remove another file that takes its temporary name during the write.
+    #[test]
+    fn a_restore_refuses_a_replaced_temporary_file() {
+        struct Replacing<'a> {
+            temporary: &'a Path,
+            aside: &'a Path,
+            content: &'static [u8],
+            replaced: bool,
+        }
+
+        impl Read for Replacing<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if !self.replaced {
+                    assert!(self.temporary.is_file());
+                    fs::rename(self.temporary, self.aside)?;
+                    fs::write(self.temporary, "replacement")?;
+                    self.replaced = true;
+                }
+                self.content.read(buffer)
+            }
+        }
+
+        let root = empty_folder("restore-replaced-temporary");
+        let target = root.join("restored");
+        let temporary = root.join(protocol::temporary_save_name("restored", 0));
+        let aside = root.join("original-temporary");
+        let content = Replacing { temporary: &temporary, aside: &aside, content: b"restored", replaced: false };
+        let error = backend::create_whole(&root, &target, content, false).unwrap_err();
+        assert!(error.to_string().contains("temporary file was replaced"), "{error}");
+        assert!(!target.exists());
+        assert_eq!(fs::read(&temporary).unwrap(), b"replacement");
+        assert_eq!(fs::read(&aside).unwrap(), b"restored");
     }
 
     #[test]
