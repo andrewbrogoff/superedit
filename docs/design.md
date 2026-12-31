@@ -24,8 +24,9 @@ Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
 Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
 To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
-Of a long line, only the part in view is laid out. Where that part is, the widths of all letters and words before it tell, each measured once: with the
-places of 8 million letters from the text system, one key would take seconds. In the commit message, whose lines are wrapped, and in a diff, a line is drawn
+Of a long line, only the part in view is laid out. Widths of letters and words before it tell where it starts. Each editor reuses
+up to 4,096 measured widths. Asking the text system for the places of 8 million letters would take seconds on each key.
+In the commit message, whose lines are wrapped, and in a diff, a line is drawn
 up to 10,000 characters and then marked as cut off.
 A line of Hebrew or Arabic without a Latin letter, such as JSON, that is longer than 4,096 bytes shows its pieces from left to right, and only the
 words in each from right to left.

@@ -226,7 +226,8 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
-   up the widths of all letters and words, which says where each piece starts. If one grapheme is longer than a piece, the editor
+   up the widths of all letters and words, which says where each piece starts. Each editor keeps up to 4,096 word widths and
+   uses the next word's hash to choose which one to forget at that limit. If one grapheme is longer than a piece, the editor
    measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_line`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
