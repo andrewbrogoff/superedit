@@ -36,6 +36,8 @@ const MOST_ANSWERS: usize = 64 << 10;
 
 /// How long a program may keep a half-finished picture from the user.
 const LONGEST_UPDATE: Duration = Duration::from_millis(150);
+/// vte 0.15 ends an update before adding the byte that would bring it to 2 MiB minus one.
+const MOST_IN_UPDATE: usize = (2 << 20) - 2;
 
 const ESCAPE: u8 = 0x1b;
 
@@ -186,11 +188,10 @@ impl Screen {
     /// Takes the next piece of what the programs print.
     pub fn print(&mut self, bytes: &[u8]) {
         let text = self.decode(bytes);
-        let text = self.without_long_strings(text.as_bytes());
         let waiting = self.parser.sync_bytes_count();
-        self.parser.advance(&mut self.grid, &text);
+        let read = self.advance(text.as_bytes());
         // While a program updates its picture, what it prints only waits in the parser.
-        if self.parser.sync_bytes_count() < waiting + text.len() {
+        if self.parser.sync_bytes_count() < waiting + read {
             self.has_changed = true;
             let is_updating = self.parser.sync_timeout().sync_timeout().is_some();
             self.update_ends = is_updating.then(|| Instant::now() + LONGEST_UPDATE);
@@ -300,16 +301,32 @@ impl Screen {
         text
     }
 
+    /// Feeds the parser at most one escape sequence at a time and returns the byte count. If vte sees the end of
+    /// one update and the start of the next together, it can miss a start that shares a command with another mode.
+    ///
     /// Holds back each text for the terminal itself (`ESC ]`) until all of it is there, because vte would collect it without a limit.
     /// A part of it would not do: half a command can mean something else.
-    fn without_long_strings(&mut self, mut text: &[u8]) -> Vec<u8> {
-        let mut kept = Vec::with_capacity(text.len());
+    fn advance(&mut self, mut text: &[u8]) -> usize {
+        let mut read = 0;
+        let mut feed = |bytes: &[u8]| {
+            // vte would flush before the whole piece, even if the first command still fits.
+            let room = MOST_IN_UPDATE.saturating_sub(self.parser.sync_bytes_count());
+            // Keep whole characters together. vte 0.15 can lose the one after a split character.
+            let end = match bytes.get(..room) {
+                None => bytes.len(),
+                Some(prefix) => str::from_utf8(prefix).map_or_else(|error| error.valid_up_to(), str::len),
+            };
+            let (before, after) = bytes.split_at(end);
+            self.parser.advance(&mut self.grid, before);
+            self.parser.advance(&mut self.grid, after);
+            read += bytes.len();
+        };
         while let Some(&first) = text.first() {
             match &mut self.held {
                 Held::Nothing => {
                     let end = text.iter().position(|byte| *byte == ESCAPE);
                     let (plain, rest) = text.split_at(end.unwrap_or(text.len()));
-                    kept.extend(plain);
+                    feed(plain);
                     text = rest;
                     if end.is_some() {
                         self.held = Held::Escape;
@@ -320,10 +337,10 @@ impl Screen {
                     match first {
                         b']' => self.held = Held::String(Vec::new()),
                         // As in vte, these do not end the sequence: the first group does what it always does, the second does nothing.
-                        0..=0x17 | 0x19 | 0x1c..=0x1f => kept.push(first),
+                        0..=0x17 | 0x19 | 0x1c..=0x1f => feed(&[first]),
                         ESCAPE | 0x7f.. => {}
                         _ => {
-                            kept.extend([ESCAPE, first]);
+                            feed(&[ESCAPE, first]);
                             self.held = Held::Nothing;
                         }
                     }
@@ -337,15 +354,15 @@ impl Screen {
                     text = &text[part.len()..];
                     if end.is_some() {
                         if string.len() <= MOST_STRING {
-                            kept.extend([ESCAPE, b']']);
-                            kept.append(string);
+                            feed(&[ESCAPE, b']']);
+                            feed(string);
                         }
                         self.held = Held::Nothing;
                     }
                 }
             }
         }
-        kept
+        read
     }
 }
 
