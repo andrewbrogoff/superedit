@@ -111,6 +111,7 @@ They talk through two pipes, one for each direction. The interface does everythi
    Further saves wait for the answer. Opening a new tab at either name has to wait too. On success `moved` gives
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
+   The debugger follows the move too, both for the last program it ran and for the last built program the user chose.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
    backend to check both names. Only if the old spelling is gone, the new one is listed and the numbers match do the tabs and journals follow.
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
@@ -685,6 +686,8 @@ The tests take the place of a debugged program, in the window and in the backend
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   Before launch, `go_on_starting` follows renames confirmed during a question or a save. The report keeps the names the tool used.
+   To open a result or run it again, `follow_moves` applies the renames confirmed since launch. Cargo targets keep their reported names.
    For Rust, [`check_rust_tests`](../crates/ui/src/test_signs/rust.rs) asks rust-analyzer for `experimental/runnables` after the save.
    The language server's [`answer`](../crates/lsp/src/answer.rs) keeps only exact tests in this file. The window selects the ones inside the syntax
    node and sends their names and target. A module sign uses the exact cases inside the module, including tests made by macros.
@@ -860,7 +863,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
 4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads until quiet unless it has to stop a program as above.
    On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
-   After a normal exit, the worker keeps up to 1 MiB of final output while the window catches up.
+   After a normal exit on Unix, the worker keeps up to 1 MiB of final output while the window catches up. On Windows it pauses reading at the usual limit.
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
@@ -886,7 +889,8 @@ This part is in the window's process.
 1. Each [`Terminal`](../crates/ui/src/terminal.rs) has a thread. `Terminal::print` hands it the bytes of a `TerminalOutput` and returns at once, so the window
    never waits, however much is printed. The thread confirms each piece with `Parsed` when it is done with it, also if nobody looks at the terminal.
 2. [`Screen`](../crates/ui/src/terminal/screen.rs) turns the bytes into rows. `decode` keeps the start of an unfinished character for the next piece, and puts a sign
-   in place of each invalid part. `without_long_strings` leaves out titles and the like above 4 KiB. The rest goes to alacritty_terminal, which knows the control sequences.
+   in place of each invalid part. `advance` leaves out titles and the like above 4 KiB. It passes commands to alacritty_terminal one at a time,
+   so the parser sees the end of one update before it reads the command that starts the next.
 3. `Limited` stands between its parser and its rows. A character gets at most eight signs such as accents, and links and the clipboard are left out. Both screens and
    the history have at most a million cells together. How many rows of history that leaves is worked out again for each size.
 4. If a program asks something, such as where the cursor is or which colour the background has, the thread sends an `Answer` before it confirms the output.

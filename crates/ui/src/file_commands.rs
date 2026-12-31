@@ -256,7 +256,7 @@ impl Workspace {
 }
 
 /// Where a path leads once `from` has become `to`, if it is in there.
-fn destination(path: &str, from: &str, to: &str) -> Option<String> {
+pub(crate) fn destination(path: &str, from: &str, to: &str) -> Option<String> {
     let rest = Path::new(path).strip_prefix(from).ok()?;
     if rest.as_os_str().is_empty() {
         return Some(to.into());
@@ -494,10 +494,14 @@ impl Workspace {
             result == Ok(Response::Done)
         };
         if worked {
+            if let Some(moves) = &mut self.test_panel.moves {
+                moves.push((pending.from.clone(), to.clone()));
+            }
             self.files.recent.retain(|path| !Path::new(path).starts_with(&to));
             self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&to));
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
-            for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()) {
+            let programs = self.debugger.last.iter_mut().chain(&mut self.debugger.built);
+            for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()).chain(programs) {
                 if let Some(new) = destination(path) {
                     *path = new;
                 }

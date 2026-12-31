@@ -435,6 +435,47 @@ fn moves(fake: &Fake) -> Vec<u64> {
 }
 
 #[test]
+fn neither_name_opens_a_tab_while_a_rename_is_pending() {
+    let fake = Fake::with_files(&[("a", "first"), ("b", "second")]);
+    let mut screen = fake.open(&empty_folder("open during rename"));
+    screen.click("tree:a").press("shift-f6 b enter");
+    assert_eq!(moves(&fake).len(), 1);
+    screen.double_click("tree:a").double_click("tree:b");
+    fake.work(&mut screen);
+    assert!(screen.texts().is_empty());
+
+    // The backend has now refused the rename because b exists. Both names work again.
+    screen.double_click("tree:a").double_click("tree:b");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), ["first", "second"]);
+}
+
+#[test]
+fn a_new_document_cannot_claim_either_name_during_a_rename() {
+    let fake = Fake::with_files(&[("a", "original"), ("other", "")]);
+    let mut screen = fake.open(&empty_folder("save during rename"));
+    screen.double_click("tree:other");
+    fake.work(&mut screen);
+    screen.press("alt-insert").type_text("mine");
+    screen.click("tree:a").press("shift-f6 b enter escape");
+    assert_eq!(moves(&fake).len(), 1);
+    for name in ["a", "b"] {
+        screen.press("ctrl-s");
+        assert!(screen.cx.did_prompt_for_new_path(), "{name}");
+        screen.cx.simulate_new_path_selection(|_| Some(path(name).into()));
+        screen.cx.run_until_parked();
+        screen.shows("mine");
+        assert!(screen.sees("●:Untitled") && fake.saves().is_empty());
+    }
+    fake.work(&mut screen);
+    screen.press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("a").into()));
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a").as_deref(), Some("mine"));
+    assert_eq!(fake.read("b").as_deref(), Some("original"));
+}
+
+#[test]
 fn names_wait_for_saves_and_later_saves_wait_for_the_new_name() {
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&empty_folder("rename"));

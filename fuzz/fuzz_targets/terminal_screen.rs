@@ -53,12 +53,13 @@ fn size(columns: u16, rows: u16, cell_width: u16, cell_height: u16) -> TerminalS
     TerminalSize { columns, rows, cell_width, cell_height }
 }
 
-fn check(screen: &mut Screen) -> Picture {
+fn check(screen: &mut Screen) -> (Picture, Vec<u8>) {
     let picture = screen.picture();
     let (columns, rows) = (picture.columns, picture.rows.len());
     assert!((2..=1000).contains(&columns) && (1..=500).contains(&rows));
     assert!((screen.total_rows() + rows) * columns <= 1_000_000);
-    assert!(screen.take_answers().len() <= 64 << 10);
+    let answers = screen.take_answers();
+    assert!(answers.len() <= 64 << 10);
     assert!(picture.title.len() <= 4 << 10);
     assert!(picture.back <= picture.history && picture.history == screen.total_rows() - rows);
     assert!(picture.cursor.row < rows + picture.back && picture.cursor.column < columns);
@@ -76,7 +77,7 @@ fn check(screen: &mut Screen) -> Picture {
             assert!(column <= columns, "{run:?}");
         }
     }
-    picture
+    (picture, answers)
 }
 
 /// Prints at most so many bytes at once.

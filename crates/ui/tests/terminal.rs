@@ -408,6 +408,42 @@ fn a_half_finished_update_is_not_shown() {
     assert_eq!(rows(&screen.picture())[0], "next");
 }
 
+/// The second update starts in the same command that shows the cursor.
+#[test]
+fn the_next_update_holds_back_both_text_and_answers() {
+    let output = b"\x1b[?2026hone\x1b[?2026l\x1b[?25;2026h\rtwo\x1b[6n";
+    for cut in 0..=output.len() {
+        let mut screen = screen_with(&output[..cut]);
+        screen.print(&output[cut..]);
+        assert_eq!(rows(&screen.picture())[0], "one", "cut at {cut}");
+        assert!(screen.take_answers().is_empty());
+        assert!(screen.update_ends().is_some());
+        screen.finish();
+        assert_eq!(rows(&screen.picture())[0], "two");
+        assert_eq!(screen.take_answers(), b"\x1b[1;4R");
+    }
+}
+
+/// The repeated start still fits in vte's buffer, with room for at most one more byte. Splitting the first é
+/// there would make vte swallow the t. Starting a new update would hide the whole word and its reply.
+#[test]
+fn filling_an_update_does_not_begin_another_one() {
+    let start = b"\x1b[?2026h";
+    let padding = vec![0; (2 << 20) - 2 - start.len()];
+    let last = "\x1b[?2026hété\x1b[6n".as_bytes();
+    for spare in 0..=1 {
+        for cut in [0, start.len(), start.len() + "é".len()] {
+            let mut screen = screen_with(start);
+            screen.print(&padding[spare..]);
+            screen.print(&last[..cut]);
+            assert_eq!(screen.update_ends().is_some(), cut <= start.len());
+            screen.print(&last[cut..]);
+            assert_eq!(rows(&screen.picture())[0], "été");
+            assert_eq!(screen.take_answers(), b"\x1b[1;4R");
+        }
+    }
+}
+
 /// A terminal with its thread, seen from the window and from the backend.
 struct Window {
     terminal: Terminal,
@@ -561,7 +597,14 @@ fn the_last_picture_stays_after_the_end() {
         window.draws("t�");
         let Window { terminal, signals, .. } = window;
         drop(terminal);
-        while signals.recv_timeout(PATIENCE) != Err(mpsc::RecvTimeoutError::Disconnected) {}
+        let start = Instant::now();
+        loop {
+            match signals.recv_timeout(PATIENCE.saturating_sub(start.elapsed())) {
+                Ok(()) if start.elapsed() < PATIENCE => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => panic!("the terminal worker did not stop"),
+            }
+        }
     }
 }
 
