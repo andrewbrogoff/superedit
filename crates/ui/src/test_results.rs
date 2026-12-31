@@ -80,6 +80,8 @@ pub(crate) struct TestResults {
     counts: Counts,
     /// Only the selected Node declaration and its children.
     selected: Counts,
+    /// Node can report a broken suite or file even when only one test was requested. Neither is an extra test.
+    pub other_tests: bool,
     own: Option<TestOutcome>,
     /// How many tests there are to run.
     found: usize,
@@ -207,10 +209,14 @@ impl TestResults {
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
-                if self.separator == NODE && selected.includes(&result) {
-                    self.selected[result.outcome as usize] += 1;
-                    if result.around == selected.around && self.own.is_none_or(|own| own == TestOutcome::Passed) {
-                        self.own = Some(result.outcome);
+                if self.separator == NODE && !result.is_suite {
+                    if selected.includes(&result) {
+                        self.selected[result.outcome as usize] += 1;
+                        if result.around == selected.around && self.own.is_none_or(|own| own == TestOutcome::Passed) {
+                            self.own = Some(result.outcome);
+                        }
+                    } else if !matches!(result.outcome, TestOutcome::NoTests | TestOutcome::Unreadable) {
+                        self.other_tests = true;
                     }
                 }
                 self.groups[index].add_by_name(&result, self.separator);
@@ -330,13 +336,6 @@ impl TestResults {
     /// A child can pass even when its parent was skipped. Only a suite relies on its children alone.
     pub fn has_one_passed(&self, is_test: bool) -> bool {
         if is_test { self.own == Some(TestOutcome::Passed) } else { self.selected[TestOutcome::Passed as usize] > 0 }
-    }
-
-    /// Whether tests of Node ran besides these. A file or a suite that is broken itself is told whatever was asked for.
-    pub fn has_others(&self) -> bool {
-        use TestOutcome::{CleanupFailed, NoTests, SetupFailed, Unreadable};
-        let is_test = |outcome: &TestOutcome| !matches!(outcome, NoTests | Unreadable | SetupFailed | CleanupFailed);
-        OUTCOMES.into_iter().filter(is_test).any(|outcome| self.count_with(outcome) > self.selected[outcome as usize])
     }
 
     /// How many tests ended in this way.

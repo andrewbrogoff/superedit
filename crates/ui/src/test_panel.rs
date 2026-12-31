@@ -300,8 +300,6 @@ impl Workspace {
         if tests.runner != TestRunner::Node {
             return Some(TestScope::Named { path, name: test.name.clone() }.into());
         }
-        // A passing suite has no result of its own. A standalone test can have the same name.
-        let is_suite = |outcome| matches!(outcome, TestOutcome::SetupFailed | TestOutcome::CleanupFailed);
         let parent = group.outermost(test).filter(|parent| {
             // The reporter may have shortened this name, even before the first suite boundary.
             if parent.name_repaired || parent.name.encode_utf16().count() > protocol::LONGEST_NODE_NAME {
@@ -316,19 +314,17 @@ impl Workspace {
             }
             let Some((file, line)) = &parent.place else { return false };
             let Some((child_file, child_line)) = &test.place else { return false };
-            let suite = is_suite(parent.outcome);
             file == child_file
                 && !tests.may_have_changed(file)
                 && self.test_panel.still_here(file)
-                && self
-                    .position(file, cx)
-                    .is_some_and(|i| self.editors[i].read(cx).contains_subtest(&parent.name, *line, *child_line, suite))
+                && self.position(file, cx).is_some_and(|i| {
+                    self.editors[i].read(cx).contains_subtest(&parent.name, *line, *child_line, parent.is_suite)
+                })
         });
         let Some(test) = parent else { return Some(TestScope::File(path).into()) };
         let scope = TestScope::Named { path, name: test.name.clone() };
         // A repaired suite reports its children, with no result at the suite's own line.
-        let place =
-            test.place.as_ref().filter(|_| !is_suite(test.outcome)).map(|(path, line)| (path.clone(), Some(*line)));
+        let place = test.place.as_ref().filter(|_| !test.is_suite).map(|(path, line)| (path.clone(), Some(*line)));
         Some(TestSelection { scope, is_module: false, around: test.around.clone(), place, replaced: None })
     }
 

@@ -55,6 +55,10 @@ fn ran(line: u32, name: &str, outcome: TestOutcome) -> TestNews {
     ran_in(name.match_indices(" > ").map(|(end, _)| end as u32).collect(), line, name, outcome)
 }
 
+fn suite_result(line: u32, name: &str, outcome: TestOutcome) -> TestNews {
+    TestNews::Result(TestResult { is_suite: true, ..told(ran(line, name, outcome)) })
+}
+
 /// The same for a test at the top, whose name can have the sign too.
 fn ran_at_the_top(line: u32, name: &str, outcome: TestOutcome) -> TestNews {
     ran_in(Vec::new(), line, name, outcome)
@@ -269,6 +273,19 @@ fn only_what_was_meant_makes_a_run_of_node_good() {
             "1 passed, 1 skipped, exit code 0",
             [false; 2],
         ),
+        // The same declaration can register twice. Both results count, in either order.
+        (
+            vec![ran(1, "total", Skipped), ran(1, "total", Passed)],
+            "warning",
+            "1 passed, 1 skipped, exit code 0",
+            [false; 2],
+        ),
+        (
+            vec![ran(1, "total", Passed), ran(1, "total", Skipped)],
+            "warning",
+            "1 passed, 1 skipped, exit code 0",
+            [false; 2],
+        ),
         // A second declaration cannot turn the skipped one green.
         (
             vec![ran(1, "total", Skipped), ran(2, "total", Passed)],
@@ -279,16 +296,28 @@ fn only_what_was_meant_makes_a_run_of_node_good() {
         (vec![ran(1, "total > check", Skipped), ran(1, "total", Passed)], "tick", "1 passed, 1 skipped", [false; 2]),
         // A broken suite is always told, and is no test with the same name.
         (
-            vec![ran(1, "total", Passed), ran(4, "prices", SetupFailed)],
+            vec![ran(1, "total", Passed), suite_result(4, "prices", ExpectedFailure)],
+            "tick",
+            "1 passed, 1 failed as expected",
+            [false; 2],
+        ),
+        (
+            vec![ran(1, "total", Passed), suite_result(4, "prices", SetupFailed)],
             "cross",
             "1 failed in setup, 1 passed",
             [false; 2],
         ),
         (
-            vec![ran(1, "total", Passed), ran(4, "prices", CleanupFailed)],
+            vec![ran(1, "total", Passed), suite_result(4, "prices", CleanupFailed)],
             "cross",
             "1 failed in cleanup, 1 passed",
             [false; 2],
+        ),
+        (
+            vec![ran(1, "total", Passed), ran(5, "prices > total", ExpectedFailure)],
+            "tick",
+            "1 passed, 1 failed as expected",
+            [false, true],
         ),
         (nothing(), "warning", "No tests ran, exit code 0", [false, false]),
         (vec![], "warning", "No tests ran, exit code 0", [false, false]),
@@ -653,10 +682,12 @@ describe('shop', () => {
     });
 });";
     let child = || ran(4, "shop > prices > total", Passed);
-    let suite = |outcome| ran(2, "shop > prices", outcome);
+    let suite = |outcome| suite_result(2, "shop > prices", outcome);
     for (results, row) in [
         (vec![suite(SetupFailed)], "test:shop > prices: failed in setup, 12 ms"),
         (vec![suite(CleanupFailed)], "test:shop > prices: failed in cleanup, 12 ms"),
+        (vec![suite(ExpectedFailure)], "test:shop > prices: failed as expected, 12 ms"),
+        (vec![child(), suite(ExpectedFailure)], "test:shop > prices > total: passed, 12 ms"),
         (vec![child(), suite(CleanupFailed)], "test:shop > prices > total: passed, 12 ms"),
     ] {
         let (fake, mut screen) = open("a.test.js", text);
@@ -1745,8 +1776,11 @@ describe('parent',
     describe('parent', () => { test.skip('child'); }),
     () => { after(() => { throw Error('cleanup'); }); test('other'); });";
     let (fake, mut screen) = open("a.test.js", text);
-    let results =
-        vec![ran(2, "parent > child", Skipped), ran(3, "parent > other", Passed), ran(1, "parent", CleanupFailed)];
+    let results = vec![
+        ran(2, "parent > child", Skipped),
+        ran(3, "parent > other", Passed),
+        suite_result(1, "parent", CleanupFailed),
+    ];
     assert_eq!(run_here(&fake, &mut screen, results), file());
     screen.click("test:parent > child: skipped, 12 ms").click("button:Run again: a.test.js");
     assert_eq!(asked(&fake, &mut screen), file());

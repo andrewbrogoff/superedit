@@ -177,6 +177,7 @@ module.exports = async function* report(source) {
             around,
             name,
             name_repaired: name !== joined,
+            is_suite: suite,
             outcome,
             message: shorten(message, 20000).toWellFormed(),
             microseconds: Math.round(duration_ms * 1000),

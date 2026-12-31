@@ -424,6 +424,7 @@ impl Target {
                 group: self.group.clone(),
                 name: name.into(),
                 name_repaired: false,
+                is_suite: false,
                 around: Vec::new(),
                 outcome,
                 microseconds: 0,

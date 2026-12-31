@@ -343,6 +343,7 @@ test('done', () => {});";
     let (results, _) = run(&mut interface, plain.status.code().unwrap());
     let outcomes: Vec<_> = results.iter().map(|test| (&*test.name, test.outcome)).collect();
     assert_eq!(outcomes, [("pending", ExpectedFailure), ("reason", ExpectedFailure), ("done", Passed)]);
+    assert!(results[0].is_suite && results[1].is_suite && !results[2].is_suite);
     assert!(results[0].message.contains("later"));
     assert!(results[1].message.contains("postpone") && results[1].message.contains("future"));
     interface.end(end);

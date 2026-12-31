@@ -260,6 +260,7 @@ impl Window {
                 group,
                 name,
                 name_repaired: false,
+                is_suite: false,
                 around: Vec::new(),
                 outcome,
                 microseconds: 2_000,

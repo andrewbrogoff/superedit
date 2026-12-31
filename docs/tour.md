@@ -766,7 +766,8 @@ The tests take the place of a debugged program, in the window and in the backend
    so a test that a helper has made is listed under the first file that is not over. When no calling file is known, as with `--test-isolation=none`,
    the reporter sends `UnknownCaller` before the result. The panel then repeats the original selection for any row.
    A file that ends itself early can stay the first one until the next has its end. The final summary also counts files passed without tests. These get their own rows.
-   A failed TODO suite is an expected failure. Suites do not count as test cases in Node's summaries.
+   A failed TODO suite is an expected failure. `is_suite` keeps it distinct from a test with the same outcome. Node counts only
+   test cases in its summaries, and the panel looks for a repaired suite's results in its children.
    A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
    uses workers, the file summaries too, before the reporter writes `End`.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.

@@ -95,7 +95,7 @@ impl TestSelection {
         scope
     }
 
-    /// Node can run other declarations with the same name. A suite has no result of its own.
+    /// Node can run other declarations with the same name. A passing suite has no result of its own.
     pub fn includes(&self, result: &TestResult) -> bool {
         let TestScope::Named { path, name } = &self.scope else { return false };
         if *path != result.group || !result.around.starts_with(&self.around) {
@@ -253,8 +253,7 @@ impl TestRun {
         if matches!(self.selected.place, Some((_, None))) {
             return Some("The test could not be traced through the edits. Run it again from the file.");
         }
-        let has_others = self.runner == TestRunner::Node && self.results.has_others();
-        has_others.then_some(if !self.results.has_selected() {
+        self.results.other_tests.then_some(if !self.results.has_selected() {
             ONLY_OTHERS
         } else {
             "Others in this file with the same name ran too."

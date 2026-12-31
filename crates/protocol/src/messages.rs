@@ -1034,6 +1034,9 @@ pub struct TestResult {
     /// Node replaced an unpaired surrogate for display. This spelling cannot select the test again.
     #[serde(default)]
     pub name_repaired: bool,
+    /// A Node suite can fail as expected just like a test, but a passing suite reports only its children.
+    #[serde(default)]
+    pub is_suite: bool,
     /// Byte offsets where the names of enclosing Node suites or tests short enough to run alone end, outermost first.
     /// A name can contain ` > ` itself.
     #[serde(default)]

@@ -140,6 +140,7 @@ fn test_events() -> Vec<Event> {
         group: path("a.py"),
         name: "test_a".into(),
         name_repaired: false,
+        is_suite: false,
         around: Vec::new(),
         outcome: TestOutcome::Failed,
         microseconds: 0,
