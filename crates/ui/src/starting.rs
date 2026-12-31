@@ -85,7 +85,9 @@ impl Workspace {
         let detail =
             "A Python or JavaScript file, or a program that you have built. superedit does not build programs yet.";
         let question = "What do you want to debug?";
-        self.ask_user(question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
+        self.debugger.choices = programs;
+        self.ask_user(question, detail, &answers, window, cx, |workspace, answer, window, cx| {
+            let programs = std::mem::take(&mut workspace.debugger.choices);
             match answer.checked_sub(1).map(|index| programs.get(index)) {
                 Some(Some(program)) => workspace.start(program.clone(), window, cx),
                 Some(None) => workspace.ask_for_built(window, cx),
@@ -121,8 +123,15 @@ impl Workspace {
 /// Starting and stopping.
 impl Workspace {
     fn start(&mut self, program: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A file dialog can start a program behind another question. Only a new question replaces the old choices.
+        let immediate = if self.debugger.is_active() {
+            self.debugger.choices = vec![program];
+            None
+        } else {
+            Some(program)
+        };
         let choose = move |workspace: &mut Self| {
-            workspace.debugger.last = Some(program);
+            workspace.debugger.last = immediate.or_else(|| workspace.debugger.choices.pop());
             workspace.debugger.tests = None;
         };
         self.start_chosen(choose, window, cx);
@@ -199,7 +208,7 @@ impl Workspace {
         }
         // A file that is being read may have other lines than we know, and then its breakpoints are elsewhere.
         let must_wait = documents().any(|document| document.saving.is_some() || document.reading);
-        if must_wait || self.backend.is_reading_closed() {
+        if must_wait || self.backend.is_reading_closed() || self.tree.moving.is_some() {
             return;
         }
         let program = self.debugger.last.clone().unwrap_or_default();
@@ -250,7 +259,7 @@ impl Workspace {
             });
         }
         files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
-        self.debugger.started = Started { files, at: SystemTime::now() };
+        self.debugger.started = Started { files, at: SystemTime::now(), moves: Vec::new() };
         let request = match &self.debugger.tests {
             Some(tests) => DebugRequest::RunTests(tests.runner),
             None => DebugRequest::Launch(Launch {
@@ -272,19 +281,24 @@ impl Workspace {
         }
         let document = &editor.read(cx).document;
         // A new document is no part of the program.
-        let is_same = document.path().map_or(Some(false), |path| self.debugger.started.is_same(path, document.stamp()));
-        let state = if is_same == Some(false) { NEVER } else { document.state() };
-        editor.update(cx, |editor, _| editor.started_with = Some(state));
-        if is_same.is_none() {
-            self.compare_time_with_start(editor, cx);
+        let mut state = NEVER;
+        if let Some(file) = document.path()
+            && let Some(original) = self.debugger.started.original_path(file)
+        {
+            let same = self.debugger.started.matches_original(&original, document.stamp());
+            if same != Some(false) {
+                state = document.state();
+            }
+            if same.is_none() {
+                self.compare_time_with_start(editor, file.into(), original.into_owned(), cx);
+            }
         }
+        editor.update(cx, |editor, _| editor.started_with = Some(state));
     }
 
     /// Nobody knows what this file held when the program was started. But its time tells whether it was written since.
-    fn compare_time_with_start(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let document = &editor.read(cx).document;
-        let Some(path) = document.path().map(String::from) else { return };
-        let (start, stamp, file) = (self.debugger.started.at, document.stamp(), path.clone());
+    fn compare_time_with_start(&self, editor: &Entity<Editor>, file: String, original: String, cx: &mut Context<Self>) {
+        let (start, stamp) = (self.debugger.started.at, editor.read(cx).document.stamp());
         let time = cx.background_spawn(async move { fs::metadata(file).and_then(|file| file.modified()) });
         let editor = editor.clone();
         cx.spawn(async move |workspace, cx| {
@@ -294,7 +308,7 @@ impl Workspace {
                     return; // This was about an older program.
                 }
                 if is_same {
-                    workspace.debugger.started.files.insert(path, stamp);
+                    workspace.debugger.started.files.insert(original, stamp);
                 } else {
                     editor.update(cx, |editor, cx| {
                         editor.started_with = editor.started_with.map(|_| NEVER); // Unless the program is over by now.

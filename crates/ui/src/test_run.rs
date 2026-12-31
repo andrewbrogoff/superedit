@@ -6,6 +6,7 @@
 
 use crate::document::name_of;
 use crate::editor::Editor;
+use crate::highlight::Language;
 use crate::keys::RunAllTests;
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
@@ -16,21 +17,22 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+mod html_report;
+
 const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Cargo, "Rust: cargo test"),
     (TestRunner::Pytest, "Python: pytest"),
     (TestRunner::Node, "JavaScript: node --test"),
 ];
 
-/// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last five.
-const NOT_OURS: [&str; 10] = [
+/// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last four.
+const NOT_OURS: [&str; 9] = [
     "__pycache__",
     ".pytest_cache",
     ".hypothesis",
     ".mypy_cache",
     ".ruff_cache",
     ".coverage",
-    "htmlcov",
     "coverage.xml",
     "coverage.json",
     "coverage.lcov",
@@ -90,8 +92,11 @@ impl TestRun {
         let is_temporary = protocol::is_temporary_save(path);
         // Tests in several processes write `.coverage.` and a number.
         let is_written_by_tools = |name| NOT_OURS.contains(&name) || name.starts_with(".coverage.");
-        let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
-        was_never_there || is_from_cargo || is_temporary || is_not_ours
+        let file = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        let cache = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools)
+            && Language::of(file).is_none()
+            && !matches!(path.extension().and_then(OsStr::to_str), Some("ts" | "tsx" | "cts" | "mts"));
+        was_never_there || is_from_cargo || is_temporary || cache || html_report::contains(path)
     }
 }
 
