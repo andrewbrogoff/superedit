@@ -215,12 +215,21 @@ const LETTER: Bounds<DevicePixels> = Bounds {
 impl PlatformTextSystem for Letters {
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
+        let mut shift = px(0.0);
         for run in &mut layout.runs {
             let letter = |glyph: &ShapedGlyph| GlyphId(text[glyph.index..].chars().next().unwrap() as u32);
-            let place = |glyph: &ShapedGlyph| {
+            let mut place = |glyph: &ShapedGlyph| {
                 let end = glyph.position.x + font_size * if glyph.is_emoji { 1.2 } else { 0.6 };
                 // A line that starts with the Hebrew letter Alef begins at its right end.
-                if text.starts_with('\u{5d0}') { point(layout.width - end, px(0.0)) } else { glyph.position }
+                if text.starts_with('\u{5d0}') {
+                    return point(layout.width - end, px(0.0));
+                }
+                // Only some system fonts pull a period closer to a Greek tau. Here it always moves a quarter column.
+                let position = glyph.position - point(shift, px(0.0));
+                if text[glyph.index..].starts_with("Τ.") {
+                    shift += font_size * 0.15;
+                }
+                position
             };
             let glyphs = run
                 .glyphs
@@ -229,6 +238,7 @@ impl PlatformTextSystem for Letters {
                 .collect();
             *run = ShapedRun { font_id: runs[0].font_id, glyphs }; // No line here has two fonts.
         }
+        layout.width -= shift;
         layout
     }
 

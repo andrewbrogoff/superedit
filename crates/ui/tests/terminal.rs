@@ -485,6 +485,21 @@ impl Window {
     }
 }
 
+#[test]
+fn a_focus_change_alone_wakes_the_terminal() {
+    let window = Window::open(SIZE);
+    let request = b"\x1b[?1004h";
+    window.terminal.print(request.to_vec());
+    assert_eq!(window.next_sent(), TerminalAction::Parsed { through: request.len() as u64 });
+
+    // Printing or taking a picture here could wake the worker and hide a missed notification.
+    for (focused, report) in [(true, b"\x1b[I"), (false, b"\x1b[O")] {
+        window.terminal.set_focus(focused);
+        assert_eq!(window.next_sent(), TerminalAction::Answer(report.to_vec()));
+    }
+    window.outbox.close();
+}
+
 /// The program waits for each confirmation, so it has to come, also if the user looks at something else.
 #[test]
 fn a_hidden_terminal_goes_on_without_making_pictures() {
