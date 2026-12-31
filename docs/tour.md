@@ -64,17 +64,16 @@ They talk through two pipes, one for each direction. The interface does everythi
    Further saves wait for the answer. Opening a new tab at either name has to wait too. On success `moved` gives
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
-   The debugger follows the move too, both for the last program it ran and for the last built program the user chose.
+   The debugger updates the last program, the last built program and the paths behind any open prompts. A rename during the
+   check of a built program's timestamp makes the debugger repeat the check after the move.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
    backend to check both names. Only if the old spelling is gone, the new one is listed and the numbers match do the tabs and journals follow.
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
-4. A change of case on a disk that treats both names as one is checked against the listing. On Windows, `FindFirstFile` checks
+4. A change of case on a disk that treats both names as one is checked against the listing and stays in the same folder. On Windows, `FindFirstFile` checks
    the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
+   The file worker holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
    If Windows denies access or reports a sharing violation, the file worker retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
-   On Unix disks without exclusive rename, the backend reserves the new name with an empty file or folder with no permissions.
-   If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
-   The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
-   between that check and the call. A writer that can bypass the permissions and open the reservation can lose writes through that handle.
+   On Unix, a move needs an exclusive rename from the disk. If the disk does not support one, the backend refuses the move without creating a destination entry.
 
 ## Starting the backend
 
@@ -517,6 +516,8 @@ The section above tells what the backend does. This is the same program, seen fr
    showing the last stop, for 200 ms at most. Otherwise it would flicker with every step.
    `go_to_paused_line` shows the file in front, unless `is_typing` says that the user is just writing something.
    `mark_paused_line` gives the line to its `Editor`, and [`drawing`](../crates/ui/src/drawing.rs) draws it in a colour of its own.
+   A pending rename finishes before launch. After a file or folder moves, `Started` keeps both names until the program ends. Stack frames follow the new path.
+   Breakpoint requests still use the path the debug adapter knew at launch.
 5. F8 calls `step`. The line is no longer marked, because the program runs, and it goes on with 3. Values that differ from the last stop are marked.
 
 What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/src/printout.rs) collects it, and changes the text on the screen every 60 ms at most.
@@ -542,6 +543,8 @@ The tests take the place of a debugged program, in the window and in the backend
 4. `TestRun::end` in the window puts the exit code and the time into words. `look_at_tests` hears of each changed file, during the run and later. If it is neither as it was
    at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and
    `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.
+   A directory named `htmlcov` can hold source files too. A change to `src/htmlcov/mod.rs` counts, while the generated
+   pages, styles and scripts of a coverage.py 7 report do not make the result out of date.
 
 ## Inside the backend
 

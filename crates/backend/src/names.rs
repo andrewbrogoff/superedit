@@ -117,16 +117,11 @@ impl Place {
 
     fn create(&self, folder: bool) -> io::Result<()> {
         let mode = Mode::from_raw_mode(if folder { 0o777 } else { 0o666 });
-        self.create_with_mode(folder, mode).map(drop)
-    }
-
-    fn create_with_mode(&self, folder: bool, mode: Mode) -> io::Result<Option<std::os::fd::OwnedFd>> {
         if folder {
-            fs::mkdirat(&self.parent, &self.name, mode)?;
-            return Ok(None);
+            return fs::mkdirat(&self.parent, &self.name, mode).map_err(Into::into);
         }
         let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
-        Ok(Some(fs::openat(&self.parent, &self.name, flags, mode)?))
+        fs::openat(&self.parent, &self.name, flags, mode).map(drop).map_err(Into::into)
     }
 
     fn is_relative_link(&self) -> io::Result<bool> {
@@ -145,9 +140,12 @@ impl Place {
 
     fn rename(&self, new: &Self) -> io::Result<()> {
         use rustix::io::Errno;
+        const UNSUPPORTED: &str = "This disk cannot rename a file without the risk of replacing another one.";
         match fs::renameat_with(&self.parent, &self.name, &new.parent, &new.name, RenameFlags::NOREPLACE) {
             Ok(()) => Ok(()),
-            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => self.rename_without_exclusive(new),
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => Err(io::Error::other(UNSUPPORTED)),
+            #[cfg(target_os = "macos")]
+            Err(Errno::NOTSUP) => Err(io::Error::other(UNSUPPORTED)),
             Err(Errno::EXIST) => self.change_case(new),
             Err(error) => Err(error.into()),
         }
@@ -165,7 +163,10 @@ impl Place {
 
     fn change_case(&self, new: &Self) -> io::Result<()> {
         // Two actual entries are hard links. Only another spelling of this very entry can change case.
-        if self.name.to_string_lossy().to_lowercase() != new.name.to_string_lossy().to_lowercase()
+        let old_parent = fs::fstat(&self.parent)?;
+        let new_parent = fs::fstat(&new.parent)?;
+        if (old_parent.st_dev, old_parent.st_ino) != (new_parent.st_dev, new_parent.st_ino)
+            || self.name.to_string_lossy().to_lowercase() != new.name.to_string_lossy().to_lowercase()
             || self.identity()? != new.identity()?
             || new.listed()?
         {
@@ -176,44 +177,6 @@ impl Place {
             return Err(io::Error::other(
                 "this disk does not change the case of a name. Rename it to another name first",
             ));
-        }
-        Ok(())
-    }
-
-    // Some network disks have no exclusive rename. Reserve the name first, then move the source in one operation.
-    fn rename_without_exclusive(&self, new: &Self) -> io::Result<()> {
-        let folder = fs::FileType::from_raw_mode(self.stat()?.st_mode).is_dir();
-        // A writer that could open the reservation would silently lose later appends.
-        let file = match new.create_with_mode(folder, Mode::empty()) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return self.change_case(new),
-            result => result?,
-        };
-        let reserved = match &file {
-            Some(file) => fs::fstat(file)?,
-            None => new.stat()?,
-        };
-        let untouched = || {
-            new.stat().is_ok_and(|now| {
-                (now.st_dev, now.st_ino) == (reserved.st_dev, reserved.st_ino) && (folder || now.st_size == 0)
-            })
-        };
-        if !untouched() {
-            return Err(rustix::io::Errno::EXIST.into());
-        }
-        // SSHFS can forget the file number on close, but may need a rename even to remove an open file.
-        drop(file);
-        if let Err(error) = fs::renameat(&self.parent, &self.name, &new.parent, &new.name) {
-            use rustix::io::Errno;
-            if untouched() {
-                let flags = if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() };
-                fs::unlinkat(&new.parent, &new.name, flags)?;
-            }
-            if matches!(error, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP | Errno::EXIST) {
-                return Err(io::Error::other(
-                    "This disk cannot rename a file without the risk of replacing another one.",
-                ));
-            }
-            return Err(error.into());
         }
         Ok(())
     }
