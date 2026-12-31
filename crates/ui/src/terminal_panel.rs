@@ -106,6 +106,7 @@ impl Tab {
 
 impl TerminalPanel {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
+        cx.observe_global::<crate::theme::Current>(|workspace, cx| workspace.terminals.update_colours(cx)).detach();
         Self {
             is_shown: false,
             is_wanted: false,
@@ -118,6 +119,14 @@ impl TerminalPanel {
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             colours: None,
             composing: 0,
+        }
+    }
+
+    /// Programs can ask for colours even while the panel is hidden.
+    fn update_colours(&mut self, cx: &App) {
+        let colours = terminal_colours(cx);
+        if self.colours.replace(colours) != Some(colours) {
+            self.tabs.iter().for_each(|tab| tab.terminal.set_colours(colours));
         }
     }
 
@@ -294,10 +303,6 @@ impl Workspace {
 /// Drawing it.
 impl Workspace {
     pub(crate) fn render_terminals(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let colours = terminal_colours(cx);
-        if self.terminals.colours.replace(colours) != Some(colours) {
-            self.terminals.tabs.iter().for_each(|tab| tab.terminal.set_colours(colours));
-        }
         let tab = &self.terminals.tabs[self.terminals.active];
         let (id, is_starting) = (tab.id, matches!(tab.state, State::Starting) && tab.terminal.end().is_none());
         let note = |text: String| {

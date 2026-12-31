@@ -323,6 +323,8 @@ small window lists them. Each edit moves the places on the way back along with t
 4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
    [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start. A thread
    of its own writes it, so the click waits for nothing. `Workspace::keep` gives it the work, and says so if it fails.
+5. [`TerminalPanel::new`](../crates/ui/src/terminal_panel.rs) listens for changes to the theme. It tells every terminal the new colours,
+   because a program can ask for the background colour even while the panel is hidden.
 
 ## Getting unsaved text back after a crash
 

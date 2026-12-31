@@ -497,7 +497,7 @@ impl Choice {
 pub(crate) const FILE: &str = "theme.json";
 
 #[derive(Clone, Copy, Default)]
-struct Current {
+pub(crate) struct Current {
     choice: Choice,
     system_is_dark: bool,
 }
