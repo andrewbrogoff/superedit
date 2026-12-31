@@ -113,7 +113,7 @@ const FISH: &str = "begin; set -l rest; for one in $PATH; contains -- $one $SUPE
 /// each of them once, and the project's Python environment is again the one that `changes` names. `first` is joined like PATH. On an error
 /// nothing is changed.
 ///
-/// zsh reads the files in `before_ours` before ours. If one of them names `ZDOTDIR`, it may choose the folder of the user's settings
+/// zsh reads the files in `before_ours` before ours. If one of them uses `ZDOTDIR`, it may choose the folder of the user's settings
 /// from what it finds there. Our folder there would hide all those settings, so zsh then starts as it always did.
 pub fn keep_first(
     shell: &mut ToolCommand,
@@ -130,9 +130,13 @@ pub fn keep_first(
             shell.args = vec!["--rcfile".into(), file];
         }
         Some("zsh") => {
+            // Only skip whole-line comments. A later `#` can be quoted or part of an expansion such as `${#PATH}`.
             let names_it =
-                |file: &&str| fs::read(file).is_ok_and(|text| String::from_utf8_lossy(&text).contains("ZDOTDIR"));
-            if before_ours.iter().any(names_it) {
+                |line: &str| !line.trim_start_matches([' ', '\t']).starts_with('#') && line.contains("ZDOTDIR");
+            if before_ours
+                .iter()
+                .any(|file| fs::read(file).is_ok_and(|text| String::from_utf8_lossy(&text).lines().any(names_it)))
+            {
                 return Ok(());
             }
             let users = env::var_os("ZDOTDIR").map(OsString::into_string).transpose();

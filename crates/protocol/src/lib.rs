@@ -45,6 +45,13 @@ pub struct ToolCommand {
 /// Variables that a program gets instead of those with the same names that superedit was started with.
 pub type Variables = Vec<(&'static str, OsString)>;
 
+/// Both processes must recognize a chosen tool even after it is gone. Relative paths start in the open folder, `~/` at home.
+pub fn chosen_path(choice: &str, folder: &std::path::Path) -> std::path::PathBuf {
+    let in_home = choice.strip_prefix("~/").and_then(|rest| Some(std::env::home_dir()?.join(rest)));
+    // On Windows, a typed `/` becomes `\`, as in all other paths. Some tools compare them as text.
+    in_home.unwrap_or_else(|| folder.join(choice)).components().collect()
+}
+
 /// The error for a message that breaks the format.
 fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)

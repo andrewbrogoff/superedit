@@ -7,7 +7,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
-fn configure(editor: &Editor, tools: serde_json::Value) {
+pub(super) fn configure(editor: &Editor, tools: serde_json::Value) {
     let settings = editor.program("zls").with_file_name(".config/superedit");
     fs::create_dir_all(&settings).unwrap();
     fs::write(settings.join("tools.json"), tools.to_string()).unwrap();

@@ -149,8 +149,8 @@ impl Dispatcher {
     fn new(send: SyncSender<ToUi>, terminals: terminal::Terminals) -> Self {
         let (debug, debug_requests) = mpsc::channel();
         let chosen = environment::Chosen::default();
-        let (debug_send, debug_chosen) = (send.clone(), Arc::clone(&chosen));
-        thread::spawn(move || debug::run(debug_requests, &debug_chosen, debug_send));
+        let debug_send = send.clone();
+        thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
             terminals,
             questions: None,
@@ -299,7 +299,9 @@ impl Dispatcher {
                 if matches!(request, DebugRequest::Stop) {
                     self.tests_wanted = Arc::default();
                 }
-                let work = (id, folder, request, Arc::downgrade(&self.tests_wanted));
+                // The next folder can be open by the time the debugger handles this request.
+                let python = environment::choice(&self.chosen, "Python");
+                let work = (id, folder, request, python, Arc::downgrade(&self.tests_wanted));
                 self.debug.send(Some(work)).expect(WORKER_CRASHED);
             }
             Request::Language { at, ask } => {

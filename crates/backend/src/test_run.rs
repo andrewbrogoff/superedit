@@ -5,7 +5,7 @@
 //! Each tool can exit with 0 when no test ran.
 
 use crate::cargo_tests;
-use crate::environment::{self, Chosen, Environment, PYTHON};
+use crate::environment::{self, Environment, PYTHON};
 use crate::test_report::TestReport;
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN};
@@ -39,11 +39,11 @@ impl TestRun {
         folder: &Path,
         runner: TestRunner,
         scope: &TestScope,
-        chosen: &Chosen,
+        python: Option<&str>,
         cancelled: &dyn Fn() -> bool,
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
-        let (mut tool, variables) = find_runner(folder, runner, scope, chosen)?;
+        let (mut tool, variables) = find_runner(folder, runner, scope, python)?;
         let reporter = if runner == TestRunner::Node {
             let reporter = environment::node_reporter(folder, &tool, cancelled, &|event| tell(send, event));
             tool.args.push("--test".into());
@@ -160,7 +160,7 @@ fn find_runner(
     folder: &Path,
     runner: TestRunner,
     scope: &TestScope,
-    chosen: &Chosen,
+    python: Option<&str>,
 ) -> Result<(ToolCommand, Variables), Failure> {
     if runner != TestRunner::Pytest && *scope != TestScope::All {
         return Err(Failure::Failed("only pytest can run a part of the tests so far".into()));
@@ -181,7 +181,7 @@ fn find_runner(
             (find_or_explain("node", &[], hint)?, &[], Variables::default())
         }
         TestRunner::Pytest => {
-            let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;
+            let Environment { interpreter, variables, .. } = environment::python(folder, python)?;
             // The user's setting for Python is about the debugger, and names a whole command for that.
             let program = interpreter.map_or_else(|| find_on_path(PYTHON), Ok)?;
             let args = ["-m", "pytest"].into_iter().map(String::from).chain(selection(folder, scope)?).collect();

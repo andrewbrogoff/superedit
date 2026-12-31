@@ -23,22 +23,40 @@ pub fn wait_for_file(file: &Path, words: &str) {
 /// Closes a window that [`Fake::open`] has opened, and waits until the next one can find everything. The program itself waits only for five
 /// seconds, which a disk with much to do does not always keep.
 pub fn leave(screen: Screen, state_dir: &Path) {
+    let start = Instant::now();
+    while !has_marked(&screen, state_dir) {
+        assert!(start.elapsed().as_secs() < 60, "the opening mark never came");
+        thread::sleep(Duration::from_millis(5));
+        screen.cx.run_until_parked();
+    }
     screen.kill();
     wait_until_unmarked(state_dir);
+}
+
+/// An empty file can still be waiting for its first write. See the word before closing, unless the tabs are back already.
+pub fn has_marked(screen: &Screen, state_dir: &Path) -> bool {
+    screen.cx.read(|cx| screen.workspace.read(cx).is_back(cx)) || is_opening(state_dir)
 }
 
 /// Waits until it is written that all went well. This is the last thing of each write.
 pub fn wait_until_unmarked(state_dir: &Path) {
     let start = Instant::now();
-    while marks(state_dir).iter().any(|mark| fs::metadata(mark).unwrap().len() > 0) {
+    while is_opening(state_dir) {
         assert!(start.elapsed().as_secs() < 60, "the last write never came");
         thread::sleep(Duration::from_millis(5));
     }
 }
 
-/// The files that say "opening", one for each folder.
+fn is_opening(state_dir: &Path) -> bool {
+    marks(state_dir).iter().any(|mark| fs::metadata(mark).unwrap().len() > 0)
+}
+
+/// The files that say "opening", one for each window that can be opening a folder at the same time.
 pub fn marks(state_dir: &Path) -> Vec<PathBuf> {
-    fs::read_dir(state_dir.join("opening")).unwrap().map(|mark| mark.unwrap().path()).collect()
+    match fs::read_dir(state_dir.join("opening")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        entries => entries.unwrap().map(|mark| mark.unwrap().path()).collect(),
+    }
 }
 
 /// Opens a window in which the user can write a commit message. The answer about trust is on the disk already, so that nothing else has to

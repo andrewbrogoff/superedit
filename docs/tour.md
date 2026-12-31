@@ -26,8 +26,8 @@ They talk through two pipes, one for each direction. The interface does everythi
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, `open_last_folder` takes the one that was open last, and
    asks for one if that is gone. `bring_back` opens the tabs of the last time, the one in front first. Before the first of them is shown,
-   the folder is marked as "opening" in a small file, which stays locked until all are there in colour. A start that finds this mark without a lock
-   leaves the tabs closed, because one of them may have ended the program.
+   each window locks a small file for the folder and writes "opening". It clears its own mark when all the tabs are there in colour.
+   A start that finds a mark without a lock leaves the tabs closed, because one of them may have ended the program.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
    or the [`changes`](../crates/ui/src/changes.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
@@ -350,6 +350,8 @@ small window lists them. Each edit moves the places on the way back along with t
 4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
    [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start. A thread
    of its own writes it, so the click waits for nothing. `Workspace::keep` gives it the work, and says so if it fails.
+5. [`TerminalPanel::new`](../crates/ui/src/terminal_panel.rs) listens for changes to the theme. It tells every terminal the new colours,
+   because a program can ask for the background colour even while the panel is hidden.
 
 ## Getting unsaved text back after a crash
 
@@ -659,8 +661,8 @@ shows the other name is left alone, and so is all else that conda sets. It adds 
 - zsh finds our `.zshenv` through `ZDOTDIR`. That file gives `ZDOTDIR` back at once and reads the user's `.zshenv`. zsh reads all later files
   itself, so its history and completion files stay where they were. `sched` orders the folders once, just before the first prompt and
   after its hooks. So at that prompt our order also wins over a hook such as direnv's, and at the later ones the hook's order does.
-  If `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR`, the system may choose the folder of the user's settings from what it finds
-  there, and zsh starts as it always did. A file that one of them reads in turn is not looked at.
+  If `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR` outside a whole-line comment, the system may choose the folder of the user's
+  settings there, and zsh starts as it always did. A file that one of them reads in turn is not looked at.
 - fish gets the same as a command, with `-C`.
 
 Our files lie in the folder `superedit-` with the user's number, in `XDG_RUNTIME_DIR` or else where temporary files go. Nobody else may be
@@ -899,9 +901,10 @@ What the user chose for a language comes before all of that. [`environments`](..
 for each folder in `environments.json` of the state folder, and sends it with every `OpenFolder`, so a backend that was started again never
 starts a server with other tools. The bar asks with `Environment` what the language of the file in front uses. `offers` in `environment`
 answers on a thread of its own: what is used, or why it cannot be, and what else there is. The box is the `Picker` of "Going to a file".
-`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map that the servers, the
-debugger, the tests' Python and a new terminal read just before they start something, and `Language::chose` starts the server of that language again, also one that had
-failed too often or is still starting: `Inbox::wants_another_start` gives up a start that nobody wants any more. Only the newest
+`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map the servers and a new
+terminal read at startup. It sends the folder and its Python choice together to the debugger, so a queued program or test keeps the
+choice even if another folder opens. `Language::chose` starts the server of that language again, even if it failed too often or is
+still starting. `Inbox::wants_another_start` gives up a start that nobody wants any more. Only the newest
 `Environment` is answered. An older one ends as outdated, because it may not know the newest choice, and the interface asks again.
 The backend looks at the disk only when asked, so the interface asks again when a file changes that decides it, such as
 `rust-toolchain.toml`, `.venv` or the chosen program itself. If what was chosen is gone, the failure says so and how to choose again.

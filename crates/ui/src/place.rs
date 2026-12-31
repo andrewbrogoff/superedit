@@ -5,9 +5,9 @@
 //! first. `window.json` has what belongs to no folder. When a folder opens, every two seconds and at its end, the window hands over what
 //! the next start should find. The thread that writes knows best what is on the disk, so it finds out what of that is new.
 //!
-//! A tab can be the reason for a crash, and the next start would open it again. So each folder has a small file that says "opening" from
-//! before the first of its tabs comes back until all of them have their colours. Meanwhile the window locks it. A start that finds the word
-//! without a lock knows that nobody is opening the folder any more, and leaves the tabs closed.
+//! A tab can be the reason for a crash, and the next start would open it again. Each window locks a file for its folder that says
+//! "opening" from before the first of its tabs comes back until all of them have their colours. A start that finds the word without
+//! a lock knows that a window ended before then, and leaves the tabs closed.
 
 mod bounds;
 
@@ -137,19 +137,37 @@ struct OnDisk {
 }
 
 impl OnDisk {
-    /// Marks a folder as "opening", unless another window is opening it too. Returns whether a window has left the mark there that ended
-    /// before all was well. The system lets go of the locks of a program that ends.
+    /// Takes the first free mark for this folder. The system lets go of the locks of a program that ends, so a mark left without a
+    /// lock means that a window ended before all was well.
     fn mark(&mut self, state_dir: &Path, folder: &str) -> io::Result<bool> {
+        self.unmark()?; // This window can have opened another folder before.
         let marks = state_dir.join("opening");
         fs::create_dir_all(&marks)?;
-        let name = format!("{:016x}", Stamp::of(folder.as_bytes()));
-        let mut mark = File::options().write(true).create(true).truncate(false).open(marks.join(name))?;
-        if mark.try_lock().is_err() {
-            return Ok(false);
+        let mut path = marks.join(format!("{:016x}", Stamp::of(folder.as_bytes())));
+        let mut was_left = false;
+        // The files are emptied, never removed. A later window can have crashed even if the first file is empty.
+        for number in 1.. {
+            let mut options = File::options();
+            options.write(true).create(self.mark.is_none()).truncate(false);
+            let mut mark = match options.open(&path) {
+                Ok(file) => file,
+                Err(error) if self.mark.is_some() && error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(error),
+            };
+            path.set_extension(number.to_string());
+            match mark.try_lock() {
+                Err(fs::TryLockError::WouldBlock) => continue,
+                result => result?,
+            }
+            let left = mark.metadata()?.len() > 0;
+            was_left |= left;
+            if self.mark.is_none() {
+                mark.write_all(b"opening")?; // It only has to outlive the program, so there is no need to wait for the disk.
+                self.mark = Some(mark);
+            } else if left {
+                mark.set_len(0)?;
+            }
         }
-        let was_left = mark.metadata()?.len() > 0;
-        mark.write_all(b"opening")?; // This only has to outlive the program, so nobody waits until it is on the disk.
-        self.mark = Some(mark);
         Ok(was_left)
     }
 
