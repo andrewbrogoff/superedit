@@ -226,7 +226,8 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
-   up the widths of all letters and words, which says where each piece starts. Only the pieces in view get to `lay_out_line`.
+   up the widths of all letters and words, which says where each piece starts. If one grapheme is longer than a piece, the editor
+   measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_line`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
@@ -763,7 +764,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. `end_now` removes the tab,
    or asks about the texts before it removes the window. After "End" it does not wait for a save that is under way.
 4. "Cancel" also ends a check that has begun under the question. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`.
-   Starting a shell or sending it input calls `keep_terminal`. This cancels a check for that tab or the window. Another tab may still close.
+   Starting a shell, composing text or sending input calls `keep_terminal`. This cancels a check for that tab or the window. Another tab may still close.
    Checking whether a terminal tab can close cancels a window close that was waiting for a save.
 
 ## From the output of a program to a picture of it

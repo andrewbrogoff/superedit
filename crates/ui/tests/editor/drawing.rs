@@ -103,6 +103,26 @@ proptest! {
 }
 
 #[test]
+fn one_oversized_grapheme_is_drawn_as_one_sign_and_keeps_its_bytes() {
+    let ordinary = "x".repeat(4096);
+    assert!(rows(&paint(&ordinary, None, WIDTH))[0].starts_with(" 1  xxxxx"));
+    let letter = format!("e{}", "\u{301}".repeat(8192));
+    let text = format!("a{letter}b");
+    assert_eq!(rows(&paint(&text, None, WIDTH)), [" 1  a�b"]);
+    let mut screen = Screen::open(&format!("a|{letter}b"));
+    screen.press("right").shows(&format!("a{letter}|b"));
+    assert_eq!(screen.carets(), [(0, 2)]);
+    screen.click(screen.place(0, 1.1), Modifiers::none()).shows(&format!("a|{letter}b"));
+    screen.click(screen.place(0, 1.9), Modifiers::none()).shows(&format!("a{letter}|b"));
+    assert_eq!(screen.text(), text);
+    assert_eq!(rows(&paint(&letter, None, WIDTH)), [" 1  �"]);
+    // U+0600 joins the next letter, even if that letter is plain ASCII.
+    let prefixed = format!("{}e\u{301}", "\u{600}".repeat(2047));
+    assert_eq!(prefixed.graphemes(true).count(), 1);
+    assert_eq!(rows(&paint(&prefixed, None, WIDTH)), [" 1  �"]);
+}
+
+#[test]
 fn the_end_of_a_very_long_line_is_drawn_like_that_of_a_short_one() {
     let end = |start: &str, count: usize| {
         let text = format!("{start}{}\t😀 \"é\" 1", "a = 1; ".repeat(count));
@@ -480,7 +500,7 @@ fn no_piece_ends_inside_an_emoji() {
         Screen::open(&format!("|{text}")).press("end").shows(&format!("{text}|"));
     }
 
-    // The prefix puts the second cut inside a flag. Only then is the offset relative to an earlier cut.
+    // The prefix puts the first proposed cut inside a flag, so the next piece starts a few bytes earlier.
     let (_, flag) = real_glyphs("🇩🇪");
     let (glyphs, _) = real_glyphs(&format!("é{}", "🇩🇪".repeat(2050)));
     assert_eq!(glyphs.iter().filter(|glyph| glyph.character == flag).count(), 2050);

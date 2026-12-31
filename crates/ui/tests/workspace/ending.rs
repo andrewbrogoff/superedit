@@ -616,23 +616,29 @@ fn a_new_shell_does_not_keep_another_tab_open() {
 #[test]
 fn who_goes_on_typing_in_a_terminal_does_not_want_it_to_close() {
     for button in [Some("button:Close bash 2"), None] {
-        for with_key in [true, false] {
+        for input in ["key", "commit", "preedit"] {
             let mut story = Story::new();
             story.fake.state().is_stuck = true;
             assert!(!story.close(button));
-            if with_key {
+            if input == "key" {
                 story.screen.press("enter");
             } else {
                 let workspace = story.screen.workspace.clone();
                 let write = |window: &mut Window, cx: &mut App| {
-                    workspace.update(cx, |system, cx| system.replace_text_in_range(None, "你", window, cx));
+                    workspace.update(cx, |system, cx| {
+                        if input == "preedit" {
+                            system.replace_and_mark_text_in_range(None, "nǐ", None, window, cx);
+                        } else {
+                            system.replace_text_in_range(None, "你", window, cx);
+                        }
+                    });
                 };
                 story.screen.cx.update(write);
             }
             story.answer_check(&[]);
-            assert!(story.screen.is_open() && !story.was_stopped(1), "{button:?} {with_key}");
+            assert!(story.screen.is_open() && !story.was_stopped(1), "{button:?} {input}");
             story.screen.wait(5000);
-            assert!(!story.screen.sees("words"), "{button:?} {with_key}");
+            assert!(!story.screen.sees("words"), "{button:?} {input}");
         }
     }
 
@@ -642,6 +648,16 @@ fn who_goes_on_typing_in_a_terminal_does_not_want_it_to_close() {
     story.screen.press("enter");
     story.answer_check(&[]);
     assert!(story.was_stopped(0) && !story.was_stopped(1), "it was typed in the other one");
+
+    let mut story = Story::new();
+    story.fake.state().is_stuck = true;
+    assert!(!story.close(Some("button:Close bash 2")));
+    let workspace = story.screen.workspace.clone();
+    story.screen.cx.update(|window, cx| {
+        workspace.update(cx, |system, cx| system.replace_and_mark_text_in_range(None, "", None, window, cx));
+    });
+    story.answer_check(&[]);
+    assert!(story.was_stopped(1), "clearing the preedit is not typing");
 }
 
 /// The same while the window only waits for a save.

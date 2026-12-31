@@ -38,7 +38,7 @@ struct Piece {
 impl Line {
     /// Finds the place of each character. `looks` has one entry for each byte of `text`.
     pub fn new(text: String, looks: &[Look], window: &Window) -> Self {
-        Self::with_cuts(text, looks, &[(0, px(0.0))], window)
+        Self::with_cuts(text, looks, &[], window)
     }
 
     /// The same for a text of which it is known already where some parts start: at which byte, and how far from the left.
@@ -46,11 +46,15 @@ impl Line {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let mut pieces = Vec::new();
+        let measured = !cuts.is_empty();
+        let cuts = if measured { cuts } else { &[(0, px(0.0))] };
         let ends = cuts.iter().skip(1).map(|cut| cut.0).chain([text.len()]);
         for (&(mut start, mut x), end) in cuts.iter().zip(ends) {
             for piece in text[start..end].split('\t') {
-                let runs = runs(piece, &looks[start..], &style);
-                let shaped = window.text_system().shape_line(piece.to_owned().into(), font_size, &runs, None);
+                // Keep the original byte offsets for hit testing, even when one sign stands for a whole piece.
+                let shown = if measured { crate::long_line::shown(piece) } else { piece };
+                let runs = runs(shown, &looks[start..], &style);
+                let shaped = window.text_system().shape_line(shown.to_owned().into(), font_size, &runs, None);
                 let width = shaped.width();
                 pieces.push(Piece { start, x, shaped });
                 start += piece.len() + 1;
