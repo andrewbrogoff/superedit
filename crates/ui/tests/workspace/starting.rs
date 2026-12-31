@@ -129,6 +129,86 @@ fn renaming_the_last_script_changes_what_starts_again() {
 }
 
 #[test]
+fn starting_a_closed_script_waits_for_its_pending_rename() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press(START);
+    ran(&fake, &mut screen, "main.py");
+    screen.click("close:main.py").click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
+    screen.press(START);
+    assert!(fake.debugging().is_empty());
+    fake.work(&mut screen);
+    assert_eq!(started(&fake), path("renamed.py"));
+}
+
+#[test]
+fn the_program_chosen_from_a_question_follows_a_rename_too() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
+    screen.click("program:main.py");
+    fake.work(&mut screen);
+    screen.click("button:Debug main.py");
+    fake.work(&mut screen);
+    assert_eq!(started(&fake), path("renamed.py"));
+}
+
+#[test]
+fn a_file_dialog_answer_keeps_the_program_behind_an_open_question() {
+    for restart in [false, true] {
+        let (fake, mut screen) = open(&["main.py"]);
+        if restart {
+            screen.press(START);
+            assert_eq!(started(&fake), path("main.py"));
+            runs(&fake, &mut screen);
+        }
+        screen.click("program:main.py").click("button:Choose a file…");
+        if restart {
+            screen.press(START);
+            fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+        } else {
+            screen.click("program:main.py");
+        }
+        pick(&mut screen, Some(path("tool").into()));
+        assert_eq!(started(&fake), path("tool"));
+        runs(&fake, &mut screen);
+        if !restart {
+            screen.click("button:Debug main.py");
+        }
+        screen.click("button:Stop and start again");
+        assert_eq!(fake.debugging(), [DebugRequest::Stop, launch_of("main.py", &[])]);
+    }
+}
+
+#[test]
+fn a_rename_that_finishes_during_the_restart_question_changes_what_starts() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press(START);
+    assert_eq!(started(&fake), path("main.py"));
+    runs(&fake, &mut screen);
+    screen.click("tree:main.py").press("shift-f6").type_text("renamed").press("enter").press(START);
+    fake.work(&mut screen);
+    screen.click("button:Stop and start again");
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [DebugRequest::Stop, launch_of("renamed.py", &[])]);
+}
+
+#[test]
+fn a_rename_can_start_while_the_built_programs_time_is_being_checked() {
+    let (fake, mut screen) = open(&["tool", "main.rs"]);
+    screen.press(START);
+    pick(&mut screen, Some(path("tool").into()));
+    ran(&fake, &mut screen, "tool");
+    screen.click("tree:tool").press("shift-f6").type_text("renamed");
+    for key in [START, "enter"] {
+        let key = gpui::Keystroke::parse(crate::screen::on_this_system(key).leak()).unwrap();
+        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    }
+    screen.cx.run_until_parked();
+    assert_eq!(fake.debugging(), []);
+    fake.work(&mut screen);
+    assert_eq!(started(&fake), path("renamed"));
+}
+
+#[test]
 fn renaming_a_folder_changes_the_built_program_in_the_chooser() {
     let fake = Fake::with_files(&[("bin/tool", ""), ("bin.py", "")]);
     let mut screen = fake.open(&empty_folder("starting"));

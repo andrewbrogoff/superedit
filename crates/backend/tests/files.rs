@@ -587,6 +587,36 @@ fn a_folder_gets_its_new_name_although_a_program_reads_in_it_for_a_moment() {
     assert_eq!(fs::read_to_string(to.join("file")).unwrap(), "mine");
 }
 
+#[cfg(windows)]
+#[test]
+fn moving_an_entry_does_not_require_read_access_to_it() {
+    let root = empty_folder("move-without-read-access");
+    let (from, to) = (root.join("from"), root.join("to"));
+    fs::write(&from, "mine").unwrap();
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    let (unreadable, _) = winsafe::HFILE::CreateFile(
+        &text_of(&from),
+        winsafe::co::GENERIC::READ,
+        Some(winsafe::co::FILE_SHARE::WRITE | winsafe::co::FILE_SHARE::DELETE),
+        None,
+        winsafe::co::DISPOSITION::OPEN_EXISTING,
+        Default::default(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(fs::File::open(&from).is_err());
+    assert_eq!(backend.ask(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![] }), Ok(Response::Done));
+    assert!(matches!(
+        backend.ask(Request::CheckMove { from: text_of(&from), to: text_of(&to) }),
+        Ok(Response::Identity(_))
+    ));
+    drop(unreadable);
+    assert_eq!(fs::read_to_string(to).unwrap(), "mine");
+}
+
 #[test]
 fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     let root = empty_folder("names");
@@ -636,13 +666,39 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     assert_eq!(fs::read(path("src/A")).unwrap(), b"mine");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hard_link_in_another_folder_cannot_be_a_case_change() {
+    let root = empty_folder("case change across folders");
+    fs::create_dir(root.join("first")).unwrap();
+    fs::create_dir(root.join("second")).unwrap();
+    let from = root.join("first/a");
+    let to = root.join("second/A");
+    fs::write(&from, "mine").unwrap();
+    fs::hard_link(&from, root.join("second/a")).unwrap();
+    let case_insensitive = to.exists();
+    if !case_insensitive {
+        fs::hard_link(&from, &to).unwrap();
+    }
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    let answer = backend.ask(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![] });
+    assert!(is_failure_about(&answer, "exist"), "{answer:?}");
+    assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(&to).unwrap(), "mine");
+    assert_eq!(names_in(&root.join("second")), if case_insensitive { vec!["a"] } else { vec!["A", "a"] });
+}
+
 #[cfg(windows)]
 #[test]
 fn a_blocked_move_rechecks_the_open_files_before_trying_again() {
     use std::os::windows::fs::OpenOptionsExt;
     let root = empty_folder("moving-open-file");
-    let (from, to) = (root.join("from"), root.join("to"));
+    let from = root.join("from");
+    let destination = root.join("destination");
+    let to = destination.join("to");
     fs::create_dir(&from).unwrap();
+    fs::create_dir(&destination).unwrap();
     let file = from.join("open");
     fs::write(&file, "mine").unwrap();
     let (mut backend, _end) = Interface::with_backend();
@@ -653,6 +709,7 @@ fn a_blocked_move_rechecks_the_open_files_before_trying_again() {
     let reader = fs::File::options().read(true).share_mode(3).custom_flags(flags).open(&from).unwrap();
     let id = backend.request(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![text_of(&file)] });
     backend.wait_for(|event| matches!(event, protocol::Event::Moving { id: of, .. } if *of == id));
+    assert!(fs::rename(&destination, root.join("other-destination")).is_err());
     fs::rename(file, from.join("other")).unwrap();
     let answer = backend.answer(id);
     drop(reader);
@@ -715,9 +772,9 @@ fn naming_on_unix_allows_its_own_names() {
     assert_eq!(backend.ask(Request::Move { from, to, open: vec![] }), Ok(Response::Done));
 }
 
-/// Also run with the parent of this project on SSHFS with hard links disabled.
+/// Also run on a disk without exclusive rename: it must refuse the move and leave both names alone.
 #[test]
-fn renaming_does_not_need_hard_links_or_replace_an_existing_name() {
+fn renaming_never_replaces_an_existing_name() {
     let root = empty_folder("rename disk/project");
     let (mut backend, end) = Interface::with_backend();
     backend.open(&root, false);
@@ -729,7 +786,15 @@ fn renaming_does_not_need_hard_links_or_replace_an_existing_name() {
     fs::write(name("file"), "other").unwrap();
     assert!(backend.ask(rename("source", "taken")).is_err());
     assert!(backend.ask(rename("source/file", "file")).is_err());
-    assert_eq!(backend.ask(rename("source", "folder")), Ok(Response::Done));
+    let answer = backend.ask(rename("source", "folder"));
+    if is_failure_about(&answer, "cannot rename a file without the risk of replacing another one") {
+        assert_eq!(fs::read_to_string(name("source/file")).unwrap(), "text");
+        assert!(!root.join("folder").exists());
+        assert_eq!(fs::read_to_string(name("file")).unwrap(), "other");
+        backend.end(end);
+        return;
+    }
+    assert_eq!(answer, Ok(Response::Done));
     assert_eq!(backend.ask(rename("folder/file", "moved")), Ok(Response::Done));
     assert_eq!(fs::read_to_string(name("moved")).unwrap(), "text");
     assert_eq!(fs::read_to_string(name("file")).unwrap(), "other");
@@ -765,44 +830,4 @@ fn a_relative_link_can_change_its_name_but_not_its_folder() {
     }
     assert!(is_failure_about(&backend.ask(move_folder("sub/gone")), "cannot be checked"));
     assert_eq!(backend.ask(move_folder("sub/target")), Ok(Response::Done));
-}
-
-/// Also run on SSHFS, where the new name has to be reserved before the rename.
-#[cfg(unix)]
-#[test]
-fn an_append_at_the_new_name_only_reaches_the_moved_file() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    let root = empty_folder("rename disk/append");
-    let (mut backend, end) = Interface::with_backend();
-    backend.open(&root, false);
-    let from = root.join("old");
-    for number in 0..20 {
-        fs::write(&from, "text").unwrap();
-        fs::set_permissions(&from, fs::Permissions::from_mode(0o640)).unwrap();
-        let to = root.join(number.to_string());
-        let id = backend.request(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![] });
-        let start = Instant::now();
-        let opened = loop {
-            let opened = fs::OpenOptions::new().append(true).open(&to);
-            if !matches!(&opened, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
-                break opened;
-            }
-            assert!(start.elapsed() < support::PATIENCE);
-        };
-        assert_eq!(backend.answer(id), Ok(Response::Done));
-        assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o640);
-        match opened {
-            Ok(mut file) => {
-                file.write_all(b"!").unwrap();
-                drop(file);
-                assert_eq!(fs::read_to_string(to).unwrap(), "text!");
-            }
-            Err(error) => {
-                assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-                assert_eq!(fs::read_to_string(to).unwrap(), "text");
-            }
-        }
-    }
-    backend.end(end);
 }

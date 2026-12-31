@@ -2,6 +2,7 @@
 
 use crate::backend::Asked;
 use crate::button::floating;
+use crate::debugger::State;
 use crate::document::{explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, LeavePanel, OpenSelected, shortcut};
@@ -239,6 +240,10 @@ impl Workspace {
             }
             let input = self.tree.input.take().unwrap();
             if let Some(from) = input.from.clone() {
+                // Drop the timestamp check and repeat it with the names we have after the move.
+                if matches!(self.debugger.state, State::Checking(_)) {
+                    self.debugger.state = State::Saving;
+                }
                 self.tree.moving =
                     Some(Moving { from, to: path, input, acts: self.acts, request: None, identity: None });
                 self.try_move(cx);
@@ -327,14 +332,26 @@ impl Workspace {
             result == Ok(Response::Done)
         };
         if worked {
+            if self.debugger.has_debugger() {
+                self.debugger.started.moves.push((pending.from.clone(), pending.to.clone()));
+            }
             if let Some(moves) = &mut self.test_panel.moves {
                 moves.push((pending.from.clone(), pending.to.clone()));
             }
             self.files.recent.retain(|path| !Path::new(path).starts_with(&pending.to));
             self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&pending.to));
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
-            let programs = self.debugger.last.iter_mut().chain(&mut self.debugger.built);
-            for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()).chain(programs) {
+            let programs =
+                self.debugger.last.iter_mut().chain(&mut self.debugger.built).chain(&mut self.debugger.choices);
+            for path in self
+                .files
+                .recent
+                .iter_mut()
+                .chain(way_back)
+                .chain(self.place.paths())
+                .chain(programs)
+                .chain(self.paused.source_paths())
+            {
                 if let Some(new) = destination(path) {
                     *path = new;
                 }
@@ -385,7 +402,7 @@ impl Workspace {
             self.retry_name(pending.input, pending.acts, error, window, cx);
         }
         self.sync_now(cx);
-        cx.notify();
+        self.go_on_starting(window, cx); // Even a closed script may have been waiting for its name.
     }
 
     pub(crate) fn show_entry(&mut self, path: &str, cx: &mut Context<Self>) {

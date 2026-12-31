@@ -28,14 +28,12 @@ exclude_re = [
     # An opening would have to have exactly the timestamp of the later write on the background thread.
     'replace > with >= in OnDisk::write_folder$',
     # No two of these flags share a bit.
-    'replace \| with \^ in Place::create_with_mode$',
+    'replace \| with \^ in Place::create$',
     # The file that this flag is for gets no text here.
-    'names\.rs:\d+:68: replace \| with & in Place::create_with_mode$',
+    'names\.rs:\d+:68: replace \| with & in Place::create$',
     # Only a disk that does not tell capitals apart, as on macOS, gets past the last of these conditions.
     'in Place::change_case$',
     'Place::listed',
-    # Every disk that the tests can use on Linux has an exclusive rename. The tests were run by hand on SSHFS, which has none.
-    'Place::rename_without_exclusive',
     # Then the terminals are ended at once from here too, and not only if the backend is frozen. What happens to them is the same.
     'replace >= with < in Guard::run$',
     # This is only looked at on Windows, and the breaks are tried on Linux.

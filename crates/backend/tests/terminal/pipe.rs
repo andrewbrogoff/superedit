@@ -486,14 +486,20 @@ fn late_window() {
     #[cfg(target_os = "linux")]
     {
         resume_after_exit(1536);
-        // With no buffered tail, a full window can look like a quiet terminal. Keep the device open past the shell.
-        let mut window = Window::open("quiet-while-full");
-        let id = exit_before_receipts(
-            &mut window,
-            "exec 3<&0; setsid sh -c ': > ready; exec cat' <&3 & while ! test -e ready; do :; done",
-        );
-        assert_eq!(window.finish(id), ended(7));
-        window.close();
+        // Keep the device open silently after the last byte. Reaching the limit does not prove any output was lost.
+        for (bytes, reason) in
+            [(0, ""), ((1 << 20) - 1, ""), (1 << 20, "Terminal output reached the 1 MiB shutdown limit")]
+        {
+            let mut window = Window::open("quiet-while-full");
+            let job = format!(
+                "exec 3<&0; setsid sh -c ': > ready; head -c {bytes} /dev/zero; exec cat' <&3 & while ! test -e ready; do :; done"
+            );
+            let id = exit_before_receipts(&mut window, &job);
+            let before = window.shells[&id].received;
+            assert_eq!(window.finish(id), (Some(7), reason.into()));
+            assert_eq!(window.shells[&id].received - before, bytes);
+            window.close();
+        }
 
         // Fill the shutdown buffer before leaving the session. The detached writer gets no second allowance.
         let mut window = Window::open("flood-while-full");
@@ -504,7 +510,7 @@ fn late_window() {
         let before = window.shells[&id].received;
         let (code, reason) = window.finish(id);
         assert_eq!(code, Some(7));
-        assert!(reason.contains("left out"), "{reason}");
+        assert!(reason.contains("1 MiB"), "{reason}");
         assert_eq!(window.shells[&id].received - before, 1 << 20);
         window.close();
     }
@@ -1153,7 +1159,7 @@ fn held_open() {
             "exec 3<&0; setsid sh -c ': > {program}; exec {program}' <&3 & while ! test -e {program}; do :; done; echo LAST; exit 4"
         ));
         let (code, reason) = window.finish(id);
-        assert_eq!((code, reason.contains("left out")), (Some(4), program == "yes"), "{reason}");
+        assert_eq!((code, reason.contains("1 MiB")), (Some(4), program == "yes"), "{reason}");
         assert!(program == "cat" || window.shells[&id].received >= 1 << 20);
         assert!(String::from_utf8_lossy(&window.shells[&id].output).contains("LAST"));
     }
