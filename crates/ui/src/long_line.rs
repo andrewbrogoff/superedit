@@ -71,24 +71,33 @@ impl Measured {
     }
 }
 
-/// Finds a place at or before a byte where a line can be cut without a change to what is drawn. `last` is where it was cut before.
-fn cut_before(text: &str, last: usize, at: usize) -> usize {
-    let at = text.floor_char_boundary(at);
+/// Only a single grapheme can exceed the limit. Use the same sign for measuring and drawing it.
+pub(crate) fn shown(piece: &str) -> &str {
+    if piece.len() > PIECE { "�" } else { piece }
+}
+
+/// Finds the end of the first piece, starting at a known grapheme boundary.
+fn first_piece(text: &str) -> usize {
+    if text.len() <= PIECE {
+        return text.len();
+    }
+    let at = text.floor_char_boundary(PIECE);
     let near = text.floor_char_boundary(at.saturating_sub(LONGEST));
-    // A plain character is never joined with what is before it. Best is a letter: a piece that begins with an Arabic one would be drawn
-    // from right to left.
+    // Prefer a letter so the piece is drawn left to right. Even ASCII can have a prefix that belongs to it.
     let near_bytes = &text.as_bytes()[near..at];
     let mut plain = [u8::is_ascii_alphabetic, u8::is_ascii].iter().filter_map(|kind| near_bytes.iter().rposition(kind));
-    if let Some(plain) = plain.next() {
-        return near + plain;
-    }
+    let at = plain.next().map_or(at, |plain| near + plain);
     // Two letters make a flag. Which ones belong together, only a known start tells.
-    let text = &text[last..];
-    let mut cursor = GraphemeCursor::new(at - last, text.len(), true);
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
     if cursor.is_boundary(text, 0) == Ok(true) {
         at
     } else {
-        last + cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+        // A run of combining marks can fill the line. Pass the whole grapheme once instead of looking back from every cut.
+        match cursor.prev_boundary(text, 0).expect("the whole text is here") {
+            Some(0) => text.graphemes(true).next().expect("the text exceeds one piece").len(),
+            Some(end) => end,
+            None => unreachable!("the cursor is after the start"),
+        }
     }
 }
 
@@ -105,15 +114,18 @@ fn stands_alone(character: char) -> bool {
 impl Widths {
     /// Finds the pieces of a line that starts at an offset. This takes some milliseconds if it is as long as a document can be.
     pub fn measure(&mut self, text: &str, start: usize, window: &Window) -> Measured {
-        let mut pieces = vec![(start, 0.0)];
+        let mut pieces = Vec::new();
         let (mut last, mut width) = (0, 0.0);
-        for at in (PIECE..text.len()).step_by(PIECE) {
-            let cut = cut_before(text, last, at);
-            width = self.end_of(&text[last..cut], width, window);
-            pieces.push((start + cut, width));
+        loop {
+            pieces.push((start + last, width));
+            let cut = last + first_piece(&text[last..]);
+            width = self.end_of(shown(&text[last..cut]), width, window);
+            if cut == text.len() {
+                break;
+            }
+            assert_ne!(cut, last, "each piece must advance by at least one grapheme");
             last = cut;
         }
-        let width = self.end_of(&text[last..], width, window);
         Measured { line: start..start + text.len(), pieces, width }
     }
 

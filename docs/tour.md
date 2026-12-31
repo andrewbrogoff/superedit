@@ -27,8 +27,8 @@ They talk through two pipes, one for each direction. The interface does everythi
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, `open_last_folder` takes the one that was open last, and
    asks for one if that is gone. `bring_back` opens the tabs of the last time, the one in front first. Before the first of them is shown,
-   the folder is marked as "opening" in a small file, which stays locked until all are there in colour. A start that finds this mark without a lock
-   leaves the tabs closed, because one of them may have ended the program.
+   each window locks a small file for the folder and writes "opening". It clears its own mark when all the tabs are there in colour.
+   A start that finds a mark without a lock leaves the tabs closed, because one of them may have ended the program.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
    or the [`changes`](../crates/ui/src/changes.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
@@ -286,7 +286,8 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
-   up the widths of all letters and words, which says where each piece starts. Only the pieces in view get to `lay_out_line`.
+   up the widths of all letters and words, which says where each piece starts. If one grapheme is longer than a piece, the editor
+   measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_line`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
@@ -451,6 +452,8 @@ small window lists them. Each edit moves the places on the way back along with t
 4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
    [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start. A thread
    of its own writes it, so the click waits for nothing. `Workspace::keep` gives it the work, and says so if it fails.
+5. [`TerminalPanel::new`](../crates/ui/src/terminal_panel.rs) listens for changes to the theme. It tells every terminal the new colours,
+   because a program can ask for the background colour even while the panel is hidden.
 
 ## Getting unsaved text back after a crash
 
@@ -612,6 +615,8 @@ What a recording does:
    Once a history has reached 1 GB, this needs Git 2.31 or newer.
 4. `commit` makes a commit of that, unless everything is as it was.
 5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version. They refuse like `record` if a link has moved.
+   [`changes`](../crates/git/src/records.rs) reads the modes, object names and status separately from the file names.
+   A rename takes two names. The old one still counts when deciding which deletion came last.
    `versions` leaves out what holds the text that the window sent along, a version in which only the right to run the file has changed, and
    where a link led, because the window shows the text of the file behind it. A file behind a link, also one to a folder, has no list.
    If nothing is left, `why_not` says whether the file is outside the folder or a link, whether Git ignores it and by which rule, or whether it is
@@ -724,7 +729,8 @@ The tests take the place of a debugged program, in the window and in the backend
    For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
-   `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
+   `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`. It refuses paths outside
+   the open folder and paths containing `[` or `::`, since pytest would read those as part of a test selection.
    For Node, `TestSelection::for_runner` joins names with spaces only at the suite boundaries that the syntax tree or the reporter gave.
    `node_selection` trims the full name as JavaScript does and escapes it for a pattern. Node takes the path for a pattern too, so its signs are escaped.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
@@ -760,6 +766,7 @@ The tests take the place of a debugged program, in the window and in the backend
    so a test that a helper has made is listed under the first file that is not over. When no calling file is known, as with `--test-isolation=none`,
    the reporter sends `UnknownCaller` before the result. The panel then repeats the original selection for any row.
    A file that ends itself early can stay the first one until the next has its end. The final summary also counts files passed without tests. These get their own rows.
+   A failed TODO suite is an expected failure. Suites do not count as test cases in Node's summaries.
    A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
    uses workers, the file summaries too, before the reporter writes `End`.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
@@ -842,8 +849,8 @@ shows the other name is left alone, and so is all else that conda sets. It adds 
 - zsh finds our `.zshenv` through `ZDOTDIR`. That file gives `ZDOTDIR` back at once and reads the user's `.zshenv`. zsh reads all later files
   itself, so its history and completion files stay where they were. `sched` orders the folders once, just before the first prompt and
   after its hooks. So at that prompt our order also wins over a hook such as direnv's, and at the later ones the hook's order does.
-  If `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR`, the system may choose the folder of the user's settings from what it finds
-  there, and zsh starts as it always did. A file that one of them reads in turn is not looked at.
+  If `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR` outside a whole-line comment, the system may choose the folder of the user's
+  settings there, and zsh starts as it always did. A file that one of them reads in turn is not looked at.
 - fish gets the same as a command, with `-C`.
 
 Our files lie in the folder `superedit-` with the user's number, in `XDG_RUNTIME_DIR` or else where temporary files go. Nobody else may be
@@ -910,8 +917,13 @@ Text comes from the system through `replace_text_in_range`, as in the editor. Un
 The program may have asked in output that is not read yet, so `Terminal::newest_mode` waits until it is. Nothing else on the window's thread waits for that of a terminal. It usually takes
 about a millisecond, because the backend sends only 256 KiB ahead, and never more than `LONGEST_WAIT`. After that nothing is pasted, and a question says so, which also catches an Enter that was meant for the text. A key that comes meanwhile waits in the queue of the system.
 All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
-`type_in_terminal` also scrolls to the end. What the mouse does is in [`mouse`](../crates/ui/src/terminal_panel/mouse.rs). It only tells the thread which cell is meant, with `Terminal::change`, and the next picture shows
-what came of it. The thread supplies the selected text. A new copy or cut cancels the pending clipboard task, even across views.
+`type_in_terminal` also scrolls to the end. On a press or drag, [`mouse`](../crates/ui/src/terminal_panel/mouse.rs) sends the cell
+and the picture the user saw to the terminal thread. `painted_point` follows the row into history, even when the history is full,
+and checks for a row that stayed put. A press on replaced or ambiguous text selects nothing. If the program printed more
+before a drag reached the thread, `check_span` checks the visible rows between the two ends too. A word or line may have
+grown below the old picture. Only text already selected there can stay, because `watch_selection` has checked it.
+The thread supplies the selected text.
+A new copy or cut cancels the pending clipboard task, even across views.
 The Linux primary selection has its own task. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
 Switching or closing the active terminal ends the drag. A scrollbar thumb that fills its track stays still.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
@@ -948,7 +960,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. `end_now` removes the tab,
    or asks about the texts before it removes the window. After "End" it does not wait for a save that is under way.
 4. "Cancel" also ends a check that has begun under the question. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`.
-   Starting a shell or sending it input calls `keep_terminal`. This cancels a check for that tab or the window. Another tab may still close.
+   Starting a shell, composing text or sending input calls `keep_terminal`. This cancels a check for that tab or the window. Another tab may still close.
    Checking whether a terminal tab can close cancels a window close that was waiting for a save.
 
 ## From the output of a program to a picture of it
@@ -1097,9 +1109,12 @@ What the user chose for a language comes before all of that. [`environments`](..
 for each folder in `environments.json` of the state folder, and sends it with every `OpenFolder`, so a backend that was started again never
 starts a server with other tools. The bar asks with `Environment` what the language of the file in front uses. `offers` in `environment`
 answers on a thread of its own: what is used, or why it cannot be, and what else there is. The box is the `Picker` of "Going to a file".
-`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map that the servers, the
-debugger, the tests' Python and a new terminal read just before they start something, and `Language::chose` starts the server of that language again, also one that had
-failed too often or is still starting: `Inbox::wants_another_start` gives up a start that nobody wants any more. Only the newest
+`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map shared by
+tool searches and new terminals. Each folder opening gets a fresh map so a search or shell still starting keeps the old folder's
+choices. The dispatcher sends a snapshot of those choices with each folder opening or choice change to the language servers,
+so a queued start uses the choices of its folder. It sends the folder and its Python choice together to the debugger, so a queued
+program or test keeps the choice even if another folder opens. `Language::chose` starts the server of that language again, even if it
+failed too often or is still starting. `Inbox::wants_another_start` gives up a start that nobody wants any more. Only the newest
 `Environment` is answered. An older one ends as outdated, because it may not know the newest choice, and the interface asks again.
 The backend looks at the disk only when asked, so the interface asks again when a file changes that decides it, such as
 `rust-toolchain.toml`, `.venv` or the chosen program itself. If what was chosen is gone, the failure says so and how to choose again.

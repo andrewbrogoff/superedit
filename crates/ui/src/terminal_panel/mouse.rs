@@ -1,18 +1,18 @@
 //! Scrolling back in a terminal, selecting its text and copying it.
 //!
-//! The thread of the terminal has the rows, so it also knows what is selected and how far the user has scrolled back. The window only tells it
-//! where the mouse is, in cells, and sees in the next picture what came of it.
+//! The terminal thread owns the rows and the selection. The window tells it which cell the mouse is over and which picture it drew.
 
 use super::{Tab, drawing};
 use crate::keys::Copy;
 use crate::mouse::{SCROLL_INTERVAL, beyond};
-use crate::terminal::{Screen, Scroll, TermMode};
+use crate::terminal::{Picture, Screen, Scroll, TermMode};
 use crate::workspace::Workspace;
 use gpui::{
     App, ClipboardItem, Context, Entity, Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollEvent, Task, Window, px,
 };
 use std::mem::replace;
+use std::sync::Arc;
 
 /// The left button is down.
 pub(crate) struct Drag {
@@ -42,20 +42,23 @@ impl Workspace {
         }
     }
 
-    pub(super) fn press_mouse_in_terminal(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn press_mouse_in_terminal(
+        &mut self,
+        id: u64,
+        picture: &Arc<Picture>,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
         let (grid, pointer) = (self.terminals.grid, event.position);
-        let Some(tab) = self.front() else { return };
-        let thumb = grid.thumb(&tab.terminal.picture());
+        let Some(tab) = self.front().filter(|tab| tab.id == id) else { return };
+        let thumb = grid.thumb(picture);
         let held = match thumb.filter(|thumb| pointer.x >= thumb.left()) {
             Some(thumb) if thumb.contains(&pointer) => Held::Thumb(pointer.y - thumb.top()),
             Some(thumb) => Held::Thumb(thumb.size.height / 2.0),
             None => {
                 let (place, clicks, extends) = (grid.place_at(pointer), event.click_count, event.modifiers.shift);
-                tab.terminal.change(move |screen| {
-                    if !extends || !screen.extend_selection(place) {
-                        screen.select(clicks, place);
-                    }
-                });
+                let picture = picture.clone();
+                tab.terminal.change(move |screen| screen.press(&picture, clicks, place, extends));
                 Held::Text
             }
         };
@@ -68,21 +71,23 @@ impl Workspace {
             }
         });
         self.terminals.drag = Some(Drag { held, pointer, _scrolling: scrolling });
-        self.drag_in_terminal(pointer);
+        self.drag_in_terminal(pointer, picture);
     }
 
     /// Makes the selection or the scrollbar reach to the mouse.
-    fn drag_in_terminal(&mut self, pointer: Point<Pixels>) {
+    fn drag_in_terminal(&mut self, pointer: Point<Pixels>, picture: &Arc<Picture>) {
         let Some(drag) = &mut self.terminals.drag else { return };
         let last = replace(&mut drag.pointer, pointer);
         let (held, grid) = (drag.held, self.terminals.grid);
         match held {
             // While the mouse is still at the same place, only the text may have moved, and nobody has selected that.
             Held::Text if grid.place_at(last) == grid.place_at(pointer) => {}
-            Held::Text => self.select_to(pointer),
+            Held::Text => {
+                let (place, picture) = (grid.place_at(pointer), picture.clone());
+                self.change_front(move |screen| screen.drag(&picture, place));
+            }
             Held::Thumb(grabbed) => {
-                let Some(picture) = self.front().map(|tab| tab.terminal.picture()) else { return };
-                let Some(thumb) = grid.thumb(&picture) else { return };
+                let Some(thumb) = grid.thumb(picture) else { return };
                 let travel = grid.area.size.height - thumb.size.height;
                 if travel <= px(0.0) {
                     return;
@@ -94,19 +99,16 @@ impl Workspace {
         }
     }
 
-    fn select_to(&self, pointer: Point<Pixels>) {
-        let place = self.terminals.grid.place_at(pointer);
-        self.change_front(move |screen| {
-            screen.extend_selection(place);
-        });
-    }
-
     fn scroll_while_selecting(&mut self) {
         let Some(Drag { held: Held::Text, pointer, .. }) = self.terminals.drag else { return };
         let beyond = beyond(pointer, self.terminals.grid.area).y;
         if beyond != px(0.0) {
             self.scroll_terminal(-(beyond / drawing::ROW));
-            self.select_to(pointer);
+            // Follow the scroll we just queued, even before the window has shown it.
+            let place = self.terminals.grid.place_at(pointer);
+            self.change_front(move |screen| {
+                screen.extend_selection(place);
+            });
         }
     }
 
@@ -195,7 +197,7 @@ impl Workspace {
 }
 
 /// Listens in the whole window, because a drag can leave the terminal and end elsewhere.
-pub(super) fn follow_mouse(workspace: &Entity<Workspace>, window: &mut Window) {
+pub(super) fn follow_mouse(workspace: &Entity<Workspace>, picture: Arc<Picture>, window: &mut Window) {
     let on_move = workspace.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
         if phase.bubble() {
@@ -203,7 +205,7 @@ pub(super) fn follow_mouse(workspace: &Entity<Workspace>, window: &mut Window) {
                 if !event.dragging() {
                     workspace.terminals.drag = None; // The button may have been released where this window could not see it.
                 }
-                workspace.drag_in_terminal(event.position);
+                workspace.drag_in_terminal(event.position, &picture);
             });
         }
     });

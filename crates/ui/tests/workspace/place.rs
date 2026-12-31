@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, LARGE, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
-use crate::state_files::{leave, marks, wait_for_file, wait_until_unmarked};
+use crate::state_files::{has_marked, leave, marks, wait_for_file, wait_until_unmarked};
 use gpui::{
     Bounds, DEFAULT_WINDOW_SIZE, DisplayId, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, Size,
     WindowBounds, point, px, size,
@@ -271,8 +271,20 @@ fn a_folder_that_cannot_be_marked_still_opens_with_a_warning() {
     let marks = state.join("opening");
     fs::write(&marks, "").unwrap();
     let error = fs::create_dir_all(&marks).unwrap_err();
+    opens_with_warning(&state, error);
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_is_not_an_absent_mark() {
+    let state = empty_folder("cannot read second mark");
+    let second = state.join("opening").join(format!("{:016x}.1", protocol::Stamp::of(FOLDER.as_bytes())));
+    fs::create_dir_all(&second).unwrap();
+    opens_with_warning(&state, fs::File::options().write(true).open(second).unwrap_err());
+}
+
+fn opens_with_warning(state: &Path, error: std::io::Error) {
     let fake = files();
-    let mut screen = fake.open(&state);
+    let mut screen = fake.open(state);
     let message =
         format!("notice:The next start will not know what is open now, because it could not be kept: {error}");
     screen.wait_until_sees(&message, true);
@@ -309,12 +321,42 @@ fn a_second_window_that_opens_the_folder_meanwhile_is_no_crash() {
     let first = fake.open(&state_dir);
     let mut second = other.open(&state_dir);
     assert!(tabs(&second) == ["a", "b"] && !second.sees("button:Dismiss"));
-    second.wait(2000);
     for screen in [first, second] {
         assert_eq!(tabs(&screen), ["a", "b"]);
-        leave(screen, &state_dir);
+        screen.kill();
     }
+    wait_until_unmarked(&state_dir);
     assert_eq!(tabs(&fake.open(&state_dir)), ["a", "b"]);
+}
+
+/// The first window finishes while the second one is still waiting for its tabs.
+#[test]
+fn a_crash_of_the_second_window_leaves_the_tabs_closed_once() {
+    let state_dir = empty_folder("place");
+    let (fake, other) = (files(), files());
+    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    let mut first = fake.open(&state_dir);
+    wait_for_writes(&mut first, &state_dir);
+    let [first_mark] = &marks(&state_dir)[..] else { panic!("one window is opening the folder") };
+    let mut second = Screen::open(other.connect(), &state_dir, FOLDER);
+    wait_for_writes(&mut second, &state_dir);
+    let second_mark = marks(&state_dir).into_iter().find(|mark| mark != first_mark).expect("a mark of its own");
+    first.wait(2000);
+    wait_for_writes(&mut first, &state_dir);
+    assert_eq!(fs::metadata(first_mark).unwrap().len(), 0);
+    assert!(fs::metadata(&second_mark).unwrap().len() > 0);
+    let mark = fs::File::options().write(true).open(&second_mark).unwrap();
+    assert!(matches!(mark.try_lock(), Err(fs::TryLockError::WouldBlock)));
+
+    // A crash releases the lock but leaves the word behind.
+    leave(second, &state_dir);
+    fs::write(second_mark, "opening").unwrap();
+    let mut next = other.open(&state_dir);
+    assert!(next.texts().is_empty() && next.sees("button:Dismiss"));
+    next.press("ctrl-e").press("enter");
+    other.work(&mut next);
+    leave(next, &state_dir);
+    assert_eq!(tabs(&other.open(&state_dir)), ["b"]);
 }
 
 /// Nothing is open that could take the keyboard.
@@ -386,6 +428,22 @@ fn open_behind_another_write(fake: &Fake, state_dir: &Path) -> (Screen, fs::File
         .update(|window, cx| workspace.update(cx, |workspace, cx| workspace.open_folder(FOLDER.as_ref(), window, cx)));
     fake.work(&mut screen);
     (screen, other_window)
+}
+
+#[test]
+fn a_new_empty_mark_is_not_yet_a_finished_write() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    let (screen, other_window) = open_behind_another_write(&fake, &state_dir);
+    assert!(!has_marked(&screen, &state_dir));
+    let opening = state_dir.join("opening");
+    fs::create_dir(&opening).unwrap();
+    assert!(!has_marked(&screen, &state_dir));
+    fs::File::create(opening.join(format!("{:016x}", protocol::Stamp::of(FOLDER.as_bytes())))).unwrap();
+    assert!(!has_marked(&screen, &state_dir));
+    other_window.unlock().unwrap();
+    leave(screen, &state_dir);
+    assert!(state_dir.join(FOLDERS).is_file());
 }
 
 /// Otherwise a tab could crash the program before anybody knows of it.

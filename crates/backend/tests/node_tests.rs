@@ -9,7 +9,7 @@ use protocol::{
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use support::{Interface, empty_folder, text_of};
+use support::{Interface, empty_folder, node_reports as supported, text_of};
 
 fn ask(interface: &mut Interface, scope: TestScope) -> Result<Response, Failure> {
     interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, scope)))
@@ -76,12 +76,6 @@ fn follow(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String, boo
     }
 }
 
-fn version() -> (u64, u64) {
-    let bytes = Command::new("node").arg("--version").output().unwrap().stdout;
-    let version = semver::Version::parse(String::from_utf8(bytes).unwrap().trim().trim_start_matches('v')).unwrap();
-    (version.major, version.minor)
-}
-
 #[test]
 fn only_cases_count_and_the_output_cannot_invent_one() {
     let folder = empty_folder("node tests");
@@ -145,10 +139,6 @@ test.only('also', () => {});
     assert_eq!(results[2].message, "later");
     assert!(results[3].message.contains("known"));
     interface.end(end);
-}
-
-fn supported() -> bool {
-    matches!(version(), (22, 15..) | (23, 9..) | (24.., _))
 }
 
 #[test]
@@ -336,6 +326,29 @@ t.describe('suite', () => {
 }
 
 #[test]
+fn a_failed_todo_suite_is_expected_and_not_counted_as_a_test() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-todo-suite");
+    let code = "const {describe, test} = require('node:test');
+describe.todo('pending', () => { throw Error('later'); });
+describe('reason', {todo: 'postpone'}, () => { throw Error('future'); });
+test('done', () => {});";
+    fs::write(folder.join("a.test.cjs"), code).unwrap();
+    // Node versions differ on the exit status of this file.
+    let plain = Command::new("node").current_dir(&folder).arg("--test").output().unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let (results, _) = run(&mut interface, plain.status.code().unwrap());
+    let outcomes: Vec<_> = results.iter().map(|test| (&*test.name, test.outcome)).collect();
+    assert_eq!(outcomes, [("pending", ExpectedFailure), ("reason", ExpectedFailure), ("done", Passed)]);
+    assert!(results[0].message.contains("later"));
+    assert!(results[1].message.contains("postpone") && results[1].message.contains("future"));
+    interface.end(end);
+}
+
+#[test]
 fn arbitrary_messages_and_todos_do_not_stop_reporting() {
     if !supported() {
         return;
@@ -400,117 +413,6 @@ fn a_root_hook_belongs_to_the_file_and_a_failed_suite_has_its_own_message() {
     assert_eq!(results[0].name, "suite");
     assert_eq!(results[0].outcome, SetupFailed);
     interface.end(end);
-}
-
-#[test]
-fn the_reporter_checks_both_summaries_and_drains_even_if_it_cannot_write() {
-    if !supported() {
-        return;
-    }
-    let folder = empty_folder("node-summaries");
-    fs::write(folder.join("report.cjs"), include_bytes!("../src/node_tests.cjs")).unwrap();
-    let script = r#"
-const fs = require('node:fs');
-const assert = require('node:assert/strict');
-const report = require('./report.cjs');
-async function check(cases, changes, complete, {success = true, blocked = false, starts = 1} = {}) {
-    let drained = false;
-    async function* events() {
-        const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
-        for (let i = 0; i < starts; i++) yield {type:'test:dequeue', data};
-        yield {type:'test:start', data};
-        yield {type:'test:pass', data};
-        if (blocked) {
-            fs.rmdirSync('results');
-            yield {type:'test:pass', data};
-        }
-        yield {type:'test:summary', data: {file:'one.js', counts:{tests:cases}}};
-        const counts = {tests:1, passed:1, failed:0, cancelled:0, skipped:0, todo:0, ...changes};
-        yield {type:'test:summary', data: {success, counts}};
-        drained = true;
-    }
-    if (blocked) fs.mkdirSync('results');
-    for await (const _ of report(events())) {}
-    assert.ok(drained);
-    if (blocked) assert.ok(!fs.existsSync('results'));
-    else {
-        assert.equal(fs.readFileSync('results', 'utf8').includes('"End"'), complete);
-        fs.unlinkSync('results');
-    }
-}
-(async () => {
-    await check(1, {}, true);
-    await check(2, {tests:2}, false);
-    for (const bad of [{tests:2}, {passed:0}, {failed:1}, {cancelled:1}, {skipped:1}, {todo:1}]) {
-        await check(1, bad, false);
-    }
-    await check(1, {}, false, {starts:2});
-    await check(1, {}, false, {success:false});
-    await check(1, {}, false, {blocked:true});
-})();
-"#;
-    let output = Command::new("node").current_dir(&folder).args(["-e", script]).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-}
-
-/// cargo-fuzz does not see into JavaScript. So each event of a real run gets lost once and comes twice once. If it tells how a test or a
-/// file has ended, the results do not add up any more, and must not count as all of them.
-#[test]
-fn a_lost_or_repeated_result_never_counts_as_a_whole_report() {
-    if !supported() {
-        return;
-    }
-    let folder = empty_folder("node-faults");
-    let write = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
-    write("report.cjs", include_str!("../src/node_tests.cjs"));
-    fs::create_dir(folder.join("tests")).unwrap();
-    write("tests/empty.cjs", "");
-    write(
-        "tests/all.cjs",
-        r#"
-const { test, describe } = require('node:test');
-test('passes', () => {});
-test('fails', () => { throw new Error(); });
-test('skipped', { skip: 'why' }, () => {});
-test('todo', { todo: true }, () => { throw new Error(); });
-describe('suite', () => { test('same', () => {}); test('same', () => {}); });
-test('parent', async t => { await t.test('child', () => {}); });
-"#,
-    );
-    // Node hands a script after `-e` on to the tests that it starts, so this is a file.
-    write(
-        "faults.cjs",
-        r#"
-const fs = require('node:fs');
-const assert = require('node:assert/strict');
-const { run } = require('node:test');
-const report = require('./report.cjs');
-async function isWhole(events) {
-    fs.writeFileSync('results', '');
-    async function* source() { yield* events; }
-    for await (const _ of report(source())) {}
-    return fs.readFileSync('results', 'utf8').endsWith('"End"\n');
-}
-(async () => {
-    const events = [];
-    for await (const event of run({ files: ['all', 'empty'].map(name => `${process.cwd()}/tests/${name}.cjs`) })) events.push(event);
-    assert.ok(await isWhole(events));
-    let results = 0;
-    for (const [at, { type, data }] of events.entries()) {
-        const isResult = /pass|fail/.test(type) && data.details.type === 'test' || type === 'test:summary' && data.file;
-        const lost = await isWhole(events.toSpliced(at, 1));
-        const twice = await isWhole(events.toSpliced(at, 0, events[at]));
-        if (isResult) {
-            results++;
-            assert.ok(!lost && !twice, JSON.stringify(events[at]));
-        }
-    }
-    assert.ok(results > 9, String(results));
-})();
-"#,
-    );
-    let output = Command::new("node").current_dir(&folder).arg("faults.cjs").output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]

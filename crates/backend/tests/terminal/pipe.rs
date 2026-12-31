@@ -945,7 +945,8 @@ fn login_shells() {
     for program in [root.join("first/python"), home.join("wrong/python")] {
         install(&program, "");
     }
-    fs::write(root.join("names-it"), ": ${ZDOTDIR:=~/dots}\n").unwrap();
+    fs::write(root.join("comments"), "# ZDOTDIR is not set here\n \t# ZDOTDIR=~/unused\nexport MINE=mine\n").unwrap();
+    fs::write(root.join("names-it"), "# ZDOTDIR\n: '#' ${ZDOTDIR:=~/dots}\n").unwrap();
     // bash reads the first of its three files that is there, and not what a shell without a login reads.
     for (file, text) in [
         (".bash_profile", "PATH=~/wrong:$PATH; MINE=profile\n"),
@@ -977,14 +978,14 @@ fn login_shells() {
 #[cfg(unix)]
 pub fn login(program: &str, root: &Path) {
     let first = text_of(&root.join("first"));
+    let comments = text_of(&root.join("comments"));
     // The shell as it is, and then with our part. Both show Python, a variable of the user, and all variables and folders in one order.
     // A variable that names the terminal is left out, because each shell has a terminal of its own.
     for out in ["real", "ours"] {
         let mut shell = ToolCommand { program: program.into(), args: vec!["-l".into()] };
         let mut changes = HashMap::from([("PATH".into(), Some(format!("{first}:/usr/bin:/bin")))]);
         if out == "ours" {
-            // A file without the name that would stop us.
-            terminal::keep_first(&mut shell, &mut changes, first.clone(), &[&format!("{first}/python")]).unwrap();
+            terminal::keep_first(&mut shell, &mut changes, first.clone(), &[&comments]).unwrap();
         }
         let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
         let mut terminal =
@@ -1005,9 +1006,13 @@ pub fn login(program: &str, root: &Path) {
     }
     // The system's file for zsh can choose the folder of the user's settings. Ours must not stand there then, so nothing changes.
     let (mut shell, mut changes) = (ToolCommand { program: "/bin/zsh".into(), args: Vec::new() }, HashMap::new());
-    terminal::keep_first(&mut shell, &mut changes, first, &["/no/such/file", &text_of(&root.join("names-it"))])
-        .unwrap();
-    assert_eq!((shell.args, changes), (Vec::new(), HashMap::new()));
+    let files = ["/no/such/file", &comments, &text_of(&root.join("names-it"))];
+    terminal::keep_first(&mut shell, &mut changes, first.clone(), &files).unwrap();
+    assert!(shell.args.is_empty() && changes.is_empty());
+    // Check the other case even on machines without zsh.
+    terminal::keep_first(&mut shell, &mut changes, first.clone(), &[&comments]).unwrap();
+    assert_eq!(changes["SUPEREDIT_FIRST_PATH"], Some(first));
+    assert!(changes["ZDOTDIR"].is_some());
 }
 
 /// Without tools of its own, a project changes nothing in how the shell starts.

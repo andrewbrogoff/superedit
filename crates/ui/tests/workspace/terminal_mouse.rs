@@ -32,6 +32,13 @@ impl Story {
         self.until(row, |story| story.heard().1.first().is_some_and(|first| first == row));
     }
 
+    /// Reading the output alone does not mean the window has drawn the cells a press will use.
+    fn show_for_selection(&mut self, id: u64, text: &str) {
+        self.screen.fields();
+        self.print(id, text);
+        self.until("the text to select", |story| story.heard().1.join("\r\n") == text);
+    }
+
     /// The middle of the left half of a cell.
     fn cell(&mut self, row: usize, column: usize) -> Point<Pixels> {
         let corner = self.screen.cx.debug_bounds("terminal").unwrap().origin + point(px(18.0), px(4.0));
@@ -220,7 +227,7 @@ fn a_scrollbar_as_tall_as_the_panel_cannot_move() {
 #[test]
 fn what_the_mouse_selects_is_copied() {
     let (mut story, id) = Story::with_shell();
-    story.print(id, "one two-three\r\n  four\r\nfive");
+    story.show_for_selection(id, "one two-three\r\n  four\r\nfive");
     story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
     assert_eq!(story.copied(id), "before", "nothing is selected");
     let (from, to) = (story.cell(0, 4), story.cell(1, 4));
@@ -257,12 +264,12 @@ fn what_the_mouse_selects_is_copied() {
 #[test]
 fn a_later_copy_in_another_tab_supersedes_the_first() {
     let (mut story, first) = Story::with_shell();
-    story.print(first, "one");
+    story.show_for_selection(first, "one");
     let (from, to) = (story.cell(0, 0), story.cell(0, 3));
     story.drag(from, to);
     story.screen.press_exactly("ctrl-shift-t");
     let second = story.answer(started());
-    story.print(second, "two");
+    story.show_for_selection(second, "two");
     story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
     let copy_both = |story: &mut Story| {
         story.screen.press("ctrl-tab");
@@ -287,7 +294,7 @@ fn a_late_terminal_copy_cannot_overwrite_an_editor_copy_or_cut() {
 
     for action in ["ctrl-c", "ctrl-x"] {
         let (mut story, id) = Story::with_shell();
-        story.print(id, "from the shell");
+        story.show_for_selection(id, "from the shell");
         let (from, to) = (story.cell(0, 0), story.cell(0, 4));
         story.drag(from, to);
         // Focus the editor and copy before the window polls the pending clipboard task.
@@ -426,7 +433,7 @@ fn a_click_can_come_after_the_last_terminal_was_closed() {
 #[test]
 fn copying_and_releasing_the_mouse_do_not_cancel_each_other() {
     let (mut story, id) = Story::with_shell();
-    story.print(id, "one");
+    story.show_for_selection(id, "one");
     let (from, to) = (story.cell(0, 0), story.cell(0, 3));
     story.screen.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     story.screen.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
@@ -446,7 +453,7 @@ fn copying_and_releasing_the_mouse_do_not_cancel_each_other() {
 #[test]
 fn the_middle_button_pastes_what_is_selected() {
     let (mut story, id) = Story::with_shell();
-    story.print(id, "one\r\ntwo");
+    story.show_for_selection(id, "one\r\ntwo");
     story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
     let (from, to) = (story.cell(0, 0), story.cell(0, 3));
     story.drag(from, to);

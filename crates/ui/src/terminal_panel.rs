@@ -122,6 +122,7 @@ impl Tab {
 
 impl TerminalPanel {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
+        cx.observe_global::<crate::theme::Current>(|workspace, cx| workspace.terminals.update_colours(cx)).detach();
         Self {
             is_shown: false,
             is_wanted: false,
@@ -141,6 +142,14 @@ impl TerminalPanel {
             composing: String::new(),
             input_place: Default::default(),
             check: None,
+        }
+    }
+
+    /// Programs can ask for colours even while the panel is hidden.
+    fn update_colours(&mut self, cx: &App) {
+        let colours = terminal_colours(cx);
+        if self.colours.replace(colours) != Some(colours) {
+            self.tabs.iter().for_each(|tab| tab.terminal.set_colours(colours));
         }
     }
 
@@ -332,10 +341,6 @@ impl Workspace {
 /// Drawing it.
 impl Workspace {
     pub(crate) fn render_terminals(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let colours = terminal_colours(cx);
-        if self.terminals.colours.replace(colours) != Some(colours) {
-            self.terminals.tabs.iter().for_each(|tab| tab.terminal.set_colours(colours));
-        }
         let tab = &self.terminals.tabs[self.terminals.active];
         let (id, is_starting) = (tab.id, matches!(tab.state, State::Starting) && tab.terminal.end().is_none());
         let note = |text: String| {
@@ -354,6 +359,7 @@ impl Workspace {
             note(why).border_t_1().border_color(rgb(theme(cx).border)).child(start)
         });
         let picture = tab.terminal.picture();
+        let painted = picture.clone();
         let is_back = picture.back > 0;
         let latest = is_back.then(|| {
             let latest = button("latest", "Latest", cx).on_click(
@@ -370,7 +376,12 @@ impl Workspace {
             .when(window.is_a11y_active(), |screen| screen.aria_value(drawing::text_of(&picture)))
             .track_focus(&self.terminals.focus)
             .on_key_down(cx.listener(Self::press_in_terminal))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_mouse_in_terminal))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, event, _, cx| {
+                    workspace.press_mouse_in_terminal(id, &painted, event, cx);
+                }),
+            )
             .on_scroll(cx.listener(Self::turn_wheel_in_terminal))
             .cursor_text()
             .relative()

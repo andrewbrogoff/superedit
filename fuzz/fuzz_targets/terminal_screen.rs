@@ -36,6 +36,8 @@ enum Step<'a> {
     ScrollTo(u32),
     /// How many clicks, and where they are and where the mouse goes then.
     Select(u8, [u8; 2], [u8; 2]),
+    /// Output that the worker reads before it gets the mouse events.
+    Delayed(u8, [u8; 2], [u8; 2], &'a [u8]),
 }
 
 fn place([row, column]: [u8; 2]) -> Place {
@@ -105,6 +107,12 @@ fn take(step: &Step, screen: &mut Screen, most: usize) {
             screen.select(clicks.into(), place(from));
             screen.extend_selection(place(to));
         }
+        Step::Delayed(clicks, from, to, bytes) => {
+            let seen = screen.picture();
+            screen.print(bytes);
+            screen.press(&seen, clicks.into(), place(from), clicks == 0);
+            screen.drag(&seen, place(to));
+        }
     }
 }
 
@@ -122,7 +130,7 @@ fuzz_target!(|input: ([u16; 4], Vec<Step>)| {
         let text = selected.selected_text();
         take(step, &mut selected, usize::MAX);
         check(&mut selected);
-        if matches!(step, Step::Select(..)) {
+        if matches!(step, Step::Select(..) | Step::Delayed(..)) {
             continue;
         }
         let now = selected.selected_text();

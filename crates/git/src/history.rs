@@ -15,7 +15,8 @@
 //!
 //! It has limits, see [`History::delete_old`], [`History::make_room`] and [`forget_unused`].
 
-use crate::{LITERAL, Repo, entries, failed, first_line, git, is_gone, output, output_and_warnings};
+use crate::records::{Change, changes, entries};
+use crate::{LITERAL, Repo, failed, first_line, git, is_gone, output, output_and_warnings};
 use protocol::{Failure, Stamp, Version};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
@@ -179,20 +180,15 @@ impl History {
         if text.is_some() && self.is_behind_a_link(path) {
             return Ok(Vec::new());
         }
-        let mut versions = self.log("%H", &["--no-renames", "--diff-filter=d", "--", &self.name(path)])?;
-        // If this was a folder once, Git also lists what was in it.
-        versions.retain(|(_, version)| version.path == path);
+        let listing = self.log("%H", &["--no-renames", "--diff-filter=d", "--", &self.name(path)])?;
         let text = text.map(|text| self.git(&["hash-object", "--stdin"], text.as_bytes())).transpose()?;
         let text = text.as_deref().map(first_line).transpose()?;
-        // `:100644 100755 <content before> <content after> M`. The second number is 120000 for a link, and the letter is `T` if a
-        // file became a link, or a link a file. That is a change even if the file held what the link leads to.
-        let is_other = |(change, _): &(String, Version)| {
-            let mut fields = change.split_whitespace().skip(1);
-            let (kind, before, after, how) = (fields.next(), fields.next(), fields.next(), fields.next());
-            let is_changed = before != after || how == Some("T");
-            is_changed && after != text.as_deref() && (text.is_none() || kind != Some("120000"))
-        };
-        Ok(versions.into_iter().filter(is_other).map(|(_, version)| version).collect())
+        // If this was a folder once, Git also lists what was in it.
+        Ok(changes(&listing)
+            .filter(|change| change.is_version(text.as_deref()))
+            .map(|change| self.version(&change))
+            .filter(|version| version.path == path)
+            .collect())
     }
 
     /// Why nothing of a file is recorded as things are, or why nothing of it is there to compare, in words for the user. `None` if
@@ -248,22 +244,19 @@ impl History {
         self.check_place()?;
         let files = self.log("%P", &["--find-renames=100%", "--no-rename-empty", "--diff-filter=DR"])?;
         let mut seen = HashSet::new();
-        let is_gone = |(change, file): &(String, Version)| {
+        let deleted = |change: Change<'_>| {
+            let file = self.version(&change);
             // The last time that a name went counts, also if it then was a link or only got another name.
-            if !seen.insert(file.path.clone()) {
-                return false;
-            }
-            // `:120000 000000 <content before> <content after> D` for a link, and `R100` for another name.
-            if change.contains(":120000") || change.contains(" R") {
-                return false;
+            if !seen.insert(file.path.clone()) || !change.is_deleted_file() {
+                return None;
             }
             // It may only be ignored by now. If a folder has its name, the file is gone all the same.
             let path = self.real.root.join(self.name(&file.path));
             let is_folder = fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir());
             let is_nowhere = matches!(self.real.is_there(&path), Ok(false));
-            is_folder || is_nowhere
+            (is_folder || is_nowhere).then_some(file)
         };
-        Ok(files.into_iter().filter(is_gone).map(|(_, file)| file).collect())
+        Ok(changes(&files).filter_map(deleted).collect())
     }
 
     /// The opened folder without links.
@@ -549,29 +542,15 @@ impl History {
 
     /// Lists changes, the newest first, each with what Git says about it. `at` is Git's letter for the recording to name: `%H` is the
     /// one with the change, `%P` the one before. `which` chooses the changes, and can end with `--` and the names of files.
-    fn log(&self, at: &str, which: &[&str]) -> Result<Vec<(String, Version)>, Failure> {
+    fn log(&self, at: &str, which: &[&str]) -> Result<Vec<u8>, Failure> {
         // With `--branches`, it is no failure if there is no recording yet.
         let format = format!("--format=/{at} %ct");
         let options = ["log", "--branches", "-z", "--raw", "--no-abbrev", &format];
-        let listing = self.git(&[&options, which].concat(), b"")?;
-        let (mut at, mut time, mut versions) = (String::new(), 0, Vec::new());
-        // `/<hash> <time>`, and then for each file what changed about it and its name.
-        let mut fields = entries(&listing);
-        while let Some(field) = fields.next() {
-            if let Some(recording) = field.strip_prefix(b"/") {
-                let recording = String::from_utf8_lossy(recording);
-                let (hash, seconds) = recording.split_once(' ').unwrap_or_default();
-                (at, time) = (hash.into(), seconds.parse().unwrap_or_default());
-            } else if let Some(name) = fields.next() {
-                let change = String::from_utf8_lossy(field).into_owned();
-                // A file that got another name is listed under the old one, and the new one follows.
-                if change.contains(" R") {
-                    fields.next();
-                }
-                versions.push((change, Version { at: at.clone(), time, path: self.opened.full_path(name) }));
-            }
-        }
-        Ok(versions)
+        self.git(&[&options, which].concat(), b"")
+    }
+
+    fn version(&self, change: &Change<'_>) -> Version {
+        Version { at: change.at.into(), time: change.time, path: self.opened.full_path(change.name) }
     }
 
     /// The name of a file in Git, from its full path.
