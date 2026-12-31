@@ -1,8 +1,8 @@
 //! Real ConPTY launches. The test executable also plays the host, a busy program, and a backend that dies.
 
 use crate::support::{PATIENCE, empty_folder, text_of};
-use backend::terminal::{self, Launch, Terminal, WindowSize, start};
-use protocol::ToolCommand;
+use backend::terminal::{self, Flow, Launch, Terminal, Terminals, WindowSize, start};
+use protocol::{Event, TerminalAction, TerminalSize, ToUi, ToolCommand};
 use std::collections::HashMap;
 use std::io::{self, Error, Read, Write};
 use std::os::windows::io::AsRawHandle;
@@ -112,6 +112,7 @@ pub fn run() -> ExitCode {
                 changed_folder(&root);
                 saving_on_stop(&root);
                 busy(&root);
+                resize_while_starting(&root);
                 paused(&root);
                 drain(&root);
                 shell_and_sibling(&root);
@@ -451,6 +452,30 @@ fn saving_on_stop(root: &Path) {
     }
     terminal.stop();
     assert_eq!(fs::read_to_string(root.join("saved")).unwrap(), "yes");
+}
+
+/// Run the worker directly so the dispatcher still sees the terminal as starting.
+fn resize_while_starting(root: &Path) {
+    let terminal = open(root, "--flood");
+    let (send, events) = mpsc::sync_channel(1);
+    let mut terminals = Terminals::default();
+    let control = terminals.add(1, send).unwrap();
+    let worker = thread::spawn(move || control.run(Ok(terminal)));
+
+    // Let the window fill up so no more output can wake the worker.
+    let mut flow = Flow::default();
+    while flow.room() > 0 {
+        let message = events.recv_timeout(PATIENCE).unwrap();
+        let ToUi::Event(Event::TerminalOutput { bytes, .. }) = message else { panic!("{message:?}") };
+        flow.sent(bytes.len());
+    }
+    // An invalid size makes delivery observable even with reads paused.
+    let size = TerminalSize { columns: 0, rows: 24, cell_width: 8, cell_height: 16 };
+    terminals.tell(1, TerminalAction::Resize(size));
+    let message = events.recv_timeout(PATIENCE).unwrap();
+    let ToUi::Event(Event::TerminalEnded { id: 1, code: None, reason }) = message else { panic!("{message:?}") };
+    assert_eq!(reason, "the terminal size is out of range");
+    worker.join().unwrap();
 }
 
 fn busy(root: &Path) {

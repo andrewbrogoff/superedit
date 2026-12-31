@@ -153,8 +153,8 @@ impl Terminals {
                     TerminalAction::Input(_) | TerminalAction::Answer(_) => worker.shared.takes_input.load(Relaxed),
                     _ => registered,
                 };
-                // Any byte in the socket before that of Registered would count as it.
-                if is_wanted && worker.actions.send(action).is_ok() && registered {
+                // Windows can finish starting between the load and the send. Only Unix needs Registered as its first byte.
+                if is_wanted && worker.actions.send(action).is_ok() && (cfg!(windows) || registered) {
                     worker.wake();
                 }
             }
