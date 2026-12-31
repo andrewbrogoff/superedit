@@ -870,6 +870,15 @@ impl Session {
         }
         self.clear_problems();
         if self.agent {
+            // An early reply during loading still leaves the agent waiting for the real check.
+            for (address, document) in &self.documents {
+                if (document.asked || self.loading())
+                    && document.reported.is_none()
+                    && self.problems.get(address).is_some_and(|problems| !problems.sent.is_empty())
+                {
+                    self.unchecked(address);
+                }
+            }
             reason.push_str("\nAsk again.");
         }
         self.show_state(ToolState::Stopped { last_error: reason });
@@ -907,11 +916,15 @@ impl Session {
     fn problems_answered(&mut self, address: String, answer: Option<Value>) -> serde_json::Result<()> {
         let loading = self.loading();
         let Some(document) = self.documents.get_mut(&address) else { return Ok(()) };
+        // An unreadable answer ends the session. Until it is decoded the pull is still pending.
+        let decode = |answer| {
+            let report: DiagnosticReport = serde_json::from_value(answer)?;
+            answer::problems(report.items, self.server.name())
+        };
+        let found = answer.map(decode).transpose()?;
         document.asked = false;
         let ask_again = document.ask_again;
-        if let Some(answer) = answer {
-            let report: DiagnosticReport = serde_json::from_value(answer)?;
-            let found = answer::problems(report.items, self.server.name())?;
+        if let Some(found) = found {
             // Otherwise this is about an older text, or not about the whole project.
             if !ask_again && !loading {
                 document.reported = Some(document.version);
@@ -953,8 +966,18 @@ impl Session {
     fn forget_reports(&mut self) {
         if self.reports_when_asked {
             self.documents.values_mut().for_each(|document| document.reported = None);
-            for address in self.documents.keys().cloned().collect::<Vec<_>>() {
-                self.change_problems(&address, |_| {});
+            if self.agent {
+                // A refresh can withdraw a report even when the text has not changed.
+                self.problems.clear();
+                for document in self.documents.values() {
+                    let tool = self.server.name().into();
+                    let (path, version) = (document.path.clone(), document.version);
+                    self.tell(ToUi::Event(Event::Rechecking { tool, path, version }));
+                }
+            } else {
+                for address in self.documents.keys().cloned().collect::<Vec<_>>() {
+                    self.change_problems(&address, |_| {});
+                }
             }
         }
     }

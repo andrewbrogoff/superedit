@@ -602,6 +602,44 @@ fn a_refresh_withdraws_only_that_servers_report_until_the_replacement_arrives() 
 }
 
 #[test]
+fn a_crash_during_a_pull_keeps_only_current_pushes() {
+    let publish = |server: &mut Server, message: &str| {
+        let init = server.until("initialize");
+        server.send(json!({"id":init["id"],"result":{"capabilities":{"diagnosticProvider":{}}}}));
+        let mut document = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+        let pull = server.until("textDocument/diagnostic");
+        server.report(&document, message);
+        document["version"] = json!(0);
+        server.report(&document, "stale");
+        pull
+    };
+    for interrupted in [false, true] {
+        let project = Project::trusted("crash-during-pull");
+        let (mut agent, mut ty, mut ruff) = Server::python(&project);
+        publish(&mut ty, "current finding");
+        let old = publish(&mut ruff, "withdrawn");
+        // A refresh must withdraw even a partial answer that has already reached the agent.
+        if interrupted {
+            ruff.send(json!({"id":old["id"],"error":{"code":-32802,"message":"cancelled"}}));
+        }
+        ruff.send(json!({"id":77,"method":"workspace/diagnostic/refresh"}));
+        if !interrupted {
+            ruff.send(json!({"id":old["id"],"result":{"kind":"full","items":[]}}));
+        }
+        ruff.until("textDocument/diagnostic");
+        drop((ty, ruff));
+
+        let answer = agent.next().to_string();
+        assert!(answer.contains("ty incomplete") && answer.contains("current finding"), "{answer}");
+        assert!(
+            answer.contains("ruff unchecked") && !answer.contains("withdrawn") && !answer.contains("stale"),
+            "{answer}"
+        );
+        assert!(agent.end().is_empty());
+    }
+}
+
+#[test]
 fn an_unfinished_pull_keeps_the_problems_sent_before_it_failed() {
     let project = Project::trusted("unfinished");
     let (mut agent, mut ty, mut ruff) = Server::python(&project);

@@ -59,6 +59,13 @@ pub fn backend(input: Stdin, mut output: superedit::Output) -> io::Result<()> {
                 // Both tools have answered. These events precede the reply to the verification read.
                 output(&ToUi::Event(Event::Tool { name: "ty".into(), state: ToolState::Starting }))?;
                 for (path, version) in [(path, version - 1), ("other.py".into(), version)] {
+                    output(&ToUi::Event(Event::Diagnostics {
+                        tool: "ty".into(),
+                        path: path.clone(),
+                        version: Some(version),
+                        items: vec![],
+                    }))?;
+                    output(&ToUi::Event(Event::Rechecking { tool: "ruff".into(), path: path.clone(), version }))?;
                     output(&ToUi::Event(Event::Unchecked { tool: "ruff".into(), path, version, items: vec![] }))?;
                 }
             }

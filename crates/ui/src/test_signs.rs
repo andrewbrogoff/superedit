@@ -51,8 +51,8 @@ pub(crate) struct LikelyTest {
 
 #[derive(Clone, PartialEq)]
 enum Kind {
-    /// Python can replace a name in the same class or branch.
-    Python(Option<usize>),
+    /// The module or block that binds this Python name.
+    Python(Range<usize>),
     TooLong,
     /// A literal name can contain the same signs as a suite boundary.
     Node {
@@ -193,7 +193,7 @@ impl Highlighter {
                         if is_class {
                             around.push((found.len(), whole.end_byte()));
                         }
-                        let parent = whole.parent().map(|parent| parent.id());
+                        let parent = whole.parent().unwrap_or(whole).byte_range();
                         let kind = if name.is_some() { Kind::Python(parent) } else { Kind::TooLong };
                         found.push(LikelyTest {
                             name: name.unwrap_or_default(),
@@ -359,7 +359,10 @@ impl Editor {
         // pytest would run the later one. This looks through the rest of the file, so it is not done for each sign that is drawn.
         let is_replaced = |test: &LikelyTest| {
             let later = self.likely_tests(test.place.end..self.document.len());
-            later.iter().any(|other| other.kind == test.kind && other.name == test.name)
+            // A definition after an `if` replaces one in either branch, but the branches do not replace each other.
+            later.iter().any(|other| {
+                other.name == test.name && matches!(&other.kind, Kind::Python(parent) if parent.contains(&test.sign_at))
+            })
         };
         let whole = self.whole_line(line);
         let mut around = self.likely_tests(whole.clone());

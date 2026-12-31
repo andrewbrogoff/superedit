@@ -454,6 +454,15 @@ pub enum Event {
         /// The problems.
         items: Vec<Diagnostic>,
     },
+    /// A server needs to check the same text again. Even a partial report for the agent is now out of date.
+    Rechecking {
+        /// Which server.
+        tool: String,
+        /// The open document.
+        path: String,
+        /// Which snapshot is being checked again.
+        version: u64,
+    },
     /// A server could not finish checking this document for an agent.
     Unchecked {
         /// Which server.

@@ -9,7 +9,7 @@ use protocol::{Failure, Request, Response};
 use std::fs;
 
 pub fn read() {
-    let home = Home::new("agent-source", "");
+    let home = Home::outside();
     let folder = home.0.join("project");
     fs::create_dir_all(folder.join("src")).unwrap();
     let source = folder.join("src/main.rs");
@@ -28,6 +28,21 @@ pub fn read() {
     assert!(matches!(&saved, Ok(Response::File { text, .. }) if text == "saved"), "{saved:?}");
     let refused = editor.ask(read("src/ignored.rs"));
     assert!(matches!(refused, Err(Failure::Unsupported(_))));
+    // Outside a repository the picker still uses the global rules. A nearer exception wins.
+    fs::write(folder.join("src/private.py"), "local").unwrap();
+    let global = home.0.join("ignored");
+    fs::write(&global, "private.py\nmain.rs\n").unwrap();
+    let (listed, _) = editor.list(&folder);
+    assert!(!listed.contains(&"src/private.py".into()) && listed.contains(&"src/main.rs".into()), "{listed:?}");
+    assert_eq!(editor.ask(read("src/private.py")), refused);
+    assert_eq!(editor.ask(read("src/main.rs")), saved);
+    fs::write(&global, "/src/private.py\n").unwrap();
+    assert!(!editor.list(&folder).0.contains(&"src/private.py".into()));
+    assert_eq!(editor.ask(read("src/private.py")), refused);
+    fs::write(&global, "{a,b\n").unwrap();
+    assert_eq!(editor.ask(read("src/main.rs")), refused);
+    fs::remove_file(global).unwrap();
+    assert!(matches!(editor.ask(read("src/private.py")), Ok(Response::File { .. })));
     for name in ["src", "missing.rs", "../settings"] {
         assert_eq!(editor.ask(read(name)), refused, "{name}");
     }
@@ -75,4 +90,5 @@ pub fn read() {
         assert!(source.is_symlink() && source.is_file());
         end(child, editor);
     }
+    fs::remove_dir_all(home.0).unwrap();
 }

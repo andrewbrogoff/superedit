@@ -219,11 +219,10 @@ impl Place {
     }
 
     fn rename_exclusive(&self, new: &Self) -> rustix::io::Result<()> {
-        let result = fs::renameat_with(&self.parent, &self.name, &new.parent, &new.name, RenameFlags::NOREPLACE);
-        #[cfg(target_os = "macos")]
-        let result = result
-            .map_err(|error| if error == rustix::io::Errno::NOTSUP { rustix::io::Errno::OPNOTSUPP } else { error });
-        result
+        use rustix::io::Errno;
+        // macOS has two numbers for an unsupported operation. Linux gives both names the same number.
+        fs::renameat_with(&self.parent, &self.name, &new.parent, &new.name, RenameFlags::NOREPLACE)
+            .map_err(|error| if error == Errno::NOTSUP { Errno::OPNOTSUPP } else { error })
     }
 
     fn publish(&self, new: &Self, file: &std::fs::File) -> io::Result<()> {

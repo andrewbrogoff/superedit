@@ -186,12 +186,13 @@ Diagnostics can quote source text, including secrets, and the host may send them
    `folder` names the folder. Only `problems` needs one of four file locks shared by all this user's agent processes.
 3. `connect_for` starts a private backend with the window's environment choices and no local history.
    [`ReadSource`](../crates/backend/src/agent.rs) checks the relative path, the working copy and Git's ignore rules.
+   Outside a repository it uses the same global ignore file as the file picker. A nearer `.gitignore` can make an exception.
    A missing file and an ignored one get the same refusal. Tracked files still count if they match an ignore rule.
    It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
    Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
    has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
    can finish the previous check. While the document is open, a server refresh or a change on disk that triggers
-   a new check withdraws that server's completed report and expires any remaining pages, even for unchanged text.
+   a new check sends `Rechecking`. This withdraws that server's report, even a partial one, and expires any remaining pages.
    Reports from servers that did not request or start a new check still count.
    If the check was interrupted, the agent still sees problems already reported for this version,
    with a note that the check was incomplete.
@@ -703,6 +704,8 @@ The tests take the place of a debugged program, in the window and in the backend
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   For Python, `tests_around` refuses a test if a later definition with the same name in the same block or an enclosing one replaces it.
+   Definitions in separate branches of an `if` can still be chosen.
    Before launch, `go_on_starting` follows renames confirmed during a question or a save. The report keeps the names the tool used.
    To open a result or run it again, `follow_moves` applies the renames confirmed since launch. Cargo targets keep their reported names.
    For Rust, [`check_rust_tests`](../crates/ui/src/test_signs/rust.rs) asks rust-analyzer for `experimental/runnables` after the save.
@@ -925,13 +928,16 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 ## Closing a tab or the window while a program runs in a terminal
 
 1. "×" on a tab calls `end` in [`ending`](../crates/ui/src/terminal_panel/ending.rs) with `Ending::Tab`. When the window should close, `may_close` in
-   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last, because "Discard" there closes the window at once.
+   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last.
+   If a new check starts while the question is open, "Discard" leaves the text alone until the window can ask again.
+   If a shell starts while a question is open, `has_new_shell` makes "Save", "Discard", "End" and "End anyway" check again before closing.
 2. `may_end` lets both close at once if no shell runs there. Otherwise it sends `Running` and waits for two seconds at most. The backend looks for programs in the session of each shell, without
-   those that the prompt had started before the first key.
+   those that the prompt had started before the first key. A save that finishes while the check is under way cannot close the window.
 3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. `end_now` removes the tab,
    or asks about the texts before it removes the window. After "End" it does not wait for a save that is under way.
 4. "Cancel" also ends a check that has begun under the question. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`.
-   Input for a terminal does the same in `keep_terminal`, but another tab may still close.
+   Starting a shell or sending it input calls `keep_terminal`. This cancels a check for that tab or the window. Another tab may still close.
+   Checking whether a terminal tab can close cancels a window close that was waiting for a save.
 
 ## From the output of a program to a picture of it
 

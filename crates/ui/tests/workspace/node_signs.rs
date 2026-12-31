@@ -83,11 +83,14 @@ fn a_sign_stands_beside_each_test_and_each_suite_of_node() {
         "prices > past's > tells 'a' from \"b\"\n\\",
         "prices [1] > a::b",
         "one of presents, presents > to wrap",
+        // A computed test name, a computed suite and its child, and an escape we leave to Node.
+        "a.test.js",
+        "a.test.js",
+        "a.test.js",
+        "a.test.js",
     ];
     let (_, mut screen) = open("a.test.js", TESTS);
-    // The names of the last ones are only known when they run.
     assert_eq!(signs(&mut screen), expected);
-    assert!(screen.sees("button:Run a.test.js"));
 
     let commonjs = "const { test } = require(\"node:test\");\ntest('total', () => {});\n";
     let jest = "import { test } from '@jest/globals';\ntest('total', () => {});\n";
@@ -481,7 +484,10 @@ describe('prices', () => { test('paid', () => {
 test('t' + 1, () => {}); test('t' + 2, () => {});
 ";
     let (fake, mut screen) = open("a.test.js", text);
-    assert_eq!(signs(&mut screen), ["one of total, tax, a.test.js", "one of prices, prices > paid", "prices > owed"]);
+    assert_eq!(
+        signs(&mut screen),
+        ["one of total, tax, a.test.js", "one of prices, prices > paid", "prices > owed", "a.test.js"]
+    );
     // Inside of one of them, the caret says which one.
     for (keys, expected) in [
         ("down", named("total")),

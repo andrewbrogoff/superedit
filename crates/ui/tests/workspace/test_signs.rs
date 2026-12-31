@@ -110,10 +110,15 @@ pub fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
 
 /// The names of the signs, as screen readers say them, from top to bottom.
 pub fn signs(screen: &mut Screen) -> Vec<String> {
-    let names = hears(screen, "Button").into_iter().map(|aria| aria["label"].as_str().unwrap().to_owned());
-    let mut signs: Vec<_> = names
-        .filter(|name| name.strip_prefix("Run ").is_some_and(|name| name.to_lowercase().starts_with(['t', 'p', 'o'])))
-        .map(|name| (screen.place(&format!("button:{name}")).unwrap().y, name["Run ".len()..].to_owned()))
+    let panel = screen.cx.debug_bounds("lower panel");
+    let mut signs: Vec<_> = hears(screen, "Button")
+        .iter()
+        .filter_map(|aria| {
+            let label = aria["label"].as_str().unwrap();
+            let name = label.strip_prefix("Run ")?;
+            let place = screen.place(&format!("button:{label}")).unwrap();
+            panel.is_none_or(|panel| !panel.contains(&place)).then(|| (place.y, name.to_owned()))
+        })
         .collect();
     signs.sort_by_key(|(y, _)| *y);
     signs.into_iter().map(|(_, name)| name).collect()
@@ -143,6 +148,12 @@ fn a_sign_stands_beside_each_test_and_each_class_of_tests() {
     let (_, mut screen) = open("test_a.py", "def test_a(): pass\n");
     screen.press("enter up").type_text("def test_new(): pass");
     assert_eq!(signs(&mut screen), ["test_new", "test_a"]);
+
+    let text = "def help_a(): pass\nclass Help: pass\nclass Basket(unittest.TestCase): pass";
+    let (_, mut screen) = open("test_a.py", text);
+    screen.press("alt-4");
+    assert!(screen.sees("button:Run all tests"));
+    assert_eq!(signs(&mut screen), ["Basket"]);
 }
 
 /// It has a place of its own, between the number and the text.
@@ -386,8 +397,24 @@ else:
             None => assert!(fake.debugging().is_empty() && screen.sees(why), "line {line}"),
         }
     }
-    // The same with a click.
-    let (fake, mut screen) = open("test_a.py", "class TestA:\n    def test_b(self): pass\nclass TestA: pass\n");
+    // A branch does not give Python a new scope. The later definition is unconditional in the file or class.
+    for (text, keys, name) in [
+        ("if True:\n    def test_total(): pass\ndef test_total(): pass", "down", "test_total"),
+        (
+            "class TestA:\n    if WINDOWS:\n        def test_b(self): pass\n    @mark\n    def test_b(self): pass",
+            "down down",
+            "TestA::test_b",
+        ),
+    ] {
+        let (fake, mut screen) = open("test_a.py", text);
+        screen.press(keys).press(HERE);
+        assert!(fake.debugging().is_empty() && screen.sees(why), "{text}");
+        screen.press("ctrl-end").press(HERE);
+        assert_eq!(asked(&fake, &mut screen), named(name));
+    }
+    // The same with a click on a method whose class is replaced.
+    let text = "if WINDOWS:\n    class TestA:\n        def test_b(self): pass\nclass TestA: pass\n";
+    let (fake, mut screen) = open("test_a.py", text);
     screen.click("button:Run TestA::test_b");
     assert!(fake.debugging().is_empty() && screen.sees(why));
 }

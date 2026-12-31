@@ -9,6 +9,7 @@
 
 use crate::editor::{clip, range_of};
 use crate::walk::Walk;
+use rustc_hash::FxHashSet;
 use std::ops::Range;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
@@ -442,8 +443,7 @@ impl Highlighter {
     }
 }
 
-/// How many of the nodes around one in view are searched too. A rule can begin a few nodes further out than what it colours. And one far
-/// around can give everything inside of it a colour, such as an attribute of Rust with many brackets. So this is more than anybody nests.
+/// A rule about a word can start a few nodes further out. We search this many around it even in a long chain of identical calls.
 const AROUND: usize = 100;
 
 /// Finds the nodes in which a part of the document must be searched for colours, and how far down in each a rule may begin to match.
@@ -457,6 +457,12 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
     let mut around: Vec<(Node, bool)> = Vec::new();
     let mark =
         |around: &mut Vec<(Node, bool)>| around.iter_mut().rev().take(AROUND).for_each(|(_, is_near)| *is_near = true);
+    // Farther out, a rule can still colour everything inside a node, as for a Rust attribute. Of nodes of the same kind covering
+    // the same bytes in view, only the innermost one's colour can win.
+    let mut seen = FxHashSet::default();
+    let mut search = |(node, is_near): (Node<'tree>, bool)| {
+        (is_near || seen.insert((node.kind_id(), clip(&node.byte_range(), part.clone())))).then_some((node, Some(0)))
+    };
     let mut cursor = tree.walk();
     'nodes: loop {
         let node = cursor.node();
@@ -478,10 +484,10 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
                 mark(&mut around);
                 break 'nodes;
             }
-            found.extend(around.pop().filter(|(_, is_near)| *is_near).map(|(node, _)| (node, Some(0))));
+            found.extend(around.pop().and_then(&mut search));
         }
     }
-    found.extend(around.into_iter().filter(|(_, is_near)| *is_near).map(|(node, _)| (node, Some(0))));
+    found.extend(around.into_iter().rev().filter_map(search));
     found
 }
 

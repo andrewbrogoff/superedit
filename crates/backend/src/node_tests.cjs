@@ -129,15 +129,16 @@ module.exports = async function* report(source) {
             suiteFailures++;
             outcome = error.failureType === 'hookFailed' && error.message.startsWith('failed running after')
                 ? 'CleanupFailed' : 'SetupFailed';
-        } else if (data.skip) {
+        } else if (data.skip !== undefined) {
             skipped++;
             outcome = 'Skipped';
             message = data.skip === true ? '' : data.skip;
-        } else if (data.todo) {
+        } else if (data.todo !== undefined) {
             todo++;
             outcome = error ? 'ExpectedFailure' : 'Skipped';
             const reason = data.todo === true ? 'TODO' : textOf(data.todo);
-            message = error ? reason + '\n' + message : reason;
+            if (!error) message = reason;
+            else if (reason) message = reason + '\n' + message;
         } else if (type === 'test:fail') {
             failed++;
             outcome = 'Failed';

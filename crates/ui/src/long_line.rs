@@ -141,7 +141,7 @@ impl Widths {
                     // The last letter can be narrower because of what follows, such as the T in "T.".
                     let follower = &behind[..behind.chars().next().map_or(0, char::len_utf8)];
                     let end = text.len() - behind.len();
-                    if behind.len() == next.len() || follower == "\t" {
+                    if follower == "\t" || (behind.len() == next.len() && stands_alone(character)) {
                         x + self.width_of(&text[from..end], window)
                     } else {
                         x + self.width_of(&text[from..end + follower.len()], window) - self.width_of(follower, window)
