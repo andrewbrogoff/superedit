@@ -41,7 +41,7 @@ pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environmen
 /// The folder of the user's own Zig, if a shell would find another one or none. If its file has another name, a folder does not help.
 pub(super) fn for_terminal() -> Option<PathBuf> {
     let zig = find_tool("zig", &[]).ok()?.program;
-    if find_on_path("zig").as_ref() == Some(&zig) {
+    if find_on_path("zig").as_ref() == Ok(&zig) {
         return None;
     }
     let zig = PathBuf::from(zig);

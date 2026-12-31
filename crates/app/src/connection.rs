@@ -195,7 +195,9 @@ impl Guard {
             use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
             let backend = Pid::from_child(self.backend.try_inner_child().expect("a program was started"));
             let look_only = [WaitIdOptions::EXITED, WaitIdOptions::NOHANG, WaitIdOptions::NOWAIT];
-            waitid(WaitId::Pid(backend), look_only.into_iter().collect())
+            // macOS also reports a program that was only stopped, though we ask for its end.
+            let status = waitid(WaitId::Pid(backend), look_only.into_iter().collect());
+            status.map(|status| status.filter(|status| !status.stopped()))
         };
         // The inner one is the backend alone, without the other programs in its job.
         #[cfg(windows)]

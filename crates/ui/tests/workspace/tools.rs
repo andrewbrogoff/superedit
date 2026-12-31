@@ -313,7 +313,7 @@ fn an_empty_list_does_not_blame_the_tools_for_a_text_that_they_never_get() {
     fake.work(&mut screen);
     screen.press("alt-6");
     says(&mut screen, "No file is open.");
-    screen.press("escape alt-insert");
+    screen.press("alt-insert");
     says(&mut screen, "This text is not in a file yet, so nothing has checked it.");
     screen.double_click("tree:a.py");
     fake.work(&mut screen);

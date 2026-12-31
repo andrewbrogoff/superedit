@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use protocol::{DebugRequest, Event, Failure, Launch, Response};
+use protocol::{DebugRequest, Event, Failure, Launch, Response, TestRunner};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -106,6 +106,138 @@ fn the_last_program_starts_again_until_the_user_starts_another() {
     assert!(screen.sees("program:util.js"));
 }
 
+#[track_caller]
+fn ran(fake: &Fake, screen: &mut Screen, name: &str) {
+    assert_eq!(started(fake), path(name));
+    runs(fake, screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, screen);
+}
+
+#[test]
+fn renaming_the_last_script_changes_what_starts_again() {
+    let (fake, mut screen) = open(&["other.py", "main.py"]);
+    screen.press(START);
+    ran(&fake, &mut screen, "main.py");
+    screen.press("alt-left").click("tree:main.py").press("shift-f6").type_text("taken").press("enter");
+    fake.write("taken.py", Some("another program"));
+    fake.work(&mut screen);
+    assert!(screen.sees("program:main.py"));
+    screen.press("escape").click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
+    fake.work(&mut screen);
+    screen.press(START);
+    assert_eq!(started(&fake), path("renamed.py"));
+}
+
+#[test]
+fn starting_a_closed_script_waits_for_its_pending_rename() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press(START);
+    ran(&fake, &mut screen, "main.py");
+    screen.click("close:main.py").click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
+    screen.press(START);
+    assert!(fake.debugging().is_empty());
+    fake.work(&mut screen);
+    assert_eq!(started(&fake), path("renamed.py"));
+}
+
+#[test]
+fn the_program_chosen_from_a_question_follows_a_rename_too() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
+    screen.click("program:main.py");
+    fake.work(&mut screen);
+    screen.click("button:Debug main.py");
+    fake.work(&mut screen);
+    assert_eq!(started(&fake), path("renamed.py"));
+}
+
+#[test]
+fn a_file_dialog_answer_keeps_the_program_behind_an_open_question() {
+    for restart in [false, true] {
+        let (fake, mut screen) = open(&["main.py"]);
+        if restart {
+            screen.press(START);
+            assert_eq!(started(&fake), path("main.py"));
+            runs(&fake, &mut screen);
+        }
+        screen.click("program:main.py").click("button:Choose a file…");
+        if restart {
+            screen.press(START);
+            fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+        } else {
+            screen.click("program:main.py");
+        }
+        pick(&mut screen, Some(path("tool").into()));
+        assert_eq!(started(&fake), path("tool"));
+        runs(&fake, &mut screen);
+        if !restart {
+            screen.click("button:Debug main.py");
+        }
+        screen.click("button:Stop and start again");
+        assert_eq!(fake.debugging(), [DebugRequest::Stop, launch_of("main.py", &[])]);
+    }
+}
+
+#[test]
+fn a_rename_that_finishes_during_the_restart_question_changes_what_starts() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press(START);
+    assert_eq!(started(&fake), path("main.py"));
+    runs(&fake, &mut screen);
+    screen.click("tree:main.py").press("shift-f6").type_text("renamed").press("enter").press(START);
+    fake.work(&mut screen);
+    screen.click("button:Stop and start again");
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [DebugRequest::Stop, launch_of("renamed.py", &[])]);
+}
+
+#[test]
+fn a_rename_can_start_while_the_built_programs_time_is_being_checked() {
+    let (fake, mut screen) = open(&["tool", "main.rs"]);
+    screen.press(START);
+    pick(&mut screen, Some(path("tool").into()));
+    ran(&fake, &mut screen, "tool");
+    screen.click("tree:tool").press("shift-f6").type_text("renamed");
+    for key in [START, "enter"] {
+        let key = gpui::Keystroke::parse(crate::screen::on_this_system(key).leak()).unwrap();
+        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    }
+    screen.cx.run_until_parked();
+    assert_eq!(fake.debugging(), []);
+    fake.work(&mut screen);
+    assert_eq!(started(&fake), path("renamed"));
+}
+
+#[test]
+fn renaming_a_folder_changes_the_built_program_in_the_chooser() {
+    let fake = Fake::with_files(&[("bin/tool", ""), ("bin.py", "")]);
+    let mut screen = fake.open(&empty_folder("starting"));
+    screen.double_click("tree:bin.py");
+    fake.work(&mut screen);
+    screen.click("program:bin.py").click("button:Choose a file…");
+    pick(&mut screen, Some(path("bin/tool").into()));
+    ran(&fake, &mut screen, "bin/tool");
+    screen.click("program:tool").click("button:Debug bin.py");
+    ran(&fake, &mut screen, "bin.py");
+    screen.press("ctrl-f4");
+    fake.work(&mut screen);
+    assert!(screen.texts().is_empty(), "the last program cannot come from the front tab");
+
+    screen.click("tree:bin").press("shift-f6").type_text("out").press("enter");
+    // The fake moves only a single entry. Give it the folder and move the contents with it.
+    fake.write("bin", Some(""));
+    fake.take_messages();
+    assert!(fake.do_file_work());
+    fake.write("out", None);
+    fake.write("bin/tool", None);
+    fake.write("out/tool", Some(""));
+    fake.work(&mut screen);
+
+    let built = format!("button:Debug {}", std::path::Path::new("out").join("tool").display());
+    screen.click("program:bin.py").click(&built);
+    assert_eq!(started(&fake), path("out/tool"));
+}
+
 #[test]
 fn if_nothing_in_front_can_run_it_asks_what_to_debug() {
     let (fake, mut screen) = open(&["notes.txt"]);
@@ -181,6 +313,9 @@ fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
     screen.click("button:Cancel");
     assert_eq!(fake.debugging(), []);
     assert!(screen.sees("program is:Not started"));
+    screen.press("shift-f10").click("button:Rust: cargo test");
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo)], "tests do not need the program");
+    fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
     screen.press(START);
     assert!(screen.sees(question));
     screen.click("button:Start anyway");
@@ -324,10 +459,10 @@ fn stop_works_at_once_in_every_state() {
 
     // While it starts. Then the answers of both arrive, and it is not started again.
     screen.press(START).press(STOP);
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     assert_eq!(fake.debugging(), [launch_of("main.py", &[]), DebugRequest::Stop]);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
     fake.answer_debugging(Err(Failure::Failed("the program was stopped".into())), &mut screen);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
@@ -336,7 +471,7 @@ fn stop_works_at_once_in_every_state() {
     screen.press(START);
     runs(&fake, &mut screen);
     screen.press_exactly(if cfg!(target_os = "macos") { "cmd-f2" } else { "ctrl-2" });
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     assert_eq!(fake.debugging(), [DebugRequest::Stop]);
     // Again it does nothing.
     screen.press(STOP);
@@ -873,7 +1008,7 @@ fn without_a_backend_nothing_starts() {
     fake.end(&mut screen);
     screen.type_text("x").press(START);
     assert!(screen.sees("notice:main.py was not started: the backend ended"));
-    assert!(screen.sees("program is:") && !screen.sees("lower panel"));
+    assert!(screen.sees("program is:Not started") && !screen.sees("lower panel"));
     fake.state().cannot_start = false;
     screen.click("button:Restart");
     fake.work(&mut screen);

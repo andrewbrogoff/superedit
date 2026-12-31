@@ -137,6 +137,13 @@ impl Paused {
         self.shown = Shown::default();
     }
 
+    /// The panel can still show the previous stop, and its values must follow the same function through a rename.
+    pub fn source_paths(&mut self) -> impl Iterator<Item = &mut String> {
+        let frames = self.frames.iter_mut().chain(&mut self.shown.frames);
+        let before = self.before.function.as_mut().and_then(|(_, path, _)| path.as_mut());
+        frames.filter_map(|frame| frame.place.as_mut().map(|(path, _)| path)).chain(before)
+    }
+
     fn next_number(&mut self) {
         self.number += 1;
         self.waiting = 0;
@@ -292,7 +299,7 @@ impl Workspace {
         match result {
             Ok(Response::Frames(mut frames)) => {
                 for (path, _) in frames.iter_mut().filter_map(|frame| frame.place.as_mut()) {
-                    *path = own_name(path, &self.tree.root);
+                    *path = self.debugger.started.current_path(own_name(path, &self.tree.root));
                 }
                 // An error is often found by code of the language itself, or of a library. The user wants to see their own.
                 let is_own = |frame: &Frame| frame.place.as_ref().is_some_and(|(path, _)| self.is_own_file(path));
@@ -336,44 +343,43 @@ impl Workspace {
             self.choose_frame(index, cx);
             return self.go_to_paused_line(window, cx);
         }
+        if self.is_moving(&path) || self.reserved(&path) {
+            self.paused.notes.push("Wait for the rename to finish.".into());
+            return self.choose_frame(index, cx);
+        }
         self.paused.next_number();
-        let asked = DebugAsk::Source { number: self.paused.number, frame: index, by_user, acts: self.acts };
+        let asked = DebugAsk::Source {
+            path: path.clone(),
+            also_open: false,
+            number: self.paused.number,
+            frame: index,
+            by_user,
+            acts: self.acts,
+        };
         self.ask_about_stop(Request::ReadFile { path }, asked, cx);
     }
 
     /// `acts` counts what the user had done when the file was asked for.
     pub(crate) fn source_was_read(
         &mut self,
+        path: String,
         (frame, by_user, acts): (usize, bool, u64),
         result: Result<Response, Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, _)) = self.paused.frames[frame].place.clone() else { return };
-        let is_whole = matches!(result, Ok(Response::File { .. }));
-        match result {
-            Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
-                if self.position(&path, cx).is_none() {
-                    self.add_file(path, &text, stamp, is_whole, window, cx);
-                    self.sync_now(cx);
-                }
-                self.choose_frame(frame, cx);
-                if self.acts == acts {
-                    self.go_to_paused_line(window, cx);
-                }
+        if result.is_err() && !by_user {
+            // Such as a file of the language itself, on the computer that has built it.
+            for frame in &mut self.paused.frames {
+                frame.place.take_if(|(other, _)| *other == path);
             }
-            Err(failure) if by_user => {
-                self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
-                self.choose_frame(frame, cx);
-            }
-            Err(_) => {
-                // Such as a file of the language itself, on the computer that has built it.
-                for frame in &mut self.paused.frames {
-                    frame.place.take_if(|(other, _)| *other == path);
-                }
-                self.look_for_source(frame, window, cx);
-            }
-            Ok(_) => {}
+            return self.look_for_source(frame, window, cx);
+        }
+        let go_to_line = result.is_ok() && self.acts == acts;
+        self.show_file(path, result, window, cx);
+        self.choose_frame(frame, cx);
+        if go_to_line {
+            self.go_to_paused_line(window, cx);
         }
     }
 

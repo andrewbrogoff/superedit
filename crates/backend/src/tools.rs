@@ -25,11 +25,7 @@ pub fn find_tool(name: &str, args: &[&str]) -> Result<ToolCommand, Failure> {
     let command = users_command(name).map_err(Failure::Failed)?.unwrap_or_else(usual_command);
     let no_program = || Failure::Failed(format!("tools.json gives no program for {name}"));
     let (program, args) = command.split_first().ok_or_else(no_program)?;
-    let program = if Path::new(program).is_absolute() {
-        program.clone()
-    } else {
-        find_on_path(program).ok_or_else(|| Failure::Unsupported(format!("{program} was not found on PATH")))?
-    };
+    let program = if Path::new(program).is_absolute() { program.clone() } else { find_on_path(program)? };
     Ok(ToolCommand { program, args: args.to_vec() })
 }
 
@@ -45,8 +41,17 @@ fn users_command(name: &str) -> Result<Option<Vec<String>>, String> {
     }
 }
 
-pub fn find_on_path(program: &str) -> Option<String> {
-    let path = env::var_os("PATH")?;
+/// Like [`find_tool`], but adds how to get the tool if there is none.
+pub fn find_or_explain(name: &str, args: &[&str], hint: &str) -> Result<ToolCommand, Failure> {
+    find_tool(name, args).map_err(|failure| match failure {
+        Failure::Unsupported(reason) => Failure::Unsupported(format!("{reason}. {hint}")),
+        wrong_setting => wrong_setting,
+    })
+}
+
+/// Finds a program without asking for the user's setting.
+pub fn find_on_path(program: &str) -> Result<String, Failure> {
+    let path = env::var_os("PATH").unwrap_or_default();
     // On Windows, tools can also be `.cmd` files, as npm makes them, or `.bat` files. The user's setting may name the ending.
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
     env::split_paths(&path)
@@ -54,8 +59,7 @@ pub fn find_on_path(program: &str) -> Option<String> {
         .filter(|folder| folder.is_absolute())
         .flat_map(|folder| endings.iter().map(move |ending| folder.join(format!("{program}{ending}"))))
         // Windows cannot start a file without an ending. pyenv has a `python` for other shells beside its `python.bat`.
-        .find(|file| file.is_file() && (cfg!(unix) || file.extension().is_some()))?
-        .into_os_string()
-        .into_string()
-        .ok()
+        .find(|file| file.is_file() && (cfg!(unix) || file.extension().is_some()))
+        .and_then(|file| file.into_os_string().into_string().ok())
+        .ok_or_else(|| Failure::Unsupported(format!("{program} was not found on PATH")))
 }

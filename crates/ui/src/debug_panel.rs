@@ -13,6 +13,7 @@ use crate::keys::{
 };
 use crate::paused::Row;
 use crate::printout::Printout;
+use crate::test_run::TestRun;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -245,17 +246,23 @@ impl Workspace {
 
     fn render_debug_title(&self, cx: &mut Context<Self>) -> Div {
         let why = &self.paused.shown.why;
-        let why = if why.is_empty() { self.debugger.doing() } else { why }.to_owned();
+        let why = if why.is_empty() { self.debugger.doing() } else { why.clone() };
         let why = div().debug_selector(|| format!("why:{why}")).min_w_0().truncate().child(why);
-        let title = div().font_weight(FontWeight::SEMIBOLD).child("Debug");
-        let buttons = div()
-            .flex_none()
-            .flex()
-            .child(self.step_button("resume", "Resume", &Resume, RESUME, Step::Continue, cx))
-            .child(self.step_button("over", "Step over", &StepOver, STEP_OVER, Step::Over, cx))
-            .child(self.step_button("into", "Step into", &StepInto, STEP_INTO, Step::Into, cx))
-            .child(self.step_button("out", "Step out", &StepOut, STEP_OUT, Step::Out, cx))
-            .child(self.stop_button("stop in panel", cx));
+        // Tests run without a debugger, so nothing can be stepped through.
+        let has_steps = self.debugger.tests.is_none();
+        let title = if has_steps { "Debug" } else { "Tests" };
+        let title = div().debug_selector(|| format!("lower title:{title}")).child(title);
+        let title = title.font_weight(FontWeight::SEMIBOLD);
+        let steps = has_steps.then(|| {
+            [
+                self.step_button("resume", "Resume", &Resume, RESUME, Step::Continue, cx),
+                self.step_button("over", "Step over", &StepOver, STEP_OVER, Step::Over, cx),
+                self.step_button("into", "Step into", &StepInto, STEP_INTO, Step::Into, cx),
+                self.step_button("out", "Step out", &StepOut, STEP_OUT, Step::Out, cx),
+            ]
+        });
+        let buttons =
+            div().flex_none().flex().children(steps.into_iter().flatten()).child(self.stop_button("stop in panel", cx));
         div().min_w_0().flex().items_center().gap_3().child(title).child(buttons).child(why)
     }
 
@@ -276,9 +283,10 @@ impl Workspace {
             .on_click(cx.listener(move |workspace, _, _, cx| workspace.step(step, cx)))
     }
 
-    /// What the user has to know about the stop, each in a line of its own. An error can be long.
+    /// What the user has to know about the stop or the tests, each in a line of its own. An error can be long.
     fn render_notes(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut notes = self.paused.shown.notes.clone();
+        notes.extend(self.debugger.tests.iter().flat_map(TestRun::notes));
         let is_other = |editor: &&Entity<Editor>| {
             let editor = editor.read(cx);
             editor.is_code() && editor.has_changed_since_start()
@@ -291,8 +299,10 @@ impl Workspace {
         let note = |note: String| div().debug_selector(|| format!("note:{note}")).pb_1().child(note);
         div()
             .id("notes")
+            .debug_selector(|| "notes".into())
             .flex_none()
-            .max_h(px(66.0))
+            // Three notes, and one of them can take two rows.
+            .max_h(px(100.0))
             .overflow_y_scroll()
             .px(px(18.0))
             .children(notes.into_iter().map(note))

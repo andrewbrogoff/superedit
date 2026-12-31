@@ -131,11 +131,11 @@ pub(crate) enum Burst {
 
 /// What a copy leaves on the clipboard besides the text. Other programs do not see this.
 #[derive(Serialize, Deserialize)]
-struct Copied {
+pub(crate) struct Copied {
     /// The text of each selection.
-    pieces: Vec<String>,
+    pub pieces: Vec<String>,
     /// Nothing was selected, so the lines of the carets were copied.
-    whole_lines: bool,
+    pub whole_lines: bool,
 }
 
 impl Editor {
@@ -252,7 +252,7 @@ impl Editor {
         cx.notify();
     }
 
-    /// Gives a document without a place its place on disk, and its colours.
+    /// Gives a document its new path and the colours that go with it.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
         self.highlighter = Language::of(&path).map(Highlighter::new);
         self.parse(cx);

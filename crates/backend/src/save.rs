@@ -126,11 +126,9 @@ fn create_temporary(target: &Path, replaces_a_file: bool) -> io::Result<(PathBuf
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    // Systems allow 255 bytes for a name. Fifty characters take at most 200, which leaves room for the rest.
-    let start: String = name.chars().take(50).collect();
     let mut number = 0_u32;
     loop {
-        let temporary = target.with_file_name(format!(".{start}.superedit-{number}"));
+        let temporary = target.with_file_name(protocol::temporary_save_name(&name, number));
         match options.open(&temporary) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
             result => return result.map(|file| (temporary, file)),

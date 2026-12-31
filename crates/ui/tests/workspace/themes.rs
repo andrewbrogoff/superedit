@@ -215,6 +215,14 @@ impl Window {
         self.send(MouseUpEvent { position, button, modifiers, click_count });
     }
 
+    /// Presses the key that copies, and returns what that has put on the clipboard, if anything.
+    pub fn copy(&mut self) -> Option<String> {
+        self.studio.cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+        self.press("ctrl-c");
+        let copied = self.studio.cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text());
+        copied.filter(|text| !text.is_empty())
+    }
+
     /// Draws the window as it is now.
     pub fn picture(&mut self) -> Picture {
         self.studio.take_picture(self.handle)
@@ -242,7 +250,7 @@ impl Window {
 fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     let choice = Choice { theme, mode };
     let mut window = Window::open(choice);
-    window.is_easy_to_read(&["Do you trust", "Otherwise they stay off", "Do not trust"]);
+    window.is_easy_to_read(&["Do you trust", "private copies", "Do not trust"]);
     window.press("escape");
     window.is_easy_to_read(&[
         "Choose a file on the left.",
@@ -575,7 +583,7 @@ fn the_tab_in_front_has_the_shape_of_its_theme() {
         let mut window = Window::open(choice);
         window.press("escape");
         window.fill();
-        window.press("alt-insert enter"); // Its title is `Untitled`, and `a.rs` is behind it.
+        window.press("escape alt-insert enter"); // Its title is `Untitled`, and `a.rs` is behind it.
         let glyphs = window.picture().glyphs;
         let first = |character| {
             let is_there = |place: Point<Pixels>| place.x > px(220.0) && place.y > px(BAR);
@@ -785,6 +793,7 @@ fn icons_are_painted_on_their_buttons() {
         "arrow:src",
         "button:New file",
         "button:Debug",
+        "button:Run all tests",
         "button:Stop",
     ];
     assert_eq!(icons.len(), buttons.len());

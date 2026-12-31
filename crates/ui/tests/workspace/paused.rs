@@ -922,7 +922,7 @@ fn when_the_program_ends_nothing_looks_paused() {
 
     let mut story = Story::stopped();
     story.screen.press("ctrl-f2");
-    assert!(story.sees("program is:Stopped"));
+    assert!(story.sees("program is:Stopping…"));
     story.is_not_paused();
     assert_eq!(story.asked(), [DebugRequest::Stop]);
 
@@ -1062,4 +1062,154 @@ fn f7_steps_only_while_a_program_is_paused() {
     story.say(Event::DebugEnded { exit: Some(0) });
     story.screen.press("shift-f7 shift-f7 f7");
     assert!(story.sees("keyboard:Change 2 of 2, line 41") && story.asked().is_empty());
+}
+
+#[test]
+fn moving_a_folder_checks_source_the_debugger_is_still_opening() {
+    let mut story = Story::new();
+    story.fake.write("src/link.py", Some("same"));
+    story.fake.write("other/config.py", Some("same"));
+    story.say(Event::DirChanged { path: FOLDER.into() });
+    story.fake.work(&mut story.screen);
+    story.stop("breakpoint");
+    story.answer(Response::Frames(vec![frame(1, "main", Some(("src/link.py", 0)))]));
+    story.screen.click("tree:src").press("shift-f6").type_text("other/moved").press("enter");
+    story.fake.take_messages();
+    assert!(story.fake.do_file_work() && story.fake.tell(true));
+    story.screen.cx.run_until_parked();
+    story.screen.click("tab:link.py").type_text("my ").press("ctrl-s");
+    assert!(story.fake.saves().is_empty());
+    // Only the file worker sees that link.py is a link. It needs its name to refuse the move.
+    assert!(story.fake.state().received.iter().any(|message| {
+        matches!(message, ToBackend::Request { body: protocol::Request::Move { open, .. }, .. } if open == &[path("src/link.py")])
+    }));
+    story.fake.work(&mut story.screen);
+    assert_eq!(story.fake.read("src/link.py").as_deref(), Some("my same"));
+    assert_eq!(story.fake.read("other/config.py").as_deref(), Some("same"));
+}
+
+#[test]
+fn a_pending_source_read_can_also_open_the_tab_for_the_user() {
+    for ended in [true, false] {
+        let mut story = Story::new();
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some(("b.py", 4)))]));
+        story.screen.double_click("tree:b.py");
+        if ended {
+            story.say(Event::DebugEnded { exit: None });
+        }
+        story.fake.take_messages();
+        assert!(story.fake.do_file_work() && !story.fake.do_file_work() && story.fake.tell(true));
+        story.screen.cx.run_until_parked();
+        assert!(story.sees("front:b.py"));
+        assert_eq!(story.screen.caret(), 0);
+    }
+}
+
+#[test]
+fn the_debugger_skips_both_names_while_a_file_moves() {
+    for name in ["b.py", "moved.py"] {
+        let mut story = Story::new();
+        story.screen.click("tree:b.py").press("shift-f6").type_text("moved").press("enter");
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some((name, 0)))]));
+        assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 1 }], "{name}");
+    }
+}
+
+#[test]
+fn a_paused_function_follows_a_successful_rename_until_the_program_ends() {
+    let mut story = Story::stopped();
+    story.screen.click("tree:a.py").press("shift-f6 b enter");
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("chosen function:add:a.py:2"));
+    story.screen.press("escape").click("tree:a.py").press("shift-f6 c enter");
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("front:c.py") && story.sees("function:main:b.py:5"));
+    assert_eq!(story.screen.paused_line(), Some(1));
+
+    story.screen.press("escape ctrl-home").click("chosen function:add:c.py:2");
+    assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 10 }]);
+    assert_eq!(story.screen.caret(), 15);
+    story.describe_function(vec![]);
+    story.screen.press("enter ctrl-f4");
+    assert_eq!(story.asked(), [DebugRequest::Breakpoints { path: path("a.py"), lines: vec![] }]);
+    story.answer(Response::Done);
+    story.fake.work(&mut story.screen);
+    story.screen.click("chosen function:add:c.py:2").double_click("tree:c.py");
+    story.fake.take_messages();
+    assert!(story.fake.do_file_work() && !story.fake.do_file_work() && story.fake.tell(true));
+    story.fake.work(&mut story.screen);
+    story.describe_function(vec![]);
+    assert!(story.sees("front:c.py") && !story.sees("note:Changed since the start, so lines may be wrong: c.py"));
+    assert_eq!(story.screen.paused_line(), Some(1));
+
+    story.say(Event::DebugEnded { exit: Some(0) });
+    story.fake.write("a.py", Some(TEXT));
+    story.fake.work(&mut story.screen);
+    story.start();
+    story.stop("breakpoint");
+    story.describe(two_frames(), vec![]);
+    assert!(story.sees("front:a.py") && story.sees("chosen function:add:a.py:2"));
+}
+
+#[test]
+fn a_folder_move_during_a_step_reaches_both_stops_and_files_not_yet_open() {
+    let mut story = Story::new();
+    story.fake.write("src/add.py", Some(TEXT));
+    story.fake.write("src/other.py", Some(TEXT));
+    story.say(Event::DirChanged { path: FOLDER.into() });
+    story.fake.work(&mut story.screen);
+    let stack = |line, caller| vec![frame(1, "add", Some(("src/add.py", line))), frame(2, "main", Some((caller, 4)))];
+    story.stop("breakpoint");
+    story.describe(stack(1, "a.py"), vec![variable("a", "1", 0)]);
+    story.screen.press("f8");
+    story.answer(Response::Done);
+    story.screen.click("tree:src").press("shift-f6").type_text("lib").press("enter");
+    // The fake moves one entry. Move the contents along with the folder.
+    story.fake.write("src", Some(""));
+    story.fake.take_messages();
+    assert!(story.fake.do_file_work());
+    story.fake.write("lib", None);
+    story.fake.write("src/add.py", None);
+    story.fake.write("src/other.py", None);
+    story.fake.write("lib/add.py", Some(TEXT));
+    story.fake.write("lib/other.py", Some(TEXT));
+    story.fake.work(&mut story.screen);
+    let file = Path::new("lib").join("add.py");
+    assert!(story.sees(&format!("chosen function:add:{}:2", file.display())));
+
+    story.stop("step");
+    story.describe(stack(2, "src/other.py"), vec![variable("a", "2", 0)]);
+    assert!(story.sees("changed:a=2") && story.sees(&format!("chosen function:add:{}:3", file.display())));
+    assert_eq!(story.screen.paused_line(), Some(2));
+    story.screen.click(&format!("function:main:{}:5", Path::new("lib").join("other.py").display()));
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("front:other.py"));
+    assert_eq!(story.screen.paused_line(), Some(4));
+}
+
+#[test]
+fn breakpoints_keep_the_debuggers_name_across_renames() {
+    let mut story = Story::stopped();
+    story.screen.press("ctrl-f8").click("tree:a.py").press("shift-f6 c enter");
+    story.fake.work(&mut story.screen);
+    story.say(Event::Breakpoints { path: path("a.py"), lines: vec![Some(2)] });
+    story.answer(Response::Done);
+    assert_eq!(story.screen.breakpoints(), [2]);
+    story.screen.click("tree:c.py").press("shift-f6 d enter");
+    story.fake.work(&mut story.screen);
+    story.say(Event::Breakpoints { path: path("a.py"), lines: vec![Some(1)] });
+    assert_eq!(story.screen.breakpoints(), [1]);
+    story.screen.press("escape ctrl-f8");
+    assert_eq!(story.asked(), [DebugRequest::Breakpoints { path: path("a.py"), lines: vec![] }]);
+    story.answer(Response::Done);
+
+    story.fake.write("a.py", Some(TEXT));
+    story.fake.work(&mut story.screen);
+    story.screen.double_click("tree:a.py");
+    story.fake.work(&mut story.screen);
+    story.screen.press("ctrl-f8");
+    assert!(story.asked().is_empty(), "this file did not start the program");
+    assert_eq!(story.screen.paused_line(), None);
 }

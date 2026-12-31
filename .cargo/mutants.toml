@@ -3,8 +3,8 @@
 # Each break faces the tests of its own crate, which is the default. Do not set `test_workspace`: it runs the tests of all
 # crates, but in a time limit measured with those of one. Then breaks run out of time, and that counts as noticed.
 
-# Programs that only help the tests are not worth breaking.
-exclude_globs = ["crates/*/tests/**"]
+# Programs that only help the tests are not worth breaking. The breaks are tried on Linux, which does not compile the files for Windows.
+exclude_globs = ["crates/*/tests/**", "crates/*/src/**/windows.rs"]
 
 exclude_re = [
     # The program in `app` tests that the window opens, and `--smoke`, which says when everything can be seen. If it says so
@@ -21,8 +21,17 @@ exclude_re = [
     # These only differ when the clock shows exactly the limit.
     'replace > with >= in wait_until$',
     'replace < with <= in Guard::run$',
+    # No two of these flags share a bit.
+    'replace \| with \^ in Place::create$',
+    # The file that this flag is for gets no text here.
+    'names\.rs:\d+:68: replace \| with & in Place::create$',
+    # Only a disk that does not tell capitals apart, as on macOS, gets past the last of these conditions.
+    'in Place::change_case$',
+    'Place::listed',
     # Then the terminals are ended at once from here too, and not only if the backend is frozen. What happens to them is the same.
     'replace >= with < in Guard::run$',
+    # This is only looked at on Windows, and the breaks are tried on Linux.
+    'delete ! in tree_path$',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
     # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.

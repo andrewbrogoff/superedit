@@ -82,7 +82,7 @@ fn a_late_file_stays_behind_what_the_user_does() {
         ("another tab", |screen| _ = screen.click("tab:other"), "cdother"),
         ("another tab, with keys", |screen| _ = screen.press("ctrl-tab"), "cdother"),
         ("a file with a tab", |screen| _ = screen.double_click("tree:other"), "cdother"),
-        ("a new file", |screen| _ = screen.press("alt-insert"), "cd"),
+        ("a new file", |screen| _ = screen.press("escape alt-insert"), "cd"),
     ];
     for (name, doing, text) in doings {
         let fake = Fake::with_files(FILES);
@@ -323,7 +323,7 @@ fn a_late_file_stays_behind_the_warning_about_a_text_that_is_too_large() {
 fn a_file_that_got_a_tab_meanwhile_stays_behind_too() {
     let fake = Fake::with_files(FILES);
     let mut screen = open(&fake);
-    screen.double_click("tree:a").press("alt-insert").type_text("mine").press("ctrl-s");
+    screen.double_click("tree:a").press("escape alt-insert").type_text("mine").press("ctrl-s");
     let place = path("a");
     screen.cx.simulate_new_path_selection(move |_| Some(place.into()));
     screen.cx.run_until_parked();
