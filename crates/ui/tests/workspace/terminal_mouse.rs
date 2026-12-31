@@ -160,6 +160,24 @@ fn keys_scroll_unless_a_program_has_the_whole_screen() {
 }
 
 #[test]
+fn the_scrollbar_covers_half_the_height_when_half_the_rows_are_in_view() {
+    let (mut story, id) = Story::with_shell();
+    story.screen.fields();
+    let area = story.screen.cx.debug_bounds("terminal").unwrap();
+    let rows = ((area.size.height - px(4.0)) / CELL.height) as usize;
+    // The first row is blank.
+    story.count(id, 1..=2 * rows - 1);
+    story.starts_with(&format!("row {rows}"));
+    let top = point(area.right() - px(10.0), area.center().y);
+    let bottom = point(area.right() - px(4.0), area.bottom());
+    story.screen.cx.update(|window, _| {
+        let expected = gpui::Bounds::from_corners(top, bottom).scale(window.scale_factor());
+        let bar = window.painted_quads().into_iter().rfind(|quad| quad.bounds == expected).expect("the lower half");
+        assert_eq!(bar.corner_radii, gpui::Corners::all(bar.bounds.size.width * 0.5));
+    });
+}
+
+#[test]
 fn the_scrollbar_can_be_dragged_and_clicked() {
     let (mut story, id, rows) = with_rows();
     let area = story.screen.cx.debug_bounds("terminal").unwrap();
@@ -215,6 +233,9 @@ fn what_the_mouse_selects_is_copied() {
     story.screen.cx.simulate_mouse_move(to, MouseButton::Right, Modifiers::none());
     story.screen.cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
     assert_eq!(story.copied(id), "before");
+    let margin = point(story.screen.cx.debug_bounds("terminal").unwrap().right() - px(7.0), from.y);
+    story.drag(margin, from);
+    assert_eq!(story.copied(id), "two-three", "without older rows the scrollbar takes no clicks");
 }
 
 /// No more events come while the mouse stays there.

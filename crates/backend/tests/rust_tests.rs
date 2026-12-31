@@ -75,6 +75,7 @@ fn only_the_chosen_target_counts() {
         ("Cargo.toml", "[workspace]\nmembers=['shop','other']\nresolver='3'"),
         ("other/Cargo.toml", "[package]\nname='other'\nedition='2024'"),
         ("other/src/lib.rs", "#[test] fn same() { panic!() }"),
+        ("other/tests/own.rs", "#[test] fn one() {}"),
         (
             "shop/Cargo.toml",
             "[package]\nname='shop'\nedition='2024'\n[lib]\nname='prices'\n[[test]]\nname='own'\nharness=false",
@@ -131,7 +132,13 @@ fn only_the_chosen_target_counts() {
     assert!(missing.ends_with(&[TestNews::Found(1), TestNews::End]), "{missing:?}");
     let custom = run(&mut interface, "shop · test own", &["one"], 0);
     assert!(matches!(&custom[..],[TestNews::Found(1),TestNews::Result(test)] if test.outcome==TestOutcome::NotCounted));
+    // A pass in the chosen package cannot complete the other package's unchecked report.
+    let other = run(&mut interface, "other · test own", &["one"], 0);
+    let [TestNews::Found(1), TestNews::Result(test), rest @ ..] = &other[..] else { panic!("{other:?}") };
+    assert_eq!(test.outcome, TestOutcome::Passed);
+    assert_eq!(rest, custom);
     for (group, name) in [
+        ("shop · test", "one"),
         ("shop · test *", "one"),
         ("shop · bin ..", "one"),
         ("shop · test a/b", "one"),

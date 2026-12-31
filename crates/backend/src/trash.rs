@@ -109,7 +109,7 @@ mod on_the_same_disk {
     fn move_with_note(place: &Place, identity: &str, target: &Place, notes: &OwnedFd, note: &str) -> io::Result<()> {
         let mut name = target.name.clone();
         name.push(".trashinfo");
-        let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
+        let flags = OFlags::CREATE.union(OFlags::EXCL).union(OFlags::WRONLY).union(OFlags::CLOEXEC);
         let no_note = |error: io::Error| {
             io::Error::new(error.kind(), format!("the note about it cannot be written in the trash: {error}"))
         };

@@ -54,13 +54,18 @@ fn regular(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|info| info.is_file())
 }
 
+/// The sender and receiver must agree about a request that just fits.
+fn too_long(bytes: &[u8]) -> bool {
+    bytes.len() as u64 > LIMIT
+}
+
 fn read(path: &Path) -> io::Result<Vec<u8>> {
     if !regular(path) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut bytes = Vec::new();
     File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
+    if too_long(&bytes) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(bytes)
@@ -151,7 +156,7 @@ impl Inbox {
         let writing = self.directory.join(format!("{name}.new"));
         let request = writing.with_extension("request");
         let bytes = serde_json::to_vec(&file)?;
-        if bytes.len() as u64 > LIMIT {
+        if too_long(&bytes) {
             return Err(io::Error::other("the file name is too long"));
         }
         let written = File::create_new(&writing)?.write_all(&bytes);

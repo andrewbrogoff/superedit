@@ -327,6 +327,17 @@ fn a_shell_that_cannot_start_says_why_and_can_be_tried_again() {
 }
 
 #[test]
+fn closing_a_starting_tab_gives_the_keyboard_to_the_other_shell() {
+    let (mut story, first) = Story::with_shell();
+    story.screen.press_exactly("ctrl-shift-t");
+    // While the new shell is starting, Shift+Tab moves the focus to a button.
+    story.screen.press("shift-tab").click("button:Close shell");
+    assert!(story.sees("terminal front:bash"));
+    story.screen.type_text("x");
+    assert_eq!(story.typed(first), "x");
+}
+
+#[test]
 fn a_start_can_be_stopped() {
     let mut story = Story::new();
     story.screen.press("alt-7").click("button:Stop");
@@ -610,6 +621,23 @@ fn a_folder_without_room_keeps_its_end() {
 }
 
 #[test]
+fn an_input_method_gets_the_cursor_but_no_terminal_text() {
+    let (mut story, id) = Story::with_shell();
+    story.print(id, "shell\r");
+    let terminal = story.screen.cx.debug_bounds("terminal").unwrap();
+    let start = terminal.origin + point(px(18.0), px(4.0));
+    let cursor = Bounds::new(start, CELL);
+    let workspace = story.screen.workspace.clone();
+    story.screen.cx.update(|window, cx| {
+        workspace.update(cx, |system, cx| {
+            assert_eq!(system.text_for_range(0..5, &mut None, window, cx), None);
+            let place = system.bounds_for_range(0..0, terminal, window, cx).unwrap();
+            assert!(is_near(place, cursor), "{place:?}");
+        });
+    });
+}
+
+#[test]
 fn a_screen_reader_hears_the_name_and_the_text() {
     let (mut story, _) = Story::with_shell();
     story.screen.click("button:New terminal");
@@ -876,10 +904,12 @@ fn the_cursor_is_where_the_program_wants_it() {
     assert_near(&drawn.print("\x1b[?25l").boxes_in(caret), &[], "hidden");
 
     drawn.window.press("alt-1");
-    let frame = drawn.print("\x1b[?25h\x1b[2 qa").boxes_in(caret);
-    let whole = frame.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
-    assert_near(&[whole], &[cells(0, 1, 1)], "the keyboard is elsewhere");
-    assert!(!frame.iter().any(|line| line.contains(&whole.center())), "only a frame: {frame:?}");
+    for shape in [2, 4, 6] {
+        let frame = drawn.print(&format!("\x1b[?25h\x1b[{shape} qa")).boxes_in(caret);
+        let whole = frame.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
+        assert_near(&[whole], &[cells(0, 1, 1)], "the keyboard is elsewhere");
+        assert!(!frame.iter().any(|line| line.contains(&whole.center())), "only a frame: {frame:?}");
+    }
     drawn.window.fake.send(Event::TerminalEnded { id: drawn.id, code: Some(0), reason: String::new() });
     drawn.window.settle();
     let left = drawn.window.picture().places;
@@ -1093,6 +1123,10 @@ fn a_line_of_dashes_goes_on_in_the_next_cell() {
         assert_eq!(shown.letters(), [], "no font draws {sign}");
         let dashes = shown.boxes_in(colour);
         assert_eq!(dashes.len(), 2 * count, "{sign}");
+        for pair in dashes.windows(2) {
+            let gap = if is_level { pair[1].left() - pair[0].right() } else { pair[1].top() - pair[0].bottom() };
+            assert!(gap > px(0.0), "{sign}: {pair:?}");
+        }
         let whole = if is_level { CELL.width } else { CELL.height };
         for (number, dash) in dashes.iter().enumerate() {
             let centre = if is_level { dash.center().x } else { dash.center().y };

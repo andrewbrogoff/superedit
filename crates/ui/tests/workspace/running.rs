@@ -102,9 +102,29 @@ fn starting_a_window_clears_only_abandoned_registrations() {
     fs::create_dir_all(&dead).unwrap();
     fs::write(dead.join("lock"), "").unwrap();
     fs::write(dead.join("folder"), "").unwrap();
+    let unrelated = dead.with_file_name("abc");
+    fs::create_dir(&unrelated).unwrap();
+    #[cfg(unix)]
+    let linked = {
+        let linked = dead.with_file_name("0123456789abcdee");
+        fs::create_dir(&linked).unwrap();
+        let other = state.join("other");
+        fs::write(&other, "").unwrap();
+        std::os::unix::fs::symlink(other, linked.join("lock")).unwrap();
+        linked
+    };
+    let waiting = dead.with_file_name("0123456789abcded");
+    fs::create_dir(&waiting).unwrap();
+    fs::write(waiting.join("lock"), "").unwrap();
+    let sender = fs::File::create_new(waiting.join("folder")).unwrap();
+    sender.lock_shared().unwrap();
     let screen = Screen::open(Fake::default().connect(), &state, state.to_str().unwrap());
     assert!(!dead.exists() && !unfinished.exists() && !interrupted.exists());
     assert!(starting.join("lock").is_file());
+    assert!(unrelated.is_dir());
+    #[cfg(unix)]
+    assert!(linked.join("lock").is_symlink());
+    assert!(waiting.join("lock").is_file());
     screen.kill();
 }
 
@@ -137,22 +157,58 @@ fn a_request_cannot_escape_the_folder_or_create_a_file_on_disk() {
     }
     post(&state, b"{", &mut screen);
     post(&state, json!({"path":root.join("bad"),"trust":true}).to_string().as_bytes(), &mut screen);
-    let mut big = json!({"path":root.join("huge")}).to_string().into_bytes();
-    big.resize(256 * 1024 + 1, b' ');
-    post(&state, &big, &mut screen);
+    let new = root.join("new.txt");
+    let mut request = serde_json::to_vec(&json!({"path":new})).unwrap();
+    request.resize(256 * 1024 + 1, b' ');
+    post(&state, &request, &mut screen);
     fake.work(&mut screen);
     assert!(screen.texts().is_empty());
     let read = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::ReadFile { .. }, .. });
     assert!(!fake.state().received.iter().any(read));
     assert!(!screen.sees("button:Trust"));
-    let new = root.join("new.txt");
-    post(&state, json!({"path":new}).to_string().as_bytes(), &mut screen);
+    // At the limit, the same request opens just one tab, even after an edit.
+    request.pop();
+    post(&state, &request, &mut screen);
     fake.work(&mut screen);
-    screen.shows("").type_text("mine");
+    screen.shows("").type_text("mine").wait(2000);
+    post(&state, &request, &mut screen);
+    assert_eq!(screen.texts(), ["mine"]);
     assert!(!new.exists() && fake.state().saved.is_empty());
     screen.press("ctrl-s");
     fake.work(&mut screen);
     assert_eq!(fake.state().disk[new.to_str().unwrap()], "mine");
+    screen.kill();
+}
+
+#[test]
+fn opening_and_discarding_a_missing_path_leaves_the_report_current() {
+    let state = empty_folder("test-result");
+    let root = real_folder(&empty_folder("test-root"));
+    fs::create_dir(root.join("src")).unwrap();
+    let fake = Fake::default();
+    fake.state().disk.insert(root.join("src/lib.rs").display().to_string(), String::new());
+    let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
+    screen.click("button:Trust");
+    fake.work(&mut screen);
+    screen.press("shift-f10").click("button:Rust: cargo test");
+    crate::test_signs::asked_of(protocol::TestRunner::Cargo, &fake, &mut screen);
+    crate::test_signs::ends(&fake, &mut screen, vec![]);
+    let name = Path::new("src").join("new.js");
+    let file = root.join(&name);
+    let note = format!("note:Out of date: {} has changed since the start.", name.display());
+    for again in [false, true] {
+        if again {
+            screen.click("close:new.js").click("button:Discard");
+            assert!(!screen.sees("tab:new.js"));
+        }
+        post(&state, json!({"path": file}).to_string().as_bytes(), &mut screen);
+        fake.work(&mut screen);
+        assert!(screen.sees("front:new.js"));
+        assert!(!screen.sees(&note));
+    }
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(fake.state().disk.contains_key(file.to_str().unwrap()) && screen.sees(&note));
     screen.kill();
 }
 

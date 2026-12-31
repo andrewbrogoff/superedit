@@ -5,7 +5,7 @@
 
 use crate::button::{DoubleClick, line_id, sign_button};
 use crate::debug_panel::{LINE, List, line, note, render_notes};
-use crate::debugger::Debugger;
+use crate::debugger::{Debugger, State};
 use crate::font::with_keycaps;
 use crate::icon::{CHECK, CROSS, Icon, MINUS, RUN, TESTS, WARNING, icon};
 use crate::keys::{
@@ -48,6 +48,10 @@ pub(crate) struct TestPanel {
     pub focus: FocusHandle,
     list: List,
     chosen: Row,
+    /// Renames since the tests were chosen. A new choice can be waiting for an answer when the previous run starts.
+    pub moves: Option<Vec<(String, String)>>,
+    /// The tool already knows the names from moves before this index.
+    pub at_launch: usize,
     double_click: DoubleClick,
     /// What all tests have printed.
     pub output: Entity<Printout>,
@@ -62,10 +66,34 @@ impl TestPanel {
             focus: cx.focus_handle(),
             list: List::new(cx),
             chosen: Row::All,
+            moves: None,
+            at_launch: 0,
             double_click: DoubleClick::default(),
             output: cx.new(Printout::new),
             message: cx.new(Printout::new),
         }
+    }
+
+    /// Returns false if another file took the name. It can be run by name but has its own lines.
+    pub fn follow_moves(&self, path: &mut String) -> bool {
+        let mut same = true;
+        for (from, to) in self.moves.iter().flatten().skip(self.at_launch) {
+            if let Some(new) = crate::file_commands::destination(path, from, to) {
+                *path = new;
+            } else if Path::new(path).starts_with(to) {
+                same = false;
+            }
+        }
+        same
+    }
+
+    /// The watcher can combine several moves into one notice. A result belongs only to the original file.
+    pub fn still_here(&self, path: &str) -> bool {
+        if self.moves.as_ref().is_none_or(|moves| moves.len() == self.at_launch) {
+            return true;
+        }
+        let mut current = path.to_owned();
+        self.follow_moves(&mut current) && current == path
     }
 
     /// The one that is on the screen.
@@ -215,7 +243,8 @@ impl Workspace {
                 .and_then(|test| test.place.clone())
                 .map(|(path, line)| (path, Some(Goal::Point(Point { line, utf16: 0 })))),
         };
-        if let Some((path, goal)) = place.filter(|(path, _)| Path::new(path).is_absolute()) {
+        if let Some((mut path, goal)) = place.filter(|(path, _)| Path::new(path).is_absolute()) {
+            self.test_panel.follow_moves(&mut path);
             self.open_file(path, goal, window, cx);
         } else if self.test_panel.chosen != Row::All {
             self.tell(NO_PLACE.into(), cx);
@@ -225,6 +254,14 @@ impl Workspace {
     /// The tests that the chosen line stands for. `None` if their tool cannot run them without others.
     fn chosen_tests(&self, cx: &Context<Self>) -> Option<TestSelection> {
         let tests = self.debugger.tests.as_ref()?;
+        let mut selected = self.reported_tests(tests, cx)?;
+        if let TestScope::File(path) | TestScope::Named { path, .. } = &mut selected.scope {
+            self.test_panel.follow_moves(path);
+        }
+        Some(selected)
+    }
+
+    fn reported_tests(&self, tests: &TestRun, cx: &Context<Self>) -> Option<TestSelection> {
         let Some(results) = results_of(&self.debugger) else { return Some(tests.selected.clone()) };
         let group = match self.test_panel.chosen {
             Row::All => return Some(tests.selected.clone()),
@@ -266,7 +303,8 @@ impl Workspace {
             let Some((child_file, child_line)) = &test.place else { return false };
             let suite = is_suite(parent.outcome);
             file == child_file
-                && !tests.changed.contains(file)
+                && !tests.may_have_changed(file)
+                && self.test_panel.still_here(file)
                 && self
                     .position(file, cx)
                     .is_some_and(|i| self.editors[i].read(cx).contains_subtest(&parent.name, *line, *child_line, suite))
@@ -276,22 +314,33 @@ impl Workspace {
         // A repaired suite reports its children, with no result at the suite's own line.
         let place =
             test.place.as_ref().filter(|_| !is_suite(test.outcome)).map(|(path, line)| (path.clone(), Some(*line)));
-        Some(TestSelection { scope, around: test.around.clone(), place })
+        Some(TestSelection { scope, around: test.around.clone(), place, replaced: None })
     }
 
     pub(crate) fn run_chosen_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match (self.debugger.tests.as_ref(), self.chosen_tests(cx)) {
             (None, _) => self.run_all_tests(&RunAllTests, window, cx),
             (Some(tests), Some(mut selection)) => {
-                if let Some((path, line)) = &mut selection.place
-                    && tests.changed.contains(path)
-                {
-                    *line = self.position(path, cx).and_then(|i| {
-                        let editor = &self.editors[i];
-                        let old = *tests.node_states.get(&editor.entity_id())?;
-                        let text = &editor.read(cx).document;
-                        text.line_between((*line)?, old, text.state())
-                    });
+                if let Some((path, line)) = &mut selection.place {
+                    if !self.test_panel.follow_moves(path) {
+                        *line = None;
+                    }
+                    selection.replaced = selection.replaced.or_else(|| tests.first_reads.get(path).cloned());
+                    // A launch behind the stop question can clear the record of changes. Only its original tab can trace the line.
+                    let saving = self.debugger.is_testing && matches!(self.debugger.state, State::Saving);
+                    if saving || tests.may_have_changed(path) {
+                        *line = self.position(path, cx).and_then(|i| {
+                            let editor = &self.editors[i];
+                            let old = if saving {
+                                let (original, state) = tests.origin.as_ref()?;
+                                (original == editor).then_some(*state)?
+                            } else {
+                                *tests.node_states.get(&editor.entity_id())?
+                            };
+                            let text = &editor.read(cx).document;
+                            text.line_between((*line)?, old, text.state())
+                        });
+                    }
                 }
                 self.run_tests(tests.runner, selection, window, cx);
             }
@@ -344,13 +393,16 @@ impl Workspace {
         // Elsewhere, the key is for the test at the caret.
         let key = self.test_panel.focus.contains_focused(window, cx).then_some(&RunTest as &dyn Action);
         let again = self.debugger.tests.as_ref().map(|tests| {
-            let what = match (tests.runner, self.test_panel.chosen, results_of(&self.debugger)) {
-                (_, Row::All, _) => Some(tests.what.clone()),
-                (TestRunner::Cargo, Row::Group(group), Some(results)) => {
-                    let name = &results.group(group).name;
-                    (!name.contains(" · doc ")).then(|| name.clone())
-                }
-                _ => self.chosen_tests(cx).map(|selected| self.name_of_tests(&selected.scope)),
+            let what = if self.test_panel.chosen == Row::All && !matches!(tests.selected.scope, TestScope::File(_)) {
+                // A file's label follows renames. Reuse the others without copying thousands of Cargo test names.
+                Some(tests.what.clone())
+            } else if let (TestRunner::Cargo, Row::Group(group), Some(results)) =
+                (tests.runner, self.test_panel.chosen, results_of(&self.debugger))
+            {
+                let name = &results.group(group).name;
+                (!name.contains(" · doc ")).then(|| name.clone())
+            } else {
+                self.chosen_tests(cx).map(|selected| self.name_of_tests(&selected.scope))
             };
             let name = what.as_ref().map_or(DOCS.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)

@@ -525,6 +525,12 @@ impl Editor {
         }
     }
 
+    /// Keep this state in the undo history so that a test can follow its declaration to the saved copy.
+    pub(crate) fn remember_state(&mut self) -> u64 {
+        self.burst = None;
+        self.document.state()
+    }
+
     /// Says whether an edit belongs to the undo step of the last one: it is the same kind, and there was no pause.
     ///
     /// Typing and deleting are never joined. A letter that was typed and deleted again would leave a step that does nothing.

@@ -39,7 +39,7 @@ pub(crate) struct Debugger {
     sent_breakpoints: HashMap<String, Sent>,
 }
 
-/// The files at the time when the program was started.
+/// File stamps at launch. For tests they also follow later reads and writes.
 pub(crate) struct Started {
     /// What those held that we know, by path. `None` if we do not know it.
     pub files: HashMap<String, Option<Stamp>>,
@@ -307,6 +307,9 @@ impl Workspace {
     pub(crate) fn program_is_over(&mut self, how: &str, cx: &mut Context<Self>) {
         self.debugger.state = State::Over(how.into());
         if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
+            if tests.origin.is_some() {
+                tests.lose_line(); // Its line still belongs to the unsaved text, not to a run on disk.
+            }
             tests.how = how.into();
         }
         self.debugger.sent_breakpoints.clear();
@@ -318,6 +321,7 @@ impl Workspace {
 
     /// The backend is gone. Nothing that was asked will be answered.
     pub(crate) fn debugger_is_gone(&mut self, cx: &mut Context<Self>) {
+        self.missed_test_changes(cx);
         let (is_active, is_testing) = (self.debugger.is_active(), self.debugger.is_testing);
         if !(is_active && is_testing) {
             self.tests_are_outdated("some changes may have been missed.", cx);

@@ -18,6 +18,37 @@ fn empty_folder(name: &str) -> PathBuf {
 }
 
 #[test]
+fn an_unknown_option_before_a_path_shows_usage() {
+    let home = empty_folder("arguments");
+    let output = Command::new(env!("CARGO_BIN_EXE_superedit"))
+        .current_dir(&home)
+        .envs(["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"].map(|name| (name, &home)))
+        .args(["--unknown", "missing/file"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8(output.stderr).unwrap().contains("usage: superedit"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_device_is_not_a_regular_file() {
+    let state = empty_folder("device");
+    let error = superedit::window_to_open(Path::new("/dev/null"), state).err().unwrap();
+    assert!(error.contains("choose a regular file"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_overlong_file_name_preserves_the_lookup_error() {
+    let home = empty_folder("long-name");
+    let path = home.join("x".repeat(4096));
+    let reason = path.symlink_metadata().unwrap_err();
+    let error = superedit::window_to_open(&path, home).err();
+    assert_eq!(error, Some(format!("{} cannot be opened: {reason}", path.display())));
+}
+
+#[test]
 fn a_folder_gets_its_absolute_path() {
     let tests = crate_folder().join("tests");
     for written in ["tests", "./tests", tests.to_str().unwrap()] {

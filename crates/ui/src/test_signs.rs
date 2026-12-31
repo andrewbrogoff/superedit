@@ -127,19 +127,17 @@ struct Signed {
     place: Bounds<Pixels>,
 }
 
-/// A prefix can name a different test. Bound the copy even when every character takes four bytes.
+/// A prefix can name a different test. Refuse a long name instead of cutting it short.
 fn test_name(text: &Buffer, place: Range<usize>, class: Option<&LikelyTest>) -> Option<String> {
-    if place.len() > 4 * LONGEST_PYTEST_NAME {
-        return None;
-    }
-    let mut name = text.slice(place)?;
+    let mut name = text.short_slice(place, LONGEST_PYTEST_NAME)?;
     if let Some(class) = class {
         if class.kind == Kind::TooLong {
             return None;
         }
         name = format!("{}::{name}", class.name);
+        return (name.chars().count() <= LONGEST_PYTEST_NAME).then_some(name);
     }
-    (name.chars().count() <= LONGEST_PYTEST_NAME).then_some(name)
+    Some(name)
 }
 
 impl Highlighter {
@@ -307,7 +305,7 @@ impl Editor {
     }
 
     /// The tests whose names are in view.
-    fn tests_in_view(&self, run: Option<&TestRun>) -> Vec<Signed> {
+    fn tests_in_view(&self, workspace: &Workspace) -> Vec<Signed> {
         let Screen { rows, test_signs, line_height, .. } = &self.screen;
         let (Some(path), Some(first), Some(last)) = (self.document.path(), rows.first(), rows.last()) else {
             return Vec::new();
@@ -315,6 +313,7 @@ impl Editor {
         if test_signs.is_empty() {
             return Vec::new();
         }
+        let run = workspace.debugger.tests.as_ref().filter(|_| workspace.test_panel.still_here(path));
         let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
         let mut signs: Vec<Signed> = Vec::new();
         for test in tests.into_iter().filter(LikelyTest::can_run) {
@@ -400,7 +399,7 @@ impl Editor {
                 && !test.name.is_empty()
             {
                 let place = (!is_suite).then(|| (path.into(), Some(self.line_of(test.sign_at))));
-                TestSelection { scope, around, place }
+                TestSelection { scope, around, place, replaced: None }
             } else {
                 scope.into()
             }
@@ -427,7 +426,7 @@ fn scope_of(path: &str, name: &str) -> TestScope {
 pub(crate) fn test_signs(editor: Entity<Editor>, cx: &mut Context<Workspace>) -> Canvas<AnyElement> {
     let workspace = cx.entity();
     let prepare = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-        let signs = editor.read(cx).tests_in_view(workspace.read(cx).debugger.tests.as_ref());
+        let signs = editor.read(cx).tests_in_view(workspace.read(cx));
         let signs = workspace.update(cx, |workspace, cx| {
             let sign = |mut sign: Signed| {
                 sign.place.origin -= bounds.origin;

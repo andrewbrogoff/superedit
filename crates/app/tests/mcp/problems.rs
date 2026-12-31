@@ -74,6 +74,8 @@ fn only_four_agents_can_use_servers_and_a_slot_outlives_no_agent() {
     assert_eq!(fifth.next(), tool_answer(0, project.folder.to_str().unwrap(), false));
     let starts = |agent: &mut Agent| assert!(agent.problems("a.js").contains("missing-server was not found"));
     agents.iter_mut().for_each(starts);
+    // A normal agent keeps its slot past the first two-second idle check.
+    thread::sleep(Duration::from_secs(3));
     assert_eq!(fifth.problems("a.js"), "All four slots are busy. Try again.");
     drop(agents.pop());
     starts(&mut fifth);
@@ -342,7 +344,7 @@ fn a_changed_file_is_checked_again_once_and_long_messages_continue_without_loss(
         assert_eq!(agent.next()["id"], id);
     }
     let rest = agent.page(json!({"file":"a.js","cursor":cursor}));
-    assert!((start.to_owned() + &rest).contains(&format!("1:2-1:4 Warning compiler (no rule): {long}")));
+    assert!((start.to_owned() + &rest).ends_with(&format!("1:2-1:4 Warning compiler (no rule): {long}")));
     agent.check(11);
     let next = server.until("textDocument/didOpen")["params"]["textDocument"].take();
     server.report(&next, &long);
@@ -391,6 +393,26 @@ fn loading_goes_on_after_the_first_call_and_unversioned_reports_are_unchecked() 
 }
 
 #[test]
+fn two_files_with_the_same_text_do_not_share_an_unfinished_check() {
+    let project = Project::trusted("same-text");
+    project.write("b.js", "first\r\n");
+    let (mut agent, mut server) = Server::start(&project);
+    let first = server.open();
+    assert!(agent.next().to_string().contains("Still loading"));
+
+    let params = json!({"name":"problems","arguments":{"file":"b.js"}});
+    agent.send(json!({"method":"tools/call","id":2,"params":params}));
+    let second = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+    assert!(second["uri"].as_str().unwrap().ends_with("/b.js"));
+    assert_eq!(first["text"], second["text"]);
+    server.report(&first, "late report");
+    server.report(&second, "second file");
+    let answer = agent.next().to_string();
+    assert!(answer.contains("second file") && !answer.contains("late report"), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
 fn a_late_unversioned_report_ends_the_wait_on_retry() {
     let project = Project::trusted("late-unversioned");
     let (mut agent, mut server) = Server::start(&project);
@@ -408,6 +430,23 @@ fn a_late_unversioned_report_ends_the_wait_on_retry() {
         answer.contains("unchecked") && !answer.contains("Still loading") && !answer.contains("unconfirmed"),
         "{answer}"
     );
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn cancelling_a_check_finishes_cleanup_before_the_next_call() {
+    let project = Project::trusted("cancel-cleanup");
+    let (mut agent, mut server) = Server::start(&project);
+    server.open();
+    agent.call(2);
+    agent.cancel(1);
+    let shutdown = server.until("shutdown");
+    // The reader can answer a ping. The next tool call must wait for the server to finish.
+    agent.is_read();
+    server.send(json!({"id":shutdown["id"],"result":null}));
+    server.until("exit");
+    drop(server);
+    assert_eq!(agent.next(), tool_answer(2, project.folder.to_str().unwrap(), false));
     assert!(agent.end().is_empty());
 }
 
@@ -447,6 +486,39 @@ fn revocation_cancellation_and_a_killed_agent_end_a_stuck_server() {
         }
         server.gone();
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn waiting_for_a_report_does_not_read_trust_on_every_message() {
+    use rustix::fs::inotify;
+    use std::mem::MaybeUninit;
+
+    let project = Project::trusted("trust-rechecks");
+    let (mut agent, mut server) = Server::start(&project);
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    // Include closes so the kernel cannot coalesce consecutive opens.
+    let events = inotify::WatchFlags::OPEN | inotify::WatchFlags::CLOSE_NOWRITE;
+    let start = Instant::now();
+    inotify::add_watch(&watch, project.answers(), events).unwrap();
+    let document = server.open();
+    server.report(&document, "ready");
+    assert!(agent.next().to_string().contains("ready"));
+    assert!(agent.end().is_empty());
+
+    let mut buffer = [MaybeUninit::uninit(); 4096];
+    let mut reader = inotify::Reader::new(&watch, &mut buffer);
+    let mut opens = 0;
+    loop {
+        match reader.next() {
+            Ok(event) => opens += u64::from(event.events().contains(inotify::ReadFlags::OPEN)),
+            Err(rustix::io::Errno::AGAIN) => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    // Allow a recheck already due when we began watching, one every two seconds and the final check.
+    let elapsed = start.elapsed();
+    assert!((1..=2 + elapsed.as_secs() / 2).contains(&opens), "{opens} reads in {elapsed:?}");
 }
 
 #[test]

@@ -1,6 +1,9 @@
 //! Talks to `superedit mcp` as the program of an AI agent does: with the real program, through its standard input and output.
 //! `SUPEREDIT_PROGRAM` can name another program, such as that of a package.
 
+#[path = "mcp/host.rs"]
+mod host;
+
 #[path = "mcp/problems.rs"]
 mod problems;
 
@@ -8,20 +11,18 @@ mod problems;
 #[allow(dead_code, reason = "the tests of `ui` need more of it")]
 mod screen;
 
+use host::{Agent, LIMIT};
 use screen::{Screen, empty_folder};
 use serde_json::{Value, json};
 use std::fs;
 #[cfg(unix)]
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-
-/// Nothing takes this long, so a hang fails a test and does not block it.
-const LIMIT: Duration = Duration::from_secs(60);
 
 const NOT_TRUSTED: &str = "Folder not trusted. Open the folder in superedit and choose Trust.";
 
@@ -74,6 +75,8 @@ impl Project {
         let mut command = Command::new(packaged.unwrap_or(env!("CARGO_BIN_EXE_superedit").into()));
         if short_idle {
             command.env("SUPEREDIT_TEST_SHORT_IDLE", "1");
+        } else {
+            command.env_remove("SUPEREDIT_TEST_SHORT_IDLE");
         }
         for variable in ["HOME", "USERPROFILE", "XDG_STATE_HOME", "LOCALAPPDATA"] {
             command.env(variable, &self.home);
@@ -87,34 +90,7 @@ impl Project {
     }
 }
 
-struct Agent {
-    superedit: Child,
-    input: Option<ChildStdin>,
-    answers: Receiver<Value>,
-}
-
 impl Agent {
-    fn start(command: &mut Command) -> Self {
-        let mut superedit = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let output = BufReader::new(superedit.stdout.take().unwrap());
-        // A broken superedit may never stop talking. No test waits with more answers than this.
-        let (send, answers) = mpsc::sync_channel(200);
-        thread::spawn(move || {
-            for line in output.lines() {
-                let _ = send.send(serde_json::from_str(&line.unwrap()).expect("only messages may be printed"));
-            }
-        });
-        Self { input: superedit.stdin.take(), superedit, answers }
-    }
-
-    fn send_line(&mut self, line: &str) {
-        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
-    }
-
-    fn send(&mut self, message: Value) {
-        self.send_line(&message.to_string());
-    }
-
     fn call(&mut self, id: impl Into<Value>) {
         let params = json!({ "name": "folder", "arguments": {} });
         self.send(json!({ "jsonrpc": "2.0", "id": id.into(), "method": "tools/call", "params": params }));
@@ -125,49 +101,10 @@ impl Agent {
         self.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params }));
     }
 
-    #[track_caller]
-    fn next(&mut self) -> Value {
-        self.answers.recv_timeout(LIMIT).expect("there is no answer")
-    }
-
-    #[track_caller]
-    fn ask(&mut self, method: &str, params: Value) -> Value {
-        self.send(json!({ "jsonrpc": "2.0", "id": method, "method": method, "params": params }));
-        let mut answer = self.next();
-        assert_eq!((&answer["jsonrpc"], &answer["id"]), (&json!("2.0"), &json!(method)), "{answer}");
-        answer["result"].take()
-    }
-
     /// Messages are read in their order, so everything that was sent before has been read after this.
-    #[cfg(unix)]
     #[track_caller]
     fn is_read(&mut self) {
         assert_eq!(self.ask("ping", json!({})), json!({}));
-    }
-
-    /// Ends the input, and returns what was still said.
-    fn end(mut self) -> Vec<Value> {
-        self.input = None;
-        let mut rest = Vec::new();
-        while rest.len() < 200 {
-            match self.answers.recv_timeout(LIMIT) {
-                Ok(answer) => rest.push(answer),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    assert!(self.superedit.wait().unwrap().success());
-                    return rest;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => panic!("superedit did not end"),
-            }
-        }
-        panic!("superedit does not stop talking");
-    }
-}
-
-/// A test that fails leaves nothing behind.
-impl Drop for Agent {
-    fn drop(&mut self) {
-        let _ = self.superedit.kill();
-        let _ = self.superedit.wait();
     }
 }
 
@@ -354,6 +291,7 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
         assert_eq!((&answer["error"]["code"], answer.get("id")), (&json!(code), id.as_ref()), "{answer}");
         agent.send_line(&filled(limit - 1));
         assert_eq!(agent.next(), json!({ "jsonrpc": "2.0", "id": 7, "result": {} }));
+        answer
     };
     refuses("{", -32700, None);
     refuses("", -32700, None);
@@ -375,7 +313,8 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
     for arguments in [r#"{"path":"/"}"#, "[]", "1"] {
         let call =
             format!(r#"{{"id":"d","method":"tools/call","params":{{"name":"folder","arguments":{arguments}}}}}"#);
-        refuses(&call, -32602, Some(json!("d")));
+        let answer = refuses(&call, -32602, Some(json!("d")));
+        assert_eq!(answer["error"]["message"], "This tool takes no arguments");
     }
 
     // Nobody waits for an answer to these.

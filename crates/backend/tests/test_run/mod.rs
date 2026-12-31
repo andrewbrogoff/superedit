@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 22] = [
+pub const TESTS: [(&str, fn()); 23] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("node_keeps_the_users_options_and_reporter", node_options),
+    ("node_keeps_the_usual_reporter_for_each_version", node_reporters),
     ("a_stopped_version_check_never_starts_the_tests", stop_node_check),
     ("pytest_tells_what_became_of_each_test", each_outcome),
     ("pytest_runs_exactly_what_was_asked_for", parts_of_the_tests),
@@ -143,6 +144,31 @@ fn stop_node_check() {
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
     end(child, interface);
+}
+
+fn node_reporters() {
+    let home = crate::git::Home::new("node-reporters", "");
+    let project = home.0.join("project");
+    let script = r#"
+const reporter = process.argv.find(arg => arg.startsWith('--test-reporter='));
+console.log(process.argv.includes('--version') ? process.argv[2] : reporter || 'none');
+"#;
+    write(&project, &[("version.cjs", script)]);
+    for (version, reporter) in [
+        ("v22.14.0", "none"),
+        ("v22.15.0", "--test-reporter=tap"),
+        ("v23.8.0", "none"),
+        ("v23.9.0", "--test-reporter=spec"),
+        ("v24.0.0", "--test-reporter=spec"),
+    ] {
+        home.set_tools(&json!({"node": ["node", "version.cjs", version]}));
+        let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, exit) = result(&mut interface);
+        assert_eq!((output.trim(), exit), (reporter, Some(0)), "{version}");
+        end(child, interface);
+    }
 }
 
 fn node_options() {
@@ -707,11 +733,15 @@ fn missing_runners() {
     // It is there, but nothing that this computer can run.
     let wrong = empty_folder("wrong-runner").join(format!("node{}", env::consts::EXE_SUFFIX));
     fs::write(&wrong, "\0").unwrap();
-    let tools = json!({ "node": [text_of(&wrong)] });
-    let (child, mut interface, _) = start_backend("wrong-runner-setting", &tools, None);
-    let answer = interface.ask(run_tests(TestRunner::Node));
-    let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
-    assert!(reason.starts_with(&format!("{} could not be started: ", text_of(&wrong))), "{reason}");
+    let tools = json!({ "node": [text_of(&wrong)], "cargo": [text_of(&wrong)] });
+    let (child, mut interface, project) = start_backend("wrong-runner-setting", &tools, None);
+    write(&project, &[("Cargo.toml", "")]);
+    let selected = DebugRequest::RunTests(TestRunner::Cargo, TestScope::CargoTarget("shop · lib".into()));
+    for request in [run_tests(TestRunner::Node), Request::Debug(selected)] {
+        let answer = interface.ask(request);
+        let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
+        assert!(reason.starts_with(&format!("{} could not be started: ", text_of(&wrong))), "{reason}");
+    }
     end(child, interface);
 }
 

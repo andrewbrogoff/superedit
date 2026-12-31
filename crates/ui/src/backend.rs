@@ -345,7 +345,7 @@ impl Workspace {
             }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
             ToUi::Event(Event::ChangesMissed) => {
-                self.tests_are_outdated("some changes may have been missed.", cx);
+                self.test_watcher_gap(cx);
                 self.look_at_everything(cx);
                 self.search_missed_changes(cx);
             }
@@ -380,6 +380,7 @@ impl Workspace {
                     self.tell(format!("Changes by other programs will not be noticed: {}", explain(failure)), cx);
                 }
                 // Changes are reported from now on. What happened before may have been missed.
+                self.test_watcher_gap(cx);
                 self.look_at_everything(cx);
             }
             Asked::Move => self.moved(result, false, window, cx),
@@ -418,7 +419,12 @@ impl Workspace {
                 let compared =
                     self.compared_in_front(cx).filter(|compared| *compared == editor).map(|_| result.clone());
                 let through_link = matches!(result, Ok(Response::File { through_link: true, .. }));
+                let before = editor.read(cx).document.disk_stamp();
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
+                let after = editor.read(cx).document.disk_stamp();
+                if before != after {
+                    self.look_at_tests(&path, after, cx);
+                }
                 if let Some(file) = compared {
                     self.compare_with(file, &editor, window, cx);
                 }
@@ -448,6 +454,11 @@ impl Workspace {
                 self.try_move(cx);
             }
             Asked::Closed { path } => {
+                let stamp = match &result {
+                    Ok(Response::File { stamp, .. } | Response::Start { stamp, .. }) => Some(*stamp),
+                    _ => None,
+                };
+                self.read_for_tests(&path, stamp, cx);
                 self.closed_file_was_read(&path, result, cx);
                 self.go_on_starting(window, cx);
             }

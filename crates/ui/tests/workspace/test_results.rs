@@ -9,6 +9,7 @@ use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult}
 
 const RUN: &str = "shift-f10";
 const NOT_ALL: &str = "note:These are not all results. The output may say why.";
+const OTHER_PACKAGES: &str = "note:Tests with the same names in other packages run too. Only the chosen target counts.";
 
 pub fn open() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("test_a.py", "import a\n\ndef test_a(): pass\n"), ("test_b.py", "one\n")]);
@@ -486,6 +487,10 @@ fn running_a_partial_cargo_group_again_keeps_the_same_tests() {
 #[test]
 fn cargo_has_a_tick_only_if_every_program_was_counted() {
     let (fake, mut screen) = with_cargo();
+    run_all(&fake, &mut screen, vec![TestNews::End], Some(0));
+    assert!(screen.sees("why:No tests found, exit code 0 after 3.2 s") && screen.sees("warning before all"));
+    assert!(!screen.sees(OTHER_PACKAGES));
+
     let good = of_cargo("first · lib first", "right", TestOutcome::Passed, "");
     run_all(&fake, &mut screen, [&good[..], &[TestNews::End]].concat(), Some(0));
     assert!(screen.sees("why:1 passed after 3.2 s") && screen.sees("tick before all"));
@@ -499,6 +504,44 @@ fn cargo_has_a_tick_only_if_every_program_was_counted() {
     run_all(&fake, &mut screen, vec![], Some(101));
     assert!(screen.sees("why:Exit code 101 after 3.2 s") && screen.sees("warning before all"));
     assert!(!screen.sees("chosen test:All tests"));
+}
+
+#[test]
+fn cargo_reruns_only_the_listed_tests_after_an_incomplete_report() {
+    use protocol::{TestRunner, TestScope};
+
+    let (fake, mut screen) = with_cargo();
+    let news = of_cargo("first · lib first", "right", TestOutcome::Passed, "");
+    run_all(&fake, &mut screen, news.to_vec(), Some(101));
+    screen.click("test:first · lib first: 1 passed");
+    let scope = TestScope::Cargo { group: "first · lib".into(), names: vec!["right".into()] };
+    for (button, exit, note) in [
+        ("first · lib first", 0, OTHER_PACKAGES),
+        ("right", 101, "note:A test in another package failed. See the output of all the tests."),
+    ] {
+        screen.click(&format!("button:Run again: {button}"));
+        assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope.clone())]);
+        fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+        fake.answer_debugging(
+            Ok(Response::TestsStarted { command: "cargo test --workspace --lib".into() }),
+            &mut screen,
+        );
+        tell(&fake, &mut screen, vec![TestNews::End]);
+        fake.say(Event::DebugEnded { exit: Some(exit) }, &mut screen);
+        assert!(screen.sees(&format!("why:No tests ran, exit code {exit} after 0.0 s · right")));
+        assert!(screen.sees(note));
+    }
+}
+
+#[test]
+fn cargo_documentation_tests_can_only_run_with_all_tests() {
+    let (fake, mut screen) = with_cargo();
+    let mut news = of_cargo("first · doc first", "example", TestOutcome::Passed, "").to_vec();
+    news.push(TestNews::End);
+    run_all(&fake, &mut screen, news, Some(0));
+    let why = "Run all tests to include Rust documentation tests.";
+    screen.click("test:first · doc first: 1 passed").click(&format!("button:{why}"));
+    assert!(screen.sees(&format!("notice:{why}")) && fake.debugging().is_empty());
 }
 
 /// This is what happens if pytest is missing. The output says it, and gets all of the room.

@@ -152,6 +152,10 @@ impl SearchPanel {
     fn line_count(&self) -> usize {
         self.rows.len() - self.files.len()
     }
+
+    fn lines_left(&self) -> usize {
+        MOST_FOUND_LINES - self.line_count()
+    }
 }
 
 /// Opening and closing.
@@ -333,9 +337,9 @@ impl Workspace {
         // The backend also names a document that was closed in the meantime. And a full list takes no more lines.
         let Some(text) = panel.texts.remove(path).filter(|_| !panel.is_full) else { return Task::ready(Vec::new()) };
         let (query, wanted) = (panel.query.clone(), Arc::downgrade(&panel.wanted));
-        let room = MOST_FOUND_LINES + 1 - panel.line_count();
+        let room = panel.lines_left() + 1;
         cx.background_spawn(async move {
-            let lines = |pattern: Pattern| pattern.lines(&text(), &|| wanted.strong_count() > 0).take(room).collect();
+            let lines = |pattern: Pattern| pattern.lines(&text(), &|| wanted.strong_count() != 0).take(room).collect();
             // The backend has built the same expression, so it is none that cannot be read.
             Pattern::new(&query).map_or(Vec::new(), lines)
         })
@@ -354,7 +358,7 @@ impl Workspace {
             // The backend counts the bytes of the path from the folder on, so the same lines fit here.
             let bytes = panel.bytes + line.text.len() + if is_new { inside.len() } else { 0 };
             // With the unsaved lines, there are more than the backend has counted.
-            panel.is_full |= panel.line_count() == MOST_FOUND_LINES || bytes > MOST_FOUND_BYTES;
+            panel.is_full |= panel.lines_left() == 0 || bytes > MOST_FOUND_BYTES;
             if panel.is_full {
                 return;
             }

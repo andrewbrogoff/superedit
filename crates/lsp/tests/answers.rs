@@ -395,15 +395,12 @@ fn only_exact_tests_in_this_document_give_places_and_names() {
         "args":{"cargoArgs":["test","--package","shop","--test","basket","--features","optional"],
                 "executableArgs":["a::one","--exact","--nocapture"], "overrideCargo":"not cargo"}});
     let tests = |item: Value| read_with(&LanguageAsk::RustTests, point(0, 0), json!([item]), "fn one() {}", OPEN);
-    let at = point(0, 3);
-    assert_eq!(
-        tests(item.clone()),
-        Ok(Response::RustTests(vec![protocol::RustTest {
-            group: "shop · test basket".into(),
-            name: "a::one".into(),
-            at
-        }]))
-    );
+    let mut library = item.clone();
+    library["args"]["cargoArgs"] = json!(["test", "--package", "path+file:///project#shop@0.1.0", "--lib"]);
+    for (answer, group) in [(item.clone(), "shop · test basket"), (library, "shop · lib")] {
+        let test = protocol::RustTest { group: group.into(), name: "a::one".into(), at: point(0, 3) };
+        assert_eq!(tests(answer), Ok(Response::RustTests(vec![test])));
+    }
     for (pointer, value) in [
         ("/kind", "shell"),
         ("/args/cargoArgs/0", "check"),

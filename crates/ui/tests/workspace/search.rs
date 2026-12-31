@@ -20,8 +20,7 @@ fn open() -> (Fake, Screen) {
 }
 
 /// Every request to search, also for nothing: its number, what to look for, only in what, and the documents with unsaved text.
-fn requests(fake: &Fake, screen: &mut Screen) -> Vec<(u64, Query, String, Vec<String>)> {
-    fake.work(screen);
+fn requests(fake: &Fake) -> Vec<(u64, Query, String, Vec<String>)> {
     let search = |message: &ToBackend| match message {
         ToBackend::Request { id, body: Request::Search { path, query, only, unsaved } } => {
             assert!(query.text.is_empty() || *path == crate::fake::FOLDER, "{path}");
@@ -34,12 +33,14 @@ fn requests(fake: &Fake, screen: &mut Screen) -> Vec<(u64, Query, String, Vec<St
 
 /// Every search that the window has asked for.
 fn asked(fake: &Fake, screen: &mut Screen) -> Vec<(u64, Query, String, Vec<String>)> {
-    requests(fake, screen).into_iter().filter(|(_, query, ..)| !query.text.is_empty()).collect()
+    fake.work(screen);
+    requests(fake).into_iter().filter(|(_, query, ..)| !query.text.is_empty()).collect()
 }
 
 /// How often the window has told the backend to end its search, which a search for nothing does.
 fn ended(fake: &Fake, screen: &mut Screen) -> usize {
-    requests(fake, screen).len() - asked(fake, screen).len()
+    fake.work(screen);
+    requests(fake).iter().filter(|(_, query, ..)| query.text.is_empty()).count()
 }
 
 /// The number of the last search, and the text that it looks for.
@@ -115,6 +116,14 @@ fn the_key_opens_the_panel_with_the_word_at_the_caret_or_the_selection() {
     screen.press("escape ctrl-shift-f");
     assert_eq!(asked(&fake, &mut screen).len(), 3);
     screen.press("escape").type_text("x").shows("fn xe() {}\nlet two = one();\n");
+}
+
+#[test]
+fn the_word_at_the_last_caret_added_is_searched() {
+    let (fake, mut screen) = open();
+    screen.press_exactly(if cfg!(target_os = "macos") { "alt alt-down" } else { "ctrl ctrl-down" });
+    screen.press("ctrl-shift-f");
+    assert_eq!(last(&fake, &mut screen).1, "let");
 }
 
 #[test]
@@ -352,6 +361,7 @@ fn the_list_ends_at_10_000_lines_or_4_mib() {
     let mut fitting = lines(8_405, &long);
     fitting.push(line(8_405, &rest, "o"));
     fake.say(Event::Found { id, files: vec![file("c", fitting)] }, &mut screen);
+    says(&mut screen, "Searching… 8,406 lines in 1 file");
     fake.say(Event::Found { id, files: vec![file("c", vec![line(8_406, "o", "o")])] }, &mut screen);
     says(&mut screen, "More than 4 MiB of lines. Narrow the search.");
     fake.respond(id, all_searched());
@@ -378,6 +388,7 @@ fn the_head_says_what_became_of_the_search() {
     answer(&mut screen, all_searched());
     says(&mut screen, "No file has this text. Ignored files are not searched.");
     assert!(!screen.sees("button:Search again") && !screen.sees("unread:0 folders were not read"));
+    assert!(!screen.sees("left out:0 files were not searched:"));
 
     let left_out = vec![("larger than 8 MiB".into(), 2), ("not text in UTF-8".into(), 1)];
     answer(&mut screen, Ok(Response::Searched { left_out, unread: 2, more: false }));
@@ -519,7 +530,8 @@ fn search_again_is_offered_when_a_folder_above_a_file_has_changed() {
     fake.say(Event::FileChanged { path: path("src"), stamp: None }, &mut screen);
     fake.say(Event::Found { id, files: found_one()[..1].to_vec() }, &mut screen);
     assert!(!changed(&mut screen), "only a.rs is in the list");
-    fake.say(Event::Found { id, files: found_one()[1..].to_vec() }, &mut screen);
+    let nested = file("src/lib/b.rs", vec![line(0, "one more", "one")]);
+    fake.say(Event::Found { id, files: vec![nested] }, &mut screen);
     assert!(changed(&mut screen));
     // The next search forgets it with the rows.
     screen.click("button:Search again");
@@ -760,6 +772,23 @@ fn without_a_folder_there_is_nothing_to_search() {
     let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("search"));
     screen.press("ctrl-shift-f alt-3");
     assert!(!screen.sees("lower panel") && !screen.sees("button:Search"));
+}
+
+#[test]
+fn only_the_first_match_in_a_row_is_marked() {
+    let mut window = crate::themes::Window::open(ui::Choice::default());
+    window.trust();
+    window.press("ctrl-shift-f o n e enter");
+    window.settle();
+    let (id, ..) = requests(&window.fake).pop().unwrap();
+    let text = "one+one";
+    window.fake.send(Event::Found { id, files: vec![file("a.rs", vec![line(0, text, "one")])] });
+    window.fake.respond(id, all_searched());
+    window.settle();
+    let glyphs = window.picture().glyphs;
+    let row = glyphs.windows(text.len()).find(|row| row.iter().map(|glyph| glyph.character).eq(text.chars())).unwrap();
+    let marked: Vec<_> = row.iter().map(|glyph| glyph.behind != row[3].behind).collect();
+    assert_eq!(marked, [true, true, true, false, false, false, false]);
 }
 
 /// A row shows what was found, also if that is far to the right in its line and the window is narrow.

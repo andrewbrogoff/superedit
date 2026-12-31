@@ -1,6 +1,27 @@
-//! The tree and the file worker agree on which paths stay inside the project.
+//! How the editor and backend agree on file names, places and Cargo test groups.
 
 use std::path::Path;
+
+#[test]
+fn a_place_follows_the_longest_existing_file_name() {
+    let argument = "shop:12:5";
+    let point = |line, utf16| Some(text::Point { line, utf16 });
+    assert_eq!(protocol::file_place(argument, |name| name == argument), (argument, None));
+    assert_eq!(protocol::file_place(argument, |name| name == "shop:12"), ("shop:12", point(4, 0)));
+    assert_eq!(protocol::file_place(argument, |_| false), ("shop", point(11, 4)));
+    for name in [":12", "shop::", "shop:two"] {
+        assert_eq!(protocol::file_place(name, |_| false), (name, None));
+    }
+}
+
+#[test]
+fn cargo_test_groups_keep_the_package_but_drop_the_library_name() {
+    assert_eq!(protocol::cargo_package("path+file:///project#shop@0.1.0"), Some("shop"));
+    assert_eq!(protocol::cargo_package("path+file:///project/shop#0.1.0"), Some("shop"));
+    assert_eq!(protocol::cargo_package("shop"), None);
+    assert_eq!(protocol::cargo_group("shop · lib storefront"), "shop · lib");
+    assert_eq!(protocol::cargo_group("shop · test basket"), "shop · test basket");
+}
 
 #[test]
 fn an_agent_can_name_source_files_but_not_private_files_or_their_children() {

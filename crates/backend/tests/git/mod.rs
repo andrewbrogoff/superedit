@@ -4,6 +4,7 @@
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, start, this_program};
 use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, LineChange, Request, Response, Side};
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs, process, thread};
@@ -241,6 +242,15 @@ fn listen(home: &Home, folder: &Path) {
     end(child, interface);
 }
 
+fn temporary_folder() -> PathBuf {
+    // An interrupted test can leave a repository behind. In a new PID namespace even the next run can have its number.
+    let tag = RandomState::new().hash_one(process::id());
+    let folder = env::temp_dir().join(format!("superedit-git-{tag:x}"));
+    fs::create_dir(&folder).unwrap();
+    // macOS reaches its temporary folder through a link. Windows adds a prefix to paths without links.
+    text_of(&folder.canonicalize().unwrap()).trim_start_matches(r"\\?\").into()
+}
+
 fn news_of_every_kind_of_repository() {
     let home = Home::new("git-news", "");
     let plain = home.repository("plain");
@@ -250,11 +260,7 @@ fn news_of_every_kind_of_repository() {
     let outer = home.repository("outer");
     home.git(&outer, &["submodule", "--quiet", "add", &text_of(&plain), "inner"]);
     // Git's folder does not have to be called `.git`. This one is not inside Cargo's `target`, or the watcher would leave it out anyway.
-    let elsewhere = env::temp_dir().join(format!("superedit-git-{}", process::id()));
-    fs::create_dir_all(&elsewhere).unwrap();
-    // macOS reaches its temporary folder through a link. Windows adds a prefix to paths without links.
-    let real = text_of(&elsewhere.canonicalize().unwrap()).trim_start_matches(r"\\?\").to_owned();
-    let elsewhere = Home::at(real.into(), "");
+    let elsewhere = Home::at(temporary_folder(), "");
     let apart = elsewhere.repository("apart");
     elsewhere.git(&apart, &["init", "--quiet", "--separate-git-dir=../store"]);
     // Git before 2.45 does not know this setting, and then this is one more plain repository.
@@ -456,7 +462,32 @@ fn missing_git() {
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("git-scm.com")), "{answer:?}");
     // The changes of files are told all the same.
     settle(&mut interface, &folder, "still here");
+
+    // An agent needs Git's ignore rules in a working copy. A plain folder can still be checked without Git.
+    let read = |interface: &mut Interface, root: &Path| {
+        let file = root.join("a.py");
+        fs::write(&file, "saved").unwrap();
+        let open = Request::OpenAgentFolder { path: text_of(root), chosen: vec![] };
+        assert_eq!(interface.ask(open), Ok(Response::Done));
+        interface.ask(Request::ReadSource { path: text_of(&file) })
+    };
+    let inside = folder.join("src");
+    fs::create_dir(&inside).unwrap();
+    assert_eq!(read(&mut interface, &inside), answer);
+    // A directory must get the file error even when Git is missing.
+    let directory = inside.join("folder.py");
+    fs::create_dir(&directory).unwrap();
+    let why = interface.ask(Request::ReadSource { path: text_of(&directory) });
+    assert!(
+        matches!(&why, Err(Failure::Unsupported(message)) if message.contains("Choose a regular source file")),
+        "{why:?}"
+    );
+    // Cargo's test folder can be inside superedit's own checkout.
+    let plain = temporary_folder();
+    let saved = read(&mut interface, &plain);
     end(child, interface);
+    fs::remove_dir_all(plain).unwrap();
+    assert!(matches!(&saved, Ok(Response::File { text, .. }) if text == "saved"), "{saved:?}");
 }
 
 /// The settings of a repository can name programs that Git starts. The user has only trusted the open folder.

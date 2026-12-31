@@ -111,6 +111,7 @@ They talk through two pipes, one for each direction. The interface does everythi
    Further saves wait for the answer. Opening a new tab at either name has to wait too. On success `moved` gives
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
+   The debugger follows the move too, both for the last program it ran and for the last built program the user chose.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
    backend to check both names. Only if the old spelling is gone, the new one is listed and the numbers match do the tabs and journals follow.
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
@@ -655,6 +656,7 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    error is called, and passes it on as `Event::Stopped`. The interface then asks for the stack, the scopes of a frame,
    and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
+   The two seconds allowed for the adapter to answer include time already spent stopping the program. On Windows that can include a call to `taskkill`.
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
    js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
 
@@ -696,6 +698,8 @@ The tests take the place of a debugged program, in the window and in the backend
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   Before launch, `go_on_starting` follows renames confirmed during a question or a save. The report keeps the names the tool used.
+   To open a result or run it again, `follow_moves` applies the renames confirmed since launch. Cargo targets keep their reported names.
    For Rust, [`check_rust_tests`](../crates/ui/src/test_signs/rust.rs) asks rust-analyzer for `experimental/runnables` after the save.
    The language server's [`answer`](../crates/lsp/src/answer.rs) keeps only exact tests in this file. The window selects the ones inside the syntax
    node and sends their names and target. A module sign uses the exact cases inside the module, including tests made by macros.
@@ -751,6 +755,7 @@ The tests take the place of a debugged program, in the window and in the backend
    below its path. When Cargo reports failures, a pass needs a known function in each target to identify the module's path.
    A function with the exact name of the module is a sibling and does not count.
    A Python name longer than 1000 characters including the classes has no sign, because a shortened name could run a different test.
+   If a different file takes the old name, `TestPanel::still_here` keeps the old result out of the new file, even before the watcher reports the move.
    For Python and Node, `TestRun::became` looks each up by its file and name. `became` knows nothing about a file in `changed`. It calls
    a single test good at once, and a class, a suite or a test with several cases only if all of it was asked for and the tool came to its end. `can_be` compares the lines that the tool tells, because a file can have several tests of one name. A single test of Node must have run in its own place.
    `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript.
@@ -759,7 +764,15 @@ The tests take the place of a debugged program, in the window and in the backend
    `tests_around` finds the test at the caret. If several share the line, `show_tests` fills the same box that also finds files.
    Node chooses by name. `TestSelection` keeps the file and line. `Buffer::line_between` follows the first and last nonblank characters
    from the earlier run to the current text, or back to the saved version when the user leaves edits out. Both must still be on one line.
-   If the line cannot be traced, another test with the same name cannot earn its tick.
+   The window remembers the editor and its undo state when the user chooses a test. After the last save,
+   `go_on_starting` follows confirmed renames and finds the line in the saved copy. If the tab closed, the window keeps
+   the latest known stamp across runs. A first read after launch cannot rule out a change that the watcher has yet to report.
+   Opening a tab, saving, reading for a breakpoint or receiving a watcher notice updates the stamp. If the watcher misses
+   changes, the window forgets the stamps and fades the results. A rerun needs the editor's history to trace the line.
+   If the line is lost, another test with the same name cannot earn its tick.
+   There is a timing limit for a file first opened after the run. If another program changed it before that first read,
+   a second write, a rename or a rerun before the notice arrives can hide the earlier change. Two tests with the same
+   name at the same line in those versions can then be mistaken for one another.
    A suite reports itself only when its setup or cleanup fails. The panel checks whether the child's line belongs to the reported suite or test.
    Only calls in a suite's callback inherit its name. A test or suite passed as an argument is registered alongside the caller.
    If another call on that line could have registered the child, or a call or name is unknown,
@@ -889,7 +902,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
 4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads until quiet unless it has to stop a program as above.
    On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
-   After a normal exit, the worker keeps up to 1 MiB of final output while the window catches up.
+   After a normal exit on Unix, the worker keeps up to 1 MiB of final output while the window catches up. On Windows it pauses reading at the usual limit.
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
@@ -915,7 +928,8 @@ This part is in the window's process.
 1. Each [`Terminal`](../crates/ui/src/terminal.rs) has a thread. `Terminal::print` hands it the bytes of a `TerminalOutput` and returns at once, so the window
    never waits, however much is printed. The thread confirms each piece with `Parsed` when it is done with it, also if nobody looks at the terminal.
 2. [`Screen`](../crates/ui/src/terminal/screen.rs) turns the bytes into rows. `decode` keeps the start of an unfinished character for the next piece, and puts a sign
-   in place of each invalid part. `without_long_strings` leaves out titles and the like above 4 KiB. The rest goes to alacritty_terminal, which knows the control sequences.
+   in place of each invalid part. `advance` leaves out titles and the like above 4 KiB. It passes commands to alacritty_terminal one at a time,
+   so the parser sees the end of one update before it reads the command that starts the next.
 3. `Limited` stands between its parser and its rows. A character gets at most eight signs such as accents, and links and the clipboard are left out. Both screens and
    the history have at most a million cells together. How many rows of history that leaves is worked out again for each size.
 4. If a program asks something, such as where the cursor is or which colour the background has, the thread sends an `Answer` before it confirms the output.

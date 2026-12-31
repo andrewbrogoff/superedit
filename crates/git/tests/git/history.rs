@@ -142,6 +142,29 @@ fn a_file_that_got_another_name_and_a_link_are_not_listed_as_deleted() {
     });
 }
 
+/// At the top of a disk the user's private trash counts, but a shared one needs the sticky bit.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_trash_is_left_out_of_the_recording() {
+    isolated("", &[], |sandbox| {
+        if sandbox.root.join(".Trash").is_dir() {
+            return sandbox.record();
+        }
+        sandbox.write(".Trash-0/files/gone", "deleted");
+        sandbox.write(".Trash/0/files/example", "kept");
+        // Run this same test in a private mount namespace where the project is a disk and our user is 0.
+        let mount = r#"mount --bind "$0" "$0" && exec setpriv --bounding-set=-all --inh-caps=-all "$@""#;
+        let status = std::process::Command::new("unshare")
+            .args(["--user", "--map-root-user", "--mount", "sh", "-c", mount])
+            .arg(&sandbox.root)
+            .args(std::env::args_os())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(sandbox.recorded(), [".Trash/0/files/example"]);
+    });
+}
+
 /// The backend writes it. A link is not made again as a file.
 #[test]
 fn a_file_that_is_gone_is_known_with_its_place_its_content_and_its_right_to_run() {
@@ -454,6 +477,7 @@ fn one_file_that_cannot_be_recorded_does_not_stop_the_others() {
         sandbox.commit("shut/file", "content\n");
         sandbox.record();
         assert_eq!(sandbox.recorded(), ["closed", "just-fits", "shut/file"]);
+        assert_eq!(sandbox.history().why_not(&sandbox.path("just-fits")), None);
 
         sandbox.write("closed", "after\n");
         sandbox.write("closed-from-the-start", "content\n");
@@ -1129,9 +1153,11 @@ fn packing_makes_room_before_any_version_is_deleted() {
             sandbox.write("a", [noise(0), vec![number]].concat());
             sandbox.record();
         }
+        let before = sandbox.history().size().unwrap();
         sandbox.write_holes(LIMIT - (3 << 20));
         sandbox.record();
         assert_eq!(sandbox.contents("a").len(), 5);
+        assert!(sandbox.history().size().unwrap() < before);
     });
 }
 

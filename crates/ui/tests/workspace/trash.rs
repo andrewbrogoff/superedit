@@ -192,6 +192,9 @@ fn what_takes_long_is_in_the_status_bar_and_nothing_else_moves_meanwhile() {
 
     screen.click("tree:b").press("shift-f6 c enter").wait(1000);
     assert!(!screen.sees("work:Moving b to the trash…"), "this is a rename");
+    // Without the original identity, it can report the interruption before the new backend answers.
+    fake.end(&mut screen);
+    assert!(screen.sees(&format!("notice:The rename of {} did not finish. Look at {}.", path("b"), path("c"))));
 }
 
 #[test]

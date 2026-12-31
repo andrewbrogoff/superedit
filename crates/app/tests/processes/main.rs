@@ -2,11 +2,12 @@
 //!
 //! Every process here is real, and is this same test program in another role (`roles.rs`), or a real debugger or language server.
 //! The panels that will start such tools do not exist yet. So the backend here runs the real `run_backend` and `backend::run`,
-//! and starts the tools beside them, as its own children.
+//! and starts the tools beside them, as its own children. The agent test plays the backend to control the order of its reports.
 //!
 //! How do we know that a process is gone? It opened a connection to the test when it started, and the system closes that when it
 //! ends, however it ends. This works the same on every system, and never mixes up processes. It also ends them all if a test fails.
 
+mod agent;
 mod roles;
 #[cfg(unix)]
 mod shell;
@@ -38,6 +39,8 @@ fn main() {
         }
         #[cfg(unix)]
         ["terminals"] => terminals::test(),
+        ["agent server"] => agent::serve(),
+        ["--backend"] if env::var(roles::TOOLS).as_deref() == Ok("agent") => ::superedit::run_backend(agent::backend),
         ["--backend"] => ::superedit::run_backend(roles::backend_with_tools),
         ["interface"] => roles::interface(),
         ["silent interface"] => roles::silent_interface(),
@@ -53,6 +56,7 @@ fn main() {
 
 fn run_tests() {
     let mut tests: Vec<(&str, fn())> = vec![
+        ("an_agent_discards_old_reports_while_verifying_a_file", agent::test),
         ("nothing_is_left_when_one_side_is_killed_while_idle", killed_while_idle),
         ("nothing_is_left_when_one_side_is_killed_during_a_save", killed_during_a_save),
         ("no_text_is_lost_when_one_side_is_killed_while_typing_and_saving", killed_while_typing),

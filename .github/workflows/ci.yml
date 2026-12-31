@@ -115,18 +115,18 @@ jobs:
       - run: python3 ci/coverage.py coverage-*.lcov
 
   # Breaks the changed code on purpose, one small way at a time. The tests must notice each time.
-  # A large change has hundreds of ways, so eight machines share them. They take turns, because some crates have much slower tests.
+  # With eight jobs, two ran out of time at 350 minutes. Ten take turns because some crates have much slower tests.
   mutants:
     if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-26.04
     permissions:
       contents: read
       pull-requests: read
-    timeout-minutes: 350 # Usually less than 120. The slowest runner needed more than 240 for 159 breaks. GitHub allows 360.
+    timeout-minutes: 350 # GitHub allows 360. Leave ten minutes for cleanup.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,7 +164,7 @@ jobs:
           echo 4000 | sudo tee "$wall/pids.max"
           echo $$ | sudo tee "$wall/cgroup.procs"
           xvfb-run -a cargo mutants --in-diff changes.diff --in-place \
-            --shard ${{ matrix.part }}/8 --sharding round-robin --timeout-multiplier 2 --caught --unviable \
+            --shard ${{ matrix.part }}/${{ strategy.job-total }} --sharding round-robin --timeout-multiplier 2 --caught --unviable \
             -- -- -Z unstable-options --fail-fast || test $? -eq 3
           test ! -s mutants.out/missed.txt
           # A few breaks may hang. If most of them do, the time limit is too short and nothing was tested.

@@ -239,7 +239,11 @@ pub fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
     // A comma in `*.{ts,tsx}` is part of the pattern.
     let mut depth = 0;
     let is_between = |sign: char| {
-        depth += i32::from(sign == '{') - i32::from(sign == '}');
+        match sign {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
         sign == ',' && depth == 0
     };
     let only = only.trim();

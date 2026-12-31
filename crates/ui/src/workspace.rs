@@ -489,6 +489,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
+        if let Some(path) = document.path().filter(|_| !document.is_new) {
+            self.read_for_tests(path, document.disk_stamp(), cx);
+        }
         let breakpoints = self.take_breakpoints(&document);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
         editor.update(cx, |editor, _| editor.breakpoints = breakpoints);
@@ -525,6 +528,9 @@ impl Workspace {
         self.mark_problems(&editor, None, cx);
         self.mark_paused_line(&editor, cx);
         self.compare_with_start(&editor, cx);
+        if !editor.read(cx).document.is_unsaved() {
+            self.look_at_edit(&editor, cx); // The tab can be renamed before its first edit.
+        }
         self.active += usize::from(self.difference_in_front().is_some()); // It stays behind all documents.
         self.editors.push(editor.clone());
         cx.notify();
@@ -724,6 +730,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let was_new = editor.read(cx).document.is_new;
+        let before = editor.read(cx).document.disk_stamp();
         let now = cx.background_executor().now();
         let next = editor.update(cx, |editor, cx| {
             cx.notify();
@@ -749,9 +756,16 @@ impl Workspace {
             Ok(_) => {
                 self.git_changed(cx);
                 self.look_at_compared(cx);
-                if was_new && let Some(path) = editor.read(cx).document.path() {
-                    self.closed_breakpoints.remove(path); // This text has replaced the one that had them.
-                    self.send_breakpoints(editor, cx);
+                let document = &editor.read(cx).document;
+                if let Some(path) = document.path().map(String::from) {
+                    // Saving identical bytes does not write the file, so there will be no echo of our own.
+                    if before != document.disk_stamp() {
+                        self.look_at_tests(&path, document.disk_stamp(), cx);
+                    }
+                    if was_new {
+                        self.closed_breakpoints.remove(&path); // This text has replaced the one that had them.
+                        self.send_breakpoints(editor, cx);
+                    }
                 }
                 // A save that began before a rename has not written the new name.
                 if !editor.read(cx).document.is_unsaved() {
@@ -768,6 +782,13 @@ impl Workspace {
 
     /// Makes a document a new one, which belongs to no file. What is known about its file stays with the file, as when a tab closes.
     fn forget_place(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        // Save As keeps the old file, but this editor's history now belongs to another path.
+        if let Some(path) = editor.read(cx).document.path() {
+            self.forget_test_line(path);
+            if let Some(tests) = &mut self.debugger.tests {
+                tests.node_states.remove(&editor.entity_id());
+            }
+        }
         self.keep_breakpoints(editor, cx);
         self.leave_file(editor, window, cx);
         editor.update(cx, |editor, _| {
@@ -1005,6 +1026,14 @@ impl Workspace {
     /// Then it moves at once, because the next key can come before the next drawing.
     pub(crate) fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
+        // The last save of the original tab still counts. A replacement tab or an unfinished reload breaks the trace.
+        let document = &editor.read(cx).document;
+        if let Some((original, _)) = self.debugger.tests.as_ref().and_then(|tests| tests.origin.as_ref())
+            && (editor != original || document.reading || document.outdated)
+            && let Some(path) = document.path()
+        {
+            self.forget_test_line(path);
+        }
         self.leave_file(editor, window, cx);
         self.editors.remove(index);
         if self.renaming.is_some() {

@@ -579,6 +579,8 @@ impl Debugger {
         self.finish("the program was stopped");
         // If the debugger says later how the program ended, that was our doing and means nothing to the user.
         let exit = self.exit;
+        // On Windows, taskkill can use much of the time the backend gives us to stop both processes.
+        let deadline = Instant::now() + GRACE;
         // Not left to the debugger, because lldb-dap would end only the program itself and not what that has started.
         // js-debug would end with its program here, so it is asked first.
         if !self.adapter.is_js_debug() {
@@ -590,7 +592,6 @@ impl Debugger {
             self.connections.truncate(1);
             let (command, arguments) = self.adapter.stop_request();
             let request = self.tell_adapter(command, arguments);
-            let deadline = Instant::now() + GRACE;
             while self.in_control && self.answers[&request].is_none() && self.receive(deadline) {}
         }
         // If the launch failed, we may have heard of the program only now. And js-debug forgets what its program has started.
