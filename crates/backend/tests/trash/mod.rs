@@ -63,10 +63,22 @@ fn whole() {
     let (child, mut interface) = start(at_home(&home).env(zone.0, zone.1));
     let ask = Request::Trash { path: text_of(&folder.join("stays")), identity: String::new() };
     assert_refused(&interface.ask(ask), "Open a folder first");
+    // Ask from the parent first, so that even the paths we must refuse have the right identity.
+    interface.open(&home.0, false);
+    let project = identity(&mut interface, &folder).unwrap();
+    let theirs = identity(&mut interface, &outside.join("theirs")).unwrap();
+    let parent = identity(&mut interface, &outside).unwrap();
     interface.open(&folder, false);
-    for path in [folder.clone(), folder.join("link/theirs"), folder.join("../outside"), folder.join("missing")] {
-        let answer = interface.ask(Request::Trash { path: text_of(&path), identity: String::new() });
-        assert!(matches!(answer, Err(Failure::Failed(_))), "{}: {answer:?}", path.display());
+    let inside = "choose a name inside the open folder";
+    let missing = std::io::Error::from(rustix::io::Errno::NOENT).to_string();
+    for (path, identity, reason) in [
+        (folder.clone(), project, inside),
+        (folder.join("link/theirs"), theirs, "the folder link is a link"),
+        (folder.join("../outside"), parent, inside),
+        (folder.join("missing"), String::new(), &missing),
+    ] {
+        let answer = interface.ask(Request::Trash { path: text_of(&path), identity });
+        assert_refused(&answer, reason);
     }
     let ask = Request::Trash { path: text_of(&folder.join("caf\u{fffd}")), identity: String::new() };
     assert!(matches!(interface.ask(ask), Err(Failure::Unsupported(_))), "another file can look like it");

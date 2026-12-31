@@ -44,13 +44,14 @@ impl Workspace {
 
     pub(super) fn press_mouse_in_terminal(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (grid, pointer) = (self.terminals.grid, event.position);
-        let thumb = self.front().and_then(|tab| grid.thumb(&tab.terminal.picture()));
+        let Some(tab) = self.front() else { return };
+        let thumb = grid.thumb(&tab.terminal.picture());
         let held = match thumb.filter(|thumb| pointer.x >= thumb.left()) {
             Some(thumb) if thumb.contains(&pointer) => Held::Thumb(pointer.y - thumb.top()),
             Some(thumb) => Held::Thumb(thumb.size.height / 2.0),
             None => {
                 let (place, clicks, extends) = (grid.place_at(pointer), event.click_count, event.modifiers.shift);
-                self.change_front(move |screen| {
+                tab.terminal.change(move |screen| {
                     if !extends || !screen.extend_selection(place) {
                         screen.select(clicks, place);
                     }
@@ -82,7 +83,11 @@ impl Workspace {
             Held::Thumb(grabbed) => {
                 let Some(picture) = self.front().map(|tab| tab.terminal.picture()) else { return };
                 let Some(thumb) = grid.thumb(&picture) else { return };
-                let down = (pointer.y - grabbed - grid.area.top()) / (grid.area.size.height - thumb.size.height);
+                let travel = grid.area.size.height - thumb.size.height;
+                if travel <= px(0.0) {
+                    return;
+                }
+                let down = (pointer.y - grabbed - grid.area.top()) / travel;
                 let back = (picture.history as f32 * (1.0 - down.clamp(0.0, 1.0))).round() as usize;
                 self.change_front(move |screen| screen.scroll_to(back));
             }
@@ -155,18 +160,18 @@ impl Workspace {
     }
 
     pub(super) fn copy_from_terminal(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        self.take_selected_text(cx, |text, cx| cx.write_to_clipboard(text));
+        let task = self.take_selected_text(cx, App::write_to_clipboard);
+        cx.set_global(crate::PendingCopy(task));
     }
 
-    /// The thread may be busy, so this does not wait for it. Without a selection, nothing changes.
-    fn take_selected_text(&self, cx: &mut Context<Self>, write: impl FnOnce(ClipboardItem, &mut App) + 'static) {
-        let Some(text) = self.front().map(|tab| tab.terminal.selected_text()) else { return };
-        cx.spawn(async move |_, cx| {
+    /// Only the latest request can write. An empty selection leaves the clipboard as it was when the user asked.
+    fn take_selected_text(&self, cx: &Context<Self>, write: fn(&App, ClipboardItem)) -> Option<Task<()>> {
+        let text = self.front()?.terminal.selected_text();
+        Some(cx.spawn(async move |_, cx| {
             if let Ok(Some(text)) = text.await {
-                cx.update(|cx| write(ClipboardItem::new_string(text), cx));
+                cx.update(|cx| write(cx, ClipboardItem::new_string(text)));
             }
-        })
-        .detach();
+        }))
     }
 
     #[cfg_attr(
@@ -176,7 +181,9 @@ impl Workspace {
     fn release_mouse_in_terminal(&mut self, cx: &mut Context<Self>) {
         if let Some(Drag { held: Held::Text, .. }) = self.terminals.drag.take() {
             #[cfg(target_os = "linux")]
-            self.take_selected_text(cx, |text, cx| cx.write_to_primary(text));
+            {
+                self.terminals.primary = self.take_selected_text(cx, App::write_to_primary);
+            }
         }
     }
 

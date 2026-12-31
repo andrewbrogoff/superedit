@@ -61,9 +61,12 @@ They talk through two pipes, one for each direction. The interface does everythi
    If the lock is busy or access is denied, the caller retries for up to 465 ms before reporting the error.
    If the caller wins it checks the path again before opening its own window. If the window dies after
    taking a request and before showing the tab, ask again.
-4. A question keeps the keyboard. The window checks the waiting paths again when the question closes. In the active window,
-   a field being filled in or a terminal receiving input keeps the keyboard too. Enter in a terminal ends the pause.
-   For an existing file, `open_file` handles the tab and the desired caret as below. A missing file in an existing folder gets an unsaved tab.
+4. During a quit question, a check of running programs for quit or a save before quit, requests stay with their senders.
+   Starting to quit also revokes a poll already in progress. The worker checks that permission under the request lock.
+   Other questions keep the keyboard. The window checks the waiting paths again when the question closes.
+   While the user types, `open_requested` puts the caret in the background tab without moving the keyboard.
+   For a file still being read, `show_file` takes the requested place from `requested_carets`, even if the debugger asked for the same file.
+   A missing file in an existing folder gets an unsaved tab.
    No request can answer a question, give trust or save a document.
 5. With no window to take a file, [`folder_for_file`](../crates/ui/src/place.rs) chooses its deepest recent folder,
    then the nearest ancestor with a `.git` file or directory, then its own parent. On Windows, the name used for a junction
@@ -351,7 +354,7 @@ small window lists them. Each edit moves the places on the way back along with t
 2. `files_came` collects the parts. The old list serves until `files_are_complete` puts the new one in its place.
    If the box was opened while the first list was still coming, that asks once more, because a file made meanwhile can be missing.
 3. The box is a [`Picker`](../crates/ui/src/picker.rs): a field, a list and a line of news. It knows nothing about files, and reports what the user does as `Picked`.
-   If folders were not read, the news say so in the words of the Search panel, also beside "No file fits", because the file may be in one of them.
+   The news give the number of unread folders even beside the file limit or "No file fits".
    Going to a line uses the same box without a list.
 4. With each letter, `search_files` has [`best`](../crates/ui/src/fit.rs) find the files that fit, on another thread. A newer search ends the one before.
    Without a letter, the list has the files that were in front lately, which `note_front` collects before each drawing.
@@ -375,7 +378,8 @@ small window lists them. Each edit moves the places on the way back along with t
    files in it were wanted.
 5. `next` and `add` send the lines in `Found` events of at most 256 KiB: the first at once, and then one when it is full or 100 ms have passed.
    At 10,000 lines or 4 MiB the search ends.
-   The next `Search` drops the `Handle` of the one before, which then ends at the next file, line or match and answers `Stale`. A `Search` for nothing only ends it.
+   A new `Search` or opening another folder drops the old `Handle`. The search ends at the next file, line or match and answers `Stale`.
+   A `Search` for nothing only ends it. Answering the trust question opens the same folder again and leaves the search running.
 6. `lines_were_found` drops lines of an older request, and the others wait their turn. For a file without lines, `search_unsaved` searches the text that was taken,
    on another thread, with `Pattern::lines` of [`text`](../crates/text/src/search.rs) and for as many lines as the list still takes, once the rows of the search before are gone. `add_found` counts them against
    the same limits and adds the rows at the end of the list. `files_were_searched` takes the answer: which files were left out, how many folders were not read, and whether there were more lines.
@@ -522,7 +526,7 @@ still where they were, and only those are tried again. The answer names what is 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
 
 The marks beside changed lines come from `Repo::changed_lines`, which compares the file on disk with the last commit. It asks the repository that the file is in,
-which can be a submodule.
+which can be a submodule. Before sending the marks, it checks both the target of any links and the bytes again.
 
 When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
 and the interface hears `GitChanged` and asks again.
@@ -617,6 +621,7 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    the last one first. It leaves out links, and a file that only got another name: Git sees that if nothing else about the file changed
    in the same recording, and not if its text changed too. A file whose content came under a new name in the recording in which it went
    counts as moved there too, unless it was empty. The tab shows the last text of the chosen file as lines that are gone.
+   `wait_for_deleted_file` hides “Open file” while the tab waits for the text or for the file to be put back.
    On Linux, history leaves the user’s trash out of the recording, including a trash folder on the mounted project itself.
    "Put back file" reaches `put_back_file`, which sends `PutBack`. `History::gone` gives its content and
    whether it may be run, which is all that Git keeps of its rights, and `create_whole` in `names.rs` writes it: beside its place, under the
@@ -689,7 +694,8 @@ The tests take the place of a debugged program, in the window and in the backend
    Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
-   A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   A part of the tests begins at `run_tests`, with a `TestSelection` from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   It keeps a Rust module distinct from a function with the same name, also for a rerun. Indentation belongs to the declaration on its right.
    For Python, `tests_around` refuses a test if a later definition with the same name in the same block or an enclosing one replaces it.
    Definitions in separate branches of an `if` can still be chosen.
    Before launch, `go_on_starting` follows renames confirmed during a question or a save. The report keeps the names the tool used.
@@ -698,8 +704,8 @@ The tests take the place of a debugged program, in the window and in the backend
    The language server's [`answer`](../crates/lsp/src/answer.rs) keeps only exact tests in this file. The window selects the ones inside the syntax
    node and sends their names and target. A module sign uses the exact cases inside the module, including tests made by macros.
    A function beside the module can have the same name and its own result. An external module or `include!` prevents a pass
-   based on only one file. Stop drops the waiting task. For a whole workspace
-   rust-analyzer is needed only to match signs to results.
+   based on only one file. Stop cancels a pending launch. For a whole workspace, rust-analyzer only matches signs to results.
+   A late answer can still fill a stopped report. `RustTests::Waiting` records which run asked, so a newer report never gets the old answer.
    For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
@@ -726,6 +732,7 @@ The tests take the place of a debugged program, in the window and in the backend
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
    For a selection, [`cargo_selection`](../crates/backend/src/test_run.rs) checks target and test names and builds the exact filters. Only then may libtest report filtered tests. `selected` checks the whole
    exit status before keeping the chosen target's results and `test_run` tells how many of the requested names went missing.
+   “All of it” for a harness that gave no names reruns the target. For a partial group with names, the window sends just those names.
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
    checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
@@ -856,7 +863,9 @@ The program may have asked in output that is not read yet, so `Terminal::newest_
 about a millisecond, because the backend sends only 256 KiB ahead, and never more than `LONGEST_WAIT`. After that nothing is pasted, and a question says so, which also catches an Enter that was meant for the text. A key that comes meanwhile waits in the queue of the system.
 All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
 `type_in_terminal` also scrolls to the end. What the mouse does is in [`mouse`](../crates/ui/src/terminal_panel/mouse.rs). It only tells the thread which cell is meant, with `Terminal::change`, and the next picture shows
-what came of it. The text of a selection comes from the thread too, so that copying waits for it without the window. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
+what came of it. The thread supplies the selected text. A new copy or cut cancels the pending clipboard task, even across views.
+The Linux primary selection has its own task. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
+Switching or closing the active terminal ends the drag. A scrollbar thumb that fills its track stays still.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,

@@ -290,8 +290,9 @@ impl Repo {
             // Git counts from 1. Where lines are only removed, it names the line above.
             LineChange { start: hunk.new.start.saturating_sub(u32::from(added > 0)), added, removed }
         };
-        // An agent may have written the file while Git read it. Then nobody knows which text the lines belong to.
-        if fs::read(&place.path).map_err(failed)? != text {
+        // An agent may have written the file or turned a link on the way to it while Git read it.
+        let current = RealPlace::of(Path::new(path)).map_err(failed)?;
+        if current != place || fs::read(&current.path).map_err(failed)? != text {
             return Err(Failure::Stale);
         }
         Ok(Response::ChangedLines {

@@ -5,6 +5,7 @@ use super::{Highlighter, Kind, Language, LikelyTest, start_of};
 use crate::debugger::State;
 use crate::document::explain;
 use crate::editor::Editor;
+use crate::test_run::{RustTests, TestSelection};
 use crate::workspace::Workspace;
 use gpui::{Context, Window};
 use protocol::{LanguageAsk, Place, Request, Response, RustTest, TestRunner, TestScope};
@@ -110,9 +111,7 @@ fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
 }
 
 impl Editor {
-    pub(super) fn rust_doc_at(&self, line: u32) -> Option<usize> {
-        let tree = self.highlighter.as_ref()?.tree.as_ref()?;
-        let start = self.whole_line(line).start;
+    pub(super) fn rust_caret(&self, start: usize) -> usize {
         let indent: usize =
             self.document.characters_after(start).take_while(|c| matches!(c, ' ' | '\t')).map(char::len_utf8).sum();
         let mut at = self.lead().head.max(start + indent);
@@ -120,6 +119,11 @@ impl Editor {
         if at > start + indent && self.document.characters_after(at).next().is_none_or(|c| matches!(c, '\n' | '\r')) {
             at -= 1;
         }
+        at
+    }
+
+    pub(super) fn rust_doc_at(&self, at: usize) -> Option<usize> {
+        let tree = self.highlighter.as_ref()?.tree.as_ref()?;
         let mut node = tree.root_node().descendant_for_byte_range(at, at);
         while let Some(n) = node {
             if n.child_by_field_name("doc").is_some()
@@ -162,14 +166,13 @@ impl Editor {
         Some(path.into())
     }
 
-    fn selection(&self, scope: &TestScope, cases: &[RustTest]) -> Result<TestScope, &'static str> {
+    fn selection(&self, selected: &TestSelection, cases: &[RustTest]) -> Result<TestScope, &'static str> {
         let mut chosen: Vec<_> = cases.iter().collect();
-        if let TestScope::Named { name, .. } = scope {
+        if let TestScope::Named { name, .. } = &selected.scope {
             let tree = self.highlighter.as_ref().ok_or(NONE)?;
-            let mut items = tree
-                .rust_tests(&self.document)
-                .iter()
-                .filter(|item| item.name == *name && matches!(item.kind, Kind::Function | Kind::Module));
+            let kind = if selected.is_module { Kind::Module } else { Kind::Function };
+            let mut items =
+                tree.rust_tests(&self.document).iter().filter(|item| item.name == *name && item.kind == kind);
             let item = items.next().ok_or(NONE)?;
             if items.next().is_some() {
                 return Err(": two tests have this name. Run the file instead.");
@@ -196,7 +199,7 @@ impl Editor {
         if run.changed.contains(path) {
             return None;
         }
-        let tests = run.rust.get(path)?;
+        let RustTests::Found(tests) = run.rust.get(path)? else { return None };
         let start = self.document.point(item.place.start)?;
         let end = self.document.point(item.place.end)?;
         let first = tests.partition_point(|case| case.at < start);
@@ -220,11 +223,13 @@ impl Editor {
             }
             complete &= cases.clone().all(|case| checked.contains(&case.group));
         }
-        let all = match &run.scope {
+        let all = match &run.selected.scope {
             TestScope::All | TestScope::CargoTarget(_) => true,
             TestScope::File(file) => file == path,
             TestScope::Named { path: file, name } => {
-                file == path && (item.name == *name || item.name.starts_with(&format!("{name}::")))
+                run.selected.is_module
+                    && file == path
+                    && (item.name == *name || item.name.starts_with(&format!("{name}::")))
             }
             TestScope::Cargo { .. } => false,
         };
@@ -239,7 +244,7 @@ impl Workspace {
             return None;
         }
         let run = self.debugger.current_tests().filter(|run| run.runner == TestRunner::Cargo)?;
-        match &run.scope {
+        match &run.selected.scope {
             TestScope::Named { path, .. } | TestScope::File(path) => Some(path),
             _ => None,
         }
@@ -293,11 +298,11 @@ impl Workspace {
                     return workspace.not_started(": the Rust file changed. Try again.", cx);
                 }
                 let Some(run) = &mut workspace.debugger.tests else { return };
-                let scope = match editor.read(cx).selection(&run.scope, &cases) {
+                let scope = match editor.read(cx).selection(&run.selected, &cases) {
                     Ok(scope) => scope,
                     Err(reason) => return workspace.not_started(reason, cx),
                 };
-                run.rust.insert(path, cases);
+                run.rust.insert(path, RustTests::Found(cases));
                 workspace.launch(window, cx, Some(scope));
             });
         }));
@@ -309,7 +314,10 @@ impl Workspace {
         if only.is_none()
             && !self.debugger.current_tests().is_some_and(|tests| {
                 tests.runner == TestRunner::Cargo
-                    && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_) | TestScope::Cargo { .. })
+                    && matches!(
+                        tests.selected.scope,
+                        TestScope::All | TestScope::CargoTarget(_) | TestScope::Cargo { .. }
+                    )
             })
         {
             return;
@@ -327,19 +335,19 @@ impl Workspace {
                 continue;
             }
             // A second tab can open while the answer for this one is still on its way.
-            tests.rust.insert(path.into(), Vec::new());
+            tests.rust.insert(path.into(), RustTests::Waiting(run));
             let at = Place { path: path.into(), version: document.version(), point: Point { line: 0, utf16: 0 } };
             let path = path.to_owned();
             let answer = self.request(Request::Language { at, ask: LanguageAsk::RustTests }, cx);
             cx.spawn(async move |workspace, cx| {
                 let answer = answer.await;
                 let _ = workspace.update(cx, |workspace, cx| {
-                    if workspace.debugger.run != run {
+                    let Some(tests) = &mut workspace.debugger.tests else { return };
+                    if !matches!(tests.rust.get(&path), Some(RustTests::Waiting(id)) if *id == run) {
                         return;
                     }
-                    let Some(tests) = &mut workspace.debugger.tests else { return };
                     if let Ok(Response::RustTests(cases)) = answer {
-                        tests.rust.insert(path, cases);
+                        tests.rust.insert(path, RustTests::Found(cases));
                         cx.notify();
                     } else {
                         tests.rust.remove(&path);

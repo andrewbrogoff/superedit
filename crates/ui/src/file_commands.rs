@@ -66,7 +66,7 @@ impl Workspace {
                         "Rename" => workspace.rename_entry(window, cx),
                         "Run its tests" => {
                             let runner = if target.ends_with(".rs") { TestRunner::Cargo } else { TestRunner::Pytest };
-                            workspace.run_tests(runner, TestScope::File(target.clone()), window, cx);
+                            workspace.run_tests(runner, TestScope::File(target.clone()).into(), window, cx);
                         }
                         "Move to trash" => workspace.ask_to_trash(window, cx),
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
@@ -102,7 +102,7 @@ impl Workspace {
                 path.push_str(&format!(":{}", editor.line_of(editor.lead().head) + 1));
             }
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        crate::write_to_clipboard(cx, ClipboardItem::new_string(path));
     }
 
     pub(crate) fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {

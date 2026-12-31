@@ -3,26 +3,15 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-pub fn listening(name: &str) -> (PathBuf, PathBuf, File) {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let mut state = root.join(name);
-    // An interrupted permissions test can leave the inbox inaccessible.
-    for number in 1.. {
-        match fs::remove_dir_all(&state) {
-            Ok(()) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && state.is_dir() => {
-                state = root.join(format!("{name}-{number}"));
-            }
-            Err(error) => panic!("{}: {error}", state.display()),
-        }
-    }
+pub fn listening(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf, File) {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let state = home.path().join(name);
     let inbox = state.join("windows/1234567890abcdef");
     fs::create_dir_all(&inbox).unwrap();
     let lock = File::create_new(inbox.join("lock")).unwrap();
     lock.lock().unwrap();
     fs::write(inbox.join("folder"), state.to_str().unwrap()).unwrap();
-    (state, inbox, lock)
+    (home, state, inbox, lock)
 }
 
 pub fn requests(inbox: &Path) -> impl Iterator<Item = PathBuf> {

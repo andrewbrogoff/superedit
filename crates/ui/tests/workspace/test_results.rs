@@ -5,7 +5,7 @@ use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
-use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult};
+use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
 const RUN: &str = "shift-f10";
 const NOT_ALL: &str = "note:These are not all results. The output may say why.";
@@ -474,9 +474,31 @@ fn cargo_has_a_tick_only_if_every_program_was_counted() {
 }
 
 #[test]
-fn cargo_reruns_only_the_listed_tests_after_an_incomplete_report() {
-    use protocol::{TestRunner, TestScope};
+fn cargo_reruns_an_uncounted_target_from_either_row() {
+    let group = "first · test other";
+    for row in ["test:first · test other: 1 not counted", "test:All of it: not counted"] {
+        let (fake, mut screen) = with_cargo();
+        let news = of_cargo(group, "", TestOutcome::NotCounted, "");
+        run_all(&fake, &mut screen, news.to_vec(), Some(0));
+        screen.click(row).click(&format!("button:Run again: {group}"));
+        assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, TestScope::CargoTarget(group.into()))]);
+    }
+}
 
+#[test]
+fn cargo_keeps_the_listed_names_when_part_of_a_target_was_not_counted() {
+    let (fake, mut screen) = with_cargo();
+    let group = "first · test other";
+    let good = of_cargo(group, "right", TestOutcome::Passed, "");
+    let other = of_cargo(group, "", TestOutcome::NotCounted, "");
+    run_all(&fake, &mut screen, [good, other].concat(), Some(0));
+    screen.click("test:first · test other: 1 passed, 1 not counted").click(&format!("button:Run again: {group}"));
+    let scope = TestScope::Cargo { group: group.into(), names: vec!["right".into()] };
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
+}
+
+#[test]
+fn cargo_reruns_only_the_listed_tests_after_an_incomplete_report() {
     let (fake, mut screen) = with_cargo();
     let news = of_cargo("first · lib first", "right", TestOutcome::Passed, "");
     run_all(&fake, &mut screen, news.to_vec(), Some(101));
@@ -509,6 +531,9 @@ fn cargo_documentation_tests_can_only_run_with_all_tests() {
     let why = "Run all tests to include Rust documentation tests.";
     screen.click("test:first · doc first: 1 passed").click(&format!("button:{why}"));
     assert!(screen.sees(&format!("notice:{why}")) && fake.debugging().is_empty());
+    screen.press(RUN);
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, TestScope::All)]);
+    assert!(!screen.sees(&format!("notice:{why}")));
 }
 
 /// This is what happens if pytest is missing. The output says it, and gets all of the room.

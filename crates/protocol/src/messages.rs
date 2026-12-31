@@ -984,7 +984,7 @@ pub enum TestScope {
     All,
     /// Those of a file, which is its path.
     File(String),
-    /// A whole target chosen from a complete run. No list of test names has to fit on the command line.
+    /// A whole target from a complete run, or one whose harness gave no test names.
     CargoTarget(String),
     /// A selection from one Cargo target.
     Cargo {

@@ -13,7 +13,7 @@ use crate::highlight::{Highlighter, Language, start_of};
 use crate::icon::RUN;
 use crate::keys::RunTest;
 use crate::test_panel::{FADED, render_sign, sign_of};
-use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun};
+use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun, TestSelection};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -36,6 +36,13 @@ pub(crate) struct LikelyTest {
     /// Where its own name is.
     sign_at: usize,
     kind: Kind,
+}
+
+impl LikelyTest {
+    fn selection(&self, path: &str) -> TestSelection {
+        let scope = TestScope::Named { path: path.into(), name: self.name.clone() };
+        TestSelection { scope, is_module: self.kind == Kind::Module }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -65,7 +72,7 @@ pub(crate) fn may_have_tests(path: &str) -> bool {
 struct Signed {
     /// The line of its name.
     line: u32,
-    test: TestScope,
+    test: TestSelection,
     became: Option<(TestOutcome, String)>,
     place: Bounds<Pixels>,
 }
@@ -191,19 +198,19 @@ impl Editor {
             let row = rows.iter().find(|row| row.is_first && row.number == line)?;
             let end = point(test_signs.end, row.top + *line_height);
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
-            let scope = TestScope::Named { path: path.into(), name: test.name.clone() };
+            let selected = test.selection(path);
             let became = run.and_then(|run| match run.runner {
                 TestRunner::Cargo => self.rust_result(&test, run),
-                _ => run.became(&scope, |line| self.can_be(&test, line)),
+                _ => run.became(&selected.scope, |line| self.can_be(&test, line)),
             });
-            Some(Signed { line, test: scope, became, place })
+            Some(Signed { line, test: selected, became, place })
         });
         in_view.collect()
     }
 
     /// The smallest test around a line, or else the class, or else the whole file. If nothing can be run, this says why.
-    fn tests_around(&self, line: u32) -> Result<TestScope, String> {
-        let path = self.document.path().filter(|path| may_have_tests(path)).ok_or(NO_TEST)?.to_owned();
+    fn tests_around(&self, line: u32) -> Result<TestSelection, String> {
+        let path = self.document.path().filter(|path| may_have_tests(path)).ok_or(NO_TEST)?;
         if !self.highlighter.as_ref().is_some_and(Highlighter::is_read) {
             return Err(NOT_READ.into());
         }
@@ -215,18 +222,20 @@ impl Editor {
                 other.name == test.name && matches!(&other.kind, Kind::Python(parent) if parent.contains(&test.sign_at))
             })
         };
-        let mut around = self.likely_tests(self.whole_line(line));
+        let whole = self.whole_line(line);
+        let mut around = self.likely_tests(whole.clone());
         if path.ends_with(".rs") {
-            if let Some(doc) = self.rust_doc_at(line) {
+            let caret = self.rust_caret(whole.start);
+            if let Some(doc) = self.rust_doc_at(caret) {
                 // Only a test's own documentation may start it, never the surrounding module or file.
                 around.retain(|item| item.kind == Kind::Function && (item.place.start..item.sign_at).contains(&doc));
                 if around.is_empty() {
-                    return Err("Run all tests to include Rust documentation tests.".into());
+                    return Err(crate::test_panel::DOCS.into());
                 }
             }
             // Several declarations can share one line. Indentation still belongs to the item on its right.
-            if let Some(index) = around.iter().rposition(|test| test.place.contains(&self.lead().head))
-                && around[index].place.end <= self.whole_line(line).end
+            if let Some(index) = around.iter().rposition(|test| test.place.contains(&caret))
+                && (around[index].place.start >= whole.start || around[index].place.end <= whole.end)
             {
                 around.truncate(index + 1);
             }
@@ -248,8 +257,8 @@ impl Editor {
             return Err(REPLACED.into());
         }
         Ok(match around.pop() {
-            Some(LikelyTest { name, .. }) => TestScope::Named { path, name },
-            None => TestScope::File(path),
+            Some(test) => test.selection(path),
+            None => TestScope::File(path.into()).into(),
         })
     }
 }
@@ -285,9 +294,9 @@ impl Workspace {
 
     fn run_tests_around(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         match self.editor().map_or(Err(NO_TEST.into()), |editor| editor.read(cx).tests_around(line)) {
-            Ok(scope) => {
+            Ok(selected) => {
                 let rust = self.front_path(cx).is_some_and(|path| path.ends_with(".rs"));
-                self.run_tests(if rust { TestRunner::Cargo } else { TestRunner::Pytest }, scope, window, cx);
+                self.run_tests(if rust { TestRunner::Cargo } else { TestRunner::Pytest }, selected, window, cx);
             }
             Err(why) => self.tell(why, cx),
         }
@@ -297,7 +306,7 @@ impl Workspace {
         let Signed { line, test, became, place } = test;
         let run = self.debugger.tests.as_ref();
         let is_faded = became.is_some() && run.is_some_and(TestRun::is_outdated);
-        let name = self.name_of_tests(&test);
+        let name = self.name_of_tests(&test.scope);
         let id = line_id(line as usize, &name);
         let (label, sign) = match became {
             Some((outcome, words)) => {
@@ -317,7 +326,7 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                if matches!(&test, TestScope::Named{path,..} if path.ends_with(".rs"))
+                if matches!(&test.scope, TestScope::Named { path, .. } if path.ends_with(".rs"))
                     && workspace
                         .editor()
                         .is_some_and(|e| e.read(cx).highlighter.as_ref().is_some_and(Highlighter::is_read))

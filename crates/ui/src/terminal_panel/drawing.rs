@@ -114,12 +114,15 @@ impl Grid {
 
     /// The part of the scrollbar that stands for the rows in view, if there are others.
     pub fn thumb(&self, picture: &Picture) -> Option<Bounds<Pixels>> {
+        if picture.history == 0 {
+            return None;
+        }
         let (rows, history) = (picture.rows.len() as f32, picture.history as f32);
         let height = self.area.size.height;
         let length = (height * (rows / (rows + history))).max(LEAST_THUMB).min(height);
         let top = (height - length) * (1.0 - picture.back as f32 / history);
         let corner = self.area.top_right() + point(-THUMB - px(4.0), top);
-        (picture.history > 0).then_some(Bounds::new(corner, size(THUMB, length)))
+        Some(Bounds::new(corner, size(THUMB, length)))
     }
 
     fn cells(&self, row: usize, column: usize, count: usize) -> Bounds<Pixels> {

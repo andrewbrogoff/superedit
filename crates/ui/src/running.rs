@@ -9,6 +9,7 @@ use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 use text::{Buffer, Point};
@@ -43,10 +44,14 @@ fn window_name(name: &str) -> bool {
 }
 
 // Windows can let two callers mark a file for deletion. Hold the lock through deletion by name.
-fn claim(request: &Path) -> io::Result<()> {
+fn claim(request: &Path, window: Option<&Weak<()>>) -> io::Result<()> {
     // Some network filesystems require write access for an exclusive lock.
     let file = File::options().read(true).write(true).open(request)?;
     file.try_lock()?;
+    // The lock is where the window and the sender decide who gets the request.
+    if window.is_some_and(|window| window.upgrade().is_none()) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     fs::remove_file(request)
 }
 
@@ -174,7 +179,7 @@ impl Inbox {
             thread::sleep(left.min(Duration::from_millis(15)));
         }
         // The other side can hold the lock or have a deletion pending. Keep the guard until we know.
-        let mut withdrawn = claim(&request);
+        let mut withdrawn = claim(&request, None);
         for delay in [15, 30, 60, 120, 240] {
             if !withdrawn
                 .as_ref()
@@ -183,7 +188,7 @@ impl Inbox {
                 break;
             }
             thread::sleep(Duration::from_millis(delay));
-            withdrawn = claim(&request);
+            withdrawn = claim(&request, None);
         }
         match withdrawn {
             Ok(()) => Ok(false),
@@ -223,7 +228,7 @@ impl Inbox {
         signals
     }
 
-    fn take(&self, files: &mut Vec<(OpenFile, io::Result<bool>)>) -> bool {
+    fn take(&self, files: &mut Vec<(OpenFile, io::Result<bool>)>, window: &Weak<()>) -> bool {
         let mut activate = false;
         let Ok(requests) = Self::requests(&self.directory) else { return false };
         for path in requests {
@@ -240,7 +245,7 @@ impl Inbox {
                 continue;
             };
             // The caller may have taken it back while we checked.
-            if claim(&path).is_ok() {
+            if claim(&path, Some(window)).is_ok() {
                 files.extend(file.map(|(file, missing)| (file, Ok(missing))));
                 activate = true;
             }
@@ -358,7 +363,12 @@ impl Workspace {
             let mut signals = Inbox::watch(inbox.as_ref());
             let mut pending: Vec<_> = first.into_iter().collect();
             while !pending.is_empty() || signals.next().await.is_some() {
-                let Ok(acts) = workspace.read_with(cx, |workspace, _| workspace.acts) else { break };
+                let Ok((acts, take)) = workspace.read_with(cx, |workspace, _| {
+                    let take = workspace.may_take_requests().then(|| Arc::downgrade(&workspace.accepting));
+                    (workspace.acts, take)
+                }) else {
+                    break;
+                };
                 let folder = root.clone();
                 let (returned, activate, files) = cx
                     .background_spawn(async move {
@@ -369,7 +379,8 @@ impl Workspace {
                                 (file, result)
                             })
                             .collect();
-                        let activate = inbox.as_ref().is_some_and(|inbox| inbox.take(&mut files));
+                        let activate =
+                            inbox.as_ref().zip(take).is_some_and(|(inbox, window)| inbox.take(&mut files, &window));
                         (inbox, activate, files)
                     })
                     .await;
@@ -404,7 +415,7 @@ impl Workspace {
 
     fn open_requested(
         &mut self,
-        file: OpenFile,
+        mut file: OpenFile,
         missing: bool,
         acts: u64,
         window: &mut Window,
@@ -421,6 +432,7 @@ impl Workspace {
         let waiting = self.acts == acts && !self.quitting && !typing;
         if typing {
             if position == Some(self.active) {
+                self.keep_open(self.active);
                 return self.tell("You were typing, so the caret stayed in place.".into(), cx);
             }
             self.tell(format!("You were typing. Opening {path} in the background."), cx);
@@ -432,13 +444,26 @@ impl Workspace {
                 document.set_path(path.clone());
                 self.add_behind(document, None, window, cx);
                 self.sync_now(cx);
-            } else if !waiting {
-                self.read_for_tab(path, cx);
-                return;
+            } else {
+                // Typing can still cancel the switch to this tab while the backend reads it.
+                if let Some(point) = file.point.take() {
+                    self.backend.requested_carets.insert(path.clone(), point);
+                }
+                if !waiting {
+                    self.place.stop_waiting_for(&path);
+                    return self.read_for_tab(path, cx);
+                }
             }
         }
         if waiting {
             self.open_file(path, file.point.map(Goal::Point), window, cx);
+        } else if let Some(index) = position {
+            self.keep_open(index);
+            if let Some(point) = file.point
+                && index != self.active
+            {
+                self.editors[index].update(cx, |editor, cx| editor.go_to_place(Goal::Point(point), cx));
+            }
         }
     }
 }

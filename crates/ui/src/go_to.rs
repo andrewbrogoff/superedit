@@ -251,16 +251,19 @@ impl Workspace {
     /// What the user has to know about the list.
     fn news_of_files(&self, has_found: bool) -> Option<String> {
         let files = &self.files;
+        if let Some(problem) = &files.problem {
+            return Some(problem.clone());
+        }
         let Some(listed) = &files.listed else {
-            return Some(files.problem.clone().unwrap_or("Still reading the folder…".into()));
+            return Some("Still reading the folder…".into());
         };
         let count = || listed.iter().map(|part| part.len()).sum::<usize>();
         let limit = || format!("Only the first {} files of this folder are listed.", with_commas(count()));
         let nothing = || (!has_found).then(|| "No file fits. Those that Git ignores are not listed.".to_string());
-        let unread = || (files.left_out > 0).then(|| format!("{}.", not_read(files.left_out)));
-        // Nothing may fit because the file is in a folder that was not read, so both are said.
-        let rest = || Some(nothing().into_iter().chain(unread()).collect::<Vec<_>>().join(" "));
-        files.problem.clone().or_else(|| files.more.then(limit)).or_else(rest).filter(|news| !news.is_empty())
+        let unread = (files.left_out > 0).then(|| format!("{}.", not_read(files.left_out)));
+        let first = files.more.then(limit).or_else(nothing);
+        let news = first.into_iter().chain(unread).collect::<Vec<_>>().join(" ");
+        (!news.is_empty()).then_some(news)
     }
 
     /// Goes to the chosen file or the typed line.

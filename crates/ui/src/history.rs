@@ -356,6 +356,9 @@ impl Workspace {
                 Earlier { at, is_gone, text: None, shown: None, _reading: reading, comparing: Task::ready(()) };
             let instead = if is_gone { "Reading the deleted file…" } else { "Reading the earlier version…" };
             self.replace_difference(path, Source::History(earlier), instead, window, cx);
+            if is_gone {
+                self.wait_for_deleted_file(instead, cx);
+            }
         }
         self.activate(self.editors.len(), window, cx);
     }
@@ -468,14 +471,19 @@ impl Workspace {
         cx.notify();
     }
 
+    fn wait_for_deleted_file(&self, message: &str, cx: &mut Context<Self>) {
+        let Some(Difference { view, path, .. }) = &self.difference else { return };
+        let wait = Content::words(title_of_gone(&self.path_inside(path)), message.into(), vec![]);
+        view.update(cx, |view, cx| view.show(Content { has_file: false, ..wait }, cx));
+    }
+
     /// Has the backend write the file in the view back to its place, and then opens it if it is text. Until the answer, the view
     /// has no button: a second press would ask for a file that is there by then. The answer is told even if the view is gone by
     /// then, because the file is written all the same.
     fn put_back_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Difference { view, source: Source::History(earlier), .. }) = &self.difference else { return };
         let (view, at, is_text) = (view.clone(), earlier.at.clone(), matches!(earlier.text, Some(Ok(_))));
-        let wait = Content::words(title_of_gone(&self.path_inside(&path)), "Putting the file back…".into(), vec![]);
-        view.update(cx, |view, cx| view.show(Content { has_file: false, ..wait }, cx));
+        self.wait_for_deleted_file("Putting the file back…", cx);
         let answer = self.request(Request::History(HistoryRequest::PutBack { at, path: path.clone() }), cx);
         // What an earlier try said is no longer so.
         let name = name_of(Some(&path)).to_string();

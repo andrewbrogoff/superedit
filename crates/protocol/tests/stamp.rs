@@ -19,12 +19,11 @@ fn matches_the_published_fnv_1a_values() {
 #[test]
 fn the_stamp_of_a_file_behind_a_link_says_where_the_file_really_is() {
     use protocol::RealPlace;
+    use std::fs;
     use std::os::unix::fs::symlink;
-    use std::{fs, path::Path};
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stamp");
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(folder.join("real")).unwrap();
-    let folder = folder.canonicalize().unwrap();
+    let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let folder = directory.path().canonicalize().unwrap();
+    fs::create_dir(folder.join("real")).unwrap();
     for name in ["one", "two", "real/one"] {
         fs::write(folder.join(name), "same").unwrap();
     }

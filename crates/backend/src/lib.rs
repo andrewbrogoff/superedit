@@ -282,6 +282,10 @@ impl Dispatcher {
     ) {
         *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
         let folder = PathBuf::from(path);
+        // Answering the trust question opens the same folder again.
+        if self.folder.as_ref() != Some(&folder) {
+            self.search = None;
+        }
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
         mem::take(&mut self.stop_search).store(true, Relaxed);

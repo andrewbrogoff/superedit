@@ -35,6 +35,8 @@ pub(crate) struct Backend {
     listening: Task<()>,
     /// The requests that were not answered yet, by their number.
     pub(crate) asked: HashMap<u64, Asked>,
+    /// A command-line request can share a read with the debugger or a tab from the last session.
+    pub(crate) requested_carets: HashMap<String, text::Point>,
     last_id: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
@@ -49,6 +51,7 @@ impl Backend {
             outbox: None,
             listening: Task::ready(()),
             asked: HashMap::new(),
+            requested_carets: HashMap::new(),
             last_id: 0,
             restarts: Vec::new(),
             start_error: None,
@@ -303,6 +306,7 @@ impl Workspace {
     fn has_no_answer(&mut self, asked: Asked, cx: &mut Context<Self>) {
         match asked {
             Asked::Open { path } | Asked::Debug(DebugAsk::Source { path, also_open: true, .. }) => {
+                self.backend.requested_carets.remove(&path);
                 self.tell(format!("{path} was not opened, because the backend ended"), cx)
             }
             Asked::Look { id, .. } => {

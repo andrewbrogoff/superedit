@@ -68,12 +68,14 @@ fn a_question_keeps_the_keyboard_then_typing_wins_over_a_read() {
     screen.shows("one\ntwo");
     assert_eq!(screen.caret(), 5);
 
-    post(&state, json!({"path":other}).to_string().as_bytes(), &mut screen);
+    let second = json!({"path":other,"point":{"line":0,"utf16":3}}).to_string();
+    post(&state, second.as_bytes(), &mut screen);
     screen.type_text("X");
     fake.work(&mut screen);
     screen.shows("one\ntXwo");
     assert_eq!(screen.texts().len(), 2);
-    screen.wait(2000);
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Cancel").wait(2000);
     post(&state, first.as_bytes(), &mut screen);
     assert_eq!(screen.caret(), 5);
     screen.shows("one\ntXwo");
@@ -81,6 +83,8 @@ fn a_question_keeps_the_keyboard_then_typing_wins_over_a_read() {
     claim(&state, json!({"path":other}).to_string().as_bytes(), &mut screen);
     screen.press("left").shows("one\ntXwo");
     assert_eq!(screen.caret(), 4);
+    screen.click("tab:other").shows("other");
+    assert_eq!(screen.caret(), 3);
     assert!(fake.state().saved.is_empty());
     screen.kill();
 }
@@ -329,8 +333,195 @@ fn unfinished_fields_keep_the_keyboard_during_a_pause() {
         fake.work(&mut screen);
         screen.type_text("x");
         assert!(screen.fields().iter().any(|[_, _, value]| value == "partialx"), "{key}: {:?}", screen.fields());
+        screen.click("tab:other").shows("other");
+        assert_eq!(screen.caret(), 3, "{key}");
         screen.kill();
     }
+}
+
+#[test]
+fn an_open_background_tab_receives_its_point_without_taking_the_keyboard() {
+    let (state, fake, mut screen, other) = editing();
+    screen.double_click("tree:other");
+    fake.work(&mut screen);
+    screen.type_text("x").press("ctrl-s ctrl-f4").click("tab:here").press("ctrl-f").type_text("he");
+    post(&state, other.as_bytes(), &mut screen);
+    fake.work(&mut screen); // The earlier save must no longer close the requested tab.
+    screen.type_text("r");
+    assert!(screen.fields().iter().any(|[_, _, value]| value == "her"));
+    screen.click("tab:other").shows("xother");
+    assert_eq!(screen.caret(), 3);
+    screen.kill();
+}
+
+#[test]
+fn reopening_the_active_tab_during_a_save_keeps_it_and_its_caret() {
+    let (state, fake, mut screen, other) = editing();
+    screen.double_click("tree:other");
+    fake.work(&mut screen);
+    screen.type_text("x").press("ctrl-s ctrl-f4 ctrl-f");
+    post(&state, other.as_bytes(), &mut screen);
+    fake.work(&mut screen);
+    screen.press("escape").shows("xother");
+    assert_eq!(screen.caret(), 1);
+    screen.kill();
+}
+
+#[test]
+fn a_background_request_keeps_its_point_when_the_old_tabs_come_back() {
+    let (state, fake, mut previous, other) = editing();
+    previous.double_click("tree:other");
+    fake.work(&mut previous);
+    previous.press("ctrl-end");
+    crate::state_files::leave(previous, &state);
+
+    let request: OpenFile = serde_json::from_str(&other).unwrap();
+    let mut screen = Screen::empty(fake.connect(), &state);
+    // Hold up the write that must finish before this window can restore its tabs.
+    let lock = fs::File::create(state.join("theme.json.lock")).unwrap();
+    lock.lock().unwrap();
+    screen.click("button:Theme: Slate");
+    screen.open_folder(Path::new(&request.path).parent().unwrap());
+    screen.cx.update(|window, _| window.activate_window());
+    screen.press("shift-escape alt-insert").type_text("mine");
+    post(&state, other.as_bytes(), &mut screen);
+    fake.work(&mut screen);
+    screen.type_text("!").shows("mine!");
+    lock.unlock().unwrap();
+    fake.bring_back(&mut screen);
+    screen.click("tab:other").shows("other");
+    assert_eq!(screen.caret(), 3);
+    screen.kill();
+}
+
+#[test]
+fn a_request_for_the_file_that_the_debugger_is_reading_chooses_its_own_line() {
+    let state = empty_folder("running-debug");
+    let root = real_folder(&empty_folder("running-source"));
+    let (first, other) = (root.join("first.py"), root.join("other.py"));
+    let fake = Fake::default();
+    for file in [&first, &other] {
+        let text = "one\ntwo\nthree";
+        fs::write(file, text).unwrap();
+        fake.state().disk.insert(file.display().to_string(), text.into());
+    }
+    let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
+    screen.click("button:Trust");
+    fake.settle(&mut screen);
+    screen.cx.update(|window, _| window.activate_window());
+    screen.double_click("tree:first.py");
+    fake.work(&mut screen);
+    screen.press("shift-f9");
+    fake.say(protocol::Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(protocol::Response::Done), &mut screen);
+    fake.say(protocol::Event::Stopped { thread: 1, reason: "breakpoint".into() }, &mut screen);
+    let frame = protocol::Frame { id: 1, name: "main".into(), place: Some((other.display().to_string(), 2)) };
+    fake.answer_debugging(Ok(protocol::Response::Frames(vec![frame])), &mut screen);
+    let file = json!({"path":other,"point":{"line":1,"utf16":1}}).to_string();
+    post(&state, file.as_bytes(), &mut screen);
+    fake.take_messages();
+    let read = |m: &&ToBackend| matches!(m, ToBackend::Request { body: Request::ReadFile { path }, .. } if Path::new(path) == other);
+    assert_eq!(fake.state().received.iter().filter(read).count(), 1);
+    fake.work(&mut screen);
+    assert!(screen.sees("front:other.py"));
+    assert_eq!(screen.paused_line(), Some(2));
+    assert_eq!(screen.caret(), 5);
+    screen.kill();
+}
+
+#[test]
+fn a_poll_that_started_before_quit_cannot_take_a_request_after_it() {
+    let (state, _fake, mut screen, other) = editing();
+    screen.type_text("x");
+    screen.cx.run_until_parked();
+    let inbox = fs::read_dir(state.join("windows")).unwrap().next().unwrap().unwrap().path();
+    let path = inbox.join("sample.request");
+    fs::write(&path, other).unwrap();
+    let start = Instant::now();
+    // Let the window schedule the read, but keep the worker parked until the quit question opens.
+    let executor = screen.cx.executor();
+    let scheduler = executor.dispatcher().as_test().unwrap().scheduler();
+    while scheduler.pending_task_counts().1 == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        if !executor.tick() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(!screen.cx.simulate_close());
+    screen.cx.run_until_parked();
+    assert!(path.exists());
+    screen.click("button:Cancel");
+    while path.exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        screen.wait(500);
+        thread::sleep(Duration::from_millis(5));
+    }
+    screen.kill();
+}
+
+#[test]
+fn a_window_that_may_quit_leaves_the_file_to_its_sender() {
+    let (state, _fake, mut screen, other) = editing();
+    screen.type_text("x");
+    assert!(!screen.cx.simulate_close());
+    assert!(screen.sees("button:Discard"));
+    left_to_sender(&state, &mut screen, &other);
+    screen.click("button:Discard");
+    assert!(!screen.is_open());
+    screen.kill();
+}
+
+fn left_to_sender(state: &Path, screen: &mut Screen, other: &str) {
+    let file: OpenFile = serde_json::from_str(other).unwrap();
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| running::send(state, None, Some(&file)));
+        // Keep the virtual clock still. A pending check of a shell times out after two seconds.
+        while !sender.is_finished() {
+            if !screen.cx.executor().tick() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(!sender.join().unwrap().unwrap());
+    });
+}
+
+#[test]
+fn closing_a_window_with_a_program_leaves_the_request_to_the_caller() {
+    let (state, fake, mut screen, other) = editing();
+    screen.press("alt-7");
+    let id = fake.terminals()[0];
+    fake.respond(id, crate::terminals::started());
+    screen.cx.run_until_parked();
+    fake.state().programs = vec![(id, "cargo".into())];
+    assert!(!screen.cx.simulate_close());
+    left_to_sender(&state, &mut screen, &other);
+    fake.work(&mut screen);
+    assert!(screen.sees("question:End cargo in bash?"));
+    left_to_sender(&state, &mut screen, &other);
+    screen.click("button:Cancel");
+    post(&state, other.as_bytes(), &mut screen);
+    fake.work(&mut screen);
+    screen.shows("other");
+    screen.kill();
+}
+
+#[test]
+fn closing_during_a_commit_leaves_the_request_to_the_caller() {
+    let (state, fake, mut screen, other) = editing();
+    let fake_path = fake.state().disk.keys().find(|path| path.ends_with("here")).unwrap().clone();
+    fake.change_repo(&mut screen, |repo| {
+        repo.files.push(protocol::FileStatus {
+            path: fake_path,
+            staged: Some(protocol::ChangeKind::Modified),
+            unstaged: None,
+        });
+    });
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    assert!(!screen.cx.simulate_close());
+    assert!(screen.sees("question:A commit is still running"));
+    left_to_sender(&state, &mut screen, &other);
+    screen.kill();
 }
 
 #[test]

@@ -1090,7 +1090,7 @@ fn a_module_in_another_file_never_gets_the_tick() {
         let fake = Fake::with_files(&[
             ("other.rs", RUST),
             ("tax.rs", "mod tests {\n#[test] fn one() {}\n}\n"),
-            ("lib.rs", "mod tests {\n#[test] fn untouched() {}\n}"),
+            ("lib.rs", "mod tests {\n#[test] fn one() {}\n}"),
         ]);
         let mut screen = fake.open(&empty_folder("test-signs"));
         screen.double_click("tree:other.rs");
@@ -1111,7 +1111,8 @@ fn a_module_in_another_file_never_gets_the_tick() {
         screen.double_click("tree:lib.rs");
         fake.work(&mut screen);
         assert!(matches!(&fake.questions()[..], [(at, protocol::LanguageAsk::RustTests)] if at.path == path("lib.rs")));
-        fake.answer(Ok(rust_answer(&[("tests::untouched".into(), 1)])), &mut screen);
+        // Even when the analyzer knows the very same test name at the same place in both files.
+        fake.answer(Ok(rust_answer(&[("tests::one".into(), 1)])), &mut screen);
         assert!(screen.sees("button:Run tests"));
     }
 }
@@ -1153,6 +1154,32 @@ fn an_external_module_and_a_test_can_share_a_name() {
     assert!(
         matches!(&fake.debugging()[..], [DebugRequest::RunTests(_, TestScope::Cargo { names, .. })] if names == &["root::parse"])
     );
+}
+
+#[test]
+fn an_inline_module_and_a_sibling_test_each_run_from_their_own_sign() {
+    let (fake, mut screen) = open("lib.rs", "mod parse {\n#[test] fn inside() {}\n}\n#[test] fn parse() {}\n");
+    let cases = [("parse::inside".into(), 1), ("parse".into(), 3)];
+    // After the first run only the other declaration still has the plain triangle.
+    for (button, name) in [
+        (None, "parse::inside"),
+        (Some("button:Run parse"), "parse"),
+        (Some("button:Run parse"), "parse::inside"),
+        (Some("button:Run again: parse"), "parse::inside"),
+    ] {
+        if let Some(button) = button {
+            screen.click(button);
+        } else {
+            screen.press(HERE);
+        }
+        fake.work(&mut screen);
+        fake.answer(Ok(rust_answer(&cases)), &mut screen);
+        let scope = TestScope::Cargo { group: "shop · lib".into(), names: vec![format!("root::{name}")] };
+        assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
+        fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+        fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+        ends(&fake, &mut screen, vec![rust_result(name, TestOutcome::Passed)]);
+    }
 }
 
 #[test]
@@ -1352,10 +1379,27 @@ fn a_module_declaration_and_its_attributes_never_run_another_test() {
 
 #[test]
 fn the_caret_picks_between_rust_tests_on_the_same_line() {
-    let (fake, mut screen) = open("lib.rs", "mod tests {\n#[test] fn one() {} #[test] fn two() {}\n}");
-    screen.press("down").press(HERE);
-    fake.work(&mut screen);
-    assert!(screen.sees("why:Waiting for rust-analyzer… · tests::one"));
+    for (indent, keys, name) in [("", "down", "one"), ("    ", "down right", "one"), ("    ", "down end left", "two")] {
+        let source = format!("mod tests {{\n{indent}#[test] fn one() {{}} #[test] fn two() {{}}\n}}");
+        let (fake, mut screen) = open("lib.rs", &source);
+        screen.press(keys).press(HERE);
+        fake.work(&mut screen);
+        assert!(screen.sees(&format!("why:Waiting for rust-analyzer… · tests::{name}")));
+    }
+}
+
+#[test]
+fn the_caret_picks_the_item_that_begins_or_ends_on_the_line() {
+    for (source, keys, chosen) in [
+        ("mod tests { #[test] fn one() {}\n}", "ctrl-home", "tests"),
+        ("#[test] fn one() {\n} #[test] fn two() {}", "down", "one"),
+        ("mod tests {\n    const N: u8 = 1; #[test] fn one() {}\n}", "down", "tests::one"),
+    ] {
+        let (fake, mut screen) = open("lib.rs", source);
+        screen.press(keys).press(HERE);
+        fake.work(&mut screen);
+        assert!(screen.sees(&format!("why:Waiting for rust-analyzer… · {chosen}")), "{source}");
+    }
 }
 
 #[test]
@@ -1414,6 +1458,36 @@ fn opening_a_file_while_a_question_is_pending_does_not_ask_twice() {
     screen.double_click("tree:other.rs");
     fake.work(&mut screen);
     assert_eq!(fake.questions().len(), 2);
+}
+
+#[test]
+fn a_late_rust_answer_belongs_only_to_the_report_that_asked_for_it() {
+    for restart in [false, true] {
+        let fake = Fake::with_files(&[("Cargo.toml", ""), ("lib.rs", "#[test] fn one() {}")]);
+        let mut screen = fake.open(&empty_folder("test-signs"));
+        screen.double_click("tree:lib.rs");
+        fake.work(&mut screen);
+        let run = |screen: &mut Screen| {
+            screen.press("shift-f10");
+            fake.work(screen);
+            fake.say(Event::DebugStarted { pid: Some(7) }, screen);
+            fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), screen);
+            tell(&fake, screen, vec![TestNews::Found(1), rust_result("one", TestOutcome::Failed)]);
+        };
+        run(&mut screen);
+        screen.press("ctrl-f2");
+        fake.answer_debugging(Ok(Response::Done), &mut screen);
+        if restart {
+            run(&mut screen);
+        }
+        let answer = || Ok(rust_answer(&[("one".into(), 0)]));
+        fake.answer(answer(), &mut screen);
+        assert_eq!(screen.sees("cross before one"), !restart);
+        if restart {
+            fake.answer(answer(), &mut screen);
+            assert!(screen.sees("cross before one"));
+        }
+    }
 }
 
 #[test]

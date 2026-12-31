@@ -135,6 +135,10 @@ pub struct Workspace {
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
     pub(crate) quitting: bool,
+    /// A question about closing the window can be replaced without an answer.
+    quit_question: std::rc::Weak<()>,
+    /// Starting to close the window revokes even a poll that already started checking a slow path.
+    pub(crate) accepting: std::sync::Arc<()>,
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
@@ -245,6 +249,8 @@ impl Workspace {
             listening: Task::ready(()),
             closing: Vec::new(),
             quitting: false,
+            quit_question: std::rc::Weak::new(),
+            accepting: std::sync::Arc::new(()),
         }
     }
 
@@ -389,13 +395,17 @@ impl Workspace {
         let Some(index) = self.position(&path, cx) else {
             return self.read_for_tab(path, cx);
         };
-        // It may still wait for a save to end before it closes, but the user wants it again.
-        let id = self.editors[index].entity_id();
-        self.closing.retain(|closing| *closing != id);
+        self.keep_open(index);
         self.activate(index, window, cx);
         if let Some(place) = place {
             self.editors[index].update(cx, |editor, cx| editor.go_to_place(place, cx));
         }
+    }
+
+    /// The user asked for this file again while a save was about to close its tab.
+    pub(crate) fn keep_open(&mut self, index: usize) {
+        let id = self.editors[index].entity_id();
+        self.closing.retain(|closing| *closing != id);
     }
 
     /// Opens a tab for a file that was just read, and shows it if the user still waits for it.
@@ -406,6 +416,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let point = self.backend.requested_carets.remove(&path);
         let (text, stamp, is_whole) = match result {
             Ok(Response::File { text, stamp, .. }) => (text, stamp, true),
             Ok(Response::Start { text, stamp }) => (text, stamp, false),
@@ -417,7 +428,10 @@ impl Workspace {
         };
         // A new document that was saved there has a tab already.
         if self.position(&path, cx).is_none() {
-            self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
+            let editor = self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
+            if let Some(point) = point {
+                editor.update(cx, |editor, cx| editor.go_to_place(Goal::Point(point), cx));
+            }
             self.sync_now(cx);
             if path.ends_with(".rs")
                 && self
@@ -1043,16 +1057,34 @@ impl Workspace {
         self.backend.outbox.is_some() && editor.read(cx).document.is_being_saved()
     }
 
+    /// The sender can still open another window until this one takes its request.
+    pub(crate) fn may_take_requests(&self) -> bool {
+        !self.quitting
+            && self.quit_question.upgrade().is_none()
+            && !matches!(self.terminals.check, Some((Ending::Window, _)))
+    }
+
+    /// Keep this in the answer, so cancelling or replacing the question lets requests through again.
+    pub(crate) fn hold_requests(&mut self) -> Rc<()> {
+        let question = Rc::new(());
+        self.quit_question = Rc::downgrade(&question);
+        question
+    }
+
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
         if self.commit.started.is_none() {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }
         self.stop_closing();
+        let question = "A commit is still running";
         let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
-        self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
+        let hold = self.hold_requests();
+        self.ask_user(question, detail, answers, window, cx, move |workspace, answer, window, cx| {
+            drop(hold);
             match answer {
                 1 => workspace.end(Ending::Window, window, cx),
                 _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
@@ -1080,13 +1112,10 @@ impl Workspace {
         };
         let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
         let checked = self.shells_in(Ending::Window);
-        self.ask_user(
-            &question,
-            detail,
-            SAVE_OR_DISCARD,
-            window,
-            cx,
-            move |workspace, answer, window, cx| match answer {
+        let hold = self.hold_requests();
+        self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, move |workspace, answer, window, cx| {
+            drop(hold);
+            match answer {
                 0 | 1 if workspace.has_new_shell(Ending::Window, &checked) => {
                     workspace.end(Ending::Window, window, cx);
                 }
@@ -1108,8 +1137,8 @@ impl Workspace {
                     workspace.may_lose_texts(window, cx);
                 }
                 _ => workspace.stop_closing(),
-            },
-        );
+            }
+        });
         false
     }
 

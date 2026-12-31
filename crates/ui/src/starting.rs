@@ -220,9 +220,9 @@ impl Workspace {
         if self.debugger.is_testing
             && let Some(mut tests) = self.debugger.tests.take()
         {
-            if let TestScope::File(path) | TestScope::Named { path, .. } = &mut tests.scope {
+            if let TestScope::File(path) | TestScope::Named { path, .. } = &mut tests.selected.scope {
                 self.test_panel.follow_moves(path);
-                tests.what = self.name_of_tests(&tests.scope);
+                tests.what = self.name_of_tests(&tests.selected.scope);
             }
             for name in &mut tests.left_out {
                 let mut path = Path::new(&self.tree.root).join(&*name).display().to_string();
@@ -299,7 +299,7 @@ impl Workspace {
         let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
             tests.files = started;
             tests.changed.clear();
-            DebugRequest::RunTests(tests.runner, selection.unwrap_or_else(|| tests.scope.clone()))
+            DebugRequest::RunTests(tests.runner, selection.unwrap_or_else(|| tests.selected.scope.clone()))
         } else {
             self.debugger.started = started;
             DebugRequest::Launch(Launch {
