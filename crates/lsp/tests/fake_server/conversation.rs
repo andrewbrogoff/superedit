@@ -412,7 +412,8 @@ fn an_agent_waits_for_a_new_report_when_an_import_changes() {
     fake.client().changed_on_disk(&[folder.path("lib.py")]);
     fake.expect("workspace/didChangeWatchedFiles");
     let again = fake.expect("textDocument/diagnostic");
-    assert_eq!(fake.news.try_recv(), Ok(shown("ty", &path, None, &[])));
+    let rechecking = Event::Rechecking { tool: "ty".into(), path: path.clone(), version: 1 };
+    assert_eq!(fake.news.try_recv(), Ok(ToUi::Event(rechecking)));
     fake.reply(&again, json!({ "kind": "full", "items": [problem(0, "missing import")] }));
     assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &["missing import"]));
     fake.stop();
@@ -440,7 +441,10 @@ fn an_agent_retry_waits_for_the_last_refresh_even_on_unchanged_text() {
     fake.reply(&pending, json!({ "kind": "full", "items": [problem(0, "early")] }));
     let latest = fake.expect("textDocument/diagnostic");
     fake.reply(&latest, json!({ "kind": "full", "items": [] }));
-    assert_eq!(fake.next_news(), shown("ty", &path, None, &["old"]));
+    for version in [1, 2] {
+        let rechecking = Event::Rechecking { tool: "ty".into(), path: path.clone(), version };
+        assert_eq!(fake.next_news(), ToUi::Event(rechecking));
+    }
     assert_eq!(fake.next_news(), shown("ty", &path, None, &["early"]));
     assert_eq!(fake.next_news(), shown("ty", &path, Some(2), &[]));
     fake.stop();
@@ -503,6 +507,26 @@ fn an_agent_waits_for_rust_analyzer_to_load_before_accepting_a_report() {
     fake.reply(&current, json!({ "kind": "full", "items": [problem(0, "checked")] }));
     assert_eq!(fake.next_news(), shown("rust-analyzer", &path, Some(1), &["checked"]));
     fake.stop();
+}
+
+#[test]
+fn a_crash_while_loading_keeps_the_versioned_push_but_not_the_early_answer() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.rs");
+    let server = "rust-analyzer";
+    let mut fake = Fake::initialized(server, &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool(server, ToolState::Starting));
+    fake.open(&path, 7, "text");
+    let pull = fake.expect("textDocument/diagnostic");
+    let sent = json!({"uri": folder.address("a.rs"), "version": 1, "diagnostics": [problem(0, "known")]});
+    fake.notify("textDocument/publishDiagnostics", sent);
+    assert_eq!(fake.next_news(), shown(server, &path, None, &["known"]));
+    fake.reply(&pull, json!({"kind":"full","items":[problem(0, "too early")]}));
+    assert_eq!(fake.next_news(), shown(server, &path, None, &["known", "too early"]));
+    fake.hang_up();
+    assert!(matches!(fake.next_news(), ToUi::Event(Event::Unchecked { version: 7, items, .. })
+        if items.len() == 1 && items[0].message == "known"));
+    assert!(matches!(fake.next_news(), ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. })));
 }
 
 #[test]
@@ -594,6 +618,33 @@ fn a_server_crash_does_not_withdraw_its_report_from_an_agent() {
     assert!(matches!(fake.next_news(), ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. })));
     fake.client.take().unwrap().stop();
     assert!(fake.news.try_recv().is_err());
+}
+
+#[test]
+fn a_crash_before_the_reply_marks_only_known_problems_incomplete() {
+    for (published, malformed) in [(false, false), (true, false), (true, true)] {
+        let folder = Folder::with(&[]);
+        let path = folder.path("a.py");
+        let mut fake = Fake::initialized("ty", &folder, json!({"diagnosticProvider":{}}), true);
+        assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+        fake.open(&path, 7, "text");
+        let pull = fake.expect("textDocument/diagnostic");
+        if published {
+            let sent = json!({"uri": folder.address("a.py"), "version": 1, "diagnostics": [problem(0, "known")]});
+            fake.notify("textDocument/publishDiagnostics", sent);
+            assert_eq!(fake.next_news(), shown("ty", &path, None, &["known"]));
+        }
+        if malformed {
+            fake.reply(&pull, json!({"kind":"full","items":"not a list"}));
+        } else {
+            fake.hang_up();
+        }
+        if published {
+            assert!(matches!(fake.next_news(), ToUi::Event(Event::Unchecked { tool, path: file, version: 7, items })
+                if tool == "ty" && file == path && items.len() == 1 && items[0].message == "known"));
+        }
+        assert!(matches!(fake.next_news(), ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. })));
+    }
 }
 
 /// The server that takes its place does not know what was on the screen.
