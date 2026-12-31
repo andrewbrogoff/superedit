@@ -57,6 +57,8 @@ pub(crate) struct TerminalPanel {
     /// Where the cells are, and what the mouse does there.
     grid: drawing::Grid,
     pub drag: Option<mouse::Drag>,
+    #[cfg(target_os = "linux")]
+    primary: Option<Task<()>>,
     /// The part of a row that the wheel has turned, but that is too little to scroll.
     unscrolled: f32,
     /// Those that the terminals know.
@@ -132,6 +134,8 @@ impl TerminalPanel {
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             grid: Default::default(),
             drag: None,
+            #[cfg(target_os = "linux")]
+            primary: None,
             unscrolled: 0.0,
             colours: None,
             composing: String::new(),
@@ -244,6 +248,9 @@ impl Workspace {
             (_, true) => self.show_terminal(next, window, cx),
             // The user has gone on while the backend was asked. What they type now is for something else.
             _ => {
+                if index == active {
+                    self.terminals.drag = None;
+                }
                 self.terminals.active = next;
                 self.terminals.is_shown &= count > 0;
                 self.terminals.tabs.get(next).map(|tab| tab.terminal.picture()); // An old one, see `show_terminal`.

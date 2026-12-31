@@ -38,7 +38,7 @@ pub(crate) const FADED: f32 = 0.7;
 
 const NO_PLACE: &str = "It is not known where this is in the code.";
 
-const DOCS: &str = "Run all tests to include Rust documentation tests.";
+pub(crate) const DOCS: &str = "Run all tests to include Rust documentation tests.";
 
 const NO_MESSAGE: &str = "There is no message here.\nThe first line shows the whole output.";
 
@@ -272,15 +272,20 @@ impl Workspace {
             if !target.contains(" · ") || target.contains(" · doc ") {
                 return None;
             }
-            let names = match results.test(self.test_panel.chosen) {
+            let mut names = match results.test(self.test_panel.chosen) {
                 Some(test) => vec![test.name.clone()],
                 None if results.is_whole()
                     && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget(_)) =>
                 {
-                    return Some(TestScope::CargoTarget(target).into());
+                    Vec::new()
                 }
                 None => group.failed.iter().chain(&group.others).map(|test| test.name.clone()).collect(),
             };
+            // A custom harness reports the target itself as "All of it", without a test name.
+            names.retain(|name| !name.is_empty());
+            if names.is_empty() {
+                return Some(TestScope::CargoTarget(target).into());
+            }
             return Some(TestScope::Cargo { group: target, names }.into());
         }
         if results.unknown_caller || group.is_helper() {
@@ -322,7 +327,7 @@ impl Workspace {
         // A repaired suite reports its children, with no result at the suite's own line.
         let place =
             test.place.as_ref().filter(|_| !is_suite(test.outcome)).map(|(path, line)| (path.clone(), Some(*line)));
-        Some(TestSelection { scope, around: test.around.clone(), place, replaced: None })
+        Some(TestSelection { scope, is_module: false, around: test.around.clone(), place, replaced: None })
     }
 
     pub(crate) fn run_chosen_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -103,7 +103,7 @@ impl Workspace {
                 path.push_str(&format!(":{}", editor.line_of(editor.lead().head) + 1));
             }
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        crate::write_to_clipboard(cx, ClipboardItem::new_string(path));
     }
 
     pub(crate) fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {

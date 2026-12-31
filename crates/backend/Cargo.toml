@@ -45,6 +45,7 @@ winsafe = { version = "0.0.29", features = ["kernel"] }
 
 [dev-dependencies]
 proptest = "1"
+tempfile.workspace = true
 
 # A plain program instead of a list of tests, because it also plays the backend process that it kills.
 [[test]]

@@ -7,7 +7,7 @@ use protocol::{
     TestScope, ToBackend,
 };
 use std::{fs, path::Path};
-use support::{Interface, empty_folder, text_of};
+use support::{Interface, text_of};
 use text::Point;
 
 fn discover(interface: &mut Interface, path: &Path) -> Vec<RustTest> {
@@ -70,7 +70,8 @@ fn windows_counts_utf16_units_and_a_separator_for_each_test() {
 
 #[test]
 fn only_the_chosen_target_counts() {
-    let folder = empty_folder("rust selection");
+    let directory = tempfile::Builder::new().prefix("rust selection ").tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let folder = directory.path();
     for (path, contents) in [
         ("Cargo.toml", "[workspace]\nmembers=['shop','other']\nresolver='3'"),
         ("other/Cargo.toml", "[package]\nname='other'\nedition='2024'"),
@@ -95,7 +96,7 @@ fn only_the_chosen_target_counts() {
         fs::write(path, contents).unwrap();
     }
     let (mut interface, end) = Interface::with_backend();
-    interface.open(&folder, true);
+    interface.open(folder, true);
     for (path, group, names) in [
         ("shop/src/lib.rs", "shop · lib", &["same", "wrong"][..]),
         ("shop/src/tax.rs", "shop · lib", &["rate::r#try", "rate::été"]),
@@ -168,7 +169,8 @@ fn only_the_chosen_target_counts() {
 
 #[test]
 fn a_proc_macro_is_a_library_target() {
-    let folder = empty_folder("rust derive");
+    let directory = tempfile::Builder::new().prefix("rust derive ").tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let folder = directory.path();
     fs::create_dir(folder.join("src")).unwrap();
     fs::write(
         folder.join("Cargo.toml"),
@@ -178,7 +180,7 @@ fn a_proc_macro_is_a_library_target() {
     let file = folder.join("src/lib.rs");
     fs::write(&file, "#[test] fn one() {}").unwrap();
     let (mut interface, end) = Interface::with_backend();
-    interface.open(&folder, true);
+    interface.open(folder, true);
     let cases = discover(&mut interface, &file);
     assert_eq!(cases[0].group, "derive · lib");
     let news = run(&mut interface, &cases[0].group, &["one"], 0);
@@ -191,7 +193,9 @@ fn a_proc_macro_is_a_library_target() {
 
 #[test]
 fn package_ids_with_and_without_the_name_after_the_hash() {
-    let folder = empty_folder("rust package ids");
+    let directory =
+        tempfile::Builder::new().prefix("rust package ids ").tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let folder = directory.path();
     fs::write(folder.join("Cargo.toml"), "[workspace]\nmembers=['twin','renamed']\nexclude=['deps']\nresolver='3'")
         .unwrap();
     for (dir, name) in [("twin", "twin"), ("renamed", "another")] {
@@ -207,7 +211,7 @@ fn package_ids_with_and_without_the_name_after_the_hash() {
         }
     }
     let (mut interface, end) = Interface::with_backend();
-    interface.open(&folder, true);
+    interface.open(folder, true);
     for (dir, name) in [("twin", "twin"), ("renamed", "another")] {
         let cases = discover(&mut interface, &folder.join(dir).join("src/lib.rs"));
         assert_eq!(cases[0].group, format!("{name} · lib"));

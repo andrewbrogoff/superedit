@@ -14,7 +14,7 @@ use ui::running::OpenFile;
 
 #[test]
 fn the_first_and_next_command_use_the_same_link_as_the_tree() {
-    let (state, inbox, _lock) = listening("directory-link");
+    let (_home, state, inbox, _lock) = listening("directory-link");
     let project = ui::real_folder(&state);
     fs::create_dir(project.join("src")).unwrap();
     fs::write(project.join("src/file"), "original").unwrap();
@@ -52,7 +52,7 @@ fn requested_path(state: &Path, inbox: &Path, file: &Path) -> PathBuf {
 
 #[test]
 fn a_link_out_of_the_project_opens_with_its_target() {
-    let (state, inbox, lock) = listening("file-link");
+    let (_home, state, inbox, lock) = listening("file-link");
     let home = ui::real_folder(&state);
     let source = home.join("cfg/git");
     let target = home.join("dotfiles/git/config");

@@ -148,8 +148,8 @@ What the next start finds again:
 - If a window already has the folder open, it takes the file. A folder argument alone brings that window forward.
   The command prints “opened in the running window” and ends at once. Some desktops only mark the window in the taskbar.
   If two commands start before either window is ready, each may open its own window.
-  A file waits for any question on the screen so your answer still goes to the question. While you type in the active window,
-  the tab opens in the background. Pressing Enter in the terminal or switching to another program ends this pause.
+  While the window is trying to quit, the command can still open its own window. Other questions keep the file waiting for your answer.
+  While you type, the file opens in the background at the requested line and column. Your active caret stays put. Pressing Enter in the terminal or switching to another program ends this pause.
 - Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
   are open. If no file was in front, it is the first one. Unsaved texts come first. A file that is gone, or that cannot be read as text any more, is left out, and nothing is said. If the backend
   ends meanwhile, the next one reads the tabs that are missing.
@@ -278,7 +278,9 @@ Rules for all of it:
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   The key takes the smallest test around the caret, or else the class, module or suite, or else the file. A right click in Files offers "Run its tests".
-  For Rust, the file itself must be saved. The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
+  For Rust, the file itself must be saved. Indentation belongs to the test on its right. A module and a test of the same name on different lines have separate signs.
+  On the same line, the sign and the chooser label the module.
+  The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
   For a module with a child in another file or an `include!`, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign.
   In a doc comment or `#[doc]` above a test, the key runs that test. In other Rust documentation it starts nothing. Run all tests to include documentation tests.
   The command keeps `--workspace` so the same features are built. Tests with the same names in other packages can run too. Only the chosen target counts,
@@ -317,7 +319,7 @@ Rules for all of it:
   other, start words or are in its name. A path that is typed as it is comes before all others, and then a whole name, with or without its ending.
   The list has at most 100 files.
   An empty box lists the last files, so Ctrl+E and Enter switch between two. If Enter comes before the list does, the box waits for it.
-  If folders could not be read, the line below the list says how many, also beside "No file fits", because the file may be in one of them.
+  If folders could not be read, the line below the list says how many, even when the list is full or no file fits.
   A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the document in front.
   `\` counts as `/`. Shift twice does not count if the mouse was used with it, and does nothing in the open box.
   Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.

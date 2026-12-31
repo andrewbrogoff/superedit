@@ -598,6 +598,18 @@ fn the_box_says_how_many_folders_were_not_read() {
     screen.type_text("zzz");
     // Nothing fits, and this may be why.
     assert!(screen.sees("news:No file fits. Those that Git ignores are not listed. 2 folders were not read."));
+
+    fake.work(&mut screen);
+    let next = fake.state().walks.as_ref().unwrap()[1];
+    fake.list(next, &["a1b", "a2b", "a3b"], Ok(Response::Paths { more: true, left_out: 2 }), &mut screen);
+    let limited = "news:Only the first 3 files of this folder are listed. 2 folders were not read.";
+    assert!(screen.sees(limited));
+    screen.press("escape ctrl-e").type_text("a");
+    assert!(screen.sees(limited));
+    fake.work(&mut screen);
+    let last = fake.state().walks.as_ref().unwrap()[2];
+    fake.list(last, &[], Err(Failure::Failed("asleep".into())), &mut screen);
+    assert!(screen.sees("news:The files cannot be listed: asleep"));
 }
 
 /// The list comes from the backend whenever it has it.

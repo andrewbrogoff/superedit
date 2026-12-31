@@ -149,6 +149,24 @@ fn a_file_that_changes_while_git_reads_it_has_no_marks() {
     });
 }
 
+/// Even with the same text, the other folder can have a different last commit.
+#[cfg(unix)]
+#[test]
+fn a_link_that_changes_while_git_reads_the_file_makes_the_marks_stale() {
+    isolated("[filter \"agent\"]\nclean = \"cat; ln -sfn other ../link\"", &[], |sandbox| {
+        sandbox.commit("file", "a\n");
+        sandbox.write(".gitattributes", "file filter=agent\n");
+        sandbox.write("file", "a\nB\n");
+        sandbox.write("../other/file", "a\nB\n");
+        let root = sandbox.home.join("link");
+        std::os::unix::fs::symlink(&sandbox.root, &root).unwrap();
+        let sandbox = Sandbox { opened: root.clone(), root, ..sandbox };
+        let answer = sandbox.run(GitRequest::ChangedLines { path: sandbox.path("file") });
+        assert_eq!(answer, Err(Failure::Stale));
+        assert_eq!(fs::read_link(&sandbox.root).unwrap(), std::path::Path::new("other"));
+    });
+}
+
 /// The file on disk has other line ends than the commit, which is what Git wants on Windows.
 #[test]
 fn line_ends_that_git_converts_are_no_change() {

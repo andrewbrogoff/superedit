@@ -375,7 +375,8 @@ impl Workspace {
             }
             return self.look_for_source(frame, window, cx);
         }
-        let go_to_line = result.is_ok() && self.acts == acts;
+        // An explicit command-line position can arrive while this same read is still pending.
+        let go_to_line = result.is_ok() && self.acts == acts && !self.backend.requested_carets.contains_key(&path);
         self.show_file(path, result, window, cx);
         self.choose_frame(frame, cx);
         if go_to_line {

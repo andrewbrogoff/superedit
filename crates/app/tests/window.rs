@@ -269,8 +269,8 @@ fn the_terminal_starter_refuses_a_missing_request_without_opening_a_window() {
 /// A second invocation can run without any display. Only the first process can have moved the caret.
 #[test]
 fn a_real_window_opens_a_file_at_a_place_and_takes_the_next_one() {
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("running-window");
-    let _ = fs::remove_dir_all(&home);
+    let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = directory.path();
     let project = home.join("project");
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join(".git"), "not a real repository").unwrap();
@@ -287,7 +287,7 @@ fn a_real_window_opens_a_file_at_a_place_and_takes_the_next_one() {
     let command = || {
         let mut command = superedit();
         for name in ["HOME", "USERPROFILE", "XDG_STATE_HOME", "LOCALAPPDATA"] {
-            command.env(name, &home);
+            command.env(name, home);
         }
         command.current_dir(&project);
         command

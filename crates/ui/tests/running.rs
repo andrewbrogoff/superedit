@@ -14,7 +14,7 @@ use ui::running::{self, OpenFile};
 
 #[test]
 fn a_new_window_prefers_the_deepest_recent_folder_and_keeps_the_file_name() {
-    let (state, _, _lock) = listening("running-folder");
+    let (_home, state, _, _lock) = listening("running-folder");
     let project = ui::real_folder(&state).join("project");
     let source = project.join("src");
     let child = source.join("child");
@@ -38,7 +38,7 @@ fn a_new_window_prefers_the_deepest_recent_folder_and_keeps_the_file_name() {
 #[cfg(unix)]
 #[test]
 fn a_new_file_uses_the_resolved_parent_for_its_window() {
-    let (state, _, _lock) = listening("running-parent");
+    let (_home, state, _, _lock) = listening("running-parent");
     let project = ui::real_folder(&state);
     fs::create_dir(project.join("src")).unwrap();
     fs::create_dir(project.join(".git")).unwrap();
@@ -59,7 +59,7 @@ fn disk_spelling_keeps_the_callers_path_on_case_sensitive_systems() {
 fn a_file_request_rejects_a_directory_and_preserves_lookup_errors() {
     use std::io::ErrorKind;
 
-    let (state, inbox, _lock) = listening("running-directory");
+    let (_home, state, inbox, _lock) = listening("running-directory");
     let refusal = |path: &Path| {
         let file = OpenFile { path: path.display().to_string(), point: None };
         running::send(&state, None, Some(&file)).unwrap_err().kind()
@@ -72,7 +72,7 @@ fn a_file_request_rejects_a_directory_and_preserves_lookup_errors() {
 
 #[test]
 fn a_stuck_window_does_not_get_a_file_that_the_caller_has_taken_back() {
-    let (state, inbox, _lock) = listening("running-stuck");
+    let (_home, state, inbox, _lock) = listening("running-stuck");
     let relative = OpenFile { path: "file".into(), point: None };
     assert!(!running::send(&state, None, Some(&relative)).unwrap());
     assert!(!running::send(&state, None, None).unwrap());
@@ -84,7 +84,7 @@ fn a_stuck_window_does_not_get_a_file_that_the_caller_has_taken_back() {
 
 #[test]
 fn a_sweep_after_a_crash_cannot_take_a_request_away_from_its_sender() {
-    let (state, inbox, lock) = listening("running-cleanup");
+    let (_home, state, inbox, lock) = listening("running-cleanup");
     let outside = state.with_file_name("outside");
     let file = OpenFile { path: outside.display().to_string(), point: None };
     assert!(!running::send(&state, Some(&state), Some(&file)).unwrap());
@@ -128,7 +128,7 @@ fn a_sweep_after_a_crash_cannot_take_a_request_away_from_its_sender() {
 
 #[test]
 fn a_thousand_requests_while_a_window_exits() {
-    let (state, inbox, lock) = listening("running-race");
+    let (_home, state, inbox, lock) = listening("running-race");
     let (done, answers) = mpsc::channel();
     let mut accepted = [false; 1000];
     thread::scope(|scope| {
@@ -176,7 +176,7 @@ fn a_thousand_requests_while_a_window_exits() {
 
 #[test]
 fn a_failed_withdrawal_is_not_an_answer_from_the_window() {
-    let (state, inbox, _lock) = listening("running-blocked");
+    let (_home, state, inbox, _lock) = listening("running-blocked");
     thread::scope(|scope| {
         let sender = scope.spawn(|| running::send(&state, Some(&state), None));
         let request = wait_for_request(&inbox, &sender);
@@ -203,7 +203,7 @@ fn wait_for_request(inbox: &Path, sender: &thread::ScopedJoinHandle<'_, std::io:
 fn a_temporary_denial_does_not_decide_who_took_the_request() {
     use std::os::unix::fs::PermissionsExt;
 
-    let (state, inbox, _lock) = listening("running-denied");
+    let (_home, state, inbox, _lock) = listening("running-denied");
     for accept in [true, false] {
         thread::scope(|scope| {
             let sender = scope.spawn(|| running::send(&state, Some(&state), None));

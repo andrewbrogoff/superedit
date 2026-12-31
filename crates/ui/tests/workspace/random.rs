@@ -127,7 +127,7 @@ impl World {
     fn take(&mut self, step: Step) {
         self.texts += 1;
         let new = format!("t{} ", self.texts);
-        let before = self.tabs();
+        let mut before = self.tabs();
         let front = self.screen.cx.read(|cx| self.screen.workspace.read(cx).editor().map(|editor| editor.entity_id()));
         if let (Step::Press("ctrl-s"), Some(front)) = (step, front) {
             self.to_save.insert(before[&front].0.clone());
@@ -141,14 +141,16 @@ impl World {
             Step::Open(row) if self.screen.sees(row) => drop(self.screen.double_click(row)),
             Step::Trash(row) if self.screen.sees(row) => {
                 self.screen.click(row).press(TRASH);
-                // The question comes after what the backend has to do before it. A save among that can close a window that waited for it.
+                self.check_texts(&before);
+                // A failed save can leave an undone edit clean before the next answer closes the tab.
                 while self.screen.is_open()
                     && !self.screen.sees("button:Move to trash")
                     && (self.fake.take_messages() | self.fake.do_file_work() | self.fake.tell(true))
                 {
+                    before = self.tabs();
                     self.screen.cx.run_until_parked();
+                    self.check_texts(&before);
                 }
-                self.check_texts(&before);
                 if self.screen.is_open() {
                     self.click("button:Move to trash");
                 }
@@ -301,6 +303,13 @@ impl World {
         let after = self.tabs();
         for (id, (text, is_unsaved)) in before {
             match after.get(id) {
+                Some((new, false)) if *is_unsaved && new == text => {
+                    let state = self.fake.state();
+                    assert!(
+                        state.saved.contains(text) || state.told.values().any(|read| read == text),
+                        "{text:?} lost its mark without being saved or read from disk"
+                    );
+                }
                 Some((new, _)) if new == text => {}
                 Some((new, _)) => assert!(
                     self.given_up.contains(text) || !is_unsaved && self.others.contains(new),
@@ -370,6 +379,21 @@ impl World {
         }
         self.window_dies();
     }
+}
+
+#[test]
+fn undo_restores_the_file_before_the_trash_closes_its_tab() {
+    use Step::*;
+    let mut world = World::new();
+    for step in [BackendDiesUnheard, Backend(3), Type, Press("ctrl-s"), Press("ctrl-z"), Trash("tree:one.txt")] {
+        world.take(step);
+    }
+    assert_eq!(world.fake.read(FILES[0]).as_deref(), Some("first one"));
+    assert!(world.screen.texts().contains(&"first one".to_string()));
+    world.take(Trash("tree:one.txt"));
+    assert_eq!(world.fake.read(FILES[0]), None);
+    assert_eq!(world.screen.texts(), ["first two"]);
+    world.rest();
 }
 
 proptest! {

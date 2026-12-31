@@ -41,6 +41,7 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 image = { version = "0.25", default-features = false }
 proptest = "1"
+tempfile.workspace = true
 
 # Also plays the backend and the program that starts the shell.
 [[test]]

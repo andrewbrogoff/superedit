@@ -497,7 +497,7 @@ fn a_version_is_read_even_if_its_file_changes_before_the_answer() {
     fake.state().history_waits = true;
     screen.press("down enter");
     fake.work(&mut screen);
-    sees(&mut screen, &["instead:Reading the earlier version…"]);
+    sees(&mut screen, &["instead:Reading the earlier version…", "button:Open file"]);
     fake.write("a.rs", Some("by another program"));
     fake.work(&mut screen);
     fake.state().history_waits = false;
@@ -623,7 +623,12 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
     // Two of them went in the same recording, and still each is a line of its own.
     screen.press("down down");
     sees(&mut screen, &[&format!("keyboard:{deep}"), "deleted:also.rs"]);
+    fake.state().history_waits = true;
     screen.press("enter");
+    fake.work(&mut screen);
+    sees(&mut screen, &["instead:Reading the deleted file…"]);
+    sees_none(&mut screen, &["button:Open file"]);
+    fake.state().history_waits = false;
     fake.work(&mut screen);
     let title = "compared:deleted: gone.rs in deep";
     sees(&mut screen, &["front:gone.rs (deleted)", title, "row:deleted line 1: last", "button:Put back file"]);

@@ -58,10 +58,11 @@ const NOT_OURS: [&str; 10] = [
 
 const ONLY_OTHERS: &str = "This test did not run, only others in this file with the same name.";
 
-/// The window keeps Node's suite boundaries and the declaration that was chosen, even for Run again.
+/// Run again needs the original Node suite boundaries and the distinction between a Rust module and a function.
 #[derive(Clone, PartialEq)]
 pub(crate) struct TestSelection {
     pub scope: TestScope,
+    pub is_module: bool,
     pub around: Vec<u32>,
     /// A suite has no place. A test whose line was lost must never match another declaration.
     pub place: Option<(String, Option<u32>)>,
@@ -71,7 +72,7 @@ pub(crate) struct TestSelection {
 
 impl From<TestScope> for TestSelection {
     fn from(scope: TestScope) -> Self {
-        Self { scope, around: Vec::new(), place: None, replaced: None }
+        Self { scope, is_module: false, around: Vec::new(), place: None, replaced: None }
     }
 }
 
@@ -120,6 +121,12 @@ struct Choice {
     origin: Option<(Entity<Editor>, u64)>,
 }
 
+/// A question belongs to this report, which can outlive the debugger run that asked it.
+pub(crate) enum RustTests {
+    Waiting(u64),
+    Found(Vec<protocol::RustTest>),
+}
+
 /// The tests that were started last, while they run and after that.
 pub(crate) struct TestRun {
     pub runner: TestRunner,
@@ -127,7 +134,7 @@ pub(crate) struct TestRun {
     pub selected: TestSelection,
     /// The editor and text that the chosen Node line belongs to, until the last save finishes.
     pub origin: Option<(Entity<Editor>, u64)>,
-    pub rust: HashMap<String, Vec<protocol::RustTest>>,
+    pub rust: HashMap<String, RustTests>,
     pub what: String,
     pub started: Instant,
     /// The unsaved files that the user did not want to save for this run.

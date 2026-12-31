@@ -91,6 +91,17 @@ use gpui::{App, Context, QuitMode, Window, prelude::*};
 use protocol::{Outbox, ToUi};
 use std::{fmt::Display, io, path::PathBuf, sync::Arc};
 
+/// A late terminal reply must not overwrite a newer copy from any part of the window.
+#[derive(Default)]
+struct PendingCopy(Option<gpui::Task<()>>);
+
+impl gpui::Global for PendingCopy {}
+
+fn write_to_clipboard(cx: &mut App, item: gpui::ClipboardItem) {
+    cx.default_global::<PendingCopy>().0 = None;
+    cx.write_to_clipboard(item);
+}
+
 /// The connection to one running backend.
 pub struct Link {
     /// Takes messages for the backend. Closing it asks the backend to end.

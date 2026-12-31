@@ -95,14 +95,18 @@ impl Workspace {
             }
         };
         self.stop_closing(); // Or a save that ends now would close the window under the question.
-        self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| match answer {
-            1 if workspace.has_new_shell(ending, &checked) => workspace.end(ending, window, cx),
-            1 => {
-                workspace.quitting = ending == Ending::Window; // So nobody waits for a save any more. It may never end.
-                workspace.end_now(ending, window, cx);
+        let hold = (ending == Ending::Window).then(|| self.hold_requests());
+        self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| {
+            drop(hold);
+            match answer {
+                1 if workspace.has_new_shell(ending, &checked) => workspace.end(ending, window, cx),
+                1 => {
+                    workspace.quitting = ending == Ending::Window; // So nobody waits for a save any more. It may never end.
+                    workspace.end_now(ending, window, cx);
+                }
+                2 => workspace.end(ending, window, cx),
+                _ => workspace.stop_closing(), // The user may have closed it again meanwhile.
             }
-            2 => workspace.end(ending, window, cx),
-            _ => workspace.stop_closing(), // The user may have closed it again meanwhile.
         });
     }
 

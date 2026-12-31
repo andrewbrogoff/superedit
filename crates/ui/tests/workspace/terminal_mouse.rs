@@ -10,6 +10,7 @@ use std::ops::RangeInclusive;
 
 /// The size of a cell in these tests.
 const CELL: gpui::Size<Pixels> = gpui::size(px(7.8), px(22.0));
+const COPY: &str = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" };
 
 impl Story {
     /// Prints rows with these numbers, and nothing after the last.
@@ -57,7 +58,7 @@ impl Story {
 
     /// Copies, and returns what is in the clipboard then.
     fn copied(&mut self, id: u64) -> String {
-        self.screen.press_exactly(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" });
+        self.screen.press_exactly(COPY);
         self.catch_up(id);
         self.screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
     }
@@ -202,6 +203,21 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
 }
 
 #[test]
+fn a_scrollbar_as_tall_as_the_panel_cannot_move() {
+    let (mut story, id, _) = with_rows();
+    story.screen.cx.simulate_resize(gpui::size(px(700.0), px(284.0)));
+    story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
+    let area = story.screen.cx.debug_bounds("terminal").unwrap();
+    assert!(area.size.height > px(0.0) && area.size.height <= px(24.0));
+    story.screen.press_exactly("shift-home");
+    story.until("scrolled back", |story| story.sees("button:Latest"));
+    let bar = point(area.right() - px(7.0), area.center().y);
+    story.drag(bar, area.bottom_right());
+    story.catch_up(id);
+    assert!(story.sees("button:Latest"));
+}
+
+#[test]
 fn what_the_mouse_selects_is_copied() {
     let (mut story, id) = Story::with_shell();
     story.print(id, "one two-three\r\n  four\r\nfive");
@@ -236,6 +252,58 @@ fn what_the_mouse_selects_is_copied() {
     let margin = point(story.screen.cx.debug_bounds("terminal").unwrap().right() - px(7.0), from.y);
     story.drag(margin, from);
     assert_eq!(story.copied(id), "two-three", "without older rows the scrollbar takes no clicks");
+}
+
+#[test]
+fn a_later_copy_in_another_tab_supersedes_the_first() {
+    let (mut story, first) = Story::with_shell();
+    story.print(first, "one");
+    let (from, to) = (story.cell(0, 0), story.cell(0, 3));
+    story.drag(from, to);
+    story.screen.press_exactly("ctrl-shift-t");
+    let second = story.answer(started());
+    story.print(second, "two");
+    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    let copy_both = |story: &mut Story| {
+        story.screen.press("ctrl-tab");
+        // Send both requests before the window can take either answer.
+        story.screen.cx.update(|window, cx| {
+            for key in [COPY, "ctrl-tab", COPY] {
+                assert!(window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx));
+            }
+        });
+        story.catch_up(second);
+        story.catch_up(first);
+        story.screen.cx.read_from_clipboard().unwrap().text().unwrap()
+    };
+    assert_eq!(copy_both(&mut story), "before", "the second terminal has no selection yet");
+    story.drag(from, to);
+    assert_eq!(copy_both(&mut story), "two");
+}
+
+#[test]
+fn a_late_terminal_copy_cannot_overwrite_an_editor_copy_or_cut() {
+    use crate::screen::on_this_system;
+
+    for action in ["ctrl-c", "ctrl-x"] {
+        let (mut story, id) = Story::with_shell();
+        story.print(id, "from the shell");
+        let (from, to) = (story.cell(0, 0), story.cell(0, 4));
+        story.drag(from, to);
+        // Focus the editor and copy before the window polls the pending clipboard task.
+        story.screen.cx.update(|window, cx| {
+            use gpui::Focusable;
+            assert!(window.dispatch_keystroke(Keystroke::parse(COPY).unwrap(), cx));
+            let editor = story.screen.workspace.read(cx).editor().unwrap().read(cx).focus_handle(cx);
+            window.focus(&editor, cx);
+            for key in ["ctrl-a", action] {
+                let press = Keystroke::parse_with_os(&on_this_system(key), cx.platform_info().os).unwrap();
+                assert!(window.dispatch_keystroke(press, cx), "{key}");
+            }
+        });
+        story.catch_up(id);
+        assert_eq!(story.screen.cx.read_from_clipboard().unwrap().text().unwrap(), crate::terminals::TEXT, "{action}");
+    }
 }
 
 /// No more events come while the mouse stays there.
@@ -277,6 +345,27 @@ fn hiding_the_terminal_ends_the_drag() {
         story.screen.press("alt-7");
         story.starts_with(&first);
     }
+}
+
+#[test]
+fn a_terminal_that_closes_during_a_drag_leaves_the_other_alone() {
+    let (mut story, id, _) = with_rows();
+    let (from, to) = (story.cell(0, 0), story.cell(0, 3));
+    story.drag(from, to);
+    story.screen.press_exactly("ctrl-shift-t");
+    story.answer(started());
+    story.screen.click("button:Close bash 2");
+    story.screen.cx.simulate_mouse_down(to, MouseButton::Left, Modifiers::none());
+    story.screen.press("alt-1");
+    story.fake.work(&mut story.screen); // The answer comes after the keyboard has left the panel.
+    assert!(story.sees("terminal front:bash") && story.sees("keyboard:a"));
+    let above = point(from.x, from.y - CELL.height * 3.0);
+    story.screen.cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+    story.screen.wait(100);
+    story.screen.cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+    story.screen.press("alt-7");
+    assert_eq!(story.copied(id), "row");
+    assert!(!story.sees("button:Latest"));
 }
 
 /// The rows scroll away under a mouse that stays where it is, and nobody has dragged anything.
@@ -331,6 +420,25 @@ fn a_click_can_come_after_the_last_terminal_was_closed() {
         }
     });
     assert!(!story.sees("terminal"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn copying_and_releasing_the_mouse_do_not_cancel_each_other() {
+    let (mut story, id) = Story::with_shell();
+    story.print(id, "one");
+    let (from, to) = (story.cell(0, 0), story.cell(0, 3));
+    story.screen.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    story.screen.cx.update(|window, cx| {
+        assert!(window.dispatch_keystroke(Keystroke::parse(COPY).unwrap(), cx));
+        let release = gpui::MouseUpEvent { button: MouseButton::Left, position: to, ..Default::default() };
+        window.dispatch_event(release.to_platform_input(), cx);
+    });
+    story.catch_up(id);
+    let primary = story.screen.cx.update(|_, cx| cx.read_from_primary());
+    assert_eq!(primary.unwrap().text().unwrap(), "one");
+    assert_eq!(story.screen.cx.read_from_clipboard().unwrap().text().unwrap(), "one");
 }
 
 /// What is selected is there for the middle button in every window, and the clipboard keeps what it has.

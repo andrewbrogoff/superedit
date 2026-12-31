@@ -600,7 +600,10 @@ impl Editor {
             pieces.push(piece);
         }
         let text = pieces.join(if whole_lines { "" } else { &ending });
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, Copied { pieces, whole_lines }));
+        crate::write_to_clipboard(
+            cx,
+            ClipboardItem::new_string_with_json_metadata(text, Copied { pieces, whole_lines }),
+        );
         places
     }
 

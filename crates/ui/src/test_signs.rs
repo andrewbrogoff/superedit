@@ -67,6 +67,10 @@ enum Kind {
 }
 
 impl LikelyTest {
+    fn is_module(&self) -> bool {
+        self.kind == Kind::Module && !self.name.is_empty()
+    }
+
     /// Some modules of Rust are only partly in this file.
     fn can_run(&self) -> bool {
         !matches!(self.kind, Kind::Elsewhere(_) | Kind::SplitModule | Kind::TooLong)
@@ -129,11 +133,19 @@ fn in_arguments(mut node: Node) -> bool {
     false
 }
 
+/// The same line can contain a Rust module and a function with the same name.
+#[derive(PartialEq)]
+struct SignTest {
+    scope: TestScope,
+    is_module: bool,
+    result: Option<(TestOutcome, String)>,
+}
+
 /// A sign that is to be drawn.
 struct Signed {
     line: u32,
     /// The tests whose names are in this line, and what became of them.
-    tests: Vec<(TestScope, Option<(TestOutcome, String)>)>,
+    tests: Vec<SignTest>,
     place: Bounds<Pixels>,
 }
 
@@ -333,15 +345,19 @@ impl Editor {
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
             let scope = scope_of(path, &test.name);
             let became = run.and_then(|run| match run.runner {
+                TestRunner::Cargo if test.name.is_empty() => None,
                 TestRunner::Cargo => self.rust_result(&test, run),
                 _ => run.became(&scope, |lines, own| self.can_be(&test, lines, own)),
             });
+            let entry = SignTest { scope, is_module: test.is_module(), result: became };
             match signs.last_mut().filter(|sign| sign.line == line) {
                 Some(sign) => {
-                    sign.tests.push((scope, became));
-                    sign.tests.dedup(); // Those without a known name all stand for the file.
+                    // Those without a known name all stand for the file.
+                    if sign.tests.last() != Some(&entry) {
+                        sign.tests.push(entry);
+                    }
                 }
-                None => signs.push(Signed { line, tests: vec![(scope, became)], place }),
+                None => signs.push(Signed { line, tests: vec![entry], place }),
             }
         }
         signs
@@ -374,12 +390,12 @@ impl Editor {
         }
         if caret.is_some()
             && runner == TestRunner::Cargo
-            && let Some(doc) = self.rust_doc_at(line)
+            && let Some(doc) = self.rust_doc_at(self.rust_caret(whole.start))
         {
             // Only a test's own documentation may start it, never the surrounding module or file.
             around.retain(|item| item.kind == Kind::Function && (item.place.start..item.sign_at).contains(&doc));
             if around.is_empty() {
-                return Err("Run all tests to include Rust documentation tests.".into());
+                return Err(crate::test_panel::DOCS.into());
             }
         }
         let begins_here = |test: &LikelyTest| whole.contains(&test.place.start);
@@ -408,14 +424,15 @@ impl Editor {
         }
         let select = |test: LikelyTest| {
             let scope = scope_of(path, &test.name);
+            let mut selected = TestSelection::from(scope);
+            selected.is_module = test.is_module();
             if let Kind::Node { is_suite, around } = test.kind
                 && !test.name.is_empty()
             {
-                let place = (!is_suite).then(|| (path.into(), Some(self.line_of(test.sign_at))));
-                TestSelection { scope, around, place, replaced: None }
-            } else {
-                scope.into()
+                selected.place = (!is_suite).then(|| (path.into(), Some(self.line_of(test.sign_at))));
+                selected.around = around;
             }
+            selected
         };
         if around.is_empty() {
             return Ok((runner, vec![TestScope::File(path.into()).into()]));
@@ -486,13 +503,15 @@ impl Workspace {
         let Some(open) = self.picking.as_ref().filter(|open| open.purpose == Purpose::Tests) else { return Vec::new() };
         let typed = open.view.read(cx).text(cx).to_lowercase();
         let row = |test: &TestSelection| {
-            let detail = if matches!(test.scope, TestScope::File(_)) {
+            let detail = if test.is_module {
+                "module"
+            } else if matches!(test.scope, TestScope::File(_)) {
                 "the whole file, because the test name is unknown or too long"
             } else {
                 ""
             };
             let label = self.name_of_tests(&test.scope);
-            Row { key: label.clone(), label, detail: detail.into(), about: String::new() }
+            Row { key: format!("{detail}/{label}"), label, detail: detail.into(), about: String::new() }
         };
         open.tests
             .iter()
@@ -520,14 +539,15 @@ impl Workspace {
         }
     }
 
-    /// Node needs the whole name to run one test.
+    /// A test without a usable name can still run with the rest of its file.
     fn offer_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.front_path(cx) else { return };
+        let Some(runner) = self.editor().and_then(|editor| editor.read(cx).test_tool()) else { return };
         let detail = "The test name is too long or superedit cannot read it from the code.";
         let answers = ["Run the whole file", "Cancel"];
         self.ask_user(NAMELESS, detail, &answers, window, cx, move |workspace, answer, window, cx| {
             if answer == 0 {
-                workspace.run_tests(TestRunner::Node, TestScope::File(path).into(), window, cx);
+                workspace.run_tests(runner, TestScope::File(path).into(), window, cx);
             }
         });
     }
@@ -535,16 +555,24 @@ impl Workspace {
     fn render_test_sign(&self, sign: Signed, cx: &mut Context<Self>) -> Stateful<Div> {
         let Signed { line, tests, place } = sign;
         let run = self.debugger.tests.as_ref();
-        let known: Vec<_> =
-            tests.iter().filter_map(|(_, became)| became.as_ref().map(|(outcome, _)| *outcome)).collect();
+        let known: Vec<_> = tests.iter().filter_map(|test| test.result.as_ref().map(|(outcome, _)| *outcome)).collect();
         // As with a suite, a failure counts at once.
         let outcome = worst(&known).filter(|worst| is_failure(*worst) || known.len() == tests.len());
         let is_faded = !known.is_empty() && run.is_some_and(TestRun::is_outdated);
-        let names: Vec<_> = tests.iter().map(|(test, _)| self.name_of_tests(test)).collect();
+        let names: Vec<_> = tests
+            .iter()
+            .map(|test| {
+                let mut name = self.name_of_tests(&test.scope);
+                if test.is_module && tests.len() > 1 {
+                    name.push_str(" (module)");
+                }
+                name
+            })
+            .collect();
         let name = names.join(", ");
         let id = line_id(line as usize, &name);
         let outdated = if is_faded { ", out of date" } else { "" };
-        let said = tests.iter().zip(&names).map(|((_, became), name)| match became {
+        let said = tests.iter().zip(&names).map(|(test, name)| match &test.result {
             Some((_, words)) => format!("{name}: {words}"),
             None => name.clone(),
         });

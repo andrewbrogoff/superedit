@@ -10,19 +10,16 @@ fn crate_folder() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn empty_folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("startup").join(name);
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    folder
+fn empty_folder() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
 
 #[test]
 fn an_unknown_option_before_a_path_shows_usage() {
-    let home = empty_folder("arguments");
+    let home = empty_folder();
     let output = Command::new(env!("CARGO_BIN_EXE_superedit"))
-        .current_dir(&home)
-        .envs(["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"].map(|name| (name, &home)))
+        .current_dir(home.path())
+        .envs(["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"].map(|name| (name, home.path())))
         .args(["--unknown", "missing/file"])
         .output()
         .unwrap();
@@ -33,18 +30,19 @@ fn an_unknown_option_before_a_path_shows_usage() {
 #[cfg(unix)]
 #[test]
 fn a_device_is_not_a_regular_file() {
-    let state = empty_folder("device");
-    let error = superedit::window_to_open(Path::new("/dev/null"), state).err().unwrap();
+    let state = empty_folder();
+    let error = superedit::window_to_open(Path::new("/dev/null"), state.path().to_owned()).err().unwrap();
     assert!(error.contains("choose a regular file"), "{error}");
 }
 
 #[cfg(unix)]
 #[test]
 fn an_overlong_file_name_preserves_the_lookup_error() {
-    let home = empty_folder("long-name");
+    let directory = empty_folder();
+    let home = directory.path();
     let path = home.join("x".repeat(4096));
     let reason = path.symlink_metadata().unwrap_err();
-    let error = superedit::window_to_open(&path, home).err();
+    let error = superedit::window_to_open(&path, home.to_owned()).err();
     assert_eq!(error, Some(format!("{} cannot be opened: {reason}", path.display())));
 }
 
@@ -95,17 +93,18 @@ fn unsaved_text_is_kept_in_the_usual_place_of_the_system() {
         }
         return;
     }
-    let home = empty_folder("home");
+    let directory = empty_folder();
+    let home = directory.path();
     let (variable, below) = match env::consts::OS {
         "windows" => ("LOCALAPPDATA", ""),
         "macos" => ("HOME", "Library/Application Support"),
         _ => ("HOME", ".local/state"),
     };
     let usual = home.join(below).join("superedit");
-    assert_eq!(state_folder_with(&[(variable, &home)]), Ok(usual.clone()));
+    assert_eq!(state_folder_with(&[(variable, home)]), Ok(usual.clone()));
     assert!(usual.is_dir());
     // The second start finds the folder already there.
-    assert_eq!(state_folder_with(&[(variable, &home)]), Ok(usual.clone()));
+    assert_eq!(state_folder_with(&[(variable, home)]), Ok(usual.clone()));
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&usual).unwrap().permissions()) & 0o777, 0o700);
 
@@ -117,9 +116,9 @@ fn unsaved_text_is_kept_in_the_usual_place_of_the_system() {
     assert!(state_folder_with(&[(variable, &occupied)]).unwrap_err().contains("cannot be created"));
 
     if cfg!(target_os = "linux") {
-        let chosen = empty_folder("chosen");
-        let both = |chosen| state_folder_with(&[("HOME", &home), ("XDG_STATE_HOME", chosen)]);
-        assert_eq!(both(&chosen), Ok(chosen.join("superedit")));
+        let chosen = empty_folder();
+        let both = |chosen| state_folder_with(&[("HOME", home), ("XDG_STATE_HOME", chosen)]);
+        assert_eq!(both(chosen.path()), Ok(chosen.path().join("superedit")));
         assert_eq!(both(relative), Ok(usual));
     }
 }
@@ -146,7 +145,8 @@ fn a_place_must_be_at_the_end_and_counts_from_one() {
 
 #[test]
 fn opening_a_file_finds_its_working_copy_then_prefers_a_more_specific_recent_folder() {
-    let home = ui::real_folder(&empty_folder("open-file"));
+    let directory = empty_folder();
+    let home = ui::real_folder(directory.path());
     let project = home.join("project");
     let inner = project.join("src");
     let parent = inner.join("child");
@@ -197,7 +197,8 @@ fn opening_a_file_finds_its_working_copy_then_prefers_a_more_specific_recent_fol
 #[cfg(unix)]
 #[test]
 fn the_folder_is_resolved_but_a_link_keeps_the_name_of_its_tab() {
-    let home = ui::real_folder(&empty_folder("link"));
+    let directory = empty_folder();
+    let home = ui::real_folder(directory.path());
     let project = home.join("project");
     fs::create_dir_all(project.join(".git")).unwrap();
     fs::write(project.join("file"), "disk").unwrap();
@@ -211,7 +212,8 @@ fn the_folder_is_resolved_but_a_link_keeps_the_name_of_its_tab() {
 #[cfg(windows)]
 #[test]
 fn a_junction_keeps_its_recent_folder_unless_the_target_is_outside_it() {
-    let home = ui::real_folder(&empty_folder("junction"));
+    let directory = empty_folder();
+    let home = ui::real_folder(directory.path());
     let real = home.join("Real");
     let project = home.join("project");
     let link = project.join("link");

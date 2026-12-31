@@ -206,7 +206,7 @@ impl Workspace {
 
     fn copy_variable(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.chosen_variable() {
-            cx.write_to_clipboard(ClipboardItem::new_string(row.value.clone()));
+            crate::write_to_clipboard(cx, ClipboardItem::new_string(row.value.clone()));
         }
     }
 }

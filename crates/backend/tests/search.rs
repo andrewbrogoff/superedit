@@ -493,17 +493,47 @@ fn what_cannot_be_searched_for_says_why() {
 /// The searched folder is another copy of a repository, and the file that says where the rest is can only be read once somebody
 /// writes it.
 #[cfg(unix)]
-#[test]
-fn a_long_search_holds_up_no_other_request_and_a_new_one_ends_it() {
-    let folder = empty_folder("search-stuck");
-    fs::write(folder.join(".git"), format!("gitdir: {}", text_of(&folder))).unwrap();
+fn blocked_search(interface: &mut Interface, folder: &Path) -> (u64, fs::File) {
+    fs::write(folder.join(".git"), format!("gitdir: {}", text_of(folder))).unwrap();
     fs::write(folder.join("file"), "needle").unwrap();
     let rest = folder.join("commondir");
     assert!(process::Command::new("mkfifo").arg(&rest).status().unwrap().success());
-    let (mut interface, end) = Interface::with_backend();
-    let first = interface.request(request(&folder, plain("needle"), ""));
+    let id = interface.request(request(folder, plain("needle"), ""));
     // This returns when the search begins to read, so it is not over.
-    let writer = fs::OpenOptions::new().write(true).open(&rest).unwrap();
+    (id, fs::OpenOptions::new().write(true).open(&rest).unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn only_opening_a_different_folder_ends_the_search() {
+    let other = empty_folder("search-next");
+    for (name, same) in [("search-same", true), ("search-change", false)] {
+        let folder = empty_folder(name);
+        let (mut interface, end) = Interface::with_backend();
+        interface.open(&folder, false);
+        let (id, writer) = blocked_search(&mut interface, &folder);
+        // Trust can also start Git. Only the search should wait for this pipe.
+        fs::remove_file(folder.join("commondir")).unwrap();
+        interface.open(if same { &folder } else { &other }, true);
+        drop(writer);
+        if same {
+            assert_eq!(interface.answer(id), all_searched());
+            assert!(interface.news.iter().any(|event| {
+                matches!(event, Event::Found { id: of, files } if *of == id && files.iter().any(|file| file.path == "file"))
+            }));
+        } else {
+            assert_eq!(interface.answer(id), Err(Failure::Stale));
+            assert!(!interface.news.iter().any(|event| matches!(event, Event::Found { .. })));
+        }
+        interface.end(end);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_search_holds_up_no_other_request_and_a_new_one_ends_it() {
+    let (mut interface, end) = Interface::with_backend();
+    let (first, writer) = blocked_search(&mut interface, &empty_folder("search-stuck"));
     // No save here: it waits for the disk, which can take a minute on a busy computer.
     let other = empty_folder("search-other");
     fs::write(other.join("new"), "needle").unwrap();
