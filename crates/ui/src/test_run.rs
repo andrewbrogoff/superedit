@@ -8,6 +8,7 @@ use crate::debugger::{Started, State};
 use crate::document::name_of;
 use crate::editor::Editor;
 use crate::file_commands::destination;
+use crate::highlight::Language;
 use crate::keys::RunAllTests;
 use crate::test_results::{Lines, NODE, TestResults};
 use crate::tools::FILE_WATCHER;
@@ -20,6 +21,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+mod html_report;
 
 const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Cargo, "Rust: cargo test"),
@@ -39,8 +42,8 @@ pub(crate) const NAMELESS: &str = "This test cannot run alone.";
 
 pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
 
-/// What tests and other tools write for themselves. The first is in each folder of that kind, and pytest-cov writes the last five.
-const NOT_OURS: [&str; 11] = [
+/// What tests and other tools write for themselves. The first is in each folder of that kind, and pytest-cov writes the last four.
+const NOT_OURS: [&str; 10] = [
     "CACHEDIR.TAG",
     "__pycache__",
     ".pytest_cache",
@@ -48,7 +51,6 @@ const NOT_OURS: [&str; 11] = [
     ".mypy_cache",
     ".ruff_cache",
     ".coverage",
-    "htmlcov",
     "coverage.xml",
     "coverage.json",
     "coverage.lcov",
@@ -340,8 +342,11 @@ impl TestRun {
         let is_written_by_tools = |name: &str| {
             NOT_OURS.contains(&name) || name.starts_with(".coverage.") || name.starts_with("pytest-cache-files-")
         };
-        let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
-        was_never_there || is_from_cargo || is_temporary || is_not_ours
+        let file = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        let cache = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools)
+            && Language::of(file).is_none()
+            && !matches!(path.extension().and_then(OsStr::to_str), Some("ts" | "tsx" | "cts" | "mts"));
+        was_never_there || is_from_cargo || is_temporary || cache || html_report::contains(path)
     }
 }
 

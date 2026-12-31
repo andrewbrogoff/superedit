@@ -137,6 +137,13 @@ impl Paused {
         self.shown = Shown::default();
     }
 
+    /// The panel can still show the previous stop, and its values must follow the same function through a rename.
+    pub fn source_paths(&mut self) -> impl Iterator<Item = &mut String> {
+        let frames = self.frames.iter_mut().chain(&mut self.shown.frames);
+        let before = self.before.function.as_mut().and_then(|(_, path, _)| path.as_mut());
+        frames.filter_map(|frame| frame.place.as_mut().map(|(path, _)| path)).chain(before)
+    }
+
     fn next_number(&mut self) {
         self.number += 1;
         self.waiting = 0;
@@ -292,7 +299,7 @@ impl Workspace {
         match result {
             Ok(Response::Frames(mut frames)) => {
                 for (path, _) in frames.iter_mut().filter_map(|frame| frame.place.as_mut()) {
-                    *path = own_name(path, &self.tree.root);
+                    *path = self.debugger.started.current_path(own_name(path, &self.tree.root));
                 }
                 // An error is often found by code of the language itself, or of a library. The user wants to see their own.
                 let is_own = |frame: &Frame| frame.place.as_ref().is_some_and(|(path, _)| self.is_own_file(path));

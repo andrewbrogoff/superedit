@@ -1053,8 +1053,8 @@ fn a_return_to_the_original_text_is_a_change_since_the_rerun() {
 
 #[test]
 fn a_first_read_cannot_silence_the_watcher_after_the_run() {
-    for edit in [false, true] {
-        let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
+    for (edit, move_other) in [(false, false), (true, false), (false, true)] {
+        let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS), ("z.txt", "")]);
         let mut screen = fake.open(&empty_folder("first-read"));
         screen.press("shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
@@ -1065,6 +1065,10 @@ fn a_first_read_cannot_silence_the_watcher_after_the_run() {
         assert_eq!(screen.text(), with_another_total());
         if edit {
             screen.press("ctrl-end enter");
+        } else if move_other {
+            screen.click("tree:z.txt").press("shift-f6").type_text("zed").press("enter");
+            answer_before_watcher(&fake, &mut screen);
+            assert_eq!(fake.read("zed.txt").as_deref(), Some(""));
         }
         fake.work(&mut screen);
         assert!(screen.sees("note:Out of date: a.test.js has changed since the start."));

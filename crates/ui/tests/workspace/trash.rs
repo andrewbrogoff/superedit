@@ -134,6 +134,23 @@ fn the_way_back_leads_past_what_is_gone() {
 }
 
 #[test]
+fn starting_a_program_waits_for_the_trash_to_answer_even_if_it_refuses() {
+    for refuses in [false, true] {
+        let (fake, mut screen) = window(&[("main.py", "pass"), ("other", "")], &["main.py"]);
+        fake.state().trash_failure = refuses.then(|| Failure::Failed("no trash".into()));
+        screen.click("tree:other");
+        ask(&fake, &mut screen);
+        screen.press_button().press("shift-f9");
+        assert!(fake.debugging().is_empty());
+        fake.work(&mut screen);
+        assert!(
+            matches!(fake.debugging().as_slice(), [protocol::DebugRequest::Launch(launch)] if launch.program == path("main.py"))
+        );
+        assert_eq!(fake.read("other").is_some(), refuses);
+    }
+}
+
+#[test]
 fn a_refusal_gives_the_reason_and_leaves_everything_as_it_was() {
     for goes_on in [false, true] {
         let (fake, mut screen) = window(&[("a", "a"), ("b", "b"), ("c", "c")], &["a"]);
