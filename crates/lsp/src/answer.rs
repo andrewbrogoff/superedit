@@ -262,53 +262,88 @@ fn without_markup(markdown: &str) -> String {
     let mut fence = None; // The signs that began the code.
     // Within a paragraph this holds the open backticks, or an empty string for ordinary prose.
     let mut paragraph = None;
-    let mut lists = Vec::new();
+    // Each item's depth and indentation within its quote. The quote marker can move from line to line.
+    let mut lists: Vec<(usize, usize)> = Vec::new();
+    let mut quote_depth = 0;
     let mut input = markdown.lines().peekable();
     while let Some(line) = input.next() {
-        let text = line.trim();
-        let mut indent = indentation(line, 0);
-        // An unindented continuation can still belong to the item. Only a new block leaves it.
-        let mut depth = if fence.is_some() || text.is_empty() {
-            lists.len()
-        } else {
-            lists.partition_point(|&column| column <= indent)
-        };
-        // Four spaces from the start of a list item are code too, even if the line looks like a closing fence.
-        let mut is_code = indent >= lists[..depth].last().copied().unwrap_or(0) + 4;
+        let mut text = line.trim();
         let mut in_list = text;
-        // A rule such as `- - -` takes precedence over a list.
-        let mut interrupts = paragraph.is_some() && depth == lists.len();
-        let mut separate = is_divider(text, interrupts);
-        while fence.is_none() && !is_code && !separate {
+        let mut indent = indentation(line, 0);
+        let (mut quotes, mut margin) = (0, 0);
+        let (mut depth, mut is_code);
+        let mut check_rule = true;
+        let separate = loop {
+            let keep = in_list.is_empty() || fence.is_some() && quotes == quote_depth;
+            let offset = indent - margin;
+            let limit = (quotes, if keep { usize::MAX } else { offset });
+            depth = lists.partition_point(|&item| item <= limit);
+            let start = match lists[..depth].last() {
+                Some(&(level, column)) if level == quotes => column,
+                _ => 0,
+            };
+            is_code = offset >= start + 4;
+            // A quote takes its own > and at most one column after it. Inside fenced code any extra > is literal.
+            if !is_code
+                && let Some(rest) = in_list.strip_prefix('>')
+                && (fence.is_none() || quotes < quote_depth)
+            {
+                // A quote outside the previous list item starts a new block even at the same depth.
+                if quotes == quote_depth || lists.get(depth).is_some_and(|&(level, _)| level == quotes) {
+                    paragraph = None;
+                    fence = None;
+                    lists.truncate(depth);
+                }
+                let after = indent + 1;
+                indent = indentation(rest, after);
+                margin = indent.min(after + 1);
+                text = rest.trim_start();
+                in_list = text;
+                check_rule = true;
+                quotes += 1;
+                continue;
+            }
+            // A paragraph can continue without repeating all the quote marks, but a fence cannot.
+            if quotes < quote_depth {
+                fence = None;
+            }
+            if fence.is_some() || is_code {
+                break false;
+            }
+            let interrupts = paragraph.is_some() && depth == lists.len() && quotes == quote_depth;
+            if check_rule && is_divider(in_list, interrupts) {
+                break true;
+            }
             let width = in_list.find([' ', '\t']).unwrap_or(in_list.len());
             let (marker, rest) = in_list.split_at(width);
             if !is_list_marker(marker, interrupts) || interrupts && rest.is_empty() {
-                break;
+                break false;
             }
             lists.truncate(depth);
             paragraph = None;
-            interrupts = false;
             let end = indent + width;
             if rest.is_empty() {
                 // A blank line ends an item that has no text yet.
-                if input.peek().is_some_and(|next| !next.trim().is_empty()) {
-                    lists.push(end + 1);
+                if input.peek().is_some_and(|next| {
+                    let mut rest = next.trim_start();
+                    for _ in 0..quotes {
+                        rest = rest.strip_prefix('>').unwrap_or("").trim_start();
+                    }
+                    !rest.is_empty()
+                }) {
+                    lists.push((quotes, end + 1 - margin));
                     depth = lists.len();
                 }
-                separate = true;
-                break;
+                break true;
             }
             indent = indentation(rest, end);
             // A fifth space after the marker starts indented code within the item.
-            is_code = indent > end + 4;
-            lists.push(if is_code { end + 1 } else { indent });
-            depth = lists.len();
+            let column = if indent > end + 4 { end + 1 } else { indent };
+            lists.push((quotes, column - margin));
             in_list = rest.trim_start();
             // Removing another identical marker cannot turn the rest into a rule. Avoid scanning it all again.
-            if !in_list.starts_with(marker) {
-                separate = is_divider(in_list, false);
-            }
-        }
+            check_rule = !in_list.starts_with(marker);
+        };
         let sign = if in_list.starts_with('~') { '~' } else { '`' };
         let signs = &in_list[..in_list.len() - in_list.trim_start_matches(sign).len()];
         let is_empty = match fence {
@@ -319,6 +354,7 @@ fn without_markup(markdown: &str) -> String {
             // Indentation alone cannot interrupt an existing paragraph.
             _ if is_code && paragraph.is_some() => text.is_empty(),
             _ if fence.is_some() || is_code => {
+                quote_depth = quotes;
                 lists.truncate(depth);
                 lines.push(line.to_owned());
                 continue;
@@ -332,6 +368,7 @@ fn without_markup(markdown: &str) -> String {
         };
         let standalone = !is_code && (separate || is_heading(in_list));
         if paragraph.is_none() || is_empty || standalone {
+            quote_depth = quotes;
             lists.truncate(depth);
         }
         if is_empty {
@@ -390,7 +427,7 @@ fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str) -> String {
     const NAMES: [(&str, &str); 6] =
         [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("<code>", ""), ("</code>", "")];
     let mut result = String::new();
-    let mut name = None; // Where the last `[` is.
+    let mut brackets = Vec::new(); // A label can itself contain brackets, as in string[].
     while let Some(start) = line.find(['`', '\\', '&', '<', '[', ']']) {
         result.push_str(&line[..start]);
         line = &line[start..];
@@ -406,13 +443,18 @@ fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str) -> String {
         } else if let Some((name, sign)) = named.filter(|_| code.is_empty()) {
             (name.len(), *sign)
         } else if code.is_empty()
+            && line.starts_with(']')
+            && let Some(name) = brackets.pop()
             && line.starts_with("](file:")
-            && let Some(name) = name.take()
-            // An address has no `[`. If the search went on behind that, its time would grow with the square of the length.
-            && let Some(end) = line.find([')', '[']).filter(|end| line[*end..].starts_with(')'))
         {
-            result.remove(name);
-            (end + 1, "")
+            // Links cannot nest. Even an unfinished address is searched only once, up to the next opening bracket.
+            brackets.clear();
+            if let Some(end) = line.find([')', '[']).filter(|end| line[*end..].starts_with(')')) {
+                result.remove(name);
+                (end + 1, "")
+            } else {
+                (1, "]")
+            }
         } else if code.is_empty()
             && line[1..].starts_with(|next: char| next.is_ascii_punctuation())
             && line.starts_with('\\')
@@ -420,7 +462,7 @@ fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str) -> String {
             (2, &line[1..2])
         } else {
             if code.is_empty() && line.starts_with('[') {
-                name = Some(result.len());
+                brackets.push(result.len());
             }
             (1, &line[..1])
         };

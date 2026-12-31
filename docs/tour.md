@@ -333,8 +333,9 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 2. Both call `ask_about`. It shows the problems at once and asks the language server about the name, with the question `Hover`. `Asking` holds what is still to come.
 3. [`answer::read`](../crates/lsp/src/answer.rs) makes one text of the several forms that the answer can have. Two of the servers send Markdown, which `needs_markdown` names, and
    the others plain text. Plain text keeps even long lines of dashes, since the server does not say who wrote them.
-   `without_markup` keeps escapes and entities literal inside code, even across lines of a paragraph. It counts fence indentation
-   from the start of the list item's content. While the server still loads the project, no answer means that it does not know yet.
+   `without_markup` keeps escapes and entities literal inside code, even across lines of a paragraph. It counts indentation
+   after quote and list markers. Only a file link immediately after the label's closing bracket loses its address.
+   While the server still loads the project, no answer means that it does not know yet.
 4. `show_known` takes the problems anew and puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
    counts if the user has done nothing since, and the mouse is still on the name or in its own window. If there is no documentation, only a key gets a line that says why.
 5. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.

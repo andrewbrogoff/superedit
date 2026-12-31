@@ -332,6 +332,11 @@ fn documentation_has_no_markup_that_only_a_program_needs() {
             "a\n\n    const re = /\\./g;\n\tconst escaped = \"&lt;\";\n    ---\n    ```\n   *",
         ),
         ("[`b[0]`](file:///b) c](file:///c)", "`b[0]` c](file:///c)"),
+        ("[a] text](file:x)", "[a] text](file:x)"),
+        ("[a\\]b](file:x) [c](file:y)", "a]b c"),
+        ("[a](https://x) ](file:x)", "[a](https://x) ](file:x)"),
+        ("[string[]](file:///a.ts)", "string[]"),
+        ("[a [b](file:y)](file:x)", "[a b](file:x)"),
         ("[a](file:[b](file:c)", "[a](file:b"),
         ("- ```rust\n  a\\*\n  ```\n- \\*\n1. ~~~\n&lt;\n~~~", "  a\\*\n\n- *\n\n&lt;"),
         ("1) ```js\n   /\\./g\n   ```", "   /\\./g"),
@@ -342,6 +347,47 @@ fn documentation_has_no_markup_that_only_a_program_needs() {
     ] {
         let contents = json!({ "kind": "markdown", "value": markdown });
         assert_eq!(documentation(json!({ "contents": contents })), expected, "{markdown}");
+    }
+}
+
+#[test]
+fn a_quote_can_contain_code_and_ordinary_text() {
+    for (markdown, expected) in [
+        (">     \\* &lt;", ">     \\* &lt;"),
+        (">    \\* &lt;", ">    * <"),
+        ("   > &lt;\n\n    > &lt;", "   > <\n\n    > &lt;"),
+        (">     > &lt;", ">     > &lt;"),
+        ("A\n  >     \\*", "A\n  >     \\*"),
+        ("> >     &lt;\n> &lt;", "> >     &lt;\n> <"),
+        (">\t  \\*\n>\t \\*", ">\t  \\*\n>\t *"),
+        ("> words\n>     \\*", "> words\n>     *"),
+        ("> Use `a\n\\* &lt;` and &gt;", "> Use `a\n\\* &lt;` and >"),
+        ("> Use `a\n&lt;\n> \\*` &gt;", "> Use `a\n&lt;\n> \\*` >"),
+        ("> words\n    \\*", "> words\n    *"),
+        ("> > a\n>     \\*", "> > a\n>     *"),
+        ("- item\n  > quote\n\n    &lt;", "- item\n  > quote\n\n    <"),
+        ("1. item\n\n   > note\n\n     \\*", "1. item\n\n   > note\n\n     *"),
+        ("> - item\n\n    &lt;", "> - item\n\n    &lt;"),
+        ("  > - item\n>\n>       &lt;", "  > - item\n\n>       &lt;"),
+        ("> - item\n>\n  >      &lt;", "> - item\n\n  >      <"),
+        ("> -\n>       &lt;\n>      &lt;", "> -\n>       &lt;\n>      <"),
+        ("> -\n>\n>     \\*", "> -\n\n>     \\*"),
+        ("> a\n2. x\n\n    &lt;", "> a\n2. x\n\n    <"),
+        ("- >     \\*", "- >     \\*"),
+        ("- > ~~~\noutside\n\n    &lt;", "outside\n\n    &lt;"),
+        ("- > a\n>     \\*", "- > a\n>     \\*"),
+        ("- > a\n> b\n\n    &lt;", "- > a\n> b\n\n    &lt;"),
+        ("- > ~~~\n> &lt;", "> <"),
+        ("12. a\n\n    >     &lt;", "12. a\n\n    >     &lt;"),
+        ("> -     &amp;", "> -     &amp;"),
+        ("> -     &lt;\n>     &lt;", "> -     &lt;\n>     <"),
+        ("> ~~~\n>     ~~~\n> &lt;\n> ~~~\n&gt;", ">     ~~~\n> &lt;\n\n>"),
+        ("> text\n>\n>     &amp;", "> text\n\n>     &amp;"),
+        ("> ~~~\n> \\* &lt;\n> ~~~\n\\*", "> \\* &lt;\n\n*"),
+        ("> ~~~\n> > &gt;\n&lt;", "> > &gt;\n<"),
+        ("~~~\n>     \\*\n> ~~~\n&lt;\n~~~", ">     \\*\n> ~~~\n&lt;"),
+    ] {
+        assert_eq!(documentation(json!({ "contents": markdown })), expected, "{markdown:?}");
     }
 }
 
@@ -423,6 +469,8 @@ fn a_huge_documentation_is_read_in_time() {
     let start = Instant::now();
     // Removing a marker must not make us scan the same long line again for a rule.
     documentation(json!({ "contents": format!("{}end", "- ".repeat(250_000)) }));
+    // A stack of opening brackets must not make each unfinished link search to the end of the line.
+    documentation(json!({ "contents": "[".repeat(500_000) + &"](file:".repeat(500_000) }));
     for part in ["](file:", "[](file:", "[a](file:b)", "`", "`a", "&", "\\", "[", "- ", "~~~\n", "- ```\n"] {
         documentation(json!({ "contents": part.repeat(4 * 1024 * 1024 / part.len()) }));
     }
