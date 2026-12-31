@@ -650,6 +650,9 @@ fn a_long_text_leaves_half_of_the_window_free() {
     assert_eq!(tabs.height, px(22.0), "a tab is wider than a letter");
     assert!(tabs.width > small.width && tabs.width < px(7.8 * 26.0), "{tabs:?}");
     assert!(wrapped.height == px(22.0 * 12.0) && wrapped.width == px(542.0), "{wrapped:?}");
+    page.screen.press("ctrl-q");
+    page.answer(&"line\n".repeat(14));
+    assert_eq!(page.bounds("documentation").size.height, px(290.0), "part of the fourteenth row fits");
     page.report(0, (0, 3), &"line\n".repeat(200));
     page.screen.press("ctrl-q");
     page.answer(&"line\n".repeat(200));

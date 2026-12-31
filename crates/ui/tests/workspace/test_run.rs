@@ -2,8 +2,10 @@
 
 use crate::fake::{FOLDER, Fake, path, stamp};
 use crate::screen::{Screen, empty_folder};
+use crate::test_results::result;
+use crate::test_signs::{self, asked_of, ends};
 use gpui::{px, size};
-use protocol::{DebugRequest, Event, Failure, Response, TestRunner, TestScope, ToolState};
+use protocol::{DebugRequest, Event, Failure, Response, TestNews, TestOutcome, TestRunner, TestScope, ToolState};
 
 const RUN: &str = "shift-f10";
 const STOP: &str = "ctrl-f2";
@@ -107,6 +109,44 @@ fn the_result_is_the_command_the_exit_code_and_the_time_but_never_that_all_passe
         assert!(screen.sees(&format!("why:{how}")) && screen.sees(&format!("program is:Tests: {how}")), "{how}");
         assert_eq!(screen.sees(NOT_COUNTED), exit == Some(0));
         assert_eq!(text(&mut screen), format!("printed {wait}\n"), "only what this run has printed");
+    }
+}
+
+#[test]
+fn node_counts_only_children_of_the_chosen_suite_towards_its_success() {
+    let text = "import { describe, test } from 'node:test';
+describe('cart', () => {});
+describe('shop', () => test('cart', () => {}));";
+    let (fake, mut screen) = test_signs::open("a.test.js", text);
+    screen.click("button:Run cart");
+    assert_eq!(
+        asked_of(TestRunner::Node, &fake, &mut screen),
+        TestScope::Named { path: path("a.test.js"), name: "cart".into() }
+    );
+    // A helper has its own cart suite. In this file cart is also the name of a test in another suite.
+    let child = |file, suite: &str, name: &str| {
+        let full = format!("{suite} > {name}");
+        let TestNews::Result(mut test) = result(file, &full, TestOutcome::Passed, "") else { unreachable!() };
+        test.around.push(suite.len() as u32);
+        TestNews::Result(test)
+    };
+    ends(&fake, &mut screen, vec![child("helper.js", "cart", "total"), child("a.test.js", "shop", "cart")]);
+    assert!(screen.sees("warning before all"));
+    assert!(screen.sees("note:This test did not run, only others in this file with the same name."));
+}
+
+#[test]
+fn node_requires_a_repeated_test_to_pass_every_time() {
+    let text = "import { test } from 'node:test';\n\nfor (const skip of [false, true]) test('total', {skip});";
+    use TestOutcome::{Passed, Skipped};
+    for outcomes in [[Passed, Skipped], [Skipped, Passed]] {
+        let (fake, mut screen) = test_signs::open("a.test.js", text);
+        screen.click("button:Run total");
+        asked_of(TestRunner::Node, &fake, &mut screen);
+        let total = |outcome| result("a.test.js", "total", outcome, "");
+        ends(&fake, &mut screen, outcomes.into_iter().map(total).collect());
+        assert!(screen.sees("warning before all"));
+        assert!(screen.sees("why:1 passed, 1 skipped, exit code 0 after 0.0 s · total"));
     }
 }
 
