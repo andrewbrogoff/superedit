@@ -216,12 +216,12 @@ fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure
     Ok(Some(selection))
 }
 
-/// For pytest, a `[` in a path begins the parameters of a test. So instead of the tests in `tests[one]`, some versions run those in `tests`.
+/// In a path pytest takes `::` for the start of a test name and `[` for its parameters.
 /// Without a path of ours, pytest takes the one of the open folder.
 fn is_read_well(path: &Path) -> Result<(), Failure> {
     let path = path.display().to_string();
-    if path.contains('[') {
-        return Err(Failure::Failed(format!("pytest cannot read the [ in {path} and could run other tests")));
+    if let Some(sign) = ["[", "::"].into_iter().find(|sign| path.contains(sign)) {
+        return Err(Failure::Failed(format!("pytest cannot read the {sign} in {path} and could run other tests")));
     }
     Ok(())
 }

@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 23] = [
+pub const TESTS: [(&str, fn()); 24] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("node_keeps_the_users_options_and_reporter", node_options),
     ("node_keeps_the_usual_reporter_for_each_version", node_reporters),
+    ("node_checks_both_summaries_and_drains_even_if_it_cannot_write", node_summaries),
     ("a_stopped_version_check_never_starts_the_tests", stop_node_check),
     ("pytest_tells_what_became_of_each_test", each_outcome),
     ("pytest_runs_exactly_what_was_asked_for", parts_of_the_tests),
@@ -142,6 +143,65 @@ fn stop_node_check() {
         }
         assert_eq!(interface.answer(id), Err(Failure::Stale));
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+    end(child, interface);
+}
+
+/// The stand-in for Node sends inconsistent events to the reporter the backend actually requested.
+fn node_summaries() {
+    if !crate::support::node_reports() {
+        return;
+    }
+    let script = r#"
+if (process.argv.includes('--version')) { console.log(process.version); return; }
+const fs = require('node:fs');
+const flag = '--test-reporter=';
+const url = process.argv.find(arg => arg.startsWith(flag + 'file:')).slice(flag.length);
+const report = require(require('node:url').fileURLToPath(url));
+const {cases = 1, changes, success = true, blocked, starts = 1} = JSON.parse(fs.readFileSync('case.json'));
+let drained = false;
+async function* events() {
+    const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
+    for (let i = 0; i < starts; i++) yield {type:'test:dequeue', data};
+    yield {type:'test:start', data};
+    if (blocked) {
+        const append = fs.appendFileSync;
+        fs.appendFileSync = () => { fs.appendFileSync = append; throw Error('disk full'); };
+    }
+    yield {type:'test:pass', data};
+    if (blocked) yield {type:'test:pass', data};
+    yield {type:'test:summary', data: {file:'one.js', counts:{tests:cases}}};
+    const counts = {tests:1, passed:1, failed:0, cancelled:0, skipped:0, todo:0, ...changes};
+    yield {type:'test:summary', data: {success, counts}};
+    drained = true;
+}
+(async () => {
+    for await (const _ of report(events())) {}
+    require('node:assert/strict').ok(drained);
+})();
+"#;
+    let tools = json!({"node": ["node", "events.cjs"]});
+    let (child, mut interface, project) = start_backend("node-summaries", &tools, None);
+    write(&project, &[("events.cjs", script)]);
+    for case in [
+        json!({}),
+        json!({"cases":2, "changes":{"tests":2}}),
+        json!({"changes":{"tests":2}}),
+        json!({"changes":{"passed":0}}),
+        json!({"changes":{"failed":1}}),
+        json!({"changes":{"cancelled":1}}),
+        json!({"changes":{"skipped":1}}),
+        json!({"changes":{"todo":1}}),
+        json!({"starts":2}),
+        json!({"success":false}),
+        json!({"blocked":true}),
+    ] {
+        fs::write(project.join("case.json"), case.to_string()).unwrap();
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{case}: {output}");
+        assert_eq!(news.is_empty(), case["blocked"] == true, "{case}: {news:?}");
+        assert_eq!(news.last() == Some(&TestNews::End), case == json!({}), "{case}: {news:?}");
     }
     end(child, interface);
 }
@@ -474,7 +534,12 @@ fn parts_of_the_tests() {
     let outside = [text_of(&around.join("test_above.py")), format!("{}/../test_above.py", project.display())];
     let refused = outside.map(|path| (TestScope::File(path), "is not in the open folder"));
     let bracket = TestScope::File(text_of(&project.join("tests[one]").join("test_a.py")));
-    let others = [(named(&long.name), "too long to run it alone"), (bracket, "cannot read the [ in tests[one]")];
+    let colon = TestScope::File(text_of(&project.join("cases::old").join("test_prices.py")));
+    let others = [
+        (named(&long.name), "too long to run it alone"),
+        (bracket, "cannot read the [ in tests[one]"),
+        (colon, "cannot read the :: in cases::old"),
+    ];
     for (scope, reason) in refused.into_iter().chain(others) {
         let answer = run(&mut interface, scope);
         assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains(reason)), "{answer:?}");
