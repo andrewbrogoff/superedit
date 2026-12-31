@@ -296,20 +296,15 @@ mod unix {
     /// A restore must not publish or remove another file that takes its temporary name during the write.
     #[test]
     fn a_restore_refuses_a_replaced_temporary_file() {
-        struct Replacing<'a> {
-            temporary: &'a Path,
-            aside: &'a Path,
+        struct OnFirstRead<F> {
+            before: Option<F>,
             content: &'static [u8],
-            replaced: bool,
         }
 
-        impl Read for Replacing<'_> {
+        impl<F: FnOnce()> Read for OnFirstRead<F> {
             fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-                if !self.replaced {
-                    assert!(self.temporary.is_file());
-                    fs::rename(self.temporary, self.aside)?;
-                    fs::write(self.temporary, "replacement")?;
-                    self.replaced = true;
+                if let Some(before) = self.before.take() {
+                    before();
                 }
                 self.content.read(buffer)
             }
@@ -319,7 +314,12 @@ mod unix {
         let target = root.join("restored");
         let temporary = root.join(protocol::temporary_save_name("restored", 0));
         let aside = root.join("original-temporary");
-        let content = Replacing { temporary: &temporary, aside: &aside, content: b"restored", replaced: false };
+        let replace = || {
+            assert!(temporary.is_file());
+            fs::rename(&temporary, &aside).unwrap();
+            File::create_new(&temporary).unwrap().write_all(b"replacement").unwrap();
+        };
+        let content = OnFirstRead { before: Some(replace), content: b"restored" };
         let error = backend::create_whole(&root, &target, content, false).unwrap_err();
         assert!(error.to_string().contains("temporary file was replaced"), "{error}");
         assert!(!target.exists());
