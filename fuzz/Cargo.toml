@@ -52,6 +52,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "git_history"
+path = "fuzz_targets/git_history.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "journal"
 path = "fuzz_targets/journal.rs"
 test = false

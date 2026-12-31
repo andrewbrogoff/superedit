@@ -597,6 +597,8 @@ What a recording does:
    Once a history has reached 1 GB, this needs Git 2.31 or newer.
 4. `commit` makes a commit of that, unless everything is as it was.
 5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version. They refuse like `record` if a link has moved.
+   [`changes`](../crates/git/src/records.rs) reads the modes, object names and status separately from the file names.
+   A rename takes two names. The old one still counts when deciding which deletion came last.
    `versions` leaves out what holds the text that the window sent along, a version in which only the right to run the file has changed, and
    where a link led, because the window shows the text of the file behind it. A file behind a link, also one to a folder, has no list.
    If nothing is left, `why_not` says whether the file is outside the folder or a link, whether Git ignores it and by which rule, or whether it is

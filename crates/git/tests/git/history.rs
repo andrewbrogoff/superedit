@@ -110,6 +110,27 @@ fn earlier_versions_and_deleted_files_come_back() {
 }
 
 #[test]
+fn a_name_after_a_rename_is_read_as_part_of_its_own_change() {
+    isolated("", &[], |sandbox| {
+        let name = if cfg!(windows) { "z old file" } else { "z\told\n:100644 100755 a a R100" };
+        sandbox.write("a source", "moves");
+        sandbox.write(name, "gone");
+        sandbox.record();
+        let history = sandbox.history();
+        let path = sandbox.path(name);
+        let before = history.versions(&path, None).unwrap();
+        fs::rename(sandbox.root.join("a source"), sandbox.root.join("b destination")).unwrap();
+        fs::remove_file(&path).unwrap();
+        sandbox.record();
+        let deleted = history.deleted().unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].at, before[0].at);
+        assert_eq!(deleted[0].path, path);
+        assert_eq!(history.read(&deleted[0].at, &path).unwrap(), b"gone");
+    });
+}
+
+#[test]
 fn a_file_that_got_another_name_and_a_link_are_not_listed_as_deleted() {
     isolated("", &[], |sandbox| {
         sandbox.write("old", "text\n");

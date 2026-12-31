@@ -12,6 +12,7 @@ mod commit;
 mod group;
 mod history;
 pub mod patch;
+mod records;
 
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
@@ -21,6 +22,7 @@ use protocol::{
     ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES,
     RealPlace, Response, Side, Stamp,
 };
+use records::entries;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Display, MAIN_SEPARATOR, Path, PathBuf};
@@ -590,11 +592,6 @@ fn change_kind(letter: u8) -> Option<ChangeKind> {
 /// The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
 fn is_unusable(path: &str) -> bool {
     path.contains(char::REPLACEMENT_CHARACTER)
-}
-
-/// Takes a listing of Git apart. Each entry ends with a zero byte.
-fn entries(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
-    listing.split(|byte| *byte == 0).filter(|entry| !entry.is_empty())
 }
 
 /// Takes out the files that have a reason to stay where they are.
