@@ -461,6 +461,8 @@ fn left_out_and_cleared() {
     let project = home.repository("project");
     let (file, secret) = (project.join("file"), project.join("secret"));
     fs::write(&secret, "first secret").unwrap();
+    // Git says the size in whole KiB, and on Windows that is none for a few short files.
+    fs::write(project.join("large"), (0..20_000).map(|number| number.to_string()).collect::<String>()).unwrap();
     let state = state(&home);
     let (child, mut interface) = home.backend();
     open(&mut interface, &project, true, &state);
