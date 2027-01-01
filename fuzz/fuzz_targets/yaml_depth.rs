@@ -18,7 +18,9 @@ fuzz_target!(|input: &[u8]| {
         text.extend(part.iter().map(|byte| PIECES[usize::from(byte % 16)].repeat(1 + usize::from(byte / 16).pow(2))));
         // In every other text, each part is followed by a deep line behind the one before. By chance, they would hardly ever come together.
         if kind % 2 == 1 {
-            text += &format!("\n{}{}\n", " ".repeat(200 * line), "- ".repeat(90));
+            // The grammar counts columns in 16 bits. So lines that go back by more than that can look to it as if they went on.
+            let further = if kind % 4 == 3 { (1 << 16) * (3 - line) } else { 0 };
+            text += &format!("\n{}{}\n", " ".repeat(200 * line + further), "- ".repeat(90));
         }
     }
     if !yaml_depth::is_too_deep(text.bytes()) {

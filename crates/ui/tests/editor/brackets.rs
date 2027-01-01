@@ -193,6 +193,21 @@ fn nothing_is_closed_in_a_here_document() {
         typed.chars().for_each(|sign| _ = screen.type_text(&sign.to_string()));
         assert_eq!(screen.text(), typed);
     }
+    // Nor has it one if the file came like that, whatever stands in it.
+    for text in
+        ["cat <<EOF\nhello $USER", "cat <<EOF\nhello", "cat <<-'E' > b\n\ta $(b)", "a() {\n  cat <<E\n  ${b} c\n"]
+    {
+        let mut screen = open(Shell, &format!("{text}|"));
+        screen.press("enter");
+        let before = screen.text();
+        for sign in ["(", " ", "\"", "{"] {
+            screen.type_text(sign);
+        }
+        assert_eq!(screen.text(), format!("{before}( \"{{"));
+        let mut screen = open(Shell, &format!("{text}|"));
+        screen.at_once(|screen, now| ["enter", "("].iter().for_each(|key| now.key(screen, key)));
+        assert_eq!(screen.text(), format!("{before}("));
+    }
     check(Shell, "(", "echo $((1 << 2))\na |\n", "echo $((1 << 2))\na (|)\n");
 }
 

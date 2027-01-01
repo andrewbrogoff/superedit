@@ -6,6 +6,9 @@
 /// Two levels can begin in the same column: a table, and a list that is the value of a key in it. We count them as one.
 const MOST: usize = 120;
 
+/// The grammar counts columns in 16 bits. Behind this one it starts again below zero, and takes deep levels for new ones.
+const FURTHEST: usize = i16::MAX as usize;
+
 pub fn is_too_deep(text: impl Iterator<Item = u8>) -> bool {
     // The columns where the open levels begin.
     let mut open = Vec::new();
@@ -40,6 +43,7 @@ pub fn is_too_deep(text: impl Iterator<Item = u8>) -> bool {
         match byte {
             b'\r' | b'\n' => (column, piece) = (0, None),
             0x80..=0xBF => {} // The rest of a character.
+            _ if column == FURTHEST => return true,
             _ => column += 1,
         }
     }

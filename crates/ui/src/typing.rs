@@ -423,15 +423,25 @@ impl Highlighter {
             Language::Rust => &["/*", "r\"", "#\""],
             _ => &["/*"],
         };
+        // If it is missing, the tree can have an empty one instead.
+        let has_end = |document: Node| {
+            let mut parts = document.walk();
+            document.children(&mut parts).any(|part| part.kind() == "heredoc_end" && !part.byte_range().is_empty())
+        };
         let start = near(buffer, caret).start;
         let before = buffer.slice(start..caret).unwrap_or_default();
         let mut walk = Walk::new(self);
         let mut begins_text = |at: usize| match self.language {
             // A here-document, which begins in the next line. In `$((1 << 2))`, the sign is a part of something whole.
-            Language::Shell => {
-                before[at..].contains('\n')
-                    && walk.leaf(start + at).is_some_and(|sign| sign.parent().is_some_and(|code| code.is_error()))
+            Language::Shell if before[at..].contains('\n') => {
+                // Not with the `Walk`. Right after a change, that stops above a here-document without an end.
+                let sign = self
+                    .tree_at(start + at)
+                    .and_then(|tree| tree.root_node().descendant_for_byte_range(start + at, start + at + 1));
+                sign.and_then(|sign| sign.parent())
+                    .is_some_and(|code| code.is_error() || code.kind() == "heredoc_redirect" && !has_end(code))
             }
+            Language::Shell => false,
             _ => walk.is_code(start + at),
         };
         starts.iter().any(|sign| before.match_indices(sign).any(|(at, _)| begins_text(at)))

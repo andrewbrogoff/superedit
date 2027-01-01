@@ -381,7 +381,7 @@ Rules for all of it:
   Keys in JSON, TOML and YAML are plain and their values have colours, and the name of a table in TOML has one. In Markdown, titles, the signs of
   titles, lists and quotes, code, comments and the addresses of links have colours. Nothing is bold.
   Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
-  120 levels inside of each other, or with as many pairs such as `a: 1` in one line. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
+  120 levels inside of each other, or with as many pairs such as `a: 1` in one line, or with a line of more than 32,767 letters. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
   has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.

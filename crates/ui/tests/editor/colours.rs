@@ -108,7 +108,13 @@ fn every_language_has_its_colours() {
         ),
         (
             Language::Html,
-            &[("p", Syntax::Keyword), ("class", Syntax::Function), ("é", Syntax::String), ("text", Syntax::Plain)],
+            &[
+                ("<!-- note -->", Syntax::Comment),
+                ("p", Syntax::Keyword),
+                ("class", Syntax::Function),
+                ("é", Syntax::String),
+                ("text", Syntax::Plain),
+            ],
         ),
         (
             Language::Css,
@@ -324,7 +330,11 @@ fn a_long_yaml_file_with_many_short_levels_has_colours() {
     let deep = format!("z: 42\n{}: {}\n{}{}", "é".repeat(50), "- ".repeat(80), " ".repeat(120), "- ".repeat(90));
     assert_eq!(open(&deep, Language::Yaml).syntax_of("42"), Syntax::Plain);
     assert_eq!(open(&deep[..deep.len() - 30], Language::Yaml).syntax_of("42"), Syntax::Number);
-    // Nor does a comment, wherever it stands. A file with these lines ended the program at every start, because its tab was opened again.
+    // A column that does not fit in 16 bits counts as none. So these lines open more and more levels, and the grammar would end the program.
+    let blanks = [131_072, 65_736, 400].map(|blanks| " ".repeat(blanks));
+    let far: String = blanks.iter().map(|blanks| format!("{blanks}{}\n", "- ".repeat(90))).collect();
+    assert_eq!(open(&format!("z: 42\n{far}"), Language::Yaml).syntax_of("42"), Syntax::Plain);
+    // A comment ends no level, wherever it stands. A file with these lines ended the program at every start, because its tab was opened again.
     for comment in ["# c", "#", "   # - c: d"] {
         let blanks = [0, 200, 400].map(|blanks| " ".repeat(blanks));
         let lists: String = blanks.iter().map(|blanks| format!("{blanks}{}\n{comment}\n", "- ".repeat(100))).collect();
