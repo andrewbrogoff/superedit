@@ -280,10 +280,10 @@ Rules for all of it:
   has its sign, as after a run without the debugger. After Stop it has none, and what it has started ends with it. All files must be saved first, because breakpoints
   would be at other lines otherwise. If the user types something while they are being saved, nothing starts.
   If the name at the caret stands for several tests, such as the cases of one or a class, none starts. The panel Tests lists them, with the first failed one chosen, and the user debugs one from there.
-  If superedit does not know them yet, or their file has changed, the first press only finds them. The list says "not run" then, the title says for example "Choose one of 3 to debug", and the one that failed before is chosen.
+  If superedit does not know all of them yet, or their file has changed, the first press only finds them. The list says "not run" then, the title says for example "Choose one of 3 to debug", and the one that failed before is chosen.
   A failed assertion, or another error that fails the test, pauses it in its line. An error that the test expects does not, nor one while pytest reads the files: that is only shown as the result.
-  Under the debugger, pytest-xdist starts no other processes, pytest-cov measures nothing, and pytest-timeout and pytest's own `faulthandler_timeout` do not count, whatever the project's settings say.
-  Known limits: with a debugpy older than 1.8.22, a failed assertion does not pause the test. pytest keeps what a test prints until the end, and only shows it if the test fails, unless the project
+  Under the debugger, pytest-xdist and pytest-forked start no other processes, pytest-cov measures nothing, and pytest-timeout and pytest's own `faulthandler_timeout`, `--pdb` and `--trace` do not count, whatever the project's settings say.
+  Known limits: with a debugpy older than 1.8.22, a failed assertion does not pause the test. With pytest-rerunfailures, it pauses in each attempt. pytest keeps what a test prints until the end, and only shows it if the test fails, unless the project
   has `-s` in its `addopts`. Among the variables are some of pytest's own, such as `@py_assert1`. What a test that ends by itself leaves running goes on, as with a program.
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
@@ -298,7 +298,7 @@ Rules for all of it:
   but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,
   and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. For a part
-  of the tests, files and folders that a project names in its `addopts` do not count, but its options do. With `-m "not slow"`, a slow test does not run, and the panel says that no tests ran. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
+  of the tests, files and folders that a project names in its `addopts` or adds in its `conftest.py` do not count, but its options do. With `-m "not slow"`, a slow test does not run, and the panel says that no tests ran. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
   tests of the folder `tests` instead of those in `tests[one]`. So superedit does not start pytest for a part with such a path, nor for all tests if the path of the open folder has one, and says why.
   That is so even if the project names its `testpaths`. If a class is defined twice in a file and its first test comes from a class above it there, both definitions show the result.
   For Node, `test`, `it`, `describe` and `suite` count, also with `.only`, `.skip` and `.todo`, if `node:test` is within the first 10,000 characters of the file. The tests of

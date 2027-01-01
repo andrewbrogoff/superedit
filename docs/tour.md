@@ -747,7 +747,7 @@ The tests take the place of a debugged program, in the window and in the backend
    The [report reader](../crates/backend/src/test_report/reader.rs) keeps partial lines between reads and counts names and messages
    across batches. A malformed record stops the reader. If a message does not fit, a short notice takes its place.
    All that tells of tests in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
-   If only a part of the tests was asked for, `pytest_configure` drops the paths that the project names in `addopts`. pytest would run these too.
+   If only a part of the tests was asked for, `pytest_collection` drops the paths that the project adds, for example in `addopts`. pytest would run these too.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.
 5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints

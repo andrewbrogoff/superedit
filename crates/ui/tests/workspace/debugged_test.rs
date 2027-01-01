@@ -239,6 +239,17 @@ fn of_several_cases_the_user_chooses_one() {
     // After a change, there may be other ones.
     screen.press("escape").press("down").type_text(" ").press("up ctrl-s").press(DEBUG);
     assert_eq!(runs(&fake, &mut screen), "test_cases");
+    ends(&fake, &mut screen, ["test_cases[1]", "test_cases[2]"].map(not_run).into());
+
+    // A run that has crashed tells only of some, and the one that has crashed it is missing.
+    screen.press("ctrl-shift-f10");
+    fake.work(&mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
+    tell(&fake, &mut screen, vec![TestNews::Found(3), passed("test_cases[1]"), passed("test_cases[2]")]);
+    fake.say(Event::DebugEnded { exit: Some(139) }, &mut screen);
+    screen.press(DEBUG);
+    assert_eq!(runs(&fake, &mut screen), "test_cases");
 }
 
 #[test]

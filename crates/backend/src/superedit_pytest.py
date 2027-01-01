@@ -17,27 +17,32 @@ LONGEST_MESSAGE = 20000
 LONGEST_NAME = 1000
 
 
-def debugger():
-    """The package debugpy, if the user debugs this test. A project can also have loaded it for itself."""
-    return sys.modules.get("debugpy") if "SUPEREDIT_DEBUGS" in os.environ else None
+# The package debugpy, if the user debugs this test. A project can also have loaded it for itself, and can change the variables later.
+DEBUGGER = sys.modules.get("debugpy") if "SUPEREDIT_DEBUGS" in os.environ else None
 
 
 # It comes before pytest-cov, which would take the place of the debugger in Python. This is its own option for that.
 @pytest.hookimpl(hookwrapper=True)
 def pytest_load_initial_conftests(early_config):
-    if debugger():
+    if DEBUGGER:
         early_config.known_args_namespace.no_cov = True
     yield
 
 
+# It comes after those of the project, and before the one of pytest that looks for the tests.
+def pytest_collection(session):
+    # What the project names in `addopts` or adds by itself would run besides the part that the user asked for, or even alone.
+    part = session.config.invocation_params.args[:-2]  # The last two load this plugin.
+    if part:
+        session.config.args[:] = part
+
+
 def pytest_configure(config):
-    # What the project names in `addopts` comes before the part that the user asked for. It would run too, or even alone.
-    if config.args and config.args[-1] in config.invocation_params.args:
-        del config.args[:-1]
-    if debugger():
-        config.option.dist = "no"  # The debugger does not see what the other processes of pytest-xdist do.
-        # These can end a test that takes too long, and time goes on while the user looks.
-        for name in ("timeout", "pytest_timeout", "faulthandler"):
+    if DEBUGGER:
+        # The debugger does not see what the other processes of pytest-xdist do, and the last two would ask at a terminal.
+        vars(config.option).update(dist="no", usepdb=False, trace=False)
+        # The first runs the test in another process. The others can end one that takes too long, and time goes on while the user looks.
+        for name in ("pytest_forked", "timeout", "pytest_timeout", "faulthandler"):
             plugin = config.pluginmanager.get_plugin(name)
             if plugin:
                 config.pluginmanager.unregister(plugin)
@@ -118,7 +123,7 @@ class Reporter:
     def pytest_collection_finish(self, session):
         found = len(session.items)
         left_out = []
-        if debugger() and found > 1:
+        if DEBUGGER and found > 1:
             # Nobody wants to step through all cases, so the user is told which ones there are. That can fail, so they go first.
             left_out, session.items[:] = session.items[:], []
         with self.unnoticed():
@@ -154,7 +159,7 @@ class Reporter:
     def pytest_exception_interact(self, call):
         """Lets the debugger pause at an error as in a program. By itself it passes over this one, because pytest has caught it."""
         # Older versions of debugpy lack this. With those, the test only goes on to its end.
-        pause = getattr(debugger(), "trigger_exception_handler", None)
+        pause = getattr(DEBUGGER, "trigger_exception_handler", None)
         if pause and call.when != "collect":
             with contextlib.suppress(Exception):
                 pause((call.excinfo.type, call.excinfo.value, call.excinfo.tb))

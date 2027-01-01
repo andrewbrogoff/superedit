@@ -8,6 +8,7 @@ use crate::test_report::{LOAD_PLUGIN, TestReport};
 use crate::test_run::{explain_missing_pytest, find_runner};
 use dap::{Adapter, Python, Session};
 use protocol::{Event, Failure, Launch, Response, TestRunner, TestScope, ToUi, ToolCommand};
+use std::iter;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
@@ -69,12 +70,12 @@ fn pass_on(
     launch: u64,
     command: &str,
     python: &str,
-    mut report: TestReport,
+    report: TestReport,
     send: &SyncSender<ToUi>,
 ) {
     // It fails only while the backend ends.
     let tell = |message| drop(send.send(message));
-    let mut first_words = String::new();
+    let (mut first_words, mut report) = (String::new(), Some(report));
     for mut message in news {
         match &mut message {
             ToUi::Response { id, result: Ok(response) } if *id == launch => {
@@ -82,12 +83,10 @@ fn pass_on(
             }
             ToUi::Event(Event::Output { text }) if first_words.is_empty() => first_words.clone_from(text),
             ToUi::Event(Event::DebugEnded { .. }) => {
-                loop {
-                    let results = report.news();
-                    if results.is_empty() {
-                        break;
-                    }
-                    tell(ToUi::Event(Event::Tests(results)));
+                // Its folder goes as soon as it is read.
+                if let Some(mut report) = report.take() {
+                    let results = iter::repeat_with(|| report.news()).take_while(|results| !results.is_empty());
+                    results.for_each(|results| tell(ToUi::Event(Event::Tests(results))));
                 }
                 let missing = explain_missing_pytest(python, &first_words);
                 missing.into_iter().for_each(|text| tell(ToUi::Event(Event::Output { text })));

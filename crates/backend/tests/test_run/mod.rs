@@ -737,11 +737,18 @@ fn debugged_tests() {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-debugged", &json!({}), None);
-    let conftest = "import pytest\n@pytest.fixture\ndef stock():\n    yield 3\n    print('tidy')\n";
+    // Whatever a project does to the variables, this stays a debugged test.
+    let conftest =
+        "import os, pytest; os.environ.clear()\n@pytest.fixture\ndef stock():\n    yield 3\n    print('tidy')\n";
     write(&project, &[("part/test_shop.py", DEBUGGED), ("conftest.py", conftest)]);
     // The debugger would see nothing of what these do in other processes, or in its own place, and time goes on while the user looks.
-    let options = [("xdist", " -n 2 --dist loadfile"), ("pytest_cov", " --cov=. --cov-fail-under=99")];
+    let options = [
+        ("xdist", " -n 2 --dist loadfile"),
+        ("pytest_cov", " --cov=. --cov-fail-under=99"),
+        ("pytest_forked", " --forked"),
+    ];
     let options: String = options.iter().filter(|(module, _)| has(module)).map(|(_, option)| *option).collect();
+    let options = options + " --trace";
     write(&project, &[("pytest.ini", &format!("[pytest]\naddopts ={options}\n"))]);
     let (file, conftest) = (project.join("part").join("test_shop.py"), project.join("conftest.py"));
     let line_of = |text: &str| DEBUGGED.lines().position(|line| line.contains(text)).unwrap() as u32;
@@ -846,7 +853,12 @@ fn only_what_was_asked_for() {
     // If the debugger cannot pause, the test goes on to its end.
     let conftest = "import debugpy\ndef broken(error): raise OSError\ndebugpy.trigger_exception_handler = broken\n";
     write(&project, &[("conftest.py", conftest)]);
-    check(&mut interface, "", &named("test_shop.py", "test_wrong"), true, &[Failed], 1);
+    check(&mut interface, "--pdb", &named("test_shop.py", "test_wrong"), true, &[Failed], 1);
+    let conftest = "def pytest_configure(config): config.args.append('test_shop.py::test_wrong')\n";
+    write(&project, &[("conftest.py", conftest)]);
+    for is_debugged in [false, true] {
+        check(&mut interface, "", &named("test_shop.py", "test_other"), is_debugged, &[Passed], 0);
+    }
     end(child, interface);
 }
 
@@ -857,6 +869,11 @@ fn debugged_like_a_program() {
     let (child, mut interface, project) = start_backend("tests-debugged-pretend", &json!({}), None);
     let listener = listen();
     let file = project.join("test_a.py");
+    let private = format!("superedit-tests-{}-", child.id());
+    let private_folders = || {
+        let names = fs::read_dir(env::temp_dir()).unwrap().map(|entry| entry.unwrap().file_name());
+        names.filter(|name| name.to_string_lossy().starts_with(&private)).count()
+    };
     let debug = |interface: &mut Interface| {
         assert!(matches!(interface.ask(debug_test(&file, "test_a", &[])), Ok(Response::TestsStarted { .. })));
     };
@@ -869,12 +886,14 @@ fn debugged_like_a_program() {
     debug(&mut interface);
     let mut friend = accept(&listener);
     interface.wait_for(|event| *event == Event::Output { text: "first".into() });
+    assert_eq!(private_folders(), 1);
     assert_eq!(interface.ask(run_tests(TestRunner::Pytest)), failed("a program is already being debugged"));
     assert_eq!(interface.ask(debug_test(&file, "test_a", &[])), failed("a program is already being debugged"));
     friend.write_all(b"x").unwrap();
     let (output, told, exit) = everything(&mut interface);
     assert_eq!(output, "x: No module named pytest");
     assert_eq!((results(&told).count(), told.contains(&TestNews::End), exit), (1, false, Some(0)));
+    assert_eq!(private_folders(), 0, "the report has been read");
 
     // It has started another program. A start right after the stop does not overtake the end, though there is much to tell before that.
     let much = tell_test("'one'", "'much' * 200");

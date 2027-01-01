@@ -306,12 +306,15 @@ impl TestRun {
 
     /// Of several tests with this name, the one that the user is probably after: the first that has failed, here or before.
     pub fn row_to_debug(&self, path: &str, name: &str) -> Option<Row> {
-        let rows: Vec<_> = self.results.rows_of(path, name).collect();
-        let &[first, _, ..] = &rows[..] else { return None };
+        let rows = || self.results.rows_of(path, name);
+        rows().nth(1)?;
         let has_failed_before =
             |row: &Row| self.results.test(*row).is_some_and(|test| self.failed_before.as_ref() == Some(&test.name));
-        let failed = matches!(first, Row::Failed(..)).then_some(first);
-        Some(failed.or_else(|| rows.into_iter().find(has_failed_before)).unwrap_or(first))
+        rows().min_by_key(|row| match row {
+            Row::Failed(..) => 0,
+            row if has_failed_before(row) => 1,
+            _ => 2,
+        })
     }
 
     /// How far they are. `what` is what they do, such as "Running".
