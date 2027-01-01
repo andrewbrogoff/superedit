@@ -119,7 +119,7 @@ impl Editor {
     /// Must be called when the letters get another size, before the text is measured with it. Beyond the edge, it goes on scrolling.
     pub(crate) fn keep_selection(&mut self) {
         if let Some(drag) = &mut self.drag {
-            drag.is_kept = beyond(drag.pointer, self.screen.area) == Point::default();
+            drag.is_kept |= beyond(drag.pointer, self.screen.area) == Point::default();
         }
     }
 

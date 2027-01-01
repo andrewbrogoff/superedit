@@ -73,10 +73,12 @@ fn a_selection_waits_for_the_mouse_or_the_wheel() {
     assert!(selected(&scroll_and_let_go).1 > 20, "the lines went by under the mouse");
 
     // The numbers of the lines get wider too. Then the mouse is beyond the edge of the text, where it would scroll.
-    let mut screen = Screen::open(&format!("|first second{}", "\nx".repeat(100)));
+    let mut screen = Screen::open(&format!("|first second{}", "\nx".repeat(900)));
     let (start, end) = (screen.place(0, 5.0), screen.place(0, 1.0));
     screen.mouse_down(start, 1, Modifiers::none()).drag(end);
-    turn(&mut screen, end, 3);
+    for _ in 0..7 {
+        turn(&mut screen, end, 1); // One after the other: the mouse is beyond the edge before the last of them.
+    }
     let head = |screen: &Screen| screen.cx.read(|cx| screen.editor.read(cx).buffer().selections()[0].head);
     screen.wait(Duration::from_millis(100));
     assert_eq!(head(&screen), 1);
