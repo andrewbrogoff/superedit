@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use text::Point;
 
 #[test]
@@ -77,7 +77,7 @@ fn script(project: &Project) {
     editor.wait_for_problems(user, false);
 
     let last_use = use_text.rfind("foo").unwrap();
-    editor.until("the definition is found", |editor| {
+    editor.until("the definition is found", PATIENCE, |editor| {
         let answer = editor.ask(user, last_use, LanguageAsk::Definition);
         let path = editor.path(definition);
         matches!(answer, Some(Response::Locations(found)) if found.iter().any(|found| found.path == path))
@@ -85,7 +85,7 @@ fn script(project: &Project) {
 
     let half = format!("{}{}", &use_text[..last_use + 2], &use_text[last_use + 3..]);
     editor.sync(user, &half);
-    editor.until("the word is completed", |editor| {
+    editor.until("the word is completed", PATIENCE, |editor| {
         let answer = editor.ask(user, last_use + 2, LanguageAsk::Complete);
         matches!(answer, Some(Response::Completions(items)) if items.iter().any(|item| item.label.contains("foo")))
     });
@@ -100,7 +100,9 @@ fn script(project: &Project) {
     editor.interface.send(&ToBackend::Close { path });
     let first_line = |text: &str| text[..text.find("foo").unwrap()].matches('\n').count() as u32;
     let mut both = [(definition, 0), (user, first_line(&moved))];
-    editor.until_rename_changes(definition, &both);
+    // With an empty cache Zig can spend more than a minute building the runner that ZLS needs for the first rename.
+    let first_rename = if project.server == "zls" { PATIENCE * 2 } else { PATIENCE };
+    editor.until_rename_changes(definition, &both, first_rename);
 
     // Another program changes the file and many others, and the user renames at once. The server must not answer from the old text.
     // The next time, the folder is only just being opened.
@@ -124,12 +126,12 @@ fn script(project: &Project) {
     }
     // Refusing to answer is safe, but not each time.
     assert!(answers > 0, "{} never answered", editor.server);
-    editor.until_rename_changes(definition, &both);
+    editor.until_rename_changes(definition, &both, PATIENCE);
 
     // Another program moves the whole folder away. The system does not say what was in it.
     let folder = editor.folder.join(user).parent().unwrap().to_owned();
     fs::rename(folder, editor.folder.join("../away")).unwrap();
-    editor.until_rename_changes(definition, &both[..1]);
+    editor.until_rename_changes(definition, &both[..1], PATIENCE);
 
     editor.end();
 }
@@ -177,19 +179,19 @@ impl Editor {
 
     /// Asks again and again, as a user would, because news from the disk takes a moment.
     #[track_caller]
-    fn until(&mut self, what: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
+    fn until(&mut self, what: &str, patience: Duration, mut is_so: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !is_so(self) {
-            assert!(start.elapsed() < PATIENCE, "{}: {what}, but that never happens", self.server);
+            assert!(start.elapsed() < patience, "{}: {what}, but that never happens", self.server);
         }
     }
 
     /// Renames `foo` where it is defined, until this changes exactly these files, each for the first time in this line.
     #[track_caller]
-    fn until_rename_changes(&mut self, definition: &str, expected: &[(&str, u32)]) {
+    fn until_rename_changes(&mut self, definition: &str, expected: &[(&str, u32)], patience: Duration) {
         let expected = self.places(expected);
         let what = format!("a rename changes {expected:?}");
-        self.until(&what, |editor| editor.rename(definition).as_ref() == Some(&expected));
+        self.until(&what, patience, |editor| editor.rename(definition).as_ref() == Some(&expected));
     }
 
     fn places(&self, places: &[(&str, u32)]) -> BTreeMap<String, u32> {

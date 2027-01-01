@@ -142,6 +142,20 @@ impl Story {
         self.screen.press_exactly(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
     }
 
+    /// Confirmation asks for the mode again. Repeat the whole interaction only if that request was refused as busy.
+    fn until_pasted(&mut self, id: u64, attempt: impl Fn(&mut Self)) {
+        let before = self.inputs(id);
+        self.until("the terminal accepts the confirmed paste", |story| {
+            attempt(story);
+            if !story.sees(BUSY) {
+                return true;
+            }
+            assert_eq!(story.inputs(id), before);
+            story.screen.click("button:Dismiss");
+            false
+        });
+    }
+
     /// Prints something, and does not wait until the terminal has read it. That takes a few milliseconds.
     fn print_much(&mut self, id: u64, end: &str) {
         let output = "x".repeat(20_000) + end;
@@ -445,24 +459,30 @@ fn lines_are_shown_before_a_shell_without_marks_runs_them() {
     assert!(story.sees("question:Paste 2 lines into bash?") && story.sees(&format!("{detail}\n\nls\nrm x")));
     story.screen.press("escape").type_text("y");
     assert_eq!(story.inputs(id)[1..], ["y"]);
-    story.paste("ls\nrm x");
-    story.screen.click("button:Paste").type_text("z");
+    story.until_pasted(id, |story| {
+        story.paste("ls\nrm x");
+        story.screen.click("button:Paste").type_text("z");
+    });
     assert_eq!(story.inputs(id)[2..], ["ls\rrm x", "z"]);
 
     // A long text says how much of it cannot be seen.
-    story.paste(&("界\n".repeat(500)));
-    assert!(story.sees(&format!("{detail}\n\n{}", "界\n".repeat(500))));
+    let preview = "界\n".repeat(500);
+    story.paste(&preview);
+    assert!(story.sees(&format!("{detail}\n\n{preview}")));
     story.screen.press("escape");
-    story.paste(&("界\n".repeat(500) + "ab"));
-    assert!(story.sees("question:Paste 501 lines into bash?"));
-    assert!(
-        story.sees(&format!("{detail} Only the first 1000 of 1002 characters are shown.\n\n{}", "界\n".repeat(500)))
-    );
 
-    // While the question is open, the program can begin to ask for marks, or end.
-    story.print(id, "\x1b[?2004h");
-    story.screen.click("button:Paste");
-    assert!(story.inputs(id).pop().unwrap().starts_with("\x1b[200~界\r"));
+    // The program starts asking for marks while the question is open.
+    let long = format!("{preview}ab");
+    story.until_pasted(id, |story| {
+        story.print(id, "\x1b[?2004l");
+        story.paste(&long);
+        assert!(story.sees("question:Paste 501 lines into bash?"));
+        assert!(story.sees(&format!("{detail} Only the first 1000 of 1002 characters are shown.\n\n{preview}")));
+        story.print(id, "\x1b[?2004h");
+        story.screen.click("button:Paste");
+    });
+    assert_eq!(story.inputs(id)[4..], [format!("\x1b[200~{}\x1b[201~", long.replace('\n', "\r"))]);
+
     story.print(id, "\x1b[?2004l");
     story.paste("a\nb");
     story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
@@ -542,19 +562,12 @@ fn a_question_does_not_interrupt_a_composition() {
 #[test]
 fn a_terminal_does_not_close_under_a_paste() {
     let (mut story, id) = Story::with_shell();
-    // Confirmation asks for the mode again. If the worker was busy, repeat the close as well as the paste.
-    story.until("the terminal accepts the confirmed paste", |story| {
+    story.until_pasted(id, |story| {
         story.screen.click("button:Close bash");
         story.paste("ls\nrm x");
         story.fake.settle(&mut story.screen);
         story.screen.click("button:Paste");
         assert!(story.sees("terminal front:bash"));
-        if !story.sees(BUSY) {
-            return true;
-        }
-        assert!(story.inputs(id).is_empty());
-        story.screen.click("button:Dismiss");
-        false
     });
     assert_eq!(story.inputs(id), ["ls\rrm x"]);
 }

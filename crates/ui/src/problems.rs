@@ -4,7 +4,8 @@
 //! document has a [`Mark`] for each of its problems, which moves along with every edit until the tool reports again. `drawing` draws
 //! the marks. What the tools said last is kept too, because a file without a tab has no marks.
 
-use crate::button::{choosable, floating, line_id};
+use crate::button::{choosable, line_id};
+use crate::documentation::Known;
 use crate::editor::Editor;
 use crate::font::with_keycaps;
 use crate::keys::{
@@ -15,9 +16,8 @@ use crate::popup::{Content, Popup};
 use crate::theme::theme;
 use crate::workspace::{Goal, Workspace};
 use gpui::{
-    AnyElement, App, Bounds, Canvas, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment,
-    ListState, Pixels, Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, relative, rgb,
-    transparent_black,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment, ListState, Role, Stateful, Window,
+    div, list, prelude::*, px, relative, rgb, transparent_black,
 };
 use protocol::{Diagnostic, Severity};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
@@ -245,56 +245,6 @@ pub(crate) fn messages(found: &[Rc<Diagnostic>], cx: &App) -> Div {
     div().flex().flex_col().gap_2().children(found.iter().map(message))
 }
 
-/// The messages at the place of the mouse.
-struct Hint(Vec<Rc<Diagnostic>>);
-
-impl Render for Hint {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let room = window.viewport_size();
-        floating(cx)
-            .id("hint")
-            .debug_selector(|| "hint".into())
-            .max_w(px(560.0).min(room.width))
-            .max_h(room.height / 2.0)
-            .overflow_y_scroll()
-            .child(messages(&self.0, cx))
-    }
-}
-
-/// Lies over the text and shows the messages where the mouse rests. This must come after the text, which knows the places only once
-/// it was laid out.
-pub(crate) fn hints(editor: Entity<Editor>) -> Canvas<AnyElement> {
-    let prepare = move |_, window: &mut Window, cx: &mut App| {
-        let text = editor.read(cx).screen.area;
-        let line_height = editor.read(cx).screen.line_height;
-        let marks = editor.read(cx).marks_in_view(window);
-        // Problems can overlap. So there is an area for each stretch from one edge to the next. From the last edge in one line to
-        // the first in the next, it has no width, so the mouse is never in it.
-        let edges = |(_, place): &(&Mark, Bounds<Pixels>)| [place.left(), place.right()].map(|x| (place.top(), x));
-        let mut edges: Vec<_> = marks.iter().flat_map(edges).collect();
-        edges.sort();
-        let area = |(index, pair): (usize, &[(Pixels, Pixels)])| {
-            let [(top, left), (_, right)] = *pair else { return None };
-            let is_here = |place: &Bounds<Pixels>| place.top() == top && place.left() <= left && right <= place.right();
-            let found = marks.iter().filter(|(_, place)| is_here(place));
-            let found: Vec<_> = found.map(|(mark, _)| mark.found.clone()).collect();
-            if found.is_empty() {
-                return None;
-            }
-            let area = div().id(index).absolute().left(left - text.left()).top(top - text.top()).w(right - left);
-            // The mouse can go into it, because a very long message must be scrolled.
-            let hint = move |_: &mut Window, cx: &mut App| cx.new(|_| Hint(found.clone())).into();
-            Some(area.h(line_height).hoverable_tooltip(hint))
-        };
-        let places: Vec<_> = edges.windows(2).enumerate().filter_map(area).collect();
-        // What is scrolled out of the text sideways must not say anything.
-        let mut places = div().size_full().relative().overflow_hidden().children(places).into_any_element();
-        places.prepaint_as_root(text.origin, text.size.into(), window, cx);
-        places
-    };
-    canvas(prepare, |_, mut places, window, cx| places.paint(window, cx)).absolute().size_full()
-}
-
 impl Editor {
     /// Forgets what the tools have said about the document.
     pub(crate) fn forget_problems(&mut self) {
@@ -303,7 +253,7 @@ impl Editor {
     }
 
     /// The problems that a caret is in or beside.
-    fn problems_at(&self, caret: usize) -> Vec<Rc<Diagnostic>> {
+    pub(crate) fn problems_at(&self, caret: usize) -> Vec<Rc<Diagnostic>> {
         let touches = |mark: &&Mark| mark.range.start <= caret && caret <= mark.range.end;
         self.marks.iter().filter(touches).map(|mark| mark.found.clone()).collect()
     }
@@ -319,7 +269,8 @@ impl Workspace {
         if found.is_empty() {
             return self.note(spot, "There is no problem here.".into(), cx);
         }
-        self.popup = Some(Popup::new(spot, caret, Content::Problems(found)));
+        let known = Known { problems: found, documentation: None, by_mouse: false };
+        self.popup = Some(Popup::new(spot, caret, Content::Known(known)));
         cx.notify();
     }
 }

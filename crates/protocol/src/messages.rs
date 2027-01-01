@@ -314,6 +314,8 @@ pub enum Response {
     /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
     /// read the code: most do not say which.
     Edits(Vec<TextEdit>),
+    /// What a language server says about a name, without the marks that only a program needs. It is empty if the server knows nothing.
+    Documentation(String),
     /// The edits that rename something.
     Rename {
         /// The edits, file by file.
@@ -676,6 +678,8 @@ pub enum LanguageAsk {
         /// Whether it is made of spaces, and not of a tab.
         spaces: bool,
     },
+    /// What is known about this name, such as its type and its documentation? Answered with `Documentation`.
+    Hover,
 }
 
 /// Replaces the text between two points. It is [`text::Edit`] in a language server's units.
@@ -1023,6 +1027,9 @@ pub fn cargo_group(group: &str) -> &str {
     group.split_once(" · lib ").map_or(group, |(package, _)| &group[..package.len() + " · lib".len()])
 }
 
+/// The longest name the editor can ask Node to run alone, counted in UTF-16 code units.
+pub const LONGEST_NODE_NAME: usize = 1000;
+
 /// Which tests are to run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestScope {
@@ -1047,11 +1054,11 @@ pub enum TestScope {
         /// Exact names, never a filter that matches other tests too.
         names: Vec<String>,
     },
-    /// What has a name in a file: a class, a test with all its cases, or one of the cases.
+    /// What has a name in a file: a class or suite, a test with all its cases, or one of the cases.
     Named {
         /// The path of the file.
         path: String,
-        /// The name as in [`TestResult::name`].
+        /// The name for the runner. Node joins suite and test names with a space, even when a name contains ` > `.
         name: String,
     },
 }
@@ -1059,6 +1066,8 @@ pub enum TestScope {
 /// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestNews {
+    /// Node reported the source of a test but no calling file. A row cannot narrow this run.
+    UnknownCaller,
     /// So many tests will run. If this comes several times, the numbers add up. With Cargo, each comes only together with its results.
     Found(u32),
     /// One of them is over.
@@ -1074,8 +1083,18 @@ pub enum TestNews {
 pub struct TestResult {
     /// What it belongs to: the path of a file, or a package and its target.
     pub group: String,
-    /// Its name in there. It is empty if this is about the whole group. A name of more than 1000 characters has lost its middle.
+    /// Its name in there. It is empty if this is about the whole group. Long names can be shortened.
     pub name: String,
+    /// Node replaced an unpaired surrogate for display. This spelling cannot select the test again.
+    #[serde(default)]
+    pub name_repaired: bool,
+    /// A Node suite can fail as expected just like a test, but a passing suite reports only its children.
+    #[serde(default)]
+    pub is_suite: bool,
+    /// Byte offsets where the names of enclosing Node suites or tests short enough to run alone end, outermost first.
+    /// A name can contain ` > ` itself.
+    #[serde(default)]
+    pub around: Vec<u32>,
     /// How it ended.
     pub outcome: TestOutcome,
     /// How long it took.

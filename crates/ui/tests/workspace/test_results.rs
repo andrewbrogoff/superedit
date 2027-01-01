@@ -30,6 +30,9 @@ pub fn result(file: &str, name: &str, outcome: TestOutcome, message: &str) -> Te
     TestNews::Result(TestResult {
         group,
         name: name.into(),
+        name_repaired: false,
+        is_suite: false,
+        around: Vec::new(),
         outcome,
         microseconds: 12_345,
         message: message.into(),
@@ -88,6 +91,9 @@ fn the_list_fills_while_the_tests_run() {
     let whole = TestResult {
         group: "package (lib)".into(),
         name: String::new(),
+        name_repaired: false,
+        is_suite: false,
+        around: Vec::new(),
         outcome: TestOutcome::Unreadable,
         microseconds: 1_500_000,
         message: String::new(),
@@ -415,7 +421,20 @@ fn with_cargo() -> (Fake, Screen) {
 
 fn of_cargo(group: &str, name: &str, outcome: TestOutcome, message: &str) -> [TestNews; 2] {
     let (group, name, message) = (group.into(), name.into(), message.into());
-    [TestNews::Found(1), TestNews::Result(TestResult { group, name, outcome, microseconds: 0, message, place: None })]
+    [
+        TestNews::Found(1),
+        TestNews::Result(TestResult {
+            group,
+            name,
+            name_repaired: false,
+            is_suite: false,
+            around: Vec::new(),
+            outcome,
+            microseconds: 0,
+            message,
+            place: None,
+        }),
+    ]
 }
 
 /// Cargo tells of tests only when they are over, and neither how long each took nor where it is.
@@ -449,6 +468,26 @@ fn the_list_of_cargo_promises_no_more_than_it_tells() {
     run_all(&fake, &mut screen, news, Some(101));
     assert!(!screen.sees(notice), "it was about the last run");
     assert!(screen.sees("why:1 failed, 1 passed after 3.2 s") && screen.sees("cross before all"));
+}
+
+#[test]
+fn running_a_partial_cargo_group_again_keeps_the_same_tests() {
+    use crate::test_signs::{HERE, asked_of, ends};
+    use protocol::{TestRunner, TestScope};
+
+    let (fake, mut screen) = with_cargo();
+    let [_, right] = of_cargo("first · lib first", "right", TestOutcome::Passed, "");
+    screen.press(RUN);
+    assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), TestScope::All);
+    ends(&fake, &mut screen, vec![right.clone()]);
+    let one = TestScope::Cargo { features: vec![], group: "first · lib".into(), names: vec!["right".into()] };
+    screen.click("test:right: passed").press(HERE);
+    assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), one);
+    ends(&fake, &mut screen, vec![right]);
+    screen.click("test:first · lib first: 1 passed").press(HERE);
+    assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), one);
+    ends(&fake, &mut screen, vec![]);
+    assert!(screen.sees("why:No tests ran, exit code 0 after 0.0 s · right"));
 }
 
 #[test]

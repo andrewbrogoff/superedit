@@ -461,6 +461,39 @@ fn large_project(language: &Language) {
     language.rename_changes(&mut editor, "bar", 0..100);
 }
 
+/// What a function of the user's own is for stands in a comment above it, or in its first line.
+fn documentation(language: &Language) {
+    const DOCSTRING: &str = "Counts the *sheep*.\n---------------------------------------------\nAnd their lambs.";
+    let documented = match language.command {
+        "ty server" => &format!("def foo() -> int:\n    \"\"\"{DOCSTRING}\"\"\"\n    return 1\n"),
+        "tsc --lsp --stdio" => "/** Counts the *sheep*. */\nexport function foo() { return 1 }\n",
+        CLANGD => "/// Counts the *sheep*.\nint foo() { return 1; }\n",
+        "zls" => "/// Counts the *sheep*.\npub fn foo() void {}\n",
+        _ => "/// Counts the *sheep*.\npub fn foo() {}\n",
+    };
+    let mut editor = language.start(0);
+    editor.type_text(language.definition, documented);
+    let end = Instant::now() + LIMIT;
+    let mut say = |word: &str| loop {
+        match editor.ask(language.definition, word, LanguageAsk::Hover) {
+            Ok(Response::Documentation(text)) => return text,
+            Err(Failure::Failed(reason)) if reason.contains("still loading") && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let text = say("foo");
+    assert!(text.contains("foo()") && text.contains("Counts the *sheep*."), "{text}");
+    assert!(!text.contains("```"), "{text}");
+    if language.command == "ty server" {
+        assert!(text.contains(DOCSTRING), "{text}");
+    } else {
+        assert!(!text.contains("---"), "{text}");
+    }
+    assert_eq!(say("\n"), "");
+}
+
 /// Makes one test for each server, so that they run at the same time and a failure names the server.
 macro_rules! for_all_servers {
     ($($check:ident)*) => { $(
@@ -473,7 +506,7 @@ macro_rules! for_all_servers {
         }
     )* };
 }
-for_all_servers!(script changes_on_disk many_changes_at_once unsaved_tabs large_project);
+for_all_servers!(script documentation changes_on_disk many_changes_at_once unsaved_tabs large_project);
 
 /// The user need not know that rust-analyzer is still loading the project.
 #[test]

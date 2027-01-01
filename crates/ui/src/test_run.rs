@@ -7,16 +7,19 @@
 use crate::debugger::{Started, State};
 use crate::document::name_of;
 use crate::editor::Editor;
+use crate::file_commands::destination;
 use crate::highlight::Language;
 use crate::keys::RunAllTests;
-use crate::test_results::TestResults;
+use crate::test_results::{Lines, NODE, TestResults};
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
-use gpui::{Context, Entity, Window};
-use protocol::{Stamp, TestOutcome, TestRunner, TestScope};
+use gpui::{Context, Entity, EntityId, Window};
+use protocol::{Stamp, TestOutcome, TestResult, TestRunner, TestScope};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod html_report;
@@ -27,10 +30,15 @@ const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Node, "JavaScript: node --test"),
 ];
 
-pub(crate) const NO_TEST: &str =
-    "There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
+pub(crate) const NO_TEST: &str = "There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. \
+     Shift+F10 runs all tests.";
+
+pub(crate) const NOT_OF_NODE: &str = "This file does not import node:test. superedit runs only Node’s own test runner.";
 
 pub(crate) const NOT_READ: &str = "This file is still being read. Try again.";
+
+/// The user is asked whether to run the file instead.
+pub(crate) const NAMELESS: &str = "This test cannot run alone.";
 
 pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
 
@@ -48,17 +56,69 @@ const NOT_OURS: [&str; 10] = [
     "coverage.lcov",
 ];
 
-/// A Rust module and a function can share a name. Keep the choice even for Run again.
-#[derive(Clone)]
+const ONLY_OTHERS: &str = "This test did not run, only others in this file with the same name.";
+
+/// Run again needs the original Node suite boundaries and the distinction between a Rust module and a function.
+#[derive(Clone, PartialEq)]
 pub(crate) struct TestSelection {
     pub scope: TestScope,
     pub is_module: bool,
+    pub around: Vec<u32>,
+    /// A suite has no place. A test whose line was lost must never match another declaration.
+    pub place: Option<(String, Option<u32>)>,
+    /// The watcher may report a replacement while the rerun is waiting for a reply.
+    pub replaced: Option<Rc<Cell<bool>>>,
 }
 
 impl From<TestScope> for TestSelection {
     fn from(scope: TestScope) -> Self {
-        Self { scope, is_module: false }
+        Self { scope, is_module: false, around: Vec::new(), place: None, replaced: None }
     }
+}
+
+impl TestSelection {
+    /// Only the actual suite boundaries become spaces in Node's filter.
+    pub fn for_runner(&self) -> TestScope {
+        let mut scope = self.scope.clone();
+        // Keep an overlong name intact so the backend refuses it even if removing separators would make it fit.
+        if let TestScope::Named { name, .. } = &mut scope
+            && !self.around.is_empty()
+            && name.encode_utf16().count() <= protocol::LONGEST_NODE_NAME
+        {
+            for &end in self.around.iter().rev() {
+                let start = end as usize;
+                if name.get(start..).is_some_and(|rest| rest.starts_with(NODE)) {
+                    name.replace_range(start..start + NODE.len(), " ");
+                }
+            }
+        }
+        scope
+    }
+
+    /// Node can run other declarations with the same name. A passing suite has no result of its own.
+    pub fn includes(&self, result: &TestResult) -> bool {
+        let TestScope::Named { path, name } = &self.scope else { return false };
+        if *path != result.group || !result.around.starts_with(&self.around) {
+            return false;
+        }
+        if *name == result.name {
+            return self.around == result.around
+                && self
+                    .place
+                    .as_ref()
+                    .zip(result.place.as_ref())
+                    .is_some_and(|((file, line), (reported, at))| file == reported && *line == Some(*at));
+        }
+        result.name.starts_with(name) && result.around.get(self.around.len()) == Some(&(name.len() as u32))
+    }
+}
+
+/// What was chosen before asking about unsaved text or stopping a previous run.
+struct Choice {
+    runner: TestRunner,
+    selected: TestSelection,
+    since: usize,
+    origin: Option<(Entity<Editor>, u64)>,
 }
 
 /// A question belongs to this report, which can outlive the debugger run that asked it.
@@ -73,6 +133,8 @@ pub(crate) struct TestRun {
     /// What was asked for, and its name for the user.
     pub selected: TestSelection,
     pub features: Vec<String>,
+    /// The editor and text that the chosen Node line belongs to, until the last save finishes.
+    pub origin: Option<(Entity<Editor>, u64)>,
     pub rust: HashMap<String, RustTests>,
     pub what: String,
     pub started: Instant,
@@ -86,17 +148,62 @@ pub(crate) struct TestRun {
     pub how: String,
     /// Whether they ended by themselves and the tool has not told everything.
     is_cut_off: bool,
-    /// The files at the start.
+    /// The last file stamps we saw. A later change stays in `changed` even if another save restores the text.
     pub files: Started,
+    /// First read after launch. A matching watcher notice can still be the change we missed.
+    pub first_reads: HashMap<String, Rc<Cell<bool>>>,
     /// Why the result says nothing about the project as it is now.
     outdated: Option<String>,
-    /// What was directly in the open folder at the start.
+    /// Top-level names seen at launch or added by later moves.
     names: BTreeSet<String>,
     /// The files of the project whose text is another one than the tests have read, or may be.
     pub changed: HashSet<String>,
+    /// After a gap in file watching, a closed file can have changed without leaving a name here.
+    pub missed_changes: bool,
+    /// The state Node read in each open editor. Reopening a file gives it a new editor.
+    pub node_states: HashMap<EntityId, u64>,
 }
 
 impl TestRun {
+    /// A later deletion of this name matters, even if it was absent at launch.
+    pub fn remember_name(&mut self, inside: &str) {
+        if let Some(top) = Path::new(inside).iter().next().and_then(OsStr::to_str) {
+            self.names.insert(top.into());
+        }
+    }
+
+    /// The report uses the launch names. Stamps and later edits follow the files even when their tabs are closed.
+    pub fn follow_move(&mut self, from: &str, to: &str) {
+        let changed: Vec<_> = self.changed.iter().filter_map(|path| destination(path, from, to)).collect();
+        // The watcher can report the new name first. Keep a different stamp and the change it records together.
+        self.changed.retain(|path| {
+            let Some(old) = destination(path, to, from) else { return true };
+            self.files.files.get(path).is_some_and(|stamp| self.files.is_same(&old, *stamp) != Some(true))
+        });
+        let stamps = &mut self.files.files;
+        stamps.retain(|path, _| !Path::new(path).starts_with(to) || self.changed.contains(path));
+        for (path, stamp) in std::mem::take(stamps) {
+            if let Some(new) = destination(&path, from, to) {
+                stamps.entry(new).or_insert(stamp);
+            } else {
+                stamps.insert(path, stamp);
+            }
+        }
+        self.changed.extend(changed);
+        self.first_reads.retain(|path, _| !Path::new(path).starts_with(from));
+    }
+
+    pub fn lose_line(&mut self) {
+        self.origin = None;
+        if let Some((_, line)) = &mut self.selected.place {
+            *line = None;
+        }
+    }
+
+    pub fn may_have_changed(&self, path: &str) -> bool {
+        self.missed_changes || self.changed.contains(path)
+    }
+
     /// Must be called when they have ended by themselves. Returns how.
     pub fn end(&mut self, exit: Option<i32>, now: Instant) -> String {
         self.exit = exit;
@@ -106,14 +213,14 @@ impl TestRun {
         if results.count() > 0 {
             parts.push(results.sum());
         } else if results.is_whole() {
-            parts.push(
-                if self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All {
-                    "no tests ran"
-                } else {
-                    "no tests found"
-                }
-                .into(),
-            );
+            parts.push("no tests found".into());
+        }
+        let is_part = self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All;
+        if (is_part || matches!(self.selected.scope, TestScope::Named { .. }))
+            && results.is_whole()
+            && results.count() == results.count_with(TestOutcome::NoTests)
+        {
+            parts = vec!["no tests ran".into()];
         }
         if results.missing() > 0 {
             parts.push(format!("{} without a result", results.missing()));
@@ -128,10 +235,30 @@ impl TestRun {
         format!("{how} after {}", in_words(now.duration_since(self.started)))
     }
 
-    /// Whether all is well: the tool has told everything and says so too, and at least one test has passed.
+    /// Whether all is well: the tool has told everything and says so too, and at least one test has passed that was asked for.
     pub fn has_passed(&self) -> bool {
         let results = &self.results;
-        self.exit == Some(0) && results.is_whole() && !results.has_failures() && results.has_passed_one()
+        let is_good = self.exit == Some(0) && results.is_whole() && !results.has_failures();
+        let has_passed = match &self.selected.scope {
+            TestScope::Named { .. } if self.runner == TestRunner::Node => {
+                results.has_one_passed(self.selected.place.is_some())
+            }
+            _ => results.count_with(TestOutcome::Passed) > 0,
+        };
+        is_good && has_passed
+    }
+
+    /// What to say if tests ran that were not asked for. Node takes all that have the name, also in a suite with another one around it.
+    fn others(&self) -> Option<&'static str> {
+        let TestScope::Named { .. } = &self.selected.scope else { return None };
+        if matches!(self.selected.place, Some((_, None))) {
+            return Some("The test could not be traced through the edits. Run it again from the file.");
+        }
+        self.results.other_tests.then_some(if !self.results.has_selected() {
+            ONLY_OTHERS
+        } else {
+            "Others in this file with the same name ran too."
+        })
     }
 
     /// What was asked for, to stand behind the result, so that nobody takes a part of the tests for all.
@@ -139,15 +266,16 @@ impl TestRun {
         if self.selected.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
     }
 
-    /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in a line can be this
-    /// one. `None` if that is not known, or its file has changed.
-    pub fn became(&self, test: &TestScope, is_here: impl Fn(u32) -> bool) -> Option<(TestOutcome, String)> {
+    /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in some lines
+    /// can be this one. `None` if that is not known, or its file has changed.
+    pub fn became(&self, test: &TestScope, is_here: impl Fn(Lines, Lines) -> bool) -> Option<(TestOutcome, String)> {
         let TestScope::Named { path, name } = test else { return None };
         let had_all_to_run = match &self.selected.scope {
             TestScope::All | TestScope::File(_) => true,
             TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => false,
             TestScope::Named { name: asked, .. } => {
-                name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+                let rest = name.strip_prefix(asked.as_str());
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(self.results.separator))
             }
         };
         self.results.became(path, name, is_here, had_all_to_run).filter(|_| !self.changed.contains(path))
@@ -202,7 +330,8 @@ impl TestRun {
             "These are not all results. The output may say why."
         };
         let cut_off = self.is_cut_off.then(|| cut_off.into());
-        [outdated, cut_off, left_out, uncounted, cargo].into_iter().flatten().collect()
+        let others = self.others().filter(|_| !self.how.is_empty()).map(String::from);
+        [outdated, cut_off, others, left_out, uncounted, cargo].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
@@ -319,30 +448,28 @@ impl Workspace {
         let unsaved = documents.filter(|document| document.is_unsaved() && !document.is_being_saved());
         let unsaved: Vec<_> =
             unsaved.filter_map(|document| document.path()).map(|path| self.path_inside(path)).collect();
+        let origin = selected.place.as_ref().and_then(|(path, _)| {
+            let editor = &self.editors[self.position(path, cx)?];
+            Some((editor.clone(), editor.update(cx, |editor, _| editor.remember_state())))
+        });
+        let choice = Choice { runner, selected, since, origin };
         let question = match &unsaved[..] {
-            [] => return self.start_tests(runner, selected, Vec::new(), since, window, cx),
+            [] => return self.start_tests(choice, Vec::new(), window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
         let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
         let answers = ["Save all and run", "Run saved files", "Cancel"];
         self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
-            0 => workspace.start_tests(runner, selected, Vec::new(), since, window, cx),
-            1 => workspace.start_tests(runner, selected, unsaved, since, window, cx),
+            0 => workspace.start_tests(choice, Vec::new(), window, cx),
+            1 => workspace.start_tests(choice, unsaved, window, cx),
             _ => {}
         });
     }
 
     /// Saves everything first, unless some files are to be left out.
-    fn start_tests(
-        &mut self,
-        runner: TestRunner,
-        selected: TestSelection,
-        left_out: Vec<String>,
-        since: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_tests(&mut self, choice: Choice, left_out: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Choice { runner, selected, since, origin } = choice;
         let what = self.name_of_tests(&selected.scope);
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
@@ -350,24 +477,38 @@ impl Workspace {
             workspace.test_panel.at_launch = 0;
             let names = workspace.tree.names().map(String::from).collect();
             workspace.debugger.is_testing = true;
-            workspace.debugger.tests = Some(TestRun {
+            // A closed file can be run again by name even after a whole-project run.
+            let (changed, missed_changes, files, first_reads) = match workspace.debugger.tests.take() {
+                Some(old) => (old.changed, old.missed_changes, old.files, old.first_reads),
+                None => (HashSet::new(), false, Started::nothing(), HashMap::new()),
+            };
+            let mut tests = TestRun {
                 runner,
                 selected,
                 features: Vec::new(),
+                origin,
                 rust: HashMap::new(),
                 what,
                 started,
                 left_out,
                 command: None,
                 exit: None,
-                results: TestResults::default(),
+                results: TestResults::new(runner),
                 how: String::new(),
                 is_cut_off: false,
-                files: Started::nothing(),
+                files,
+                first_reads,
                 outdated: None,
                 names,
-                changed: HashSet::new(),
-            });
+                changed,
+                missed_changes,
+                node_states: HashMap::new(),
+            };
+            // The save that closed the tab behind a question may no longer be the last change to its file.
+            if tests.origin.as_ref().is_some_and(|(editor, _)| !workspace.editors.contains(editor)) {
+                tests.lose_line();
+            }
+            workspace.debugger.tests = Some(tests);
             workspace.forget_chosen_test();
         };
         self.start_chosen(choose, window, cx);
@@ -395,20 +536,28 @@ impl Workspace {
             return;
         }
         self.match_rust_tests(None, cx);
-        if self.tools.has_stopped(FILE_WATCHER) {
-            self.watcher_has_stopped(cx);
-        }
         // The user can have typed something while the files were being saved.
         for editor in self.editors.clone() {
             self.look_at_edit(&editor, cx);
+        }
+        if self.tools.has_stopped(FILE_WATCHER) {
+            self.watcher_has_stopped(cx);
         }
     }
 
     /// Must be called after each edit. The tests never saw the text of a file that was left out, so there only a save counts.
     pub(crate) fn look_at_edit(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let document = &editor.read(cx).document;
-        let Some(path) = document.path().filter(|_| document.is_unsaved()) else { return };
-        self.debugger.tests.iter_mut().for_each(|tests| _ = tests.changed.insert(path.into()));
+        let Some(path) = document.path() else { return };
+        let Some(tests) = &mut self.debugger.tests else { return };
+        // A failed test can be opened for the first time from its result row.
+        if tests.runner == TestRunner::Node && !tests.may_have_changed(path) && document.conflict().is_none() {
+            tests.node_states.entry(editor.entity_id()).or_insert(document.saved_state());
+        }
+        if !document.is_unsaved() {
+            return;
+        }
+        tests.changed.insert(path.into());
         let path = self.path_inside(path);
         if !self.debugger.tests.as_ref().is_some_and(|tests| tests.left_out.contains(&path)) {
             self.tests_are_outdated(&format!("{path} has changed since the start."), cx);
@@ -416,30 +565,94 @@ impl Workspace {
     }
 
     pub(crate) fn watcher_has_stopped(&mut self, cx: &mut Context<Self>) {
+        self.missed_test_changes(cx);
         self.tests_are_outdated("the file watcher may miss changes.", cx);
+    }
+
+    pub(crate) fn test_watcher_gap(&mut self, cx: &mut Context<Self>) {
+        self.missed_test_changes(cx);
+        self.tests_are_outdated("some changes may have been missed.", cx);
+    }
+
+    pub(crate) fn missed_test_changes(&mut self, cx: &Context<Self>) {
+        if let Some(tests) = &mut self.debugger.tests {
+            tests.missed_changes = true;
+            tests.files.files.clear();
+            for editor in &self.editors {
+                if editor.read(cx).document.path().is_some_and(|path| tests.first_reads.contains_key(path)) {
+                    tests.node_states.remove(&editor.entity_id());
+                }
+            }
+            for (_, replaced) in tests.first_reads.drain() {
+                replaced.set(true);
+            }
+        }
+    }
+
+    /// The editor kept for a pending run no longer knows what is in its file.
+    pub(crate) fn forget_test_line(&mut self, path: &str) {
+        if let Some(tests) = &mut self.debugger.tests
+            && tests.origin.is_some()
+            && let Some((file, _)) = &tests.selected.place
+        {
+            let mut current = file.clone();
+            self.test_panel.follow_moves(&mut current);
+            if path == current {
+                tests.lose_line();
+            }
+        }
+    }
+
+    /// A first read can beat the watcher. It supplies a stamp but cannot prove the file was unchanged at launch.
+    /// A write, rename or rerun before that notice can hide the earlier change.
+    pub(crate) fn read_for_tests(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        let Some(tests) = &mut self.debugger.tests else { return };
+        if tests.origin.is_some() || tests.files.is_same(path, stamp) == Some(false) {
+            self.look_at_tests(path, stamp, cx);
+        } else if tests.files.files.insert(path.into(), stamp).is_none() {
+            tests.first_reads.entry(path.into()).or_default();
+        }
     }
 
     /// Must be called for each file that has changed on disk.
     pub(crate) fn look_at_tests(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        // Open tabs read the change and can follow it through the text. A closed one only knows its own last save.
+        if let Some((editor, _)) = self.debugger.tests.as_ref().and_then(|tests| tests.origin.as_ref())
+            && !self.editors.contains(editor)
+            && !editor.read(cx).document.knows(stamp)
+        {
+            self.forget_test_line(path);
+        }
         let inside = self.path_inside(path);
         // Tests can read files created while we save or wait for rust-analyzer. Remember their top-level names.
         if let Some(tests) = &mut self.debugger.tests
             && self.debugger.is_testing
             && matches!(self.debugger.state, State::Saving | State::Checking(_))
             && stamp.is_some()
-            && let Some(top) = Path::new(&inside).iter().next().and_then(OsStr::to_str)
         {
-            tests.names.insert(top.into());
+            tests.remember_name(&inside);
         }
         let is_over = !self.debugger.is_testing || !self.debugger.is_active();
-        if let Some(tests) = &mut self.debugger.tests
-            // News of what was saved for the tests comes only after their start.
-            && tests.files.is_same(path, stamp) != Some(true)
-            && !tests.may_ignore(Path::new(&inside), stamp, is_over)
-        {
-            tests.changed.insert(path.into());
-            self.tests_are_outdated(&format!("{inside} has changed since the start."), cx);
+        let Some(tests) = &mut self.debugger.tests else { return };
+        let first = tests.first_reads.remove(path);
+        if tests.files.is_same(path, stamp) == Some(true) {
+            let Some(replaced) = first else { return }; // An echo of a known version.
+            // The user may already have edited the replacement before the watcher caught up.
+            replaced.set(true);
+            if let Some(editor) = self.editors.iter().find(|editor| editor.read(cx).document.path() == Some(path)) {
+                tests.node_states.remove(&editor.entity_id());
+            }
         }
+        if tests.may_ignore(Path::new(&inside), stamp, is_over) {
+            return;
+        }
+        if stamp.is_some() {
+            tests.files.files.insert(path.into(), stamp);
+        } else {
+            tests.files.files.remove(path);
+        }
+        tests.changed.insert(path.into());
+        self.tests_are_outdated(&format!("{inside} has changed since the start."), cx);
     }
 
     /// The result says nothing any more about the project as it is now, if there are tests that were started.

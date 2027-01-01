@@ -41,6 +41,7 @@ impl Screen {
         let window =
             cx.open_window(size(px(2000.0), px(600.0)), |window, cx| Workspace::new(connect, state_dir, window, cx));
         let workspace = window.root(&mut cx).unwrap();
+        workspace.update(&mut cx, |workspace, _| workspace.mouse_is_here = |_| true);
         let screen = Self { cx: VisualTestContext::from_window(window.into(), &cx), workspace };
         screen.cx.run_until_parked();
         screen
@@ -188,6 +189,12 @@ impl Screen {
     pub fn drawn_fields(&mut self) -> Vec<[String; 3]> {
         let nodes = self.told(["role", "label", "value"]).into_iter();
         nodes.filter(|[role, ..]| role.contains("TextInput") || role == "Terminal").collect()
+    }
+
+    /// The documentation in the small window, if there is some.
+    pub fn documentation(&mut self) -> Option<String> {
+        let mut fields = self.fields().into_iter();
+        fields.find(|[_, name, _]| name == "Documentation").map(|[.., text]| text)
     }
 
     /// What a screen reader says for each tab.
@@ -355,6 +362,7 @@ fn on_mac(key: &str) -> String {
         "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),
         "ctrl-shift-f10" => "ctrl-shift-r".into(),
+        "ctrl-q" => "f1".into(),
         "f3" => "cmd-g".into(),
         "shift-f3" => "cmd-shift-g".into(),
         "alt-c" | "alt-w" | "alt-x" => format!("cmd-{key}"),
