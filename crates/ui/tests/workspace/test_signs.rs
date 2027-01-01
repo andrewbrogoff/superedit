@@ -1223,13 +1223,16 @@ fn two_unknown_rust_names_still_give_one_file_sign() {
     let source = format!("#[test] fn {name}() {{}} mod {name} {{\n#[test] fn inside() {{}}\n}}");
     let (fake, mut screen) = open("lib.rs", &source);
     assert!(!screen.sees("button:Run ::inside"));
+    let before = signs(&mut screen);
     screen.click("button:Run lib.rs").click("button:Run the whole file");
     fake.work(&mut screen);
     assert!(screen.sees("why:Waiting for rust-analyzer… · lib.rs"));
     let child = format!("{name}::inside");
-    let passed = rust_result(&child, TestOutcome::Passed);
-    pass_rust_tests(&fake, &mut screen, &[(child, 1)], vec![passed]);
+    // Cargo can report an outcome for a child even when the editor cannot name its module.
+    let failed = rust_result(&child, TestOutcome::Failed);
+    pass_rust_tests(&fake, &mut screen, &[(child, 1)], vec![failed]);
     assert!(screen.sees("button:Run lib.rs"));
+    assert_eq!(signs(&mut screen), before);
 }
 
 #[test]
