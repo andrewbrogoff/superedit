@@ -219,14 +219,11 @@ fn what_the_mouse_selects_is_copied() {
     story.screen.cx.simulate_click(from, Modifiers::shift());
     story.screen.cx.simulate_click(to, Modifiers::shift());
     assert_eq!(story.copied(id), "two-three\n  fo", "the first one begins it");
-    story.drag(from, to);
-    assert_eq!(story.copied(id), "two-three\n  fo");
     story.drag(from + point(CELL.width * 0.5, px(0.0)), to + point(CELL.width * 0.5, px(0.0)));
     assert_eq!(story.copied(id), "wo-three\n  fou", "from the right half of a cell to that of another");
     story.drag(from, to);
-    let modifiers = Modifiers::shift();
     let position = story.cell(2, 2);
-    story.screen.cx.simulate_click(position, modifiers);
+    story.screen.cx.simulate_click(position, Modifiers::shift());
     assert_eq!(story.copied(id), "two-three\n  four\nfi");
     story.screen.click_again(from, 1).click_again(from, 2);
     assert_eq!(story.copied(id), "two-three");
@@ -236,11 +233,14 @@ fn what_the_mouse_selects_is_copied() {
     story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
     assert_eq!(story.copied(id), "before", "a click selects nothing");
     assert_eq!(story.typed(id), "", "the program gets none of it");
-    // The right and the middle button select nothing.
-    story.screen.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::none());
-    story.screen.cx.simulate_mouse_move(to, MouseButton::Right, Modifiers::none());
-    story.screen.cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
-    assert_eq!(story.copied(id), "before");
+    let (mouse, modifiers) = (&mut story.screen.cx, Modifiers::none());
+    mouse.simulate_mouse_down(from, MouseButton::Left, modifiers);
+    mouse.simulate_mouse_down(from, MouseButton::Right, modifiers);
+    mouse.simulate_mouse_move(from, MouseButton::Right, modifiers);
+    mouse.simulate_mouse_up(from, MouseButton::Right, modifiers);
+    mouse.simulate_mouse_move(to, MouseButton::Left, modifiers);
+    mouse.simulate_mouse_up(to, MouseButton::Left, modifiers);
+    assert_eq!(story.copied(id), "two-three\n  fo");
     let margin = point(story.screen.cx.debug_bounds("terminal").unwrap().right() - px(7.0), from.y);
     story.drag(margin, from);
     assert_eq!(story.copied(id), "two-three", "without older rows the scrollbar takes no clicks");

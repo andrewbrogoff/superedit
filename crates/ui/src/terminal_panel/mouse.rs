@@ -8,8 +8,8 @@ use crate::mouse::{SCROLL_INTERVAL, beyond};
 use crate::terminal::{Picture, Screen, Scroll, TermMode};
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClipboardItem, Context, Entity, Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, Task, Window, px,
+    App, ClipboardItem, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window, px,
 };
 use std::mem::replace;
 use std::sync::Arc;
@@ -200,7 +200,7 @@ impl Workspace {
 pub(super) fn follow_mouse(workspace: &Entity<Workspace>, picture: Arc<Picture>, window: &mut Window) {
     let on_move = workspace.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-        if phase.bubble() {
+        if phase.bubble() && matches!(event.pressed_button, None | Some(MouseButton::Left)) {
             on_move.update(cx, |workspace, _| {
                 if !event.dragging() {
                     workspace.terminals.drag = None; // The button may have been released where this window could not see it.
@@ -210,8 +210,8 @@ pub(super) fn follow_mouse(workspace: &Entity<Workspace>, picture: Arc<Picture>,
         }
     });
     let on_release = workspace.clone();
-    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-        if phase.bubble() {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        if phase.bubble() && event.button == MouseButton::Left {
             on_release.update(cx, |workspace, cx| workspace.release_mouse_in_terminal(cx));
         }
     });
