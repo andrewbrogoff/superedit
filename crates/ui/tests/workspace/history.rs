@@ -3,9 +3,10 @@
 use crate::buttons::hears;
 use crate::fake::{FOLDER, Fake, LARGE, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, OperatingSystem};
+use gpui::{Modifiers, MouseButton, OperatingSystem};
 use protocol::{Event, Failure, HistoryRequest, Request, ToBackend, ToolState};
 use std::mem::discriminant;
+use std::path::Path;
 use std::time::SystemTime;
 
 const MINUTE: u64 = 60;
@@ -327,10 +328,13 @@ fn without_trust_nothing_is_asked_and_a_button_asks_for_it() {
     fake.work(&mut screen);
     screen.double_click("tree:a.rs");
     fake.work(&mut screen);
+    screen.click("tree:a.rs").press("ctrl-shift-h");
+    sees(&mut screen, &["notice:The local history is off until you trust this folder."]);
+    sees_none(&mut screen, &["button:Leave out"]);
     screen.press("alt-9");
     settle(&fake, &mut screen);
     sees(&mut screen, &["history says:The local history is off until you trust this folder."]);
-    sees_none(&mut screen, &[FOOT]);
+    sees_none(&mut screen, &[FOOT, "button:Leave out…", "button:Clear history…"]);
     assert_eq!(questions(&fake), 0);
     screen.press("tab").press_button().click("button:Trust");
     settle(&fake, &mut screen);
@@ -839,4 +843,207 @@ fn a_long_list_draws_only_the_lines_in_view() {
     }
     sees(&mut screen, &["keyboard:2 h ago"]);
     sees_none(&mut screen, &["version:2 min ago"]);
+}
+
+/// What the local history was told to leave out, take in or clear, in order.
+fn changes(fake: &Fake) -> Vec<HistoryRequest> {
+    fake.take_messages();
+    let change = |message: &ToBackend| match message {
+        ToBackend::Request { body: Request::History(change), .. } => {
+            matches!(change, HistoryRequest::LeaveOut { .. } | HistoryRequest::Clear { .. }).then(|| change.clone())
+        }
+        _ => None,
+    };
+    fake.state().received.iter().filter_map(change).collect()
+}
+
+fn leave(name: &str, leave: bool) -> HistoryRequest {
+    HistoryRequest::LeaveOut { path: path(name), leave }
+}
+
+const LEAVING_OUT: &str = "detail:Nothing new of it is recorded from now on, as long as it has this name. What was recorded \
+    before stays, also a secret in it. Only clearing the history removes that: it deletes all earlier versions and deleted \
+    files of the open folder, and cannot be taken back.";
+const CLEARING: &str = "detail:All earlier versions and deleted files that superedit keeps of this folder are deleted, in \
+    every window. This cannot be taken back. What is left out stays left out.";
+
+#[test]
+fn a_file_is_left_out_after_a_question_that_offers_to_clear_and_taken_in_again() {
+    let (fake, mut screen) = open(&KEPT);
+    sees(&mut screen, &["button:Leave out…", "button:Clear history…"]);
+    sees_none(&mut screen, &["button:Take in again"]);
+    screen.click("button:Leave out…");
+    let (only, both) = ("button:Leave out", "button:Leave out and clear history");
+    sees(&mut screen, &["question:Leave a.rs out of the local history?", LEAVING_OUT, only, both]);
+    // Its folder is the open one. Without that, nothing would be recorded.
+    sees_none(&mut screen, &["button:Leave out its folder"]);
+    screen.click("button:Cancel");
+    settle(&fake, &mut screen);
+    assert_eq!(changes(&fake), []);
+
+    // The backend can be busy with a large folder for a minute.
+    fake.state().history_waits = true;
+    screen.click("button:Leave out…").click(only);
+    sees(&mut screen, &["history says:Leaving out a.rs…"]);
+    sees_none(&mut screen, &["work:Leaving out a.rs…", "button:Take in again"]);
+    fake.state().history_waits = false;
+    settle(&fake, &mut screen);
+    assert_eq!(changes(&fake), [leave("a.rs", true)]);
+    // The past is still there, and the foot says what is left out.
+    let foot = format!("{FOOT} 0 MB used.");
+    sees(&mut screen, &["version:2 h ago", &foot, "history says:Left out:", "history says:a.rs"]);
+    assert!(hears(&mut screen, "Button").iter().any(|button| button["label"] == "Take in a.rs again"));
+
+    screen.press("tab tab tab").press_button();
+    sees(&mut screen, &["history says:Taking in a.rs again…"]);
+    settle(&fake, &mut screen);
+    assert_eq!(changes(&fake)[1..], [leave("a.rs", false)]);
+    sees_none(&mut screen, &["history says:Left out:", "history says:a.rs", "button:Take in again"]);
+    // The button is gone, and a key must not go to the text instead.
+    screen.press("down").press("x").shows(NOW);
+    sees(&mut screen, &["keyboard:2 h ago"]);
+
+    screen.click("button:Leave out…").click(both);
+    sees(&mut screen, &["history says:Clearing the local history…"]);
+    settle(&fake, &mut screen);
+    assert_eq!(changes(&fake)[2..], [HistoryRequest::Clear { leaving_out: Some(path("a.rs")) }]);
+    sees(&mut screen, &["history says:a.rs", "button:Take in again"]);
+    // The panel shows it all, so no other line does.
+    let left_out = "notice:a.rs is left out of the local history. The panel History can take it in again.";
+    sees_none(&mut screen, &["version:2 h ago", left_out, "notice:The local history was cleared. a.rs is left out."]);
+}
+
+#[test]
+fn a_row_of_the_tree_is_left_out_with_the_mouse_or_a_key_and_lines_say_how_it_went() {
+    let fake = Fake::with_files(&[("deep/er/a.rs", "a"), ("b.rs", "b")]);
+    let mut screen = fake.open(&empty_folder("history"));
+    screen.double_click("tree:deep");
+    fake.work(&mut screen);
+    let er = Path::new("deep").join("er").display().to_string();
+    fake.state().history_waits = true;
+    let place = screen.place("tree:er").unwrap();
+    screen.cx.simulate_mouse_down(place, MouseButton::Right, Modifiers::none());
+    screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
+    screen.click("command:Leave out of the history…");
+    sees(&mut screen, &[&format!("question:Leave {er} out of the local history?"), LEAVING_OUT]);
+    sees_none(&mut screen, &["button:Leave out its folder"]);
+    screen.press_button();
+    // The panel is not there to say it.
+    let work = format!("work:Leaving out {er}…");
+    sees(&mut screen, &[&work]);
+
+    // The first answer must not end what is said of the second.
+    screen.click("tree:b.rs").press("ctrl-shift-h");
+    sees(&mut screen, &["question:Leave b.rs out of the local history?"]);
+    screen.click("button:Leave out and clear history");
+    sees(&mut screen, &["work:Clearing the local history…"]);
+    fake.state().history_waits = false;
+    fake.state().history_says.push_back(Err(Failure::Failed("the disk is full".into())));
+    fake.take_messages();
+    assert!(fake.do_history_work());
+    screen.cx.run_until_parked();
+    let failure = format!("notice:{er} was not left out: the disk is full");
+    sees(&mut screen, &["work:Clearing the local history…", &failure]);
+    settle(&fake, &mut screen);
+    assert_eq!(changes(&fake), [leave("deep/er", true), HistoryRequest::Clear { leaving_out: Some(path("b.rs")) }]);
+    sees_none(&mut screen, &["work:Clearing the local history…"]);
+    sees(&mut screen, &["notice:The local history was cleared. b.rs is left out.", &failure]);
+
+    // A new try takes the old failure away.
+    screen.click("tree:er").press("ctrl-shift-h").press_button();
+    sees_none(&mut screen, &[&failure]);
+    settle(&fake, &mut screen);
+    let done = format!("notice:{er} is left out of the local history. The panel History can take it in again.");
+    sees(&mut screen, &[&done, "tree"]);
+    sees_none(&mut screen, &["notice:The local history was cleared. b.rs is left out."]);
+
+    // Without a file in front, the panel names them too.
+    screen.press("alt-9");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &["history says:b.rs", &format!("history says:{er}"), &format!("{FOOT} 0 MB used.")]);
+    sees_none(&mut screen, &["button:Leave out…"]);
+    // A narrow panel cuts a long name.
+    let name = screen.place(&format!("history says:{er}")).unwrap();
+    screen.cx.simulate_mouse_move(name, None, Modifiers::none());
+    screen.wait(600);
+    sees(&mut screen, &[&format!("tooltip:{er}")]);
+    screen.click("button:Take in again");
+    settle(&fake, &mut screen);
+    sees_none(&mut screen, &[&done]);
+}
+
+#[test]
+fn the_line_about_no_room_leads_to_the_panel_where_room_is_made() {
+    let fake = fake_with(&KEPT);
+    let mut screen = fake.open(&empty_folder("history"));
+    let hint = "No room for the local history of /project, because it has more than 100,000 files.".to_owned();
+    fake.say(
+        Event::Tool { name: "local history".into(), state: ToolState::Missing { hint: hint.clone() } },
+        &mut screen,
+    );
+    sees(&mut screen, &[&format!("notice:local history: {hint}")]);
+    sees_none(&mut screen, &["button:Clear history…"]);
+    // A second click must not hide it.
+    for _ in 0..2 {
+        screen.click("button:Show history");
+        settle(&fake, &mut screen);
+        sees(&mut screen, &["button:Clear history…"]);
+    }
+    // Any other trouble of the history has nothing that the panel could mend, and another tool has no place there.
+    let state = ToolState::Stopped { last_error: "Git has stopped".into() };
+    fake.say(Event::Tool { name: "local history".into(), state }, &mut screen);
+    fake.say(Event::Tool { name: "ty".into(), state: ToolState::Missing { hint } }, &mut screen);
+    sees_none(&mut screen, &["button:Show history"]);
+}
+
+#[test]
+fn the_folder_of_a_file_can_be_left_out() {
+    let fake = Fake::with_files(&[("deep/a.rs", "a")]);
+    let mut screen = fake.open(&empty_folder("history"));
+    screen.double_click("tree:deep");
+    fake.work(&mut screen);
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9");
+    let clear = |name| HistoryRequest::Clear { leaving_out: Some(path(name)) };
+    let answers = [
+        ("Leave out", leave("deep/a.rs", true)),
+        ("Leave out and clear history", clear("deep/a.rs")),
+        ("Leave out its folder", leave("deep", true)),
+        ("Leave out its folder and clear history", clear("deep")),
+    ];
+    for (answer, request) in answers {
+        screen.click("button:Leave out…").click(&format!("button:{answer}"));
+        settle(&fake, &mut screen);
+        assert_eq!(changes(&fake).last(), Some(&request));
+        // Once is enough.
+        sees_none(&mut screen, &["button:Leave out…"]);
+        screen.click("button:Take in again");
+        settle(&fake, &mut screen);
+    }
+    // Under "Deleted files", no file is chosen.
+    screen.click("button:Deleted files");
+    sees_none(&mut screen, &["button:Leave out…"]);
+}
+
+#[test]
+fn clearing_asks_first_and_says_if_it_failed() {
+    let (fake, mut screen) = open(&KEPT);
+    let folder = Path::new(FOLDER).file_name().unwrap().display();
+    screen.click("button:Clear history…");
+    sees(&mut screen, &[&format!("question:Clear the local history of {folder}?"), CLEARING]);
+    // Nothing brings it back, so Enter alone does not do it.
+    screen.press_button();
+    settle(&fake, &mut screen);
+    assert_eq!(changes(&fake), []);
+    // A secret must not be taken for gone while it is still there.
+    fake.state().history_says.push_back(Err(Failure::Failed("the disk is full".into())));
+    let failure = "notice:The local history was not cleared: the disk is full";
+    screen.click("button:Clear history…").click("button:Clear history");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &[failure, "version:2 h ago"]);
+    screen.click("button:Clear history…").click("button:Clear history");
+    settle(&fake, &mut screen);
+    sees_none(&mut screen, &[failure, "version:2 h ago"]);
+    assert_eq!(changes(&fake), [const { HistoryRequest::Clear { leaving_out: None } }; 2]);
 }

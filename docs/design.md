@@ -217,7 +217,7 @@ pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
-pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, PutBack { at: String, path: String } } // PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
+pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, PutBack { at: String, path: String }, LeaveOut { path: String, leave: bool }, Clear { leaving_out: Option<String> }, Kept } // PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
 pub enum Step { Continue, Over, Into, Out }
 pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
@@ -239,7 +239,8 @@ pub enum Response {
     Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
     Environment { used: Result<String, String>, offers: Vec<Offer> }, // used: a word for the bar, or why nothing can be used
-    Versions { versions: Vec<Version>, bytes: u64 },             // the newest first. bytes: what the whole history takes
+    Versions(Vec<Version>),                                      // the newest first
+    Kept { bytes: u64, left_out: Vec<String> },                  // what the whole history takes, and the paths that the user has left out
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },

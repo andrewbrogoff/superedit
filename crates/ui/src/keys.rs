@@ -47,7 +47,7 @@ actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
-actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash]);
+actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash, LeaveOut]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
 actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
@@ -157,6 +157,7 @@ pub fn bind_keys(cx: &mut App) {
     }
     bind_in(TREE, "shift-f6", Rename, cx);
     bind_in(TREE, if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" }, MoveToTrash, cx);
+    bind_in(TREE, "secondary-shift-h", LeaveOut, cx);
     bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
     bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);

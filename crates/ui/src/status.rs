@@ -31,6 +31,8 @@ impl Workspace {
         let starting = self.tools.starting().map(|names| news("work", format!("Loading {names}…")));
         let renaming = self.renaming.as_ref().map(|name| news("work", format!("Renaming {name}…")));
         let trashing = self.slow_trash(cx).map(|name| news("work", format!("Moving {name} to the trash…")));
+        // While its panel is shown, that says it.
+        let history = self.history.changing.clone().filter(|_| !self.history.is_shown).map(|text| news("work", text));
         let is_refused = |editor: &&Editor| editor.refused_breakpoints().contains(&editor.line_of(editor.lead().head));
         let refused = editor.filter(is_refused).map(|_| news("breakpoint", REFUSED.into()));
         let Choice { theme, mode } = choice(cx);
@@ -38,6 +40,7 @@ impl Workspace {
             .children(starting)
             .children(renaming)
             .children(trashing)
+            .children(history)
             .children(self.commit.news(cx).map(|text| news("work", text)))
             .children(refused)
             .children(editor.map(|editor| part("caret", editor.caret_position())))
