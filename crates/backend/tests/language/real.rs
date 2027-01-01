@@ -284,7 +284,7 @@ fn javascript_reports_type_errors_as_soon_as_the_user_adds_the_configuration() {
     fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true}}"#).unwrap();
     wait(&mut editor, None);
     fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true,"noCheck":true}}"#).unwrap();
-    wait(&mut editor, Some(Disabled(config.clone())));
+    wait(&mut editor, Some(Configure(config.clone())));
     fs::write(&config, r#"{"extends":"../base.json"}"#).unwrap();
     fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true}}"#).unwrap();
     wait(&mut editor, None);
@@ -301,5 +301,62 @@ fn javascript_reports_type_errors_as_soon_as_the_user_adds_the_configuration() {
         matches!(event, Event::Diagnostics { version: Some(2), items, unchecked_types: None, .. }
             if items.iter().any(|item| item.code.as_deref() == Some("2551")))
     });
+    editor.end();
+}
+
+/// A file with one mistake and without any types, as people write it. TypeScript must find the mistake and nothing else.
+/// An installed package declares `provided`.
+const PAGE: &str = "export const One = ({ name }) => <p>{name}</p>;\nprovided.toFixed();\nMath.flor(1);\n";
+
+/// The button must not promise a check that the new file then leaves out.
+#[test]
+fn a_new_javascript_configuration_is_only_offered_to_files_that_it_covers() {
+    use protocol::UncheckedTypes::*;
+    const FILES: &[(&str, &str)] = &[
+        ("src/a.js", PAGE),
+        ("src/building.js", PAGE),
+        ("src/a.min.mjs", PAGE),
+        ("src/a.min.js", PAGE),
+        ("src/.hidden/a.js", PAGE),
+        (".settings.js", PAGE),
+        ("dist/a.js", PAGE),
+        ("tools/build/deep/a.js", PAGE),
+        ("bower_components/a/a.js", PAGE),
+        ("jspm_packages/a/a.js", PAGE),
+        ("node_modules/a/a.js", PAGE),
+    ];
+    let project = Project { files: FILES, ..project::JAVASCRIPT };
+    let mut editor = Editor::open_as("javascript coverage", &project, |_| {});
+    // npm can leave an empty folder behind.
+    for name in ["x", "empty"] {
+        fs::create_dir_all(editor.path(&format!("node_modules/@types/{name}"))).unwrap();
+    }
+    fs::write(editor.path("node_modules/@types/x/index.d.ts"), "declare const provided: number;\n").unwrap();
+    let names: BTreeMap<_, _> = FILES.iter().map(|(name, _)| (address(&editor.path(name)), *name)).collect();
+    let wait = |editor: &mut Editor, is_done: fn(&Option<protocol::UncheckedTypes>) -> bool| {
+        let mut reports = BTreeMap::new();
+        editor.interface.wait_for(|event| {
+            if let Event::Diagnostics { path, version: Some(1), items, unchecked_types, .. } = event {
+                let errors = items.iter().filter(|item| item.severity == protocol::Severity::Error);
+                let codes: Vec<_> = errors.filter_map(|item| item.code.clone()).collect();
+                if is_done(unchecked_types) {
+                    reports.insert(names[&address(path)], (unchecked_types.clone(), codes));
+                }
+            }
+            reports.len() == FILES.len()
+        });
+        reports
+    };
+    FILES.iter().for_each(|(name, text)| editor.sync(name, text));
+    let before = wait(&mut editor, |_| true);
+    let config = editor.path("jsconfig.json");
+    let add = Request::CheckJavaScript { file: editor.path("src/a.js"), path: config.clone() };
+    assert_eq!(editor.interface.ask(add), Ok(Response::Done));
+    let after = wait(&mut editor, |reason| !matches!(reason, Some(Create(_))));
+    for (name, (offer, _)) in before {
+        let (reason, codes) = &after[name];
+        assert_eq!(offer == Some(Create(config.clone())), reason.is_none(), "{name}: {offer:?}, then {reason:?}");
+        assert_eq!(codes, if reason.is_none() { &["2551"][..] } else { &[] }, "{name}");
+    }
     editor.end();
 }

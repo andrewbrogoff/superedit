@@ -630,7 +630,8 @@ pub fn check_javascript(text: &str) -> Option<bool> {
         rest = rest.split_once(ends)?.1;
     }
     loop {
-        rest = rest.trim_start();
+        // TypeScript counts these two as white space as well.
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || ['\u{feff}', '\u{200b}'].contains(&c));
         if let Some(block) = rest.strip_prefix("/*") {
             let Some((_, after)) = block.split_once("*/") else { break };
             rest = after;

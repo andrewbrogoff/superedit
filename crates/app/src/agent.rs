@@ -367,7 +367,7 @@ impl Backend {
             } else if let Some(reason) = unchecked_types {
                 let note = match reason {
                     protocol::UncheckedTypes::Unknown | protocol::UncheckedTypes::Unresolved { .. } => {
-                        "Could not confirm whether TypeScript checked JavaScript types."
+                        "Could not tell whether TypeScript checked JavaScript types."
                     }
                     _ => "JavaScript types were not checked.",
                 };

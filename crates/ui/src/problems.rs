@@ -336,24 +336,28 @@ impl Workspace {
         Some((editor.document.path()?.to_owned(), editor.unchecked_types.clone()?))
     }
 
-    fn type_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// The words are also for screen readers.
+    fn type_notice(&self, cx: &mut Context<Self>) -> Option<(String, Div)> {
         let (file, reason) = self.unchecked_types(cx)?;
         let unchecked = "JavaScript types were not checked.";
         let text = match &reason {
-            UncheckedTypes::Create(_) | UncheckedTypes::NoProject(_) => unchecked.to_owned(),
-            UncheckedTypes::Configure(path) => {
-                format!("{unchecked} Set \"checkJs\" to true in compilerOptions in {}.", self.path_inside(path))
+            UncheckedTypes::Create(_) => unchecked.to_owned(),
+            UncheckedTypes::NoProject(_) => format!("{unchecked} Start this file with // @ts-check to check it alone."),
+            UncheckedTypes::Configure(path) => format!(
+                "{unchecked} Set \"checkJs\" to true in compilerOptions in {}, and remove \"noCheck\" if it is on.",
+                self.path_inside(path)
+            ),
+            UncheckedTypes::Excluded(path) if path.ends_with("jsconfig.json") => {
+                format!("{unchecked} Include this file in {}.", self.path_inside(path))
             }
             UncheckedTypes::Excluded(path) => format!(
                 "{unchecked} Include this file in {} and set \"allowJs\" and \"checkJs\" to true in compilerOptions.",
                 self.path_inside(path)
             ),
             UncheckedTypes::Directive => format!("{unchecked} Remove @ts-nocheck from this file to allow checks."),
-            UncheckedTypes::Disabled(path) => format!("{unchecked} Turn off noCheck in {}.", self.path_inside(path)),
-            UncheckedTypes::Unresolved { path, .. } => {
-                format!("Could not tell whether {} enables JavaScript type checks.", self.path_inside(path))
+            UncheckedTypes::Unresolved { .. } | UncheckedTypes::Unknown => {
+                "Could not tell whether TypeScript checked JavaScript types.".into()
             }
-            UncheckedTypes::Unknown => "Could not tell whether TypeScript checked JavaScript types.".into(),
         };
         let line = div()
             .flex()
@@ -362,14 +366,14 @@ impl Workspace {
             .px_4()
             .pb_1()
             .debug_selector(|| format!("types:{text}"))
-            .child(div().min_w_0().child(text));
-        let UncheckedTypes::Create(path) = reason else { return Some(line) };
+            .child(div().min_w_0().child(text.clone()));
+        let UncheckedTypes::Create(path) = reason else { return Some((text, line)) };
         let check = button("check types", "Check types…", cx).on_click(cx.listener(move |workspace, _, window, cx| {
             let Some(folder) = std::path::Path::new(&path).parent() else { return };
             let question = format!("Add {}?", workspace.path_inside(&path));
             let detail = format!(
                 "TypeScript then checks the types of the JavaScript files in {} and the folders in it. It also reports packages that \
-                 are not installed. To undo this, delete the file. This will be in it:\n\n{}",
+                 are not installed. Some of what it reports may not be a mistake. To undo this, delete the file. This will be in it:\n\n{}",
                 folder.display(),
                 protocol::JSCONFIG.trim_end()
             );
@@ -381,7 +385,7 @@ impl Workspace {
                 }
             });
         }));
-        Some(line.child(check))
+        Some((text, line.child(check)))
     }
 
     pub(crate) fn render_problems(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -400,16 +404,17 @@ impl Workspace {
         let line = cx.processor(move |workspace, index: usize, window, cx| {
             workspace.render_problem(index, &rows[index], window, cx).into_any_element()
         });
-        let notice = self.type_notice(cx);
-        let (label, content) = if count == 0 && notice.is_some() {
-            ("Problems".into(), div().into_any_element())
-        } else if count == 0 {
-            let answer = self.what_was_reported(cx);
-            let text = div().debug_selector(|| format!("no problems:{answer}")).text_color(rgb(theme(cx).faint_text));
-            (format!("Problems: {answer}"), text.px_2().child(answer).into_any_element())
+        let (mut words, notice) = self.type_notice(cx).unzip();
+        let content = if count > 0 {
+            list(self.problems.scroll.clone(), line).size_full().into_any_element()
+        } else if notice.is_some() {
+            div().into_any_element()
         } else {
-            ("Problems".into(), list(self.problems.scroll.clone(), line).size_full().into_any_element())
+            let answer = words.insert(self.what_was_reported(cx)).clone();
+            let text = div().debug_selector(|| format!("no problems:{answer}")).text_color(rgb(theme(cx).faint_text));
+            text.px_2().child(answer).into_any_element()
         };
+        let label = words.map_or("Problems".into(), |words| format!("Problems: {words}"));
         let lines = div()
             .id("problems list")
             .role(Role::ListBox)

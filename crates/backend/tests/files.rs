@@ -1062,6 +1062,18 @@ fn javascript_settings_need_trust_and_a_new_file_in_the_confirmed_folder() {
     assert_eq!(backend.ask(add("sub/jsconfig.json")), Ok(Response::Done));
     assert!(!root.join("jsconfig.json").exists());
 
+    // What the new file leaves out depends on its own place.
+    let beside = |folder: &str| {
+        let file = root.join(folder).join("a.js");
+        Request::CheckJavaScript { file: text_of(&file), path: text_of(&root.join("sub/build/own/jsconfig.json")) }
+    };
+    fs::create_dir_all(root.join("sub/build/own")).unwrap();
+    fs::write(root.join("sub/build/own/package.json"), "{}").unwrap();
+    fs::remove_file(root.join("sub/jsconfig.json")).unwrap();
+    assert!(is_refused(backend.ask(beside("sub/build/own/dist"))));
+    assert_eq!(backend.ask(beside("sub/build/own")), Ok(Response::Done));
+    fs::write(root.join("sub/jsconfig.json"), "{}").unwrap();
+
     // Nothing of ours goes into a package, outside the folder, or below a project file outside the folder.
     fs::remove_file(root.join("sub/jsconfig.json")).unwrap();
     let ask = |file: &Path, path: &Path| Request::CheckJavaScript { file: text_of(file), path: text_of(path) };

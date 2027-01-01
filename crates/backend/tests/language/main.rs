@@ -11,7 +11,7 @@ mod support;
 mod toolchains;
 
 use fake::{Editor, Fake, NEWS, address, rename};
-use protocol::{Event, Failure, LanguageAsk, Request, Response, ToolState};
+use protocol::{Event, Failure, LanguageAsk, Request, Response, ToolState, UncheckedTypes};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1085,4 +1085,56 @@ fn a_tool_of_ours_in_the_environment_of_a_stranger_is_never_started() {
     let reason = failure_text(editor.ask("a.py", LanguageAsk::Complete));
     assert!(reason.contains("ty was not found on PATH"), "{reason}");
     assert!(editor.end().is_empty());
+}
+
+/// TypeScript itself must say what an inherited project file means, in a program of its own, and that one can hang.
+#[test]
+fn a_slow_look_at_the_javascript_settings_holds_up_nothing_but_the_problems() {
+    let mut editor = Editor::start("slow-settings", &["tsc"]);
+    let [config, other] = ["jsconfig.json", "other.json"].map(|name| {
+        editor.write(name, r#"{ "extends": "./base.json" }"#);
+        editor.path(name)
+    });
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.js", 1, "one");
+    let mut server = editor.silent_server();
+    server.begin_with(json!({ "diagnosticProvider": { "identifier": "typescript" } }));
+    let report = |server: &mut Fake, config: &str| {
+        let question = server.expect("textDocument/diagnostic");
+        server.reply(&question, json!({ "items": [] }));
+        let question = server.expect("custom/projectInfo");
+        server.reply(&question, json!({ "configFilePath": config }));
+    };
+    server.expect("textDocument/didOpen");
+    report(&mut server, &config);
+    let slow = editor.silent_server();
+    assert!(slow.args.contains(&"--showConfig".into()), "{:?}", slow.args);
+
+    let id = editor.request("a.js", LanguageAsk::Complete);
+    let question = server.expect("textDocument/completion");
+    server.reply(&question, json!([]));
+    assert_eq!(editor.interface.answer(id), Ok(Response::Completions(vec![])));
+    assert!(slow.is_waiting(), "the answer came only after the settings");
+
+    // The report on the next text needs no such look. It still comes after the older one.
+    editor.sync("a.js", 2, "two");
+    server.expect("textDocument/didChange");
+    report(&mut server, "");
+    assert!(slow.is_waiting());
+    slow.print(r#"{ "compilerOptions": { "checkJs": false } }"#);
+    for expected in [Some(1), Some(2)] {
+        let event = editor.interface.wait_for(|event| matches!(event, Event::Diagnostics { version: Some(_), .. }));
+        let Event::Diagnostics { version, unchecked_types, .. } = event else { unreachable!() };
+        let is_settled = matches!(unchecked_types, Some(UncheckedTypes::Configure(_))) == (version == Some(1));
+        assert!(version == expected && is_settled, "{version:?} {unchecked_types:?}");
+    }
+
+    // The end of the backend does not wait for it either.
+    editor.sync("a.js", 3, "three");
+    server.expect("textDocument/didChange");
+    report(&mut server, &other);
+    let slow = editor.silent_server();
+    drop(server);
+    assert_eq!(editor.end(), ["tsc", "tsc", "tsc"]);
+    slow.wait_until_killed();
 }

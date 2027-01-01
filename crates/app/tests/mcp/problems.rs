@@ -827,6 +827,6 @@ fn javascript_type_coverage_is_part_of_the_answer_even_when_nothing_was_found() 
     }
     project.write("jsconfig.json", "{ broken");
     let answer = agent.problems("a.js");
-    assert!(answer.contains("Could not confirm whether TypeScript checked JavaScript types"), "{answer}");
+    assert!(answer.contains("Could not tell whether TypeScript checked JavaScript types"), "{answer}");
     assert!(agent.end().is_empty());
 }

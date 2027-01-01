@@ -646,7 +646,7 @@ fn a_report_about_javascript_waits_until_the_project_is_known() {
     let path = folder.path("a.js");
     let about = |config: &str| json!({ "configFilePath": config });
     let typescript = json!({ "diagnosticProvider": { "identifier": "typescript" } });
-    let mut fake = Fake::start_with("tsc", &folder, typescript);
+    let mut fake = Fake::start_with("tsc", &folder, typescript.clone());
     fake.open(&path, 1, "old");
     let project = project_question(&mut fake);
     // What is known of the old text says nothing about the new one.
@@ -694,6 +694,14 @@ fn a_report_about_javascript_waits_until_the_project_is_known() {
         if let (Some(1), unchecked) = unchecked_types(&fake) {
             break assert_eq!(unchecked, None);
         }
+    }
+
+    for file in ["a.js", "a.mjs", "a.cjs", "a.jsx"] {
+        let mut fake = Fake::start_with("tsc", &folder, typescript.clone());
+        fake.open(&folder.path(file), 1, "old");
+        let project = project_question(&mut fake);
+        fake.reply(&project, about(""));
+        assert_eq!(unchecked_types(&fake), (Some(1), Some(UncheckedTypes::NoProject(0))), "{file}");
     }
 
     // No such question about other files or to other servers.

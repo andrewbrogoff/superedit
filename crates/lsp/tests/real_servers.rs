@@ -938,6 +938,8 @@ fn leading_comments_count_as_typescript_reads_them() {
         "/* @ts-check */\n",
         "/*\n// @ts-check\n*/\n",
         "/* why */ // @ts-check\n",
+        "/* why */\u{feff}//@ts-check\n",
+        "/* why */\u{200b}//@ts-check\n",
         "#!/bin/node\n// @ts-check\n",
         "#!/bin/node // @ts-check\n",
         "#!/bin/node\r// @ts-check\r",

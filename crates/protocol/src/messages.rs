@@ -734,6 +734,7 @@ pub enum Base {
 
 /// What the user's new jsconfig.json says. The interface shows it in the question and the backend writes it.
 /// Without `strict: false` most problems are missing annotations, and without `jsx` each tag is a problem.
+/// TypeScript 7 passes over the installed type declarations, such as those of Node, unless `types` asks for them.
 /// Without the depth, a file of a package fills the list with other people's mistakes as soon as it is opened. So TypeScript knows
 /// packages only by their type declarations, as it does without this file. Build folders hold copies of the scripts, and then it
 /// says in the originals that their names exist twice.
@@ -742,6 +743,7 @@ pub const JSCONFIG: &str = r#"{
     "checkJs": true,
     "strict": false,
     "jsx": "preserve",
+    "types": ["*"],
     "maxNodeModuleJsDepth": 0
   },
   "exclude": ["**/dist", "**/build"]
@@ -758,7 +760,7 @@ pub enum UncheckedTypes {
     Create(String),
     /// The project file there leaves this file out.
     Excluded(String),
-    /// The project needs checkJs.
+    /// The project needs checkJs. Or it has noCheck, which overrides even @ts-check.
     Configure(String),
     /// The server named a configuration that needs TypeScript itself to read it.
     Unresolved {
@@ -769,8 +771,6 @@ pub enum UncheckedTypes {
         /// Changes to inherited settings matter even when the text and reports did not change.
         revision: u64,
     },
-    /// noCheck overrides even @ts-check.
-    Disabled(String),
     /// The file opts out.
     Directive,
     /// The server could not identify the project.

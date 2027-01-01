@@ -1,5 +1,6 @@
 //! What the user hears about language servers and other outside tools.
 
+use crate::buttons::hears;
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use protocol::{Diagnostic, Event, Failure, Severity, ToBackend, ToolState};
@@ -351,7 +352,7 @@ fn checking_javascript_needs_permission_and_leaves_the_source_in_front() {
     assert!(screen.sees(&format!("question:Add {question}?")));
     let detail = format!(
         "detail:TypeScript then checks the types of the JavaScript files in {folder} and the folders in it. It also reports packages \
-         that are not installed. To undo this, delete the file. This will be in it:\n\n{}",
+         that are not installed. Some of what it reports may not be a mistake. To undo this, delete the file. This will be in it:\n\n{}",
         protocol::JSCONFIG.trim_end()
     );
     assert!(screen.sees(&detail));
@@ -382,6 +383,11 @@ fn checking_javascript_needs_permission_and_leaves_the_source_in_front() {
     );
 }
 
+/// Whether a screen reader is told this name for the list.
+fn hears_list(screen: &mut Screen, name: &str) -> bool {
+    hears(screen, "ListBox").iter().any(|list| list["label"] == name)
+}
+
 #[test]
 fn the_list_says_what_keeps_javascript_from_being_checked() {
     use protocol::UncheckedTypes::*;
@@ -389,24 +395,41 @@ fn the_list_says_what_keeps_javascript_from_being_checked() {
     let config = || path("tsconfig.json");
     let unresolved = Unresolved { path: config(), check: false, revision: 0 };
     for (reason, advice) in [
-        (NoProject(0), ""),
-        (Configure(config()), " Set \"checkJs\" to true in compilerOptions in tsconfig.json."),
+        (NoProject(0), " Start this file with // @ts-check to check it alone."),
+        (
+            Configure(config()),
+            " Set \"checkJs\" to true in compilerOptions in tsconfig.json, and remove \"noCheck\" if it is on.",
+        ),
+        (Excluded(path("sub/jsconfig.json")), " Include this file in sub/jsconfig.json."),
         (
             Excluded(config()),
             " Include this file in tsconfig.json and set \"allowJs\" and \"checkJs\" to true in compilerOptions.",
         ),
-        (Disabled(config()), " Turn off noCheck in tsconfig.json."),
         (Directive, " Remove @ts-nocheck from this file to allow checks."),
     ] {
         say_unchecked(&fake, &mut screen, Some(reason));
         assert!(screen.sees(&format!("types:JavaScript types were not checked.{advice}")), "{advice}");
         assert!(!screen.sees(CHECK), "{advice}");
+        assert!(hears_list(&mut screen, &format!("Problems: JavaScript types were not checked.{advice}")), "{advice}");
     }
+    // Problems in another file do not hide it, also not from a screen reader.
+    let at = Point { line: 0, utf16: 0 };
+    let (severity, message, source) = (Severity::Error, "elsewhere".into(), "ty".into());
+    let items = vec![Diagnostic { start: at, end: at, severity, message, source, code: None }];
+    let (tool, path) = ("ty".into(), path("other.py"));
+    fake.say(Event::Diagnostics { tool, path, version: None, items, unchecked_types: None }, &mut screen);
+    assert!(screen.sees("problems:1") && screen.sees("problem:Error:elsewhere:ty:other.py:1"));
+    let directive = "JavaScript types were not checked. Remove @ts-nocheck from this file to allow checks.";
+    assert!(screen.sees(&format!("types:{directive}")) && hears_list(&mut screen, &format!("Problems: {directive}")));
+    let (tool, path) = ("ty".into(), crate::fake::path("other.py"));
+    fake.say(Event::Diagnostics { tool, path, version: None, items: vec![], unchecked_types: None }, &mut screen);
     // The line stays while the user types, or the list would jump with each letter.
     screen.press("escape").type_text("x");
     assert!(screen.sees("types:JavaScript types were not checked. Remove @ts-nocheck from this file to allow checks."));
     say_unchecked(&fake, &mut screen, Some(unresolved));
-    assert!(screen.sees("types:Could not tell whether tsconfig.json enables JavaScript type checks."));
+    assert!(screen.sees("types:Could not tell whether TypeScript checked JavaScript types."));
+    say_unchecked(&fake, &mut screen, None);
+    says(&mut screen, "tsc reports no problems.");
     say_unchecked(&fake, &mut screen, Some(Unknown));
     assert!(screen.sees("types:Could not tell whether TypeScript checked JavaScript types."));
     say_unchecked(&fake, &mut screen, None);

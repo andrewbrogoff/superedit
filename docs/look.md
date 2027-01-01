@@ -92,7 +92,8 @@ From top to bottom:
   In a trusted folder, Problems says when TypeScript did not check the types of the JavaScript file in front.
   If a project file is in the way, the line names it and the setting to change. Otherwise "Check types…" shows a new `jsconfig.json` and asks before
   adding it. It goes beside the nearest `tsconfig.json`, else beside the nearest `package.json`, else into the open folder, and opens in a tab behind
-  the source. Shift+Tab goes from the list to the button.
+  the source. Shift+Tab goes from the list to the button. A file that the new one would leave out gets no button but the advice to start with `// @ts-check`, such as one in `dist` or `build`, a hidden or a minified one.
+  The list can then also show what is no mistake: a package without type declarations (`npm i --save-dev @types/node` brings those of Node), and names that only the HTML page supplies, such as those of a library that it loads.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.

@@ -214,30 +214,40 @@ impl Inbox {
 /// A lock is poisoned when a thread panics while holding it.
 const NEVER_POISONED: &str = "no code panics while holding this lock";
 
-/// Where a new jsconfig.json can cover this JavaScript file, or the project file that leaves it out. `None` if neither helps.
+/// Where a new jsconfig.json covers this JavaScript file, or the project file that leaves it out. `None` if neither helps.
 /// The nearest project file wins for everything below it. So a new one stands beside the one that is there and never below it,
 /// where it would take files away from it. TypeScript reads a tsconfig.json first if both are in one folder.
 pub(crate) fn javascript_project(folder: &Path, file: &str) -> Option<UncheckedTypes> {
     let file = Path::new(file);
     let inside = protocol::tree_path(folder, file).ok()?;
-    if inside.iter().any(|name| name == "node_modules") {
+    let is_of_packages =
+        |name| ["node_modules", "bower_components", "jspm_packages"].iter().any(|other| name == *other);
+    if inside.iter().any(is_of_packages) {
         return None;
     }
     let has = |parent: &Path, name| parent.join(name).symlink_metadata().is_ok();
     let parents = || file.ancestors().skip(1);
     let text = |path: PathBuf| path.into_os_string().into_string().ok();
-    for parent in parents() {
-        if has(parent, "jsconfig.json") {
+    let existing = |parent: &&Path| has(parent, "jsconfig.json") || has(parent, "tsconfig.json");
+    let project = match parents().find(existing) {
+        Some(parent) if has(parent, "jsconfig.json") => {
             return text(parent.join("jsconfig.json")).map(UncheckedTypes::Excluded);
         }
-        if has(parent, "tsconfig.json") {
-            return if parent.starts_with(folder) {
-                text(parent.join("jsconfig.json")).map(UncheckedTypes::Create)
-            } else {
-                text(parent.join("tsconfig.json")).map(UncheckedTypes::Excluded)
-            };
+        Some(parent) if !parent.starts_with(folder) => {
+            return text(parent.join("tsconfig.json")).map(UncheckedTypes::Excluded);
         }
-    }
-    let project = parents().take_while(|parent| *parent != folder).find(|parent| has(parent, "package.json"));
-    text(project.unwrap_or(folder).join("jsconfig.json")).map(UncheckedTypes::Create)
+        Some(parent) => parent,
+        None => parents()
+            .take_while(|parent| *parent != folder)
+            .find(|parent| has(parent, "package.json"))
+            .unwrap_or(folder),
+    };
+    // TypeScript passes over hidden names and minified files by itself, and `JSCONFIG` leaves out the two folders.
+    // Some disks do not tell `Build` from `build`.
+    let is_left_out = |name: &str| {
+        name.starts_with('.') || name.ends_with(".min.js") || ["dist", "build"].contains(&&*name.to_ascii_lowercase())
+    };
+    let covers =
+        file.strip_prefix(project).ok()?.iter().all(|name| name.to_str().is_some_and(|name| !is_left_out(name)));
+    covers.then(|| text(project.join("jsconfig.json")).map(UncheckedTypes::Create))?
 }

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -345,12 +345,12 @@ impl Server {
 fn pass_on(
     messages: Receiver<ToUi>,
     send: &SyncSender<ToUi>,
-    health: &Health,
+    health: &Arc<Health>,
     shown: Option<&ShownNotes>,
     folder: &Path,
 ) {
-    let mut settings = HashMap::new();
-    let mut last_revision = 0;
+    // Once one event has to wait for a look at the settings, all later ones go the same way, so that they stay in order.
+    let mut settling: Option<(Sender<Event>, JoinHandle<()>)> = None;
     for mut message in messages {
         if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
             &message
@@ -370,28 +370,15 @@ fn pass_on(
         }
         match &mut message {
             ToUi::Event(Event::Diagnostics { path, unchecked_types, .. }) => {
-                if let Some(UncheckedTypes::Unresolved { path: config, check, revision }) = unchecked_types {
-                    if *revision != last_revision {
-                        settings.clear();
-                        last_revision = *revision;
-                    }
-                    let options = settings.entry(config.clone()).or_insert_with(|| {
-                        environment::javascript_options(folder, config, &|| health.has_ended.load(Relaxed), &|event| {
-                            let _ = send.send(ToUi::Event(event));
-                        })
-                    });
-                    match options {
-                        Some((_, true)) => *unchecked_types = Some(UncheckedTypes::Disabled(config.clone())),
-                        Some((enabled, _)) => {
-                            *unchecked_types = (!*enabled && !*check).then(|| UncheckedTypes::Configure(config.clone()))
-                        }
-                        None => {}
-                    }
-                }
                 if matches!(unchecked_types, Some(UncheckedTypes::NoProject(_)))
                     && let Some(project) = super::javascript_project(folder, path)
                 {
                     *unchecked_types = Some(project);
+                }
+                if settling.is_none() && matches!(unchecked_types, Some(UncheckedTypes::Unresolved { .. })) {
+                    let (sender, events) = channel();
+                    let (send, health, folder) = (send.clone(), Arc::clone(health), folder.to_owned());
+                    settling = Some((sender, thread::spawn(move || settle_types(events, &send, &health, &folder))));
                 }
             }
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
@@ -405,7 +392,41 @@ fn pass_on(
             _ => {}
         }
         // Go on even if this fails, because the server waits for us.
-        let _ = send.send(message);
+        let _ = match (message, &settling) {
+            (ToUi::Event(event), Some((events, _))) => events.send(event).map_err(drop),
+            (message, _) => send.send(message).map_err(drop),
+        };
+    }
+    if let Some((events, thread)) = settling {
+        drop(events);
+        let _ = thread.join();
+    }
+}
+
+/// Asks TypeScript what inherited project files say, before it passes on the events that depend on that. This can take seconds,
+/// and answers to the user must not wait for it.
+fn settle_types(events: Receiver<Event>, send: &SyncSender<ToUi>, health: &Health, folder: &Path) {
+    let tell = |event| drop(send.send(ToUi::Event(event)));
+    let mut settings = HashMap::new();
+    let mut last_revision = 0;
+    for mut event in events {
+        if let Event::Diagnostics { unchecked_types, .. } = &mut event
+            && let Some(UncheckedTypes::Unresolved { path, check, revision }) = unchecked_types
+        {
+            // A file that this one inherits from may have changed, and nothing says which project files that touches.
+            if *revision != last_revision {
+                settings.clear();
+                last_revision = *revision;
+            }
+            let options = settings.entry(path.clone()).or_insert_with(|| {
+                environment::javascript_options(folder, path, &|| health.has_ended.load(Relaxed), &tell)
+            });
+            if let Some((enabled, disabled)) = options {
+                let is_checked = (*enabled || *check) && !*disabled;
+                *unchecked_types = (!is_checked).then(|| UncheckedTypes::Configure(path.clone()));
+            }
+        }
+        tell(event);
     }
 }
 

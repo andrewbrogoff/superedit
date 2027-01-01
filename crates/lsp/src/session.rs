@@ -1218,11 +1218,8 @@ fn javascript_types(text: &str, config: Option<&str>, revision: u64) -> Option<U
     match serde_json::from_str::<Value>(source.text.trim_start_matches('\u{feff}')) {
         Ok(config) if config.get("extends").is_none() => {
             let options = &config["compilerOptions"];
-            if options["noCheck"] == true {
-                Some(Disabled(path))
-            } else {
-                (directive.is_none() && options["checkJs"] != true).then_some(Configure(path))
-            }
+            let is_checked = directive.is_some() || options["checkJs"] == true;
+            (!is_checked || options["noCheck"] == true).then_some(Configure(path))
         }
         _ => Some(Unresolved { path, check: directive.is_some(), revision }),
     }

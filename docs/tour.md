@@ -330,7 +330,8 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 
 For JavaScript, `session` asks TypeScript which configuration covers the file with `custom/projectInfo`.
 `javascript_types` checks the leading comments and the settings. For inherited settings or comments in the configuration,
-the backend asks TypeScript itself with `--showConfig`. The window and the agent get the result with the diagnostics.
+the backend asks TypeScript itself with `--showConfig`, in [`settle_types`](../crates/backend/src/language/server.rs) on a thread of its own,
+so that only the events wait for it. The window and the agent get the result with the diagnostics.
 Without a project, [`javascript_project`](../crates/backend/src/language.rs) finds the place for a new file, or the project file that leaves this one out.
 After confirmation `CheckJavaScript` looks for the place again, writes `JSCONFIG` with `create_whole` and tells the server.
 
