@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Bounds, Decorations, Modifiers, MouseButton, Pixels, Tiling, VisualContext, WindowBounds, point, px, size};
+use gpui::{Bounds, Decorations, Modifiers, MouseButton, Pixels, Tiling, VisualContext, point, px, size};
 
 const TITLE: &str = "title:project - superedit";
 const CLOSE: &str = "window:Close";
@@ -56,36 +56,6 @@ fn the_row_has_a_title_before_a_folder_is_open() {
     assert_eq!(screen.cx.window_title().as_deref(), Some("superedit"), "the system draws this one");
     decorate(&mut screen, FREE);
     assert!(screen.sees("title:superedit"));
-}
-
-/// GPUI does not count the title bar and the borders, which are 39 pixels high together on Windows.
-#[test]
-fn the_window_starts_inside_the_part_of_the_screen_that_no_taskbar_covers() {
-    // 2560x1440 at 150%, 1366x768 with the taskbar at the left, and a second screen that is much larger than the window.
-    for (x, y, width, height) in
-        [(0.0, 0.0, 1706.7, 920.0), (62.0, 0.0, 1304.0, 768.0), (-3840.0, 25.0, 3840.0, 2135.0)]
-    {
-        let visible = Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) };
-        let options = ui::window_options(Some(visible));
-        assert_eq!(options.window_min_size, Some(ui::LEAST_SIZE));
-        let Some(WindowBounds::Windowed(place)) = options.window_bounds else { panic!("no place for {visible:?}") };
-        let with_borders = place.dilate(px(20.0));
-        assert_eq!(visible.intersect(&with_borders), with_borders, "{visible:?}");
-        assert_eq!(place.center(), visible.center());
-        assert_eq!(
-            place.size,
-            size(px(1536.0_f32.min(width - 64.0)), px(1095.0_f32.min(height - 64.0))),
-            "{visible:?}"
-        );
-    }
-}
-
-/// Without this file, the window has no icon among the open programs on Linux, and its own name is not shown there.
-#[test]
-fn linux_finds_the_file_that_describes_the_window() {
-    let id = ui::window_options(None).app_id.unwrap();
-    let file = format!("{}/../../packaging/{id}.desktop", env!("CARGO_MANIFEST_DIR"));
-    assert!(std::fs::read_to_string(file).unwrap().lines().any(|line| line == format!("Icon={id}")));
 }
 
 #[test]

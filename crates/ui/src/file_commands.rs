@@ -332,7 +332,15 @@ impl Workspace {
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
             let programs =
                 self.debugger.last.iter_mut().chain(&mut self.debugger.built).chain(&mut self.debugger.choices);
-            for path in self.files.recent.iter_mut().chain(way_back).chain(programs).chain(self.paused.source_paths()) {
+            for path in self
+                .files
+                .recent
+                .iter_mut()
+                .chain(way_back)
+                .chain(self.place.paths())
+                .chain(programs)
+                .chain(self.paused.source_paths())
+            {
                 if let Some(new) = new_path(path) {
                     *path = new;
                 }

@@ -4,8 +4,10 @@
 #[cfg(unix)]
 use super::can_read;
 use super::flow::{Flow, MOST_IN_PIECE};
+#[cfg(unix)]
+use super::keep_first;
 use super::{Activity, Launch, Terminal, WindowSize, shell, start};
-use crate::environment;
+use crate::environment::{self, Chosen};
 use protocol::{Event, Failure, MOST_TERMINAL_INPUT, Response, TerminalAction, TerminalSize, ToUi};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Error};
@@ -80,17 +82,18 @@ impl Terminals {
         id: u64,
         folder: PathBuf,
         size: TerminalSize,
+        chosen: Chosen,
         send: SyncSender<ToUi>,
     ) -> Result<(), Failure> {
         let mut control = self.add(id, send).map_err(|error| Failure::Failed(error.to_string()))?;
         thread::spawn(move || {
-            let started = control.start_shell(&folder, size);
+            let started = control.start_shell(&folder, &chosen, size);
             let result = match &started {
-                Ok((shell, _)) => {
+                Ok((response, _)) => {
                     #[cfg(windows)]
                     control.shared.registered.store(true, Relaxed);
                     control.shared.takes_input.store(true, Relaxed);
-                    Ok(Response::TerminalStarted { shell: shell.clone() })
+                    Ok(response.clone())
                 }
                 Err(error) => Err(Failure::Failed(error.to_string())),
             };
@@ -212,21 +215,27 @@ impl Worker {
 }
 
 impl Control {
-    fn start_shell(&mut self, folder: &Path, size: TerminalSize) -> io::Result<(String, Terminal)> {
-        let shell = shell()?;
+    #[cfg_attr(windows, expect(unused_mut, unused_variables, reason = "the order is kept only in the shells of Unix"))]
+    fn start_shell(&mut self, folder: &Path, chosen: &Chosen, size: TerminalSize) -> io::Result<(Response, Terminal)> {
+        let mut shell = shell()?;
         let program = shell.program.clone();
-        let changes = environment::for_terminal(folder)
-            .into_iter()
-            .filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
+        let (variables, first, left_out) = environment::for_terminal(folder, chosen);
+        let changes =
+            variables.into_iter().filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
+        let mut changes = changes.collect();
+        #[cfg(unix)]
+        if let Some(first) = first.and_then(|first| first.into_string().ok()) {
+            // If no file of ours can be made, the shell starts all the same, and its settings decide the order as they always did.
+            let _ = keep_first(&mut shell, &mut changes, first, &["/etc/zshenv", "/etc/zsh/zshenv"]);
+        }
         let cancelled = self.cancelled();
         #[cfg(unix)]
         let register = |leader| self.register(leader);
         // The outer job already covers this host if the backend dies.
         #[cfg(windows)]
         let register = |_| Ok(());
-        let terminal =
-            start(folder, folder, Launch::Shell(shell), changes.collect(), cells(size), register, &cancelled)?;
-        Ok((program, terminal))
+        let terminal = start(folder, folder, Launch::Shell(shell), changes, cells(size), register, &cancelled)?;
+        Ok((Response::TerminalStarted { shell: program, left_out }, terminal))
     }
 
     /// For the `cancelled` of `start`.

@@ -32,6 +32,16 @@ pub(crate) const TESTS: Icon = &[
     &[(11.0, 8.0), (14.0, 8.0)],
     &[(9.0, 12.5), (14.0, 12.5)],
 ];
+/// What became of some tests, as a list.
+pub(crate) const RESULTS: Icon = &[
+    &[(2.0, 4.5), (3.5, 6.0), (6.5, 2.8)],
+    &[(9.0, 4.5), (14.0, 4.5)],
+    &[(2.5, 9.5), (6.0, 13.0)],
+    &[(6.0, 9.5), (2.5, 13.0)],
+    &[(9.0, 11.3), (14.0, 11.3)],
+];
+pub(crate) const CHECK: Icon = &[&[(3.0, 8.5), (6.5, 12.0), (13.0, 4.5)]];
+pub(crate) const CROSS: Icon = &[&[(4.0, 4.0), (12.0, 12.0)], &[(12.0, 4.0), (4.0, 12.0)]];
 pub(crate) const STOP: Icon = &[&[(8.0, 3.5), (12.5, 3.5), (12.5, 12.5), (3.5, 12.5), (3.5, 3.5), (8.0, 3.5)]];
 /// A bar and a triangle.
 pub(crate) const RESUME: Icon =
@@ -59,6 +69,8 @@ pub(crate) const DEBUG: Icon = &[
     &[(7.0, 12.5), (13.5, 12.5)],
     &[(4.0, 6.0), (6.0, 8.0), (4.0, 10.0), (2.0, 8.0), (4.0, 6.0), (6.0, 8.0)],
 ];
+/// What a shell shows when it waits: a sign and the line where the user types.
+pub(crate) const TERMINAL: Icon = &[&[(3.0, 4.0), (7.0, 8.0), (3.0, 12.0)], &[(8.5, 12.0), (13.5, 12.0)]];
 pub(crate) const ARROW_DOWN: Icon = &[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]];
 pub(crate) const ARROW_UP: Icon = &[&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]];
 pub(crate) const ARROW_RIGHT: Icon = &[&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]];

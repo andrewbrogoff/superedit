@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the debuggers that the tests of the `dap` crate need, and the compilers of the programs they debug.
+# Installs the debuggers that the tests of the `dap` crate need, the compilers of the programs they debug, and pytest.
 #
 # Usage: ci/install-debuggers.sh FOLDER
 #
@@ -90,9 +90,20 @@ script="$PWD/js-debug/src/dapDebugServer.js"
 if [[ $system == MINGW* ]]; then script="$(cygpath -w "$script")"; fi
 echo "SUPEREDIT_JS_DEBUG=$script" >> "${GITHUB_ENV:-/dev/stdout}"
 
-# This one package works on every system.
+# These packages work on every system. The first is a debugger, and the others are pytest, whose results the tests of `backend` read.
 if [[ $system == MINGW* ]]; then programs=python/Scripts; base=python; else programs=python/bin; base=python3; fi
 "$base" -m venv python
-echo "debugpy==1.8.23 --hash=sha256:3de923cdca73124a59f380cef34fbfd7c04d1b9640128247551959f85a9c9813" > debugpy.txt
-"$programs/python" -m pip install --require-hashes --requirement debugpy.txt
+cat > packages.txt << 'END'
+debugpy==1.8.23 --hash=sha256:3de923cdca73124a59f380cef34fbfd7c04d1b9640128247551959f85a9c9813
+pytest==9.2.0 --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588
+pytest-xdist==3.9.0 --hash=sha256:e382b84c0dbd00d6183b03ca2e10a1f39778e0fadc9f36a50096417bbb577186
+pytest-rerunfailures==16.7 --hash=sha256:edf1886209c2b7dafe35b5bf1708d6ec40ccf6c6b357f0f02807efcec0204c99
+colorama==0.4.6 --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
+execnet==2.1.2 --hash=sha256:67fba928dd5a544b783f6056f449e5e3931a5c378b128bc18501f7ea79e296ec
+iniconfig==2.3.1 --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+pluggy==1.7.0 --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
+pygments==2.21.1 --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6
+END
+"$programs/python" -m pip install --require-hashes --requirement packages.txt
 add_path "$programs"

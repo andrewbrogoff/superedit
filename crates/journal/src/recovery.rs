@@ -1,11 +1,11 @@
 //! Finds the journals that a crashed window left behind, and turns each back into a document.
 
 use crate::sync::{file_numbers, sync};
-use crate::writer::Files;
+use crate::writer::{Files, create_private};
 use crate::{Document, Journal, Journals, random_number};
 use serde::de::DeserializeOwned;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, ErrorKind, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use text::{Buffer, Change, Group, MAX_BYTES};
@@ -83,9 +83,12 @@ impl Journals {
                 return Ok(None);
             }
             if replayed.damaged {
-                fs::copy(&path, &kept)?;
-                // The copy must be on the disk before the original is cut below.
-                sync(journal, &File::options().write(true).open(&kept)?)?;
+                let mut copy = create_private(&kept)?;
+                // A piece at a time, because a journal can be large. Between two files, the system would copy it in one go and give up if
+                // a signal came in the middle. `dyn` hides from it that this is a file.
+                io::copy(&mut File::open(&path)? as &mut dyn Read, &mut copy)?;
+                // It must be on the disk before the original is cut below.
+                sync(journal, &copy)?;
                 damaged.push(kept);
             }
             // The next change must follow the last good line.

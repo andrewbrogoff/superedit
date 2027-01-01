@@ -24,7 +24,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   LINUX_PACKAGES: >-
     libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
-    libvulkan1 mesa-vulkan-drivers xvfb fonts-dejavu-core imagemagick
+    libvulkan1 mesa-vulkan-drivers xvfb fonts-dejavu-core imagemagick zsh fish
 
 defaults:
   run:
@@ -177,7 +177,7 @@ jobs:
   # Feeds random input to everything that reads outside data.
   fuzz:
     runs-on: ubuntu-26.04
-    timeout-minutes: 350 # At night, every four targets take an hour. GitHub allows six.
+    timeout-minutes: 350 # At night, five workers finish up to 25 one-hour targets in five rounds.
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && 3600 || 120 }}
       # The fuzzer needs unfinished compiler features. This allows them in the pinned compiler, so we need no second one.
@@ -195,7 +195,7 @@ jobs:
           tool: cargo-fuzz@0.13.2
       # Without --target, the ready-made cargo-fuzz builds for the system it was made on, which is not this one.
       - run: >-
-          cargo fuzz list | xargs -P 4 -I NAME
+          cargo fuzz list | xargs -P ${{ github.event_name == 'schedule' && 5 || 4 }} -I NAME
           cargo fuzz run NAME --target x86_64-unknown-linux-gnu -- -max_total_time=$SECONDS_PER_TARGET -timeout=10
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

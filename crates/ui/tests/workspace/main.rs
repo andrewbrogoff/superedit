@@ -15,6 +15,7 @@ mod completion;
 mod debugging;
 mod definition;
 mod differences;
+mod environments;
 mod fake;
 mod find;
 mod format;
@@ -28,6 +29,7 @@ mod panel;
 mod paused;
 #[path = "../shared/picture.rs"]
 mod picture;
+mod place;
 mod printout;
 mod problems;
 #[path = "../../../backend/tests/language/project.rs"]
@@ -44,6 +46,8 @@ mod speed;
 mod starting;
 mod state_files;
 mod status;
+mod terminals;
+mod test_results;
 mod test_run;
 mod themes;
 mod title_bar;

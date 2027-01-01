@@ -3,7 +3,7 @@
 use crate::buttons::hears;
 use crate::fake::{Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
-use crate::state_files::wait_for_file;
+use crate::state_files::{leave, wait_for_file};
 use gpui::{px, size};
 use protocol::ChangeKind::{Added, Modified};
 use protocol::{Event, Failure, FileStatus, Side};
@@ -126,11 +126,11 @@ fn a_long_message_from_last_time_can_be_read_after_the_next_frame() {
     fake.state().repo = Some(repo());
     let words = "Words that go on in the next row. ".repeat(6);
     let mut screen = fake.open(&state_dir);
+    fake.bring_back(&mut screen);
     screen.press("ctrl-k").type_text(&words);
     wait_for_file(&state_dir.join("commit-messages.json"), &words);
-    screen.kill();
+    leave(screen, &state_dir);
     let mut screen = fake.open(&state_dir);
-    screen.press("alt-0");
     let next_frame = |screen: &mut Screen| {
         screen.cx.update(|window, cx| window.simulate_next_frame(cx));
         screen.cx.run_until_parked();
@@ -454,12 +454,12 @@ fn a_window_takes_away_only_its_own_message() {
     message(&mut first, "");
     first.kill();
     let mut second = other.open(&state_dir);
-    message(second.press("alt-0"), "second");
+    message(second.press("ctrl-k"), "second");
     // It came from there, so it is this window's own now.
     second.press("ctrl-k ctrl-a backspace");
     wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     second.kill();
-    message(other.open(&state_dir).press("alt-0"), "");
+    message(other.open(&state_dir).press("ctrl-k"), "");
 }
 
 /// Then the state folder still has the one before, and that is this window's too.
@@ -479,7 +479,7 @@ fn a_message_that_could_not_be_kept_does_not_leave_an_old_one_behind() {
     screen.press("ctrl-a backspace");
     wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     screen.kill();
-    message(fake.open(&state_dir).press("alt-0"), "");
+    message(fake.open(&state_dir).press("ctrl-k"), "");
 }
 
 /// A hook can take minutes.
@@ -759,7 +759,7 @@ fn the_message_is_there_after_the_panel_the_window_or_the_program_was_closed() {
     message(&mut other, "");
     other.kill();
     let mut screen = fake.open(&state_dir);
-    screen.press("alt-0");
+    screen.press("ctrl-k");
     message(&mut screen, "half a message");
 
     fake.settle(&mut screen);
@@ -768,7 +768,7 @@ fn the_message_is_there_after_the_panel_the_window_or_the_program_was_closed() {
     assert_eq!(commits(&fake), ["half a message!"]);
     wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     screen.kill();
-    message(fake.open(&state_dir).press("alt-0"), "");
+    message(fake.open(&state_dir).press("ctrl-k"), "");
 }
 
 #[test]

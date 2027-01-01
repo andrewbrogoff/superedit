@@ -433,3 +433,41 @@ fn check_link_after_move(config: &str) {
     assert_eq!(story.read("other/moved/link"), "same");
     story.end();
 }
+
+/// Two packages of Rust, and what Cargo itself says about them.
+#[test]
+fn the_tests_of_cargo_are_listed() {
+    let folder = empty_folder("rust");
+    let write = |name: &str, text: &str| {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write("Cargo.toml", "[workspace]\nmembers = [\"second\"]\n[package]\nname = \"first\"\nedition = \"2024\"\n");
+    write("second/Cargo.toml", "[package]\nname = \"second\"\nedition = \"2024\"\n");
+    write("second/src/lib.rs", "#[test]\nfn same() {}\n");
+    let code = "#[test]\nfn right() {}\n#[test]\nfn wrong() {\n    assert_eq!(1 + 1, 3);\n}\n";
+    write("src/lib.rs", code);
+    let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
+    story.sees("tree:Cargo.toml").screen.press("shift-f10");
+    // The cross is there while the others still run.
+    // News of the files above can come so late that it counts as a change during the run.
+    let running = ["1 failed", "1 failed, 1 passed", "1 failed, 2 passed"]
+        .map(|sum| [format!("why:Running: {sum}"), format!("why:Running: {sum}, out of date")]);
+    let is_running = |screen: &mut Screen| running.iter().flatten().any(|how| screen.sees(how));
+    story.until("the end", |screen| screen.sees("cross before all") && !is_running(screen));
+    for row in [
+        "test:first · lib first: 1 failed, 1 passed",
+        "test:wrong: failed",
+        "test:right: passed",
+        "test:second · lib second: 1 passed",
+        "test:same: passed",
+    ] {
+        assert!(story.screen.sees(row), "{row}");
+    }
+    write("src/lib.rs", &code.replace("3", "2"));
+    story.screen.press("shift-f10");
+    story.sees("tick before all");
+    assert!(story.screen.sees("test:first · lib first: 2 passed"));
+    story.end();
+}

@@ -70,6 +70,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "window_bounds"
+path = "fuzz_targets/window_bounds.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "printed"
 path = "fuzz_targets/printed.rs"
 test = false
@@ -114,6 +120,18 @@ doc = false
 [[bin]]
 name = "terminal_screen"
 path = "fuzz_targets/terminal_screen.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "test_report"
+path = "fuzz_targets/test_report.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tool_version"
+path = "fuzz_targets/tool_version.rs"
 test = false
 doc = false
 

@@ -7,7 +7,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
-fn configure(editor: &Editor, tools: serde_json::Value) {
+pub(super) fn configure(editor: &Editor, tools: serde_json::Value) {
     let settings = editor.program("zls").with_file_name(".config/superedit");
     fs::create_dir_all(&settings).unwrap();
     fs::write(settings.join("tools.json"), tools.to_string()).unwrap();
@@ -143,6 +143,7 @@ fn rustup_explains_an_unset_default_an_oversized_answer_and_a_helper_that_stays(
             editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name == "rust-analyzer"));
         let Event::Tool { state: ToolState::Stopped { last_error }, .. } = event else { panic!("{event:?}") };
         assert!(last_error.contains(explanation), "{last_error}");
+        assert_eq!(last_error.contains("rustup default"), channel == "none", "{last_error}");
     }
 }
 
@@ -237,6 +238,17 @@ fn the_backend_reports_the_probes_group_and_revoking_trust_stops_it_quietly() {
 }
 
 #[test]
+fn a_tool_version_starts_at_the_first_word_after_the_exact_prefix() {
+    use backend::tool_version;
+    assert_eq!(tool_version("Python 3.12.1 :: Anaconda, Inc.", "Python "), Some("3.12.1"));
+    assert_eq!(tool_version("\t0.17.0-dev.123+abc\r\n", ""), Some("0.17.0-dev.123+abc"));
+    assert_eq!(tool_version("python 3.12", "Python "), None);
+    assert_eq!(tool_version("Python unknown 3.12", "Python "), None);
+    assert_eq!(tool_version("Python ３.12", "Python "), None);
+    assert_eq!(tool_version("Python \t", "Python "), None);
+}
+
+#[test]
 fn only_the_projects_own_minimum_counts_even_across_lines() {
     let manifest = r#".{
         .paths = .{ "a//b", "a\"}", },
@@ -275,6 +287,20 @@ fn the_usual_zig_name_leaves_zls_free_to_use_its_own_settings() {
     let mut zls = editor.silent_server();
     let hello = zls.expect("initialize");
     assert!(hello["params"]["initializationOptions"].get("zig_exe_path").is_none());
+}
+
+#[test]
+fn zls_can_find_its_own_zig_when_the_one_on_the_path_fails() {
+    let mut editor = Editor::start("broken zig", &["zig", "zls"]);
+    editor.write("broken-zig", "");
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.zig", 1, "text");
+    let event = editor.interface.wait_for(|event| matches!(event, Event::Tool { name, .. } if name != "file watcher"));
+    let Event::Tool { name, state: ToolState::Missing { hint } } = event else { panic!("{event:?}") };
+    assert_eq!(name, "Zig");
+    assert!(hint.contains("gave no version when asked: unknown"), "{hint}");
+    let mut zls = editor.silent_server();
+    assert!(zls.expect("initialize")["params"]["initializationOptions"].get("zig_exe_path").is_none());
 }
 
 #[test]

@@ -66,6 +66,8 @@ fn run_tests() {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }
     #[cfg(unix)]
+    tests.push(("the_tests_run_the_same_if_nothing_can_be_reported", test_run::unwritable_reports));
+    #[cfg(unix)]
     tests.push(("killed_tests_leave_the_list_of_programs", test_run::killed_tests));
     if cfg!(target_os = "linux") {
         tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));
@@ -144,7 +146,8 @@ fn tools_need_trust() {
 fn stuck_workers() {
     let home = git::Home::new("stuck", "");
     let folder = home.repository("project");
-    let mut requests = vec![Request::OpenFolder { path: text_of(&folder), trusted: true, history: None }];
+    let mut requests =
+        vec![Request::OpenFolder { path: text_of(&folder), trusted: true, chosen: Vec::new(), history: None }];
     for _ in 0..100 {
         requests.extend(tool_requests());
         // The answers repeat the path, so together they are more than a pipe holds.

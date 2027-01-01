@@ -2,10 +2,54 @@
 
 mod support;
 
-use protocol::{Failure, MAX_MESSAGE_BYTES, Request, ToBackend, frame};
-use std::io;
+use protocol::{DebugRequest, Failure, MAX_MESSAGE_BYTES, Request, TestRunner, ToBackend, ToUi, frame};
+use std::io::{self, Read};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use support::{Interface, empty_folder, save_request, text_of};
+use support::{Interface, PATIENCE, empty_folder, save_request, text_of};
+
+#[test]
+fn a_queued_test_run_keeps_the_python_of_its_folder() {
+    // Hold the first reply until the dispatcher has read the change of folder. Enough replies then back up to
+    // keep the debugger from starting the tests sooner. Neither chosen Python exists, so no program starts.
+    struct Drained(mpsc::Sender<()>);
+    impl Read for Drained {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0.send(()).unwrap();
+            Ok(0)
+        }
+    }
+    let open = |folder: &str, trusted, python: &str| Request::OpenFolder {
+        path: text_of(&empty_folder(folder)),
+        trusted,
+        chosen: vec![("Python".into(), python.into())],
+        history: None,
+    };
+    let mut input = Vec::new();
+    let mut send = |id, body| frame::write_frame(&mut input, &ToBackend::Request { id, body }).unwrap();
+    send(1, open("queued-first", true, "first-python"));
+    for id in 2..34 {
+        send(id, Request::Debug(DebugRequest::Stop));
+    }
+    send(34, Request::Debug(DebugRequest::RunTests(TestRunner::Pytest)));
+    send(35, open("queued-next", false, "next-python"));
+
+    let (ready, wait) = mpsc::channel();
+    let mut first = Some(wait);
+    let (answer, received) = mpsc::channel();
+    backend::run(input.as_slice().chain(Drained(ready)), move |message| {
+        if let Some(wait) = first.take() {
+            wait.recv_timeout(PATIENCE).unwrap();
+        }
+        if let ToUi::Response { id: 34, result } = message {
+            answer.send(result.clone()).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let result = received.recv_timeout(PATIENCE).unwrap();
+    assert!(matches!(&result, Err(Failure::Failed(reason)) if reason.contains("first-python")), "{result:?}");
+}
 
 #[test]
 fn opening_something_that_is_not_a_folder_fails() {
@@ -14,7 +58,12 @@ fn opening_something_that_is_not_a_folder_fails() {
     let (mut interface, _end) = Interface::with_backend();
     for name in ["missing", "file.txt"] {
         let path = text_of(&folder.join(name));
-        let answer = interface.ask(Request::OpenFolder { path: path.clone(), trusted: false, history: None });
+        let answer = interface.ask(Request::OpenFolder {
+            path: path.clone(),
+            trusted: false,
+            chosen: Vec::new(),
+            history: None,
+        });
         assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains(&path)), "{answer:?}");
     }
 }

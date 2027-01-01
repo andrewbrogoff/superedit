@@ -5,7 +5,7 @@
 
 #[path = "../../../ui/tests/workspace/screen.rs"]
 #[allow(dead_code, reason = "the tests of `ui` need more of it")]
-mod screen;
+pub mod screen;
 
 use crate::{PATIENCE, roles};
 use screen::Screen;
@@ -109,7 +109,7 @@ fn save(screen: &mut Screen) {
     }
 }
 
-fn until(screen: &mut Screen, is_so: impl Fn(&mut Screen) -> bool) {
+pub fn until(screen: &mut Screen, is_so: impl Fn(&mut Screen) -> bool) {
     let start = Instant::now();
     while !is_so(screen) {
         assert!(start.elapsed() < PATIENCE, "the typist waited for nothing");

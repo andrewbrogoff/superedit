@@ -7,6 +7,7 @@
 mod known_files;
 mod server;
 
+use crate::environment::{Chosen, server_of};
 use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, formatter, language_servers};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -68,8 +69,24 @@ impl Language {
     }
 
     /// Another folder is open now, or the same one again. The servers of the old one are stopped.
-    pub fn open_folder(&self, path: &Path, trusted: bool) {
-        self.tell_all(|news| news.folder = Some((path.to_owned(), trusted)));
+    pub fn open_folder(&self, path: &Path, trusted: bool, chosen: &Chosen) {
+        let chosen = chosen.lock().expect(NEVER_POISONED).clone();
+        self.tell_all(|news| {
+            news.folder = Some((path.to_owned(), trusted));
+            news.chosen = Some(chosen.clone());
+            news.chose = false;
+        });
+    }
+
+    /// The user chose other tools for a language, so its server starts again.
+    pub fn chose(&self, language: &str, chosen: &Chosen) {
+        if let Some(server) = server_of(language) {
+            let chosen = chosen.lock().expect(NEVER_POISONED).clone();
+            self.inboxes[server].put(|news| {
+                news.chosen = Some(chosen);
+                news.chose = true;
+            });
+        }
     }
 
     /// Passes on the newest text of an open document.
@@ -144,6 +161,10 @@ impl Language {
 struct News {
     /// The folder that was opened, and whether the user trusts it.
     folder: Option<(PathBuf, bool)>,
+    /// The choices when that folder opened or its language was chosen again.
+    chosen: Option<BTreeMap<String, String>>,
+    /// Whether the user chose other tools for the language.
+    chose: bool,
     /// Documents that were closed. If one is in `texts` too, it was opened again after that.
     closed: BTreeSet<String>,
     texts: BTreeMap<String, Snapshot>,
@@ -154,6 +175,12 @@ struct News {
     questions: Vec<(u64, Place, LanguageAsk)>,
     /// Whether the thread must end.
     is_over: bool,
+}
+
+impl News {
+    fn environment_changed(&self) -> bool {
+        self.folder.is_some() || self.chose
+    }
 }
 
 /// Holds the [`News`] for one thread.
@@ -169,10 +196,11 @@ impl Inbox {
         self.arrived.notify_one();
     }
 
-    /// Whether the thread must end, or another folder was opened or the trust taken away, and the thread has not taken that news yet.
-    fn has_new_folder_or_end(&self) -> bool {
+    /// Whether the thread must end, or another folder was opened, the trust taken away or other tools chosen, and the thread has not
+    /// taken that news yet. A start that is under way is no longer wanted then.
+    fn wants_another_start(&self) -> bool {
         let news = self.news.lock().expect(NEVER_POISONED);
-        news.is_over || news.folder.is_some()
+        news.is_over || news.environment_changed()
     }
 
     /// Waits until there is news, and takes all of it. Returns `None` once the thread must end.

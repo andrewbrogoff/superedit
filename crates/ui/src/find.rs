@@ -13,6 +13,7 @@ use crate::keys::{
     self, FindText, KeepOneCaret, LeavePanel, MatchCase, NextMatch, OpenSelected, PreviousMatch, RegularExpression,
     ReplaceText, WholeWords,
 };
+use crate::printout::Printout;
 use crate::problems::follow;
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -243,13 +244,14 @@ impl Workspace {
     /// The output is searched if the keyboard is there or in its bar, and otherwise the document.
     fn choose_searched(&mut self, window: &Window, cx: &App) {
         if !self.find.focus.contains_focused(window, cx) {
-            self.find.in_printout = self.debug_panel.printout.read(cx).editor.read(cx).focus.is_focused(window);
+            let is_focused = |shown: &Entity<Printout>| shown.read(cx).editor.read(cx).focus.is_focused(window);
+            self.find.in_printout = self.drawn_printout().is_some_and(is_focused);
         }
     }
 
     fn searched_editor(&self, cx: &App) -> Option<Entity<Editor>> {
         if self.find.in_printout {
-            return Some(self.debug_panel.printout.read(cx).editor.clone());
+            return self.drawn_printout().map(|shown| shown.read(cx).editor.clone());
         }
         self.editor().cloned()
     }
@@ -263,7 +265,7 @@ impl Workspace {
         if !self.find.is_shown {
             return;
         }
-        if self.find.in_printout && (!self.debug_panel.is_shown || self.output.is_some()) {
+        if self.find.in_printout && self.drawn_printout().is_none() {
             return self.close_find(window, cx);
         }
         let now = self.searched_editor(cx).map(|editor| (editor.entity_id(), editor.read(cx).document.version()));
@@ -367,8 +369,8 @@ impl Workspace {
     }
 
     fn unmark(&self, cx: &mut Context<Self>) {
-        let printout = &self.debug_panel.printout.read(cx).editor;
-        for editor in self.editors.iter().chain([&printout.clone()]) {
+        let printouts = self.printouts().map(|printout| printout.read(cx).editor.clone());
+        for editor in self.editors.iter().chain(&printouts) {
             editor.update(cx, |editor, _| {
                 editor.found.clear();
                 editor.found_since = None;
