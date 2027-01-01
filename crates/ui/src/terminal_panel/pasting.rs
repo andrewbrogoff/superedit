@@ -22,11 +22,13 @@ fn cleaned(text: &str) -> String {
 
 impl Workspace {
     pub(super) fn paste_from_clipboard(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) =
-            cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text).filter(|text| !text.is_empty())
-        {
-            let id = self.terminals.tabs[self.terminals.active].id;
-            self.paste_in_terminal(id, cleaned(&text), false, window, cx);
+        self.paste_item(cx.read_from_clipboard(), window, cx);
+    }
+
+    pub(super) fn paste_item(&mut self, item: Option<ClipboardItem>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = item.as_ref().and_then(ClipboardItem::text).filter(|text| !text.is_empty());
+        if let (Some(text), Some(tab)) = (text, self.front()) {
+            self.paste_in_terminal(tab.id, cleaned(&text), false, window, cx);
         }
     }
 

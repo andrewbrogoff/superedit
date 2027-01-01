@@ -158,6 +158,8 @@ Rules for all of it:
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
 | Paste into the terminal | Ctrl+Shift+V or Shift+Insert | Cmd+V | terminal |
+| Copy what is selected in the terminal | Ctrl+Shift+C | Cmd+C | terminal |
+| Scroll in the terminal by a page, to the oldest and to the newest row | Shift+PageUp, Shift+PageDown, Shift+Home, Shift+End | the same | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -195,7 +197,7 @@ Rules for all of it:
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
-  of pasting, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
+  of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
   On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
   Keys send what xterm sends, with Shift, Ctrl and Alt too. On a Mac, Option types its usual characters, and Option+Left and Option+Right go by a word.
   What an input method has not committed yet stands at the cursor, with a line below it. A click sends it as it is.
@@ -204,7 +206,10 @@ Rules for all of it:
   The lines are in the font of the code there. While an input method composes, such a text is refused, because the question would take the keyboard from it.
   More than a megabyte is refused as a whole, and so is any text if a busy terminal does not say within 0.2 seconds what the program has asked for. Then a question with only "Dismiss" says so, because Enter would run what stands there without the text.
   While an input method composes, or without a running shell, a line says that nothing was pasted.
-- Known limits of the terminal: the mouse and scrolling back do nothing there yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
+- Scroll back through up to 10,000 rows. Latest, typing and pasting return to the end. An alternate screen has no history and can receive the wheel as arrow keys.
+- Drag to select text. Double-click selects a word, triple-click selects a line, and Shift+click extends the selection. Copy joins wrapped lines. On Linux, middle-click pastes the primary selection.
+  A selection starting more than 100 rows above the screen can disappear after a resize or an erase below it.
+- Known limits of the terminal: no program there gets the mouse yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
   those while NumLock is off, but superedit does not know whether it is.
   Ctrl with a sign that needs Option on a Mac sends nothing, and neither does Ctrl with a dead key, such as `^` on a German keyboard on Linux, or with the first letter after one: Ctrl+C then works the second time.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
