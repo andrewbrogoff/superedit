@@ -84,7 +84,8 @@ pub(crate) fn chosen_size(cx: &App) -> (i32, Option<SystemTime>) {
 /// Starts with what the last window has left.
 pub(crate) fn set_text_size((size, changed): (i32, Option<SystemTime>), cx: &mut App) {
     let text = cx.default_global::<TextSize>();
-    (text.size, text.changed) = (possible(size), changed);
+    // A time that is still to come is from a wrong clock, and would count as newer than every later change.
+    (text.size, text.changed) = (possible(size), changed.filter(|changed| *changed <= SystemTime::now()));
 }
 
 fn possible(size: i32) -> i32 {

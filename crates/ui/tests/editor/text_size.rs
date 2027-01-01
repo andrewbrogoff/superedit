@@ -71,6 +71,21 @@ fn a_selection_waits_for_the_mouse_or_the_wheel() {
         let_go(screen, place);
     };
     assert!(selected(&scroll_and_let_go).1 > 20, "the lines went by under the mouse");
+
+    // The numbers of the lines get wider too. Then the mouse is beyond the edge of the text, where it would scroll.
+    let mut screen = Screen::open(&format!("|first second{}", "\nx".repeat(100)));
+    let (start, end) = (screen.place(0, 5.0), screen.place(0, 1.0));
+    screen.mouse_down(start, 1, Modifiers::none()).drag(end);
+    turn(&mut screen, end, 3);
+    let head = |screen: &Screen| screen.cx.read(|cx| screen.editor.read(cx).buffer().selections()[0].head);
+    screen.wait(Duration::from_millis(100));
+    assert_eq!(head(&screen), 1);
+    screen.drag(point(end.x, px(900.0))).wait(Duration::from_millis(1000));
+    let before = head(&screen);
+    assert!(before > 100, "it scrolls again as soon as the mouse moves");
+    turn(&mut screen, end, -3);
+    screen.wait(Duration::from_millis(200));
+    assert!(head(&screen) > before, "it scrolls on with another size");
 }
 
 /// The widths of letters that are not plain are kept from one drawing to the next, but they are those of one size.

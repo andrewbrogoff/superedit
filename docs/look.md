@@ -484,7 +484,7 @@ The size of the letters goes from 8 to 32, for all code, differences, terminals 
 The status bar shows the new size for two seconds. For the keys, the line at the top stays there, and for the wheel the line under the mouse does. The caret stays in view if it was.
 One notch of the wheel is one size. On a touchpad it is 66 pixels, and slow movements add up. A swipe stays what it began as: one that scrolls does not change the size if Ctrl is pressed before it has come to rest.
 On a Mac, only the fingers count for the size, and not how far a swipe rolls on without them. Known limit: Windows does not say when the fingers are gone, so a fast flick there goes further.
-While the mouse selects something, another size changes nothing about that until the mouse moves or the text scrolls.
+While the mouse selects something, another size changes nothing about that until the mouse or its wheel moves.
 Known limit: if Windows is set to scroll one or two lines for each notch, a size takes three or two notches.
 A long line in the output of a hook that is wrapped can move a little. In a terminal, the wheel changes the size but the three keys go to its program, because editors that run there use them.
 That program hears how many rows and columns there are 0.2 seconds after the last change. A smaller or larger number in the file counts as 8 or 32.

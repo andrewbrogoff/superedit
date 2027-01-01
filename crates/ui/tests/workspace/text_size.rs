@@ -528,9 +528,13 @@ fn a_size_from_a_wrong_clock_can_be_changed() {
     let state_dir = empty_folder("text-size");
     let later = "{\"secs_since_epoch\": 9000000000, \"nanos_since_epoch\": 0}";
     fs::write(state_dir.join(WINDOW), format!("{{\"text_size\": 20, \"text_size_changed\": {later}}}")).unwrap();
-    let (_, mut screen) = open_file(&state_dir);
-    screen.press("alt->");
-    write_until(&mut screen, &state_dir, "\"text_size\":21");
+    let [mut first, mut second] = [(); 2].map(|()| open_file(&state_dir).1);
+    second.press("alt->");
+    write_until(&mut second, &state_dir, "\"text_size\":21");
+    first.cx.simulate_resize(size(px(1900.0), px(600.0)));
+    write_until(&mut first, &state_dir, "\"width\":1900");
+    let kept = fs::read_to_string(state_dir.join(WINDOW)).unwrap();
+    assert!(kept.contains("\"text_size\":21"), "{kept}");
 }
 
 /// The mouse stays where it is while the letters grow under it. Letting go must not select anything else.
