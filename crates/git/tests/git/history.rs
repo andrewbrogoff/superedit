@@ -710,6 +710,8 @@ fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
         assert!(is_refused(history.versions(&sandbox.path("a"), None).unwrap_err()));
         assert!(is_refused(history.deleted().unwrap_err()));
         assert!(is_refused(history.read("HEAD", &sandbox.path("a")).unwrap_err()));
+        assert!(is_refused(history.leave_out(&sandbox.path("a"), true).unwrap_err()));
+        assert!(is_refused(history.clear().unwrap_err()));
         sandbox.record();
         assert_eq!((sandbox.contents("a").len(), sandbox.contents("b").len()), (0, 1));
     });
@@ -1191,6 +1193,9 @@ fn a_folder_with_too_many_files_is_not_recorded() {
         assert_eq!(sandbox.contents("a"), [b"a\n"]);
         sandbox.list_files(100_000);
         sandbox.refusal();
+        // What is left out does not count.
+        sandbox.history().leave_out(&sandbox.path("0"), true).unwrap();
+        sandbox.record();
     });
 }
 
@@ -1258,15 +1263,21 @@ fn a_history_that_nobody_uses_is_deleted() {
         sandbox.write("a", "other\n");
         history.record().unwrap();
         assert_eq!(sandbox.contents_in(&history, "a"), [&b"other\n"[..], b"a\n"]);
+        history.leave_out(&sandbox.path("secret"), true).unwrap();
         drop(history);
+        // What a clearing left that was killed in the middle.
+        let cleared = store.with_extension("cleared");
+        fs::create_dir(&cleared).unwrap();
         set_age(&lock, 29);
         open_another();
         assert!(store.exists());
         set_age(&lock, 31);
         open_another();
-        assert!(!store.exists());
+        assert!(!store.exists() && !cleared.exists());
         sandbox.record();
         assert_eq!(sandbox.contents("a"), [b"other\n"]);
+        // Or a secret would be recorded when its owner comes back after a month.
+        assert_eq!(sandbox.history().left_out().unwrap(), [sandbox.path("secret")]);
         open_another();
         assert!(store.exists(), "it was used just now");
     });
@@ -1454,5 +1465,301 @@ fn every_recorded_state_comes_back() {
             Ok(())
         });
         result.unwrap();
+    });
+}
+
+/// A secret that is left out must be in nothing that is recorded later, whatever signs its name has. What was recorded before
+/// goes only with the whole history, and then nothing of it is left in our folder.
+#[test]
+fn what_is_left_out_is_in_no_later_recording_and_clearing_leaves_nothing() {
+    isolated("", &[], |sandbox| {
+        // Windows allows no `*` in a name.
+        let star = if cfg!(unix) { "*" } else { "star" };
+        let names = ["secret.env", "keys/deep/one", star, "!not", "plain", "keys.txt"];
+        let write = |round: &str| names.iter().for_each(|name| sandbox.write(name, format!("{round} of {name}\n")));
+        write("first");
+        sandbox.record();
+        let history = sandbox.history();
+        for out in ["secret.env", "keys", star, "!not"] {
+            history.leave_out(&sandbox.path(out), true).unwrap();
+        }
+        let mut left_out = ["!not", star, "keys", "secret.env"].map(|name| sandbox.path(name));
+        left_out.sort_unstable();
+        let mut left_out = left_out.to_vec();
+        assert_eq!(history.left_out().unwrap(), left_out);
+        for outside in ["../beside", ""] {
+            let refused = history.leave_out(&sandbox.path(outside), true);
+            assert!(matches!(refused, Err(Failure::Unsupported(_))), "{outside:?}: {refused:?}");
+        }
+        write("second");
+        sandbox.write("keys/new", "second of keys/new\n");
+        sandbox.record();
+        let why = |name| history.why_not(&sandbox.path(name));
+        assert!(why("keys/new").is_some_and(|why| why.contains("left out")));
+        assert_eq!(why("keys.txt"), None);
+        let everything = sandbox.everything();
+        for name in names {
+            let is_recorded = ["plain", "keys.txt"].contains(&name);
+            assert_eq!(everything.contains(&format!("second of {name}\n")), is_recorded, "{name}");
+            assert!(everything.contains(&format!("first of {name}\n")), "the past still holds {name}");
+        }
+        assert!(!everything.contains("second of keys/new"));
+        assert_eq!((sandbox.recorded(), sandbox.deleted()), (vec!["keys.txt".to_owned(), "plain".into()], vec![]));
+
+        // The rule is the name. A folder that got another one is recorded, and so is what was taken in again.
+        fs::rename(sandbox.root.join("keys"), sandbox.root.join("locks")).unwrap();
+        history.leave_out(&sandbox.path("secret.env"), false).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), ["keys.txt", "locks/deep/one", "locks/new", "plain", "secret.env"]);
+
+        history.clear().unwrap();
+        assert_eq!(sandbox.everything(), "");
+        let mut kept = Vec::new();
+        let mut folders = vec![sandbox.store()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+                if entry.is_dir() { folders.push(entry) } else { kept.push(entry) }
+            }
+        }
+        // No pack, no index, no list of what the branch was: only what a new store starts with.
+        let is_new = |file: &PathBuf| ["HEAD", "config", "attributes"].iter().any(|name| file.ends_with(name));
+        assert!(kept.iter().all(is_new), "{kept:?}");
+        assert_eq!(sandbox.contents("plain"), [b""; 0]);
+        left_out.retain(|name| *name != sandbox.path("secret.env"));
+        assert_eq!(history.left_out().unwrap(), left_out, "what is left out stays so");
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), ["keys.txt", "locks/deep/one", "locks/new", "plain", "secret.env"]);
+    });
+}
+
+/// Half a store would fail in every later recording, and two windows must not undo each other's work.
+#[test]
+fn a_clearing_that_was_interrupted_is_finished_and_two_windows_agree() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "one\n");
+        sandbox.record();
+        let (first, second) = (sandbox.history(), sandbox.history());
+        // As a clearing leaves it that was killed after its first step.
+        let store = sandbox.store();
+        fs::rename(&store, store.with_extension("cleared")).unwrap();
+        sandbox.write("a", "two\n");
+        second.record().unwrap();
+        assert!(!store.with_extension("cleared").exists());
+        let everything = sandbox.everything();
+        assert!(everything.contains("two\n") && !everything.contains("one\n"), "{everything}");
+
+        first.leave_out(&sandbox.path("a"), true).unwrap();
+        second.leave_out(&sandbox.path("b"), true).unwrap();
+        sandbox.write("a", "three\n");
+        sandbox.write("b", "three too\n");
+        second.record().unwrap();
+        assert_eq!(
+            (first.left_out().unwrap(), sandbox.everything().contains("three")),
+            (vec![sandbox.path("a"), sandbox.path("b")], false)
+        );
+        first.clear().unwrap();
+        assert_eq!((sandbox.everything(), second.versions(&sandbox.path("a"), None).unwrap()), (String::new(), vec![]));
+        for name in ["a", "b"] {
+            second.leave_out(&sandbox.path(name), false).unwrap();
+        }
+        assert_eq!(first.left_out().unwrap(), [""; 0]);
+    });
+}
+
+/// The user must not take a secret for gone while it is still there.
+#[cfg(unix)]
+#[test]
+fn clearing_fails_as_long_as_the_rest_of_an_interrupted_one_cannot_be_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "secret\n");
+        sandbox.record();
+        let history = sandbox.history();
+        let (store, cleared) = (sandbox.store(), sandbox.store().with_extension("cleared"));
+        fs::rename(&store, &cleared).unwrap();
+        let allow = |rights| fs::set_permissions(&cleared, fs::Permissions::from_mode(rights)).unwrap();
+        allow(0o500);
+        // Root may delete it all the same.
+        if fs::write(cleared.join("new"), "").is_err() {
+            let refused = history.clear();
+            allow(0o700); // First, or a failure here would leave a folder that no later run can delete.
+            assert!(matches!(refused, Err(Failure::Failed(_))));
+        }
+        history.clear().unwrap();
+        assert!(!cleared.exists());
+
+        // Something else can have its place, and then the store could not go there.
+        sandbox.record();
+        fs::write(&cleared, "").unwrap();
+        assert!(matches!(history.clear(), Err(Failure::Failed(_))));
+        fs::remove_file(&cleared).unwrap();
+        history.clear().unwrap();
+        assert!(!sandbox.everything().contains("secret"));
+    });
+}
+
+/// If nobody can tell what is left out, a secret could be in any file.
+#[test]
+fn nothing_is_recorded_while_the_list_of_what_is_left_out_cannot_be_read() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "secret\n");
+        let history = sandbox.history();
+        let list = sandbox.store().with_extension("left-out");
+        let is_refused = || {
+            // The user hears which file to repair.
+            let names_it = |failure| matches!(failure, Failure::Failed(why) if why.contains(list.to_str().unwrap()));
+            assert!(names_it(history.record().unwrap_err()));
+            assert!(history.leave_out(&sandbox.path("b"), true).is_err() && history.left_out().is_err());
+        };
+        fs::create_dir(&list).unwrap();
+        is_refused();
+        fs::remove_dir(&list).unwrap();
+        history.leave_out(&sandbox.path("a"), true).unwrap();
+        // It counts only as a whole, or one wrong byte would take a secret in again.
+        let whole = fs::read(&list).unwrap();
+        for length in 0..whole.len() {
+            fs::write(&list, &whole[..length]).unwrap();
+            is_refused();
+        }
+        fs::write(&list, whole.iter().map(|byte| if *byte == b'a' { 0xff } else { *byte }).collect::<Vec<_>>())
+            .unwrap();
+        is_refused();
+        fs::write(&list, whole).unwrap();
+        // A list that cannot be written, as on a full disk, leaves the old one.
+        let new = list.with_extension("left-out.new");
+        fs::create_dir(&new).unwrap();
+        assert!(history.leave_out(&sandbox.path("b"), true).is_err());
+        fs::remove_dir(&new).unwrap();
+        assert_eq!(history.left_out().unwrap(), [sandbox.path("a")]);
+        history.record().unwrap();
+        assert!(!sandbox.everything().contains("secret"));
+        history.leave_out(&sandbox.path("a"), false).unwrap();
+        history.record().unwrap();
+        assert_eq!(sandbox.recorded(), ["a"]);
+    });
+}
+
+/// A tool can write a name in other letters. Where the system takes both for one file, it must stay left out.
+#[test]
+fn a_name_in_other_letters_counts_as_the_system_counts_it() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("Keys/Ärger", "");
+        sandbox.write("a", "");
+        sandbox.history().leave_out(&sandbox.path("Keys"), true).unwrap();
+        fs::rename(sandbox.root.join("Keys"), sandbox.root.join("other")).unwrap();
+        fs::rename(sandbox.root.join("other"), sandbox.root.join("KEYS")).unwrap();
+        sandbox.record();
+        let is_one_file = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(sandbox.recorded(), if is_one_file { vec!["a"] } else { vec!["KEYS/Ärger", "a"] });
+        sandbox.history().leave_out(&sandbox.path("KEYS"), false).unwrap();
+        assert_eq!(sandbox.history().left_out().unwrap().is_empty(), is_one_file);
+    });
+}
+
+/// A language server can send a path like `keys/./secret`, and the window asks with it.
+#[test]
+fn every_spelling_of_a_path_leaves_out_the_same_file() {
+    isolated("", &[], |sandbox| {
+        // `é` as one character, and as `e` with an accent. A Mac has both for one file, and Git lists the first.
+        let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+        sandbox.write("keys/secret", "secret");
+        sandbox.write(&format!("{one}/menu"), "secret");
+        sandbox.write("a", "");
+        let history = sandbox.history();
+        history.leave_out(&format!("{}/keys/./secret", sandbox.root.display()), true).unwrap();
+        history.leave_out(&sandbox.path(two), true).unwrap();
+        history.record().unwrap();
+        assert_eq!(sandbox.recorded(), ["a"]);
+        let why = history.why_not(&format!("{}/keys/./secret", sandbox.root.display()));
+        assert_eq!(why.as_deref(), Some("This file is left out, so nothing new of it is recorded."));
+        history.leave_out(&format!("{}/keys//secret", sandbox.root.display()), false).unwrap();
+        history.leave_out(&sandbox.path(one), false).unwrap();
+        assert_eq!(history.left_out().unwrap(), [""; 0]);
+
+        // A user can write the list too, such as to repair it.
+        history.leave_out(&sandbox.path(one), true).unwrap();
+        for by_hand in ["keys/", "keys/./secret", "./keys//secret"] {
+            let list = serde_json::to_string(&[by_hand, one]).unwrap();
+            fs::write(sandbox.store().with_extension("left-out"), list).unwrap();
+            sandbox.write("a", by_hand);
+            history.record().unwrap();
+            assert_eq!(sandbox.recorded(), ["a"], "{by_hand}");
+            history.leave_out(&history.left_out().unwrap()[0], false).unwrap();
+            assert_eq!(history.left_out().unwrap(), [sandbox.path(one)], "{by_hand}");
+        }
+        history.record().unwrap();
+        for secret in ["keys/secret", "keys/./secret"] {
+            let secret = format!("{}/{secret}", sandbox.root.display());
+            let versions = history.versions(&secret, None).unwrap();
+            assert_eq!(versions.into_iter().map(|version| version.path).collect::<Vec<_>>(), [secret]);
+        }
+    });
+}
+
+/// The file behind the link would be recorded under its own name, and the user would take the secret for safe.
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_left_out_but_the_user_hears_where_it_leads() {
+    use std::os::unix::fs::symlink;
+    isolated("", &[], |sandbox| {
+        sandbox.write("config/secret", "secret");
+        sandbox.write("elsewhere", "");
+        for (target, link) in [("config/secret", "env"), ("config", "linked"), ("nothing", "broken"), ("/", "outside")]
+        {
+            symlink(target, sandbox.root.join(link)).unwrap();
+        }
+        let history = sandbox.history();
+        for (path, reason) in [
+            ("env", "a link leads from there to config/secret. Leave that out instead"),
+            ("linked", "a link leads from there to config. Leave that out instead"),
+            ("linked/secret", "a link leads from there to config/secret. Leave that out instead"),
+            ("broken", "it is behind a link that leads nowhere"),
+            ("outside", "a link leads from there to /, of which nothing is recorded here"),
+        ] {
+            let refused = history.leave_out(&sandbox.path(path), true);
+            assert!(matches!(&refused, Err(Failure::Unsupported(why)) if why == reason), "{path}: {refused:?}");
+        }
+        assert_eq!(history.left_out().unwrap(), [""; 0]);
+        // A file can become a link after it was left out. Then it must still be possible to take it in.
+        history.leave_out(&sandbox.path("elsewhere"), true).unwrap();
+        fs::remove_file(sandbox.root.join("elsewhere")).unwrap();
+        symlink("config", sandbox.root.join("elsewhere")).unwrap();
+        history.leave_out(&sandbox.path("elsewhere"), false).unwrap();
+        assert_eq!(history.left_out().unwrap(), [""; 0]);
+    });
+}
+
+/// On a full disk, Git cannot even prepare the store, and clearing is what makes room. Here Git fails for another reason.
+#[test]
+fn a_store_that_git_cannot_use_can_still_be_cleared() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "one\n");
+        sandbox.record();
+        fs::write(sandbox.store().join("config"), "[broken").unwrap();
+        let history = sandbox.history();
+        assert!(history.record().is_err());
+        history.clear().unwrap();
+        history.record().unwrap();
+        assert_eq!(sandbox.contents("a"), [b"one\n"]);
+        fs::remove_dir_all(sandbox.store()).unwrap();
+        history.clear().unwrap();
+    });
+}
+
+/// Or one window would take in again what the other has just left out.
+#[test]
+fn two_windows_that_leave_something_out_at_once_lose_nothing() {
+    isolated("", &[], |sandbox| {
+        let (windows, sandbox) = ([sandbox.history(), sandbox.history()], &sandbox);
+        std::thread::scope(|scope| {
+            for (window, history) in windows.iter().enumerate() {
+                scope.spawn(move || {
+                    for file in 0..50 {
+                        history.leave_out(&sandbox.path(&format!("{window}-{file}")), true).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(windows[0].left_out().unwrap().len(), 100);
     });
 }

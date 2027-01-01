@@ -33,6 +33,7 @@ From top to bottom:
   On Linux the trash must be private to the user and on the same disk as the file. A folder such as `.Trash-1000` can show in Files
   if the project is the whole disk. Some removable drives give every folder public permissions, so the trash cannot be used there.
   If there is no usable trash, the file stays in place and a line says why.
+  "Leave out of the history…" asks as the panel History does, for any file or folder here. If that panel is not shown, a line says when it is done.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
@@ -72,6 +73,14 @@ From top to bottom:
   The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
   oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
   the mouse rests on it.
+  Below that, the foot names each file and folder that the user has left out, with "Take in again" beside it, and has "Leave out…" for the file in
+  front and "Clear history…". "Leave out…" asks first, and offers clearing with it, because what was
+  recorded before stays, also a secret in it. From then on nothing new of it is recorded, as long as it and its folders keep their names.
+  A link is refused, and a line names the file to leave out instead.
+  "Clear history…" asks too, with "Cancel" first because it cannot be taken back: all earlier versions and deleted files of the folder go, in every
+  window, and what is left out stays left out. A tab that compares with an earlier version closes. Until either is done, the foot says "Leaving out target…" or "Clearing the local history…", or the
+  status bar does while the panel is not shown. If it fails, a line says what was not done, and why.
+  A folder that is too large to be recorded gets the line "No room for the local history of …", with the button "Show history" that shows this panel.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
@@ -209,6 +218,7 @@ Rules for all of it:
 | New file or folder in Files, untitled tab elsewhere | Alt+Insert | Cmd+N | names |
 | Rename or move in Files | Shift+F6 | Shift+F6 | names |
 | Move to the trash in Files | Delete | Cmd+Backspace | names |
+| Leave out of the local history in Files | Ctrl+Shift+H | Cmd+Shift+H | history |
 | Go to the next name in Files that begins so | letters | letters | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |

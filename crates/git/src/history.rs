@@ -11,16 +11,19 @@
 //! history/5d1f09c2ab734e60.lock   locked by the window that changes it. Outside, so that the repository can be deleted. Its time
 //!                                 says when a recording last worked
 //! history/5d1f09c2ab734e60.open   locked by all windows that have the folder open, so that no other window deletes the repository
+//! history/5d1f09c2ab734e60.left-out   a JSON list of what the user has left out. Outside, so that clearing the history keeps it
+//! history/5d1f09c2ab734e60.cleared    a repository that is being cleared, for a moment
 //! ```
 //!
 //! It has limits, see [`History::delete_old`], [`History::make_room`] and [`forget_unused`].
 
 use crate::records::{Change, changes, entries};
 use crate::{LITERAL, Repo, failed, first_line, git, is_gone, output, output_and_warnings};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use protocol::{Failure, Stamp, Version};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -103,7 +106,11 @@ impl History {
             store,
             in_use,
         };
-        history.lock()?;
+        let locked = history.lock();
+        // On a full disk, nothing can be made ready. But what is there can still be read, and cleared to get room.
+        if !history.store.join("HEAD").exists() {
+            locked?;
+        }
         Ok(history)
     }
 
@@ -187,7 +194,8 @@ impl History {
         Ok(changes(&listing)
             .filter(|change| change.is_version(text.as_deref()))
             .map(|change| self.version(&change))
-            .filter(|version| version.path == path)
+            .filter(|version| Path::new(&version.path) == Path::new(path))
+            .map(|version| Version { path: path.into(), ..version })
             .collect())
     }
 
@@ -211,6 +219,9 @@ impl History {
         if let Ok(target) = fs::read_link(&file) {
             let target = target.display();
             return Some(format!("This is a link to {target}. Open that file to see its earlier versions."));
+        }
+        if is_in(&name, &self.names_left_out().ok()?) {
+            return Some("This file is left out, so nothing new of it is recorded.".into());
         }
         if fs::symlink_metadata(&file).is_ok_and(|file| file.len() > MAX_BYTES as u64) {
             return Some("This file is larger than 8 MiB, so nothing of it is recorded.".into());
@@ -306,16 +317,105 @@ impl History {
         Ok(())
     }
 
-    /// Waits until no other window changes the store, and keeps them out until the result is dropped. Then makes sure that there is one.
+    /// The paths of the files and folders that the user has left out, in order.
+    pub fn left_out(&self) -> Result<Vec<String>, Failure> {
+        Ok(self.names_left_out()?.iter().map(|name| self.opened.full_path(name.as_bytes())).collect())
+    }
+
+    /// The same by their names in the opened folder, with `/`. It fails if any of the list cannot be read: that could be a secret.
+    fn names_left_out(&self) -> Result<Vec<String>, Failure> {
+        let file = self.store.with_extension("left-out");
+        let list = match fs::read(&file) {
+            Err(error) if is_gone(&error) => return Ok(Vec::new()),
+            list => list.and_then(|list| Ok(serde_json::from_slice(&list)?)),
+        };
+        list.map_err(|error| {
+            let file = file.display();
+            failed(format!("the list of what you have left out cannot be read. Repair or delete {file} ({error})"))
+        })
+    }
+
+    /// Leaves a file, or a folder with all that is in it, out of every later recording, or takes it in again. What was recorded of
+    /// it before stays until the history is cleared. The rule is its name as it is: no sign in it stands for others, and under
+    /// another name it is recorded again. A link is refused, because what it leads to would still be recorded.
+    pub fn leave_out(&self, path: &str, leave: bool) -> Result<(), Failure> {
+        self.check_place()?;
+        if protocol::tree_path(&self.opened.root, Path::new(path)).is_err() {
+            return Err(Failure::Unsupported("it is not in the open folder".into()));
+        }
+        if leave && self.is_behind_a_link(path) {
+            let reason = match real_path(Path::new(path)) {
+                Ok(target) => match target.strip_prefix(&self.real.root) {
+                    Ok(target) => format!("a link leads from there to {}. Leave that out instead", target.display()),
+                    Err(_) => {
+                        format!("a link leads from there to {}, of which nothing is recorded here", target.display())
+                    }
+                },
+                Err(_) => "it is behind a link that leads nowhere".into(),
+            };
+            return Err(Failure::Unsupported(reason));
+        }
+        // Two windows of one folder take turns, so that neither loses what the other has left out.
+        let _lock = self.take_turns()?;
+        let name = self.name(path);
+        let mut left_out = self.names_left_out()?;
+        left_out.retain(|known| folded(known) != folded(&name));
+        if leave {
+            left_out.push(name);
+        }
+        left_out.sort();
+        // Replaced in one step, so that a full disk or a crash leaves the old list.
+        let new = self.store.with_extension("left-out.new");
+        let write = || -> io::Result<()> {
+            let mut file = File::create(&new)?;
+            file.write_all(&serde_json::to_vec(&left_out)?)?;
+            file.sync_all()?;
+            fs::rename(&new, self.store.with_extension("left-out"))
+        };
+        write().map_err(failed)
+    }
+
+    /// Deletes all that was recorded of the folder, for every window that has it open. Nothing brings it back. What is left out
+    /// stays left out.
+    pub fn clear(&self) -> Result<(), Failure> {
+        self.check_place()?;
+        // Nothing is made before, because this must work on a full disk too.
+        let _lock = self.take_turns()?;
+        // Out of the way in one step: half a store would fail in every later recording. If this is interrupted, the next lock
+        // deletes the rest.
+        let cleared = self.store.with_extension("cleared");
+        // Without a store, the rest of an interrupted clearing can still be there.
+        for done in [fs::rename(&self.store, &cleared), fs::remove_dir_all(&cleared)] {
+            done.or_else(|error| if error.kind() == ErrorKind::NotFound { Ok(()) } else { Err(failed(error)) })?;
+        }
+        // The old text is gone, which is what was asked for. If the new store cannot be made now, the next lock makes it.
+        let _ = self.start();
+        Ok(())
+    }
+
+    /// Has the store for this window alone, as [`Self::take_turns`] does, and makes sure that there is one.
     fn lock(&self) -> Result<File, Failure> {
+        let lock = self.take_turns()?;
+        self.start()?;
+        Ok(lock)
+    }
+
+    /// Waits until no other window changes the store, and keeps them out until the result is dropped.
+    fn take_turns(&self) -> Result<File, Failure> {
         let lock = lock_file(&self.store, "lock").map_err(failed)?;
         lock.lock().map_err(failed)?;
+        // What a clearing has left that was interrupted.
+        let _ = fs::remove_dir_all(self.store.with_extension("cleared"));
         self.clean_up_after_killed_git();
-        // Each time, because the first time may have been interrupted. With `SETTINGS`, it changes nothing that is complete.
+        Ok(lock)
+    }
+
+    /// Makes the store, or what is missing of it. Each time, because the first time may have been interrupted.
+    fn start(&self) -> Result<(), Failure> {
+        // With `SETTINGS`, it changes nothing that is complete.
         self.git(&["init", "--quiet", "--template=", "--initial-branch=history"], b"")?;
         fs::create_dir_all(self.store.join("info")).map_err(failed)?;
-        fs::write(self.store.join("info/attributes"), ATTRIBUTES).map_err(failed)?;
-        Ok(lock)
+        fs::write(self.store.join("info/attributes"), ATTRIBUTES).map_err(failed)
     }
 
     /// Every later Git would take a lock for another Git at work, and refuse. The new objects that were not finished only take room.
@@ -370,6 +470,9 @@ impl History {
         let mut allowed = self.listed()?;
         #[cfg(target_os = "linux")]
         omit_trash(root, &mut allowed);
+        // Before they are counted, so that leaving something out makes room.
+        let left_out = self.names_left_out()?;
+        allowed.retain(|name| !is_in(name, &left_out));
         if allowed.len() > MOST_FILES {
             return Err(self.refusal("it has more than 100,000 files"));
         }
@@ -464,7 +567,8 @@ impl History {
     fn refusal(&self, reason: &str) -> Failure {
         let folder = self.opened.root.display();
         Failure::Unsupported(format!(
-            "no new versions of {folder} are kept, because {reason}. What Git ignores does not count"
+            "No room for the local history of {folder}, because {reason}. Leave a folder out with a right click in Files, or \
+            clear the history in its panel. What Git ignores does not count"
         ))
     }
 
@@ -553,9 +657,10 @@ impl History {
         Version { at: change.at.into(), time: change.time, path: self.opened.full_path(change.name) }
     }
 
-    /// The name of a file in Git, from its full path.
+    /// The name of a file in Git, from its full path. Each file has one: a language server can send `keys/./secret`.
     fn name(&self, path: &str) -> String {
-        self.opened.inside(path).to_string().replace(MAIN_SEPARATOR, "/")
+        let path: PathBuf = Path::new(path).components().collect();
+        self.opened.inside(&path.to_string_lossy()).to_string().replace(MAIN_SEPARATOR, "/")
     }
 
     /// Runs Git on our repository.
@@ -583,6 +688,25 @@ impl History {
     }
 }
 
+/// Whether a file is one of those that are left out, or in a folder that is.
+fn is_in(name: &str, left_out: &[String]) -> bool {
+    let name = folded(name);
+    left_out.iter().any(|out| name.starts_with(folded(out)))
+}
+
+/// A name as it is compared with what is left out. For Windows, `Secret` and `secret` are the same file. On a Mac that depends on
+/// the disk, and nearly all of them are like Windows. So it counts as the same there too: on the other disks, a file that differs
+/// from a left out one only in that is left out with it, which is better than recording a secret.
+///
+/// A Mac also takes an `é` of one character and one of `e` and an accent for the same, and its Git lists the first for a file that
+/// has the second. No system shows the two as different, so they count as the same everywhere.
+///
+/// It is a path, because a user who repairs the list can also write `keys/` or `./keys`. That only counts behind a `/`.
+fn folded(name: &str) -> PathBuf {
+    let name = if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.into() };
+    Path::new("/").join(&*ComposingNormalizerBorrowed::new_nfc().normalize(&name))
+}
+
 /// Opens the file beside a store that is there to be locked, and makes it if there is none.
 fn lock_file(store: &Path, ending: &str) -> io::Result<File> {
     // To empty it would change its time. Some network disks let only a reader share a lock, and only a writer have it alone.
@@ -601,6 +725,7 @@ fn forget_unused(all: &Path) {
             && age(&path).is_some_and(|age| age >= LONGEST)
         {
             let _ = fs::remove_dir_all(path.with_extension(""));
+            let _ = fs::remove_dir_all(path.with_extension("cleared"));
         }
     }
 }

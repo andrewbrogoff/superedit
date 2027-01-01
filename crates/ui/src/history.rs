@@ -23,7 +23,7 @@ use gpui::{
 };
 use protocol::{Failure, HistoryRequest, Request, Response, Version};
 use std::time::{Duration, SystemTime};
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{mem, ops::Range, path::Path, sync::Arc};
 use text::{Edit, Group};
 
 /// After this long without an answer, the panel says that it waits. The first recording of a large folder can take a minute.
@@ -64,6 +64,12 @@ pub(crate) struct History {
     answer: Option<Result<Vec<Version>, String>>,
     /// How many bytes the history of the open folder takes, as last heard.
     bytes: Option<u64>,
+    /// The paths of what the user has left out, as last heard.
+    left_out: Vec<String>,
+    /// What the backend is changing for the user now, such as `Leaving out target…`. It can have to wait for a long recording.
+    pub changing: Option<String>,
+    /// The line at the bottom that says what was changed last, and what that was.
+    told: Option<(String, HistoryRequest)>,
     /// Whether a question about the list is with the backend. Each holds the whole text and is answered even if nobody waits any
     /// more, so the next one goes only after the answer.
     is_asking: bool,
@@ -105,6 +111,9 @@ impl History {
             is_outdated: false,
             answer: None,
             bytes: None,
+            left_out: Vec::new(),
+            changing: None,
+            told: None,
             is_asking: false,
             is_waiting: false,
             chosen: None,
@@ -177,6 +186,10 @@ impl Workspace {
         if self.history.focus.is_focused(window) {
             return self.hide_history(&HidePanel, window, cx);
         }
+        self.show_history(window, cx);
+    }
+
+    pub(crate) fn show_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.is_none() {
             return;
         }
@@ -244,6 +257,11 @@ impl Workspace {
     /// recorded. This is called before each drawing, and it waits for the answer to the question before.
     pub(crate) fn keep_history_fresh(&mut self, cx: &mut Context<Self>) {
         if !self.history.is_shown {
+            // Only the line about what is left out is on the screen then. A list that is on its way goes first.
+            let is_told = self.history.told.as_ref().is_some_and(|(told, _)| self.messages.contains(told));
+            if is_told && !self.history.is_asking && mem::take(&mut self.history.is_outdated) {
+                self.history.asking = cx.spawn(async |workspace, cx| ask_what_is_kept(&workspace, cx).await);
+            }
             return;
         }
         let front = if self.history.of_deleted {
@@ -270,16 +288,36 @@ impl Workspace {
         if history.is_asking {
             return;
         }
-        history.asking = match path(&front) {
-            Some(path) => cx.spawn(async move |workspace, cx| list(workspace, path, is_same_file, cx).await),
-            None => Task::ready(()),
+        let path = path(&front);
+        self.history.asking = if self.why_history_is_off().is_some() {
+            Task::ready(())
+        } else {
+            cx.spawn(async move |workspace, cx| {
+                if let Some(path) = path {
+                    list(&workspace, path, is_same_file, cx).await;
+                }
+                // The foot says it also if there is no list, such as of a folder that is too large to be recorded.
+                ask_what_is_kept(&workspace, cx).await;
+            })
         };
     }
 }
 
+/// Asks how much room the history takes and what is left out.
+async fn ask_what_is_kept(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) {
+    let answer = ask(workspace, HistoryRequest::Kept, cx).await;
+    let _ = workspace.update(cx, |workspace, cx| {
+        if let Ok(Response::Kept { bytes, left_out }) = answer {
+            (workspace.history.bytes, workspace.history.left_out) = (Some(bytes), left_out);
+            workspace.withdraw_if_untrue();
+            cx.notify();
+        }
+    });
+}
+
 /// Asks for the versions of a file that differ from the text of its document, or without a file for those that are gone, and has
 /// the panel show the answer.
-async fn list(workspace: WeakEntity<Workspace>, path: Option<String>, is_same_file: bool, cx: &mut AsyncApp) {
+async fn list(workspace: &WeakEntity<Workspace>, path: Option<String>, is_same_file: bool, cx: &mut AsyncApp) {
     if is_same_file {
         // While the user types, there is another text all the time. Until then, the list that is there stays.
         cx.background_executor().timer(PAUSE).await;
@@ -306,16 +344,14 @@ async fn list(workspace: WeakEntity<Workspace>, path: Option<String>, is_same_fi
             });
         }
     });
-    let answer = ask(&workspace, request, cx).await;
+    let answer = ask(workspace, request, cx).await;
     drop(late);
     let _ = workspace.update(cx, |workspace, cx| {
         let history = &mut workspace.history;
         (history.is_asking, history.is_waiting) = (false, false);
-        let versions = answer.map_err(explain).map(|answer| {
-            let Response::Versions { versions, bytes } = answer else { return Vec::new() };
-            history.bytes = Some(bytes);
-            versions
-        });
+        let versions = answer
+            .map_err(explain)
+            .map(|answer| if let Response::Versions(versions) = answer { versions } else { Vec::new() });
         // Another file may be in front by now. Its list is asked for next.
         if history.asked.as_ref().is_some_and(|(asked, _)| *asked == path) {
             history.answer = Some(versions);
@@ -530,6 +566,118 @@ impl Workspace {
     }
 }
 
+/// Leaving out and clearing.
+impl Workspace {
+    /// Asks about the chosen row of the tree.
+    pub(crate) fn leave_out_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.tree.selected() else { return };
+        let path = path.to_owned();
+        match self.why_history_is_off() {
+            Some(reason) => self.tell(reason, cx),
+            None => self.ask_to_leave_out(path, window, cx),
+        }
+    }
+
+    /// Asks whether a file or folder is left out from now on. The past still holds its text, so this is also offered with clearing.
+    fn ask_to_leave_out(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let question = format!("Leave {} out of the local history?", self.path_inside(&path));
+        let detail = "What was recorded before stays, also a secret in it. Only clearing the history removes that: it \
+            deletes all earlier versions and deleted files of the open folder, and cannot be taken back.\nNothing new of \
+            it is recorded from now on, as long as it and its folders keep their names.";
+        let answers = ["Leave out", "Leave out and clear history", "Cancel"];
+        self.ask_user(&question, detail, &answers, window, cx, |workspace, answer, window, cx| {
+            let request = match answer {
+                0 => HistoryRequest::LeaveOut { path, leave: true },
+                1 => HistoryRequest::Clear { leaving_out: Some(path) },
+                _ => return,
+            };
+            workspace.change_history(request, window, cx);
+        });
+    }
+
+    fn ask_to_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let question = format!("Clear the local history of {}?", name_of(Some(&self.tree.root)));
+        let detail = "All earlier versions and deleted files that superedit keeps of this folder are deleted, in every \
+            window. This cannot be taken back. What is left out stays left out.";
+        self.ask_user(&question, detail, &["Cancel", "Clear history"], window, cx, |workspace, answer, window, cx| {
+            if answer == 1 {
+                workspace.change_history(HistoryRequest::Clear { leaving_out: None }, window, cx);
+            }
+        });
+    }
+
+    /// Has the backend change what is kept, and then lists again. A failure is told, so that nobody takes a secret for gone that is
+    /// still there.
+    fn change_history(&mut self, request: HistoryRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let (changing, refusal, done) = match &request {
+            HistoryRequest::LeaveOut { path, leave: true } => {
+                let name = self.path_inside(path);
+                let done = format!("{name} is left out of the local history. The panel History can take it in again.");
+                (format!("Leaving out {name}…"), format!("{name} was not left out: "), done)
+            }
+            HistoryRequest::LeaveOut { path, .. } => {
+                let name = self.path_inside(path);
+                let done = format!("{name} is in the local history again.");
+                (format!("Taking in {name} again…"), format!("{name} was not taken in again: "), done)
+            }
+            HistoryRequest::Clear { leaving_out } => {
+                let left_out = leaving_out.as_ref().map(|path| format!(" {} is left out.", self.path_inside(path)));
+                let done = format!("The local history was cleared.{}", left_out.unwrap_or_default());
+                ("Clearing the local history…".into(), "The local history was not cleared: ".into(), done)
+            }
+            _ => unreachable!("the other requests change nothing of what is kept"),
+        };
+        self.messages.retain(|message| !message.starts_with(&refusal));
+        self.history.changing = Some(changing.clone());
+        let answer = self.request(Request::History(request.clone()), cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            let answer = answer.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                let history = &mut workspace.history;
+                history.is_outdated = true;
+                // The user may have asked for something else meanwhile, which goes on.
+                history.changing.take_if(|now| *now == changing);
+                // The panel shows what was done. Without it, such as from the tree, nothing would.
+                let told = (!history.is_shown).then_some((done, request.clone()));
+                match answer {
+                    Err(failure) => workspace.tell(format!("{refusal}{}", explain(failure)), cx),
+                    Ok(_) => {
+                        // One line says it, however much is left out, and none once it can be untrue.
+                        let before = mem::replace(&mut history.told, told.clone());
+                        workspace.messages.retain(|message| before.as_ref().is_none_or(|(told, _)| told != message));
+                        told.into_iter().for_each(|(told, _)| workspace.tell(told, cx));
+                        // It shows a text that is deleted now, and could put it back.
+                        if matches!(request, HistoryRequest::Clear { .. })
+                            && matches!(&workspace.difference, Some(Difference { source: Source::History(_), .. }))
+                        {
+                            workspace.close_difference(window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Another window may have taken in again by now what the line at the bottom says is left out, or the other way round.
+    fn withdraw_if_untrue(&mut self) {
+        let History { told, left_out, .. } = &mut self.history;
+        let is_untrue = |(_, request): &mut (String, HistoryRequest)| {
+            let (path, leave) = match request {
+                HistoryRequest::LeaveOut { path, leave } => (path, *leave),
+                HistoryRequest::Clear { leaving_out: Some(path) } => (path, true),
+                _ => return false,
+            };
+            left_out.iter().any(|out| Path::new(out) == Path::new(path)) != leave
+        };
+        if let Some((told, _)) = told.take_if(is_untrue) {
+            self.messages.retain(|message| *message != told);
+        }
+    }
+}
+
 /// The keyboard.
 impl Workspace {
     /// Chooses the line below the chosen one or the line above it, or the first line if none is chosen.
@@ -608,9 +756,48 @@ impl Workspace {
         });
         let waits = self.history.is_waiting.then(|| says("Asking the local history…".into()).px_2().pt_1());
         let foot = self.why_history_is_off().is_none().then(|| {
-            let foot = says(kept(self.history.bytes)).flex_none().px_2().py_1().text_size(px(12.0));
-            let foot = foot.border_t_1().border_color(rgb(theme.border));
-            foot.id("kept").tooltip(|_, cx| tooltip(KEPT_MORE.into(), cx))
+            let kept = self.history.changing.clone().unwrap_or_else(|| kept(self.history.bytes));
+            let kept = says(kept).id("kept").tooltip(|_, cx| tooltip(KEPT_MORE.into(), cx));
+            let left_out = self.history.left_out.iter().map(|path| {
+                let inside = self.path_inside(path);
+                let path = path.clone();
+                let take = button(format!("take in:{inside}"), "Take in again", cx)
+                    .px_1p5()
+                    .py_0()
+                    .aria_label(format!("Take in {inside} again"))
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        // The button goes, and then the text would get the keyboard.
+                        window.focus(&workspace.history.focus, cx);
+                        workspace.change_history(
+                            HistoryRequest::LeaveOut { path: path.clone(), leave: false },
+                            window,
+                            cx,
+                        );
+                    }));
+                let name = says(inside.clone()).flex_1().min_w_0().truncate();
+                let name = name.id(inside.clone()).tooltip(move |_, cx| tooltip(inside.clone(), cx));
+                div().flex().items_center().gap_1().pt_1().child(name).child(take)
+            });
+            let file =
+                listed.as_ref().ok().and_then(|editor| editor.as_ref()?.read(cx).document.path().map(String::from));
+            let can_go = |file: &String| {
+                let is_in = |folder: &String| Path::new(file).starts_with(folder);
+                is_in(&self.tree.root) && !self.history.left_out.iter().any(is_in)
+            };
+            let leave_out = file.filter(can_go).map(|path| {
+                button("leave out", "Leave out…", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+                    workspace.ask_to_leave_out(path.clone(), window, cx);
+                }))
+            });
+            let clear = button("clear history", "Clear history…", cx)
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_to_clear_history(window, cx)));
+            let buttons = div().flex().flex_wrap().gap_1().pt_1().children(leave_out).child(clear);
+            // Said once, so that a narrow panel has room for the names.
+            let heading = (!self.history.left_out.is_empty()).then(|| says("Left out:".into()).pt_1());
+            let left_out =
+                div().id("left out").max_h(px(80.0)).overflow_y_scroll().children(heading).children(left_out);
+            let foot = div().flex_none().px_2().py_1().text_size(px(12.0)).border_t_1().border_color(rgb(theme.border));
+            foot.child(kept).child(left_out).child(buttons)
         });
         div()
             .id("history list")

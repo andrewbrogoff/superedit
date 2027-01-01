@@ -622,7 +622,8 @@ What a recording does:
    Once a day, `delete_old` deletes what was replaced more than 30 days ago, even if the folder has become too large to be recorded.
    A clock that is more than 30 days ahead makes that happen too early: only the newest recording of the open folder is left, and the histories that
    no window uses at that moment go.
-   `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours.
+   `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours,
+   and what the user has left out.
    In a folder without a repository, the store's Git makes the list, by the same rules. If Git cannot read a file that says what to ignore, nothing is recorded.
 3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
    Only what is in a folder that Git may not look into at the moment stays. `recheck` drops cached file details from the store's index for
@@ -642,7 +643,7 @@ What a recording does:
    `versions` leaves out what holds the text that the window sent along, a version in which only the right to run the file has changed, and
    where a link led, because the window shows the text of the file behind it. A file behind a link, also one to a folder, has no list.
    If nothing is left, `why_not` says whether the file is outside the folder or a link, whether Git ignores it and by which rule, or whether it is
-   too large or in a repository of its own.
+   left out, too large or in a repository of its own.
 
 The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
 
@@ -674,6 +675,16 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    killed in the middle leaves the file to be put back again. Then the window opens the file if it is text, unless the user did something
    else meanwhile. A line in the window says that it is back, and on Unix that only the user can read it, or what was refused, also if the
    user looks at another file by then: that view stays.
+5. After each list, or alone if no file can be listed, the panel asks with `Kept` how much room the history takes and what is left out, for its foot.
+   "Leave out…" there and in the menu of the tree asks with `ask_to_leave_out`, and "Clear history…" with `ask_to_clear_history`.
+   `change_history` sends `LeaveOut` or `Clear` and says what is under way, because both wait for a recording. `Clear` can leave something out
+   first. If that fails, nothing is cleared.
+   `History::leave_out` keeps the names in a JSON file beside the store, replaced in one step and under the lock, so two windows agree.
+   If any of that file cannot be read, nothing is recorded: what is missing could be a secret. A link is refused, because the file behind it would still be recorded.
+   A name counts as it is written: `*` stands for nothing else, and a folder that gets another name is recorded again. `folded` says where
+   capital letters matter, and that an accent counts the same however it is written. The next recording takes the file out of the store's list, but the earlier recordings still hold its text.
+   Only `History::clear` deletes that: it moves the store aside in one step, deletes it and starts a new one. It needs no room on the disk. What an interrupted clearing
+   has left goes with the next lock. The list of what is left out stays. After both, the folder is recorded at once as it is now.
 
 ## Debugging a program
 

@@ -116,11 +116,16 @@ impl Workspace {
             let (tool, reason) = &problem;
             let neighbour = Neighbour::of(index, count);
             let text = format!("{tool}: {reason}");
+            // The panel is where something is left out or the history is cleared, which makes room.
+            let history = (tool == "local history" && reason.starts_with("No room")).then(|| {
+                button("history without room", "Show history", cx)
+                    .on_click(cx.listener(|workspace, _, window, cx| workspace.show_history(window, cx)))
+            });
             let dismiss = dismiss_button(&text, cx).on_click(cx.listener(move |workspace, click, window, cx| {
                 neighbour.take_keyboard(click, window, cx);
                 workspace.dismiss_tool(problem.clone(), cx);
             }));
-            add(text, vec![dismiss]);
+            add(text, history.into_iter().chain([dismiss]).collect());
         }
         for (index, message) in self.messages.iter().enumerate() {
             let dismissed = message.clone();
