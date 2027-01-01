@@ -46,12 +46,15 @@ impl TestRun {
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
         let (mut tool, variables) = find_runner(folder, runner, scope, python)?;
-        let reporter = if runner == TestRunner::Node {
-            let reporter = environment::node_reporter(folder, &tool, cancelled, &|event| tell(send, event));
+        let (reporter, patterns) = if runner == TestRunner::Node {
+            let reporter =
+                environment::node_reporter(folder, &tool, !matches!(scope, TestScope::All), cancelled, &|event| {
+                    tell(send, event)
+                });
             tool.args.push("--test".into());
             reporter
         } else {
-            None
+            (None, false)
         };
         let ToolCommand { program, args } = tool;
         let mut shown = [slice::from_ref(&program), &args].concat().join(" ");
@@ -98,6 +101,12 @@ impl TestRun {
         let cargo = cargo.map(|(group, names, _)| (group, names));
         if cancelled() {
             return Err(Failure::Stale);
+        }
+        if runner == TestRunner::Node && *scope != TestScope::All {
+            // Behind a file, Node would take the options of the reporter for those of the file.
+            let selection = node_selection(folder, scope, reporter.is_some(), patterns)?;
+            shown = format!("{shown} {}", selection.join(" "));
+            command.args(selection);
         }
         let (group, output) = Group::start(command).map_err(|error| {
             if cargo.is_some() && error.kind() == std::io::ErrorKind::ArgumentListTooLong {
@@ -206,7 +215,7 @@ fn find_runner(
     if !matches!(
         (runner, scope),
         (_, TestScope::All)
-            | (TestRunner::Pytest, TestScope::Named { .. } | TestScope::File(_))
+            | (TestRunner::Pytest | TestRunner::Node, TestScope::Named { .. } | TestScope::File(_))
             | (TestRunner::Cargo, TestScope::Cargo { .. } | TestScope::CargoTarget { .. })
     ) {
         return Err(Failure::Failed("the selection does not belong to this test runner".into()));
@@ -313,16 +322,7 @@ pub fn cargo_selection(
 
 /// How pytest is told to run only a part of the tests, such as `./tests/test_prices.py::test_total`. `None` stands for all of them.
 fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure> {
-    let (path, name) = match scope {
-        TestScope::All => return is_read_well(folder).map(|()| None),
-        TestScope::File(path) => (path, None),
-        TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => unreachable!("checked by find_runner"),
-        TestScope::Named { path, name } => (path, Some(name)),
-    };
-    let is_below = |inside: &&Path| inside.components().all(|part| matches!(part, Component::Normal(_)));
-    let Some(inside) = Path::new(path).strip_prefix(folder).ok().filter(is_below) else {
-        return Err(Failure::Failed(format!("{path} is not in the open folder")));
-    };
+    let Some((inside, name)) = file_and_name(folder, scope)? else { return is_read_well(folder).map(|()| None) };
     is_read_well(inside)?;
     if name.is_some_and(|name| name.chars().count() > protocol::LONGEST_PYTEST_NAME) {
         return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
@@ -334,6 +334,73 @@ fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure
         selection += name;
     }
     Ok(Some(selection))
+}
+
+/// The file in the open folder and the name that a part of the tests has. `None` stands for all of them.
+fn file_and_name<'scope>(
+    folder: &Path,
+    scope: &'scope TestScope,
+) -> Result<Option<(&'scope Path, Option<&'scope str>)>, Failure> {
+    let (path, name) = match scope {
+        TestScope::All => return Ok(None),
+        TestScope::File(path) => (path, None),
+        TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => unreachable!("checked by find_runner"),
+        TestScope::Named { path, name } => (path, Some(name.as_str())),
+    };
+    let is_below = |inside: &&Path| inside.components().all(|part| matches!(part, Component::Normal(_)));
+    let Some(inside) = Path::new(path).strip_prefix(folder).ok().filter(is_below) else {
+        return Err(Failure::Failed(format!("{path} is not in the open folder")));
+    };
+    Ok(Some((inside, name)))
+}
+
+/// How Node is told the same, such as `--test-name-pattern=^prices total$ ./prices.test.js`. All tests that have this name in the file
+/// run, also those further in. The window looks for the one that was meant.
+fn node_selection(folder: &Path, scope: &TestScope, has_report: bool, patterns: bool) -> Result<Vec<String>, Failure> {
+    let Some((inside, name)) = file_and_name(folder, scope)? else { return Ok(Vec::new()) };
+    // Node counts as JavaScript does, where some characters count twice.
+    if name.is_some_and(|name| name.encode_utf16().count() > protocol::LONGEST_NODE_NAME) {
+        return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
+    }
+    if name.is_some() && !has_report {
+        let reason = "superedit can only check the result of a single test with Node 22.15, 23.9 or newer, and without other \
+            reporters in NODE_OPTIONS. Run its file";
+        return Err(Failure::Failed(reason.into()));
+    }
+    let path: Vec<_> = inside.iter().map(|part| part.to_string_lossy()).collect();
+    let mut path = format!("./{}", path.join("/"));
+    if !patterns {
+        return Ok(vec![path]);
+    }
+    // Node takes the path for a pattern. It knows no way to write these two as themselves.
+    if let Some(sign) = path.chars().find(|sign| ['{', '\\'].contains(sign)) {
+        return Err(Failure::Failed(format!("Node cannot read the {sign} in {path} and could run other tests")));
+    }
+    path = path.chars().map(|sign| if "*?[(".contains(sign) { format!("[{sign}]") } else { sign.into() }).collect();
+    let name = name.map(|name| format!("--test-name-pattern={}", exactly(name)));
+    Ok(name.into_iter().chain([path]).collect())
+}
+
+/// A regular expression for exactly this name, including any literal ` > `.
+fn exactly(name: &str) -> String {
+    let mut pattern = String::from("^");
+    // JavaScript trims the byte order mark but keeps NEXT LINE, unlike Rust.
+    let space = |c: char| match c {
+        '\u{feff}' => true,
+        '\u{85}' => false,
+        _ => c.is_whitespace(),
+    };
+    for sign in name.trim_matches(space).chars() {
+        match sign {
+            '\\' | '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
+                pattern.extend(['\\', sign])
+            }
+            // No system lets a zero byte into a command, and a line break would be hard to read there.
+            _ if sign.is_control() => pattern += &format!("\\u{:04x}", u32::from(sign)),
+            _ => pattern.push(sign),
+        }
+    }
+    pattern + "$"
 }
 
 /// In a path pytest takes `::` for the start of a test name and `[` for its parameters.
@@ -468,6 +535,9 @@ fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
         let result = TestResult {
             group,
             name: String::new(),
+            name_repaired: false,
+            is_suite: false,
+            around: Vec::new(),
             outcome: TestOutcome::NotCounted,
             microseconds: 0,
             message: "Nobody knows which tests there were. Look in the output.".into(),

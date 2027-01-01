@@ -1,4 +1,4 @@
-//! Questions about the place of the caret, and the small window there that shows the answer.
+//! Questions about the place of the caret, and the small window there that shows the answer. The mouse can ask too, see `documentation`.
 //!
 //! The backend needs time to answer, and the user goes on working. So each question remembers its [`Spot`]. An answer counts only if
 //! the user is still there and has done nothing since. The small window closes as soon as they are not there any more.
@@ -7,20 +7,19 @@ use crate::button::{choosable, floating, line_id};
 use crate::completion::Suggestions;
 use crate::definition::Definition;
 use crate::document::{Document, explain};
+use crate::documentation::Known;
 use crate::editor::Editor;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
 use crate::line::column_width;
-use crate::problems::messages;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, AvailableSpace, Canvas, Context, Div, ElementId, Entity, EntityId, MouseButton, Pixels, Role,
-    ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size,
-    uniform_list,
+    AnyElement, App, AvailableSpace, Canvas, Context, Div, ElementId, Entity, EntityId, Pixels, Role, ScrollStrategy,
+    Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
 };
-use protocol::{Diagnostic, Failure, LanguageAsk, Place, Request, Response};
-use std::{ops::Range, rc::Rc};
+use protocol::{Failure, LanguageAsk, Place, Request, Response};
+use std::ops::Range;
 use text::Selection;
 
 /// The largest size of a list, if there is enough room for it.
@@ -37,7 +36,7 @@ pub(crate) struct Spot {
     pub version: u64,
     pub selection: Selection,
     /// What [`Workspace::user_acted`] had counted.
-    acts: u64,
+    pub acts: u64,
 }
 
 impl Spot {
@@ -61,8 +60,8 @@ pub(crate) struct Popup {
 pub(crate) enum Content {
     /// Says why there is nothing to show.
     Note(String),
-    /// What is wrong at the caret.
-    Problems(Vec<Rc<Diagnostic>>),
+    /// What is known about a place.
+    Known(Known),
     Suggestions(Suggestions),
     /// The user has to say which one is meant.
     Definitions(Vec<Definition>),
@@ -81,7 +80,7 @@ impl Popup {
     /// The number of lines to choose from.
     fn count(&self) -> usize {
         match &self.content {
-            Content::Note(_) | Content::Problems(_) | Content::NewName { .. } => 0,
+            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => 0,
             Content::Suggestions(suggestions) => suggestions.count(),
             Content::Definitions(definitions) => definitions.len(),
         }
@@ -95,7 +94,7 @@ impl Popup {
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {
-            Content::Note(_) | Content::Problems(_) | Content::NewName { .. } => None,
+            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => None,
             Content::Suggestions(suggestions) => suggestions.row(index),
             Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
         }
@@ -104,7 +103,7 @@ impl Popup {
     /// The id of a line. It also says what a click does, because two lines can look the same and add different imports.
     fn id(&self, index: usize) -> Option<ElementId> {
         let line = match &self.content {
-            Content::Note(_) | Content::Problems(_) | Content::NewName { .. } => return None,
+            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => return None,
             Content::Suggestions(suggestions) => format!("{:?}", suggestions.get(index)?),
             Content::Definitions(definitions) => format!("{:?}", definitions.get(index)?),
         };
@@ -139,11 +138,21 @@ impl Workspace {
         ask: LanguageAsk,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Result<Response, Failure>> + use<>> {
+        self.ask_language_at(self.editor()?.read(cx).lead().head, ask, cx)
+    }
+
+    /// Asks about a place in the document in front, or returns `None` if no server can be asked.
+    pub(crate) fn ask_language_at(
+        &mut self,
+        at: usize,
+        ask: LanguageAsk,
+        cx: &mut Context<Self>,
+    ) -> Option<impl Future<Output = Result<Response, Failure>> + use<>> {
         if !self.can_ask(cx) {
             return None;
         }
         let editor = self.editor()?.read(cx);
-        let point = editor.document.point(editor.lead().head).expect("carets are in the document");
+        let point = editor.document.point(at).expect("it is a place in the document");
         let at = Place { path: editor.document.path()?.into(), version: editor.document.version(), point };
         self.sync_now(cx);
         Some(self.request(Request::Language { at, ask }, cx))
@@ -189,6 +198,11 @@ impl Workspace {
             Content::NewName { field, .. } => {
                 let is_there = self.spot(cx).is_some_and(|now| now.is_same_place(popup.spot));
                 is_there && field.read(cx).focus.is_focused(window)
+            }
+            // The keyboard can be anywhere, and any key closes it.
+            Content::Known(known) if known.by_mouse => {
+                let is_used = known.selected(cx).is_some() || (self.mouse_is_here)(window);
+                self.spot(cx) == Some(popup.spot) && is_used
             }
             _ => self.is_at(popup.spot, window, cx),
         };
@@ -241,7 +255,7 @@ impl Workspace {
         let Some(Popup { content, chosen, .. }) = self.popup.take() else { return cx.propagate() };
         cx.notify();
         match content {
-            Content::Note(_) | Content::Problems(_) => cx.propagate(),
+            Content::Note(_) | Content::Known(_) => cx.propagate(),
             Content::NewName { old, field } => self.name_was_given(old, &field, window, cx),
             Content::Suggestions(suggestions) => self.take_suggestion(&suggestions, chosen, window, cx),
             Content::Definitions(mut definitions) => self.go_to(definitions.swap_remove(chosen), window, cx),
@@ -249,19 +263,20 @@ impl Workspace {
     }
 
     /// Makes what the small window shows. `room` is the height that it can have.
-    fn render_popup(&self, popup: &Popup, room: Pixels, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_popup(&self, popup: &Popup, room: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let frame = floating(cx)
             .debug_selector(|| "popup".into())
             .occlude() // The text behind it gets no clicks.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()) // The keyboard stays in the text.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default()) // The keyboard stays where it is.
+            .on_mouse_move(cx.listener(|workspace, _, _, _| workspace.asking.mouse_rest = None))
             .max_w(WIDTH.min(window.viewport_size().width))
             .shadow_md();
         if let Content::Note(text) = &popup.content {
             let note = div().debug_selector(|| format!("note:{text}")).child(text.clone());
             return frame.child(note).into_any_element();
         }
-        if let Content::Problems(found) = &popup.content {
-            return frame.id("messages").max_h(room).overflow_y_scroll().child(messages(found, cx)).into_any_element();
+        if let Content::Known(known) = &popup.content {
+            return known.render(frame, room, window, cx);
         }
         if let Content::NewName { field, .. } = &popup.content {
             let label = div().text_color(rgb(theme(cx).faint_text)).child("New name");
@@ -337,13 +352,16 @@ fn popup_canvas(cx: &mut Context<Workspace>) -> Canvas<()> {
                 return None;
             };
             let below = place.y + line_height;
-            let room = place.y.max(window.viewport_size().height - below);
-            Some((place, below, workspace.render_popup(popup, room, window, cx)))
+            let room_below = window.viewport_size().height - below;
+            let room = place.y.max(room_below);
+            // Documentation can still come. The window must not jump to the other side then.
+            let side = matches!(popup.content, Content::Known(_)).then_some(room_below >= place.y);
+            Some((place, below, side, workspace.render_popup(popup, room, window, cx)))
         });
-        let Some((place, below, mut popup)) = made else { return };
+        let Some((place, below, side, mut popup)) = made else { return };
         let needed = popup.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
         let window_size = window.viewport_size();
-        let is_below = below + needed.height <= window_size.height;
+        let is_below = side.unwrap_or(below + needed.height <= window_size.height);
         let y = if is_below { below } else { place.y - needed.height };
         let x = place.x.min(window_size.width - needed.width).max(px(0.0));
         window.defer_draw(popup, point(x, y), 1, None);

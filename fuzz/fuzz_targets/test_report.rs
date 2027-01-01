@@ -34,10 +34,12 @@ fuzz_target!(|data: &[u8]| {
     let whole = read(&data[..complete], usize::MAX, 512, 1024, 256);
     assert_eq!(read(data, chunk, 512, 1024, 256), whole);
 
-    // Each result costs 100 bytes plus the group, UTF-8 name and path, and separately two message bytes.
-    let result =
-        r#"{"Result":{"group":"g","name":"é","place":["src",1],"outcome":"Passed","microseconds":1,"message":"ab"}}"#;
-    let cost = 100 + 1 + 2 + 3;
+    // Each result costs 100 bytes plus the group, UTF-8 name, suite boundary and path, and separately two message bytes.
+    let result = concat!(
+        r#"{"Result":{"group":"g","name":"a > é","around":[1],"place":["src",1],"#,
+        r#""outcome":"Passed","microseconds":1,"message":"ab"}}"#
+    );
+    let cost = 100 + 1 + 6 + 4 + 3;
     let names = cost * (1 + byte(1) % 4) + byte(2) % 3 - 1;
     let messages = byte(3) % 9;
     let limit = result.len() + byte(4) % 3;

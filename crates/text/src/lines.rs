@@ -317,7 +317,7 @@ impl Buffer {
     }
 
     /// The blanks that a line starts with.
-    pub(crate) fn indentation(&self, line: usize) -> Range<usize> {
+    pub fn indentation(&self, line: usize) -> Range<usize> {
         self.start(line)..end_of_blanks(&self.text, line)
     }
 

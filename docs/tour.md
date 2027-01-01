@@ -323,9 +323,24 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
    For a file without a tab it takes the places from the list. Hints are not in the panel. If the list is empty, `what_was_reported` in
    [`tools`](../crates/ui/src/tools.rs) says which tools report no problems in the text in front, and why others do not.
-4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
+4. Ctrl+F1 calls `show_problem`, which shows the message at the caret. When the mouse rests on a mark, `mouse_rests` does that, as the next part says.
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
 6. When the backend ends, all problems are forgotten. The tools of the next one find them again.
+
+## Showing the documentation of a name
+
+1. Ctrl+Q calls `show_documentation` in [`documentation`](../crates/ui/src/documentation.rs). Each move of the mouse calls `mouse_moved`, which starts to wait anew. After half a
+   second without another move, a key or a click, `mouse_rests` looks up in what was drawn last which name and which problems are below it.
+2. Both call `ask_about`. It shows the problems at once and asks the language server about the name, with the question `Hover`. `Asking` holds what is still to come.
+3. [`answer::read`](../crates/lsp/src/answer.rs) makes one text of the several forms that the answer can have. Two of the servers send Markdown, which `needs_markdown` names, and
+   the others plain text. Plain text keeps even long lines of dashes, since the server does not say who wrote them.
+   `without_markup` pairs runs of backticks within each paragraph and keeps escapes and entities literal inside code. It counts indentation
+   after quote and list markers. Only a file link immediately after the label's closing bracket loses its address.
+   While the server still loads the project, no answer means that it does not know yet.
+4. `show_known` takes the problems anew and puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
+   counts if the user has done nothing since, and the mouse is still on the name or in its own window. If there is no documentation, only a key gets a line that says why.
+5. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.
+   `close_old_popup` closes the window after any other key. `scrolled` closes it when something else is scrolled, and drops what is still to come.
 
 ## Completing a name
 
@@ -727,6 +742,8 @@ The tests take the place of a debugged program, in the window and in the backend
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`. It refuses paths outside
    the open folder and paths containing `[` or `::`, since pytest would read those as part of a test selection.
+   For Node, `TestSelection::for_runner` joins names with spaces only at the suite boundaries that the syntax tree or the reporter gave.
+   `node_selection` trims the full name as JavaScript does and escapes it for a pattern. Node takes the path for a pattern too, so its signs are escaped.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    After the tests end, `wait_for_output` allows a second for the pipe to close and at most one more mebibyte of text. Unless stopped, it discounts
    up to ten seconds spent sending output to a slow window. It keeps draining a detached child’s pipe after the cutoff without sending more to the window.
@@ -751,10 +768,17 @@ The tests take the place of a debugged program, in the window and in the backend
    exit status before keeping the chosen target's results and `test_run` tells how many of the requested names went missing.
    “All of it” for a harness that gave no names reruns the target. For a partial group with names, the window sends just those names.
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
-   checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
+   checks the configured command’s version. Node 21 and later expand patterns, so only those versions get escaped file names. When two active files could have registered a test, rerunning it repeats the original selection. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
-   the parents' names before each test. The final summary also counts files passed without tests. These get their own rows.
-   A failed TODO suite is an expected failure. Suites do not count as test cases in Node's summaries.
+   the parents' names before each test. When the name needs shortening, the reporter keeps every parent whose full name fits in
+   1000 UTF-16 units. `around` gives their ends in bytes, because a name can contain ` > ` itself. If the reporter replaces an
+   unpaired surrogate in the name, `name_repaired` tells the panel to offer the file instead of running the display name.
+   Node tells about its files one after the other,
+   so a test that a helper has made is listed under the first file that is not over. When no calling file is known, as with `--test-isolation=none`,
+   the reporter sends `UnknownCaller` before the result. The panel then repeats the original selection for any row.
+   A file that ends itself early can stay the first one until the next has its end. The final summary also counts files passed without tests. These get their own rows.
+   A failed TODO suite is an expected failure. `is_suite` keeps it distinct from a test with the same outcome. Node counts only
+   test cases in its summaries, and the panel looks for a repaired suite's results in its children.
    A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
    uses workers, the file summaries too, before the reporter writes `End`.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
@@ -770,8 +794,33 @@ The tests take the place of a debugged program, in the window and in the backend
    `rust_result` looks up each function by the exact names rust-analyzer gave it. A module also shows failures that only Cargo found
    below its path. When Cargo reports failures, a pass needs a known function in each target to identify the module's path.
    A function with the exact name of the module is a sibling and does not count.
-   A Python name longer than 1000 characters including the classes has no sign. For Python, `TestRun::became` looks each up by its file and name. `became` knows nothing about a file in `changed`. It calls
-   a single test good at once, and a class or a test with several cases only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
+   A Python name longer than 1000 characters including the classes has no sign, because a shortened name could run a different test.
+   If a different file takes the old name, `TestPanel::still_here` keeps the old result out of the new file, even before the watcher reports the move.
+   For Python and Node, `TestRun::became` looks each up by its file and name. `became` knows nothing about a file in `changed`. It calls
+   a single test good at once, and a class, a suite or a test with several cases only if all of it was asked for and the tool came to its end. `can_be` compares the lines that the tool tells, because a file can have several tests of one name. A single test of Node must have run in its own place.
+   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript.
+   [`plain_text`](../crates/ui/src/test_signs/node_name.rs) reads a literal Node test name from the syntax tree. If it cannot tell the name,
+   `offer_file` asks about running the whole file. The same goes for a suite whose full name exceeds 1000 UTF-16 units,
+   including the separators, and for everything inside it. Calls that give a variable its value can also register a test.
+   `tests_around` finds the test at the caret. If several share the line, `show_tests` fills the same box that also finds files.
+   Node chooses by name. `TestSelection` keeps the file and line. `Buffer::line_between` follows the first and last nonblank characters
+   from the earlier run to the current text, or back to the saved version when the user leaves edits out. Both must still be on one line.
+   The window remembers the editor and its undo state when the user chooses a test. After the last save,
+   `go_on_starting` follows confirmed renames and finds the line in the saved copy. If the tab closed, the window keeps
+   the latest known stamp across runs. A first read after launch cannot rule out a change that the watcher has yet to report.
+   Opening a tab, saving, reading for a breakpoint or receiving a watcher notice updates the stamp. If the watcher misses
+   changes, the window forgets the stamps and fades the results. A rerun needs the editor's history to trace the line.
+   If the line is lost, another test with the same name cannot earn its tick.
+   There is a timing limit for a file first opened after the run. If another program changed it before that first read,
+   a second write, a rename or a rerun before the notice arrives can hide the earlier change. Two tests with the same
+   name at the same line in those versions can then be mistaken for one another.
+   A suite reports itself only when its setup or cleanup fails. Until the report is complete, a missing parent could also
+   be a test that has yet to finish. In that case Run again offers the file. When the parent has a result,
+   the panel checks whether the child's line belongs to the reported suite or test.
+   Only calls in a suite's callback inherit its name. A test or suite passed as an argument is registered alongside the caller.
+   If another call on that line could have registered the child, or a call or name is unknown,
+   the panel offers to rerun the file.
+   `TestRun::others` says if other tests ran too.
 
 ## Inside the backend
 

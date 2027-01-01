@@ -16,7 +16,7 @@ use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::long_line::Widths;
 use crate::mouse::Drag;
-use crate::problems::{Mark, hints};
+use crate::problems::Mark;
 use crate::theme::theme;
 use crate::workspace::Goal;
 use futures::channel::oneshot;
@@ -525,6 +525,12 @@ impl Editor {
         }
     }
 
+    /// Keep this state in the undo history so that a test can follow its declaration to the saved copy.
+    pub(crate) fn remember_state(&mut self) -> u64 {
+        self.burst = None;
+        self.document.state()
+    }
+
     /// Says whether an edit belongs to the undo step of the last one: it is the same kind, and there was no pause.
     ///
     /// Typing and deleting are never joined. A letter that was typed and deleted again would leave a step that does nothing.
@@ -575,7 +581,7 @@ impl Editor {
     }
 
     /// Copies what is selected, or else the lines of the carets, and returns the places it came from.
-    fn copy_places(&mut self, cx: &mut Context<Self>) -> Vec<Range<usize>> {
+    pub(crate) fn copy_places(&mut self, cx: &mut Context<Self>) -> Vec<Range<usize>> {
         let mut places: Vec<_> = self.document.selections().iter().map(range_of).collect();
         let whole_lines = places.iter().all(Range::is_empty);
         if whole_lines {
@@ -723,6 +729,5 @@ impl Render for Editor {
             .on_scroll(cx.listener(Self::scroll))
             .relative()
             .child(drawing::text_area(cx.entity()))
-            .child(hints(cx.entity()))
     }
 }

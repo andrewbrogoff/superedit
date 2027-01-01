@@ -5,7 +5,7 @@
 
 use crate::button::{DoubleClick, line_id, sign_button};
 use crate::debug_panel::{LINE, List, line, note, render_notes};
-use crate::debugger::Debugger;
+use crate::debugger::{Debugger, State};
 use crate::font::with_keycaps;
 use crate::icon::{CHECK, CROSS, Icon, MINUS, RUN, TESTS, WARNING, icon};
 use crate::keys::{
@@ -13,7 +13,7 @@ use crate::keys::{
 };
 use crate::printout::Printout;
 use crate::test_results::{Row, TestResults, in_words, is_failure};
-use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun, TestSelection, time_in_words};
+use crate::test_run::{NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, TestSelection, time_in_words};
 use crate::theme::{Theme, theme};
 use crate::workspace::{Goal, Workspace};
 use gpui::{
@@ -39,7 +39,6 @@ pub(crate) const FADED: f32 = 0.7;
 const NO_PLACE: &str = "It is not known where this is in the code.";
 
 pub(crate) const DOCS: &str = "Run all tests to include Rust documentation tests.";
-const ONLY_ALL: &str = "For Node, superedit can only run all tests so far.";
 
 const NO_MESSAGE: &str = "There is no message here.\nThe first line shows the whole output.";
 
@@ -75,12 +74,26 @@ impl TestPanel {
         }
     }
 
-    pub fn follow_moves(&self, path: &mut String) {
+    /// Returns false if another file took the name. It can be run by name but has its own lines.
+    pub fn follow_moves(&self, path: &mut String) -> bool {
+        let mut same = true;
         for (from, to) in self.moves.iter().flatten().skip(self.at_launch) {
             if let Some(new) = crate::file_commands::destination(path, from, to) {
                 *path = new;
+            } else if Path::new(path).starts_with(to) {
+                same = false;
             }
         }
+        same
+    }
+
+    /// The watcher can combine several moves into one notice. A result belongs only to the original file.
+    pub fn still_here(&self, path: &str) -> bool {
+        if self.moves.as_ref().is_none_or(|moves| moves.len() == self.at_launch) {
+            return true;
+        }
+        let mut current = path.to_owned();
+        self.follow_moves(&mut current) && current == path
     }
 
     /// The one that is on the screen.
@@ -163,7 +176,7 @@ impl Workspace {
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
         self.messages
-            .retain(|message| ![NO_PLACE, NO_TEST, NOT_READ, REPLACED, ONLY_ALL, DOCS].contains(&message.as_str()));
+            .retain(|message| ![NO_PLACE, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, DOCS].contains(&message.as_str()));
     }
 
     /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
@@ -175,7 +188,7 @@ impl Workspace {
             (place, LINE * place as f32)
         };
         let (_, before) = top_of_chosen(&tests.results);
-        news.into_iter().for_each(|news| tests.results.add(news));
+        news.into_iter().for_each(|news| tests.results.add(news, &tests.selected));
         let (place, after) = top_of_chosen(&tests.results);
 
         let mut scroll = self.test_panel.list.scroll.0.borrow_mut();
@@ -239,57 +252,110 @@ impl Workspace {
     }
 
     /// The tests that the chosen line stands for. `None` if their tool cannot run them without others.
-    fn chosen_tests(&self) -> Option<TestSelection> {
+    fn chosen_tests(&self, cx: &Context<Self>) -> Option<TestSelection> {
         let tests = self.debugger.tests.as_ref()?;
-        let results = results_of(&self.debugger).filter(|_| self.test_panel.chosen != Row::All);
-        let Some(results) = results else {
-            let mut selected = tests.selected.clone();
-            if let TestScope::File(path) | TestScope::Named { path, .. } = &mut selected.scope {
-                self.test_panel.follow_moves(path);
-            }
-            return Some(selected);
-        };
-        let (path, name) = match self.test_panel.chosen {
-            Row::Group(group) => (&results.group(group).name, ""),
-            row => results.test(row).map(|test| (&test.group, test.name.as_str()))?,
+        let mut selected = self.reported_tests(tests, cx)?;
+        if let TestScope::File(path) | TestScope::Named { path, .. } = &mut selected.scope {
+            self.test_panel.follow_moves(path);
+        }
+        Some(selected)
+    }
+
+    fn reported_tests(&self, tests: &TestRun, cx: &Context<Self>) -> Option<TestSelection> {
+        let Some(results) = results_of(&self.debugger) else { return Some(tests.selected.clone()) };
+        let group = match self.test_panel.chosen {
+            Row::All => return Some(tests.selected.clone()),
+            Row::Group(group) | Row::Failed(group, _) | Row::Other(group, _) => results.group(group),
         };
         if tests.runner == TestRunner::Cargo {
-            let group = protocol::cargo_group(path).to_owned();
-            if !group.contains(" · ") || group.contains(" · doc ") {
+            let target = protocol::cargo_group(&group.name).to_owned();
+            if !target.contains(" · ") || target.contains(" · doc ") {
                 return None;
             }
-            let mut names = match self.test_panel.chosen {
-                Row::Group(_)
-                    if results.is_whole()
-                        && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget { .. }) =>
+            let mut names = match results.test(self.test_panel.chosen) {
+                Some(test) => vec![test.name.clone()],
+                None if results.is_whole()
+                    && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget { .. }) =>
                 {
                     Vec::new()
                 }
-                Row::Group(index) => {
-                    let target = results.group(index);
-                    target.failed.iter().chain(&target.others).map(|test| test.name.clone()).collect()
-                }
-                _ => vec![name.to_owned()],
+                None => group.failed.iter().chain(&group.others).map(|test| test.name.clone()).collect(),
             };
             // A custom harness reports the target itself as "All of it", without a test name.
             names.retain(|name| !name.is_empty());
             if names.is_empty() {
-                return Some(TestScope::CargoTarget { group, features: tests.features.clone() }.into());
+                return Some(TestScope::CargoTarget { group: target, features: tests.features.clone() }.into());
             }
-            return Some(TestScope::Cargo { group, names, features: tests.features.clone() }.into());
+            return Some(TestScope::Cargo { group: target, names, features: tests.features.clone() }.into());
         }
-        let mut path = (tests.runner == TestRunner::Pytest).then(|| path.clone())?;
-        self.test_panel.follow_moves(&mut path);
-        let scope = if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } };
-        Some(scope.into())
+        if results.unknown_caller || group.is_helper() {
+            return Some(tests.selected.clone()); // The source can be a helper that registers nothing on its own.
+        }
+        let path = group.name.clone();
+        let Some(test) =
+            results.test(self.test_panel.chosen).filter(|test| !test.name.is_empty() && !test.name_repaired)
+        else {
+            return Some(TestScope::File(path).into());
+        };
+        if tests.runner != TestRunner::Node {
+            return Some(TestScope::Named { path, name: test.name.clone() }.into());
+        }
+        let parent = group.outermost(test).filter(|parent| {
+            // The reporter may have shortened this name, even before the first suite boundary.
+            if parent.name_repaired || parent.name.encode_utf16().count() > protocol::LONGEST_NODE_NAME {
+                return false;
+            }
+            // Until the report is complete, a missing parent can still be a test that finishes after its children.
+            if !parent.around.is_empty() && !results.is_whole() {
+                return false;
+            }
+            if parent.name == test.name {
+                return true;
+            }
+            let Some((file, line)) = &parent.place else { return false };
+            let Some((child_file, child_line)) = &test.place else { return false };
+            file == child_file
+                && !tests.may_have_changed(file)
+                && self.test_panel.still_here(file)
+                && self.position(file, cx).is_some_and(|i| {
+                    self.editors[i].read(cx).contains_subtest(&parent.name, *line, *child_line, parent.is_suite)
+                })
+        });
+        let Some(test) = parent else { return Some(TestScope::File(path).into()) };
+        let scope = TestScope::Named { path, name: test.name.clone() };
+        // A repaired suite reports its children, with no result at the suite's own line.
+        let place = test.place.as_ref().filter(|_| !test.is_suite).map(|(path, line)| (path.clone(), Some(*line)));
+        Some(TestSelection { scope, is_module: false, around: test.around.clone(), place, replaced: None })
     }
 
     pub(crate) fn run_chosen_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match (self.debugger.tests.as_ref().map(|tests| tests.runner), self.chosen_tests()) {
+        match (self.debugger.tests.as_ref(), self.chosen_tests(cx)) {
             (None, _) => self.run_all_tests(&RunAllTests, window, cx),
-            (Some(runner), Some(selected)) => self.run_tests(runner, selected, window, cx),
-            (Some(TestRunner::Cargo), None) => self.tell(DOCS.into(), cx),
-            (Some(_), None) => self.tell(ONLY_ALL.into(), cx),
+            (Some(tests), Some(mut selection)) => {
+                if let Some((path, line)) = &mut selection.place {
+                    if !self.test_panel.follow_moves(path) {
+                        *line = None;
+                    }
+                    selection.replaced = selection.replaced.or_else(|| tests.first_reads.get(path).cloned());
+                    // A launch behind the stop question can clear the record of changes. Only its original tab can trace the line.
+                    let saving = self.debugger.is_testing && matches!(self.debugger.state, State::Saving);
+                    if saving || tests.may_have_changed(path) {
+                        *line = self.position(path, cx).and_then(|i| {
+                            let editor = &self.editors[i];
+                            let old = if saving {
+                                let (original, state) = tests.origin.as_ref()?;
+                                (original == editor).then_some(*state)?
+                            } else {
+                                *tests.node_states.get(&editor.entity_id())?
+                            };
+                            let text = &editor.read(cx).document;
+                            text.line_between((*line)?, old, text.state())
+                        });
+                    }
+                }
+                self.run_tests(tests.runner, selection, window, cx);
+            }
+            (Some(_), None) => self.tell(DOCS.into(), cx),
         }
     }
 }
@@ -338,7 +404,6 @@ impl Workspace {
         // Elsewhere, the key is for the test at the caret.
         let key = self.test_panel.focus.contains_focused(window, cx).then_some(&RunTest as &dyn Action);
         let again = self.debugger.tests.as_ref().map(|tests| {
-            let why = if tests.runner == TestRunner::Cargo { DOCS } else { ONLY_ALL };
             let what = if self.test_panel.chosen == Row::All && !matches!(tests.selected.scope, TestScope::File(_)) {
                 // A file's label follows renames. Reuse the others without copying thousands of Cargo test names.
                 Some(tests.what.clone())
@@ -348,9 +413,9 @@ impl Workspace {
                 let name = &results.group(group).name;
                 (!name.contains(" · doc ")).then(|| name.clone())
             } else {
-                self.chosen_tests().map(|selected| self.name_of_tests(&selected.scope))
+                self.chosen_tests(cx).map(|selected| self.name_of_tests(&selected.scope))
             };
-            let name = what.as_ref().map_or(why.into(), |what| format!("Run again: {what}"));
+            let name = what.as_ref().map_or(DOCS.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)
                 .size(LINE)
                 .rounded_md()

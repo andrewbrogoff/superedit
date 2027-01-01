@@ -41,7 +41,7 @@ const WAVE: Pixels = px(4.0);
 const MARK_MARGIN: Pixels = px(4.0);
 const MARK_GAP: Pixels = px(2.0);
 
-const CARET_WIDTH: Pixels = px(2.0);
+pub(crate) const CARET_WIDTH: Pixels = px(2.0);
 
 /// What was drawn last, and where.
 #[derive(Default)]
@@ -178,7 +178,7 @@ impl Editor {
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
-        let wrap = self.wraps.then(|| Wrap::new(area.size.width - CARET_WIDTH, window, cx));
+        let wrap = self.wraps.then(|| Wrap::new(area.size.width, window, cx));
         if wrap.as_ref().map(|wrap| wrap.width) != self.screen.wrap.as_ref().map(|wrap| wrap.width) {
             window.on_next_frame(|window, _| window.refresh()); // What is around the text may follow the number of rows.
         }
