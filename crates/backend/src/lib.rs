@@ -128,8 +128,8 @@ struct Dispatcher {
     saves: Worker,
     rules: Worker,
     git: Worker,
-    /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
-    stop_commit: Arc<AtomicBool>,
+    /// Stops the last commit or switch of the branch when set. Each has its own, so that a late stop never reaches the next one.
+    stop_git: Arc<AtomicBool>,
     environments: Worker,
     chosen: environment::Chosen,
     /// Stops what `environments` does for a folder that is no longer open or trusted.
@@ -169,7 +169,7 @@ impl Dispatcher {
             saves: Worker::start(send.clone()),
             rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
-            stop_commit: Arc::default(),
+            stop_git: Arc::default(),
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
@@ -257,9 +257,9 @@ impl Dispatcher {
                     Ok(saved)
                 });
             }
-            // The worker for Git is busy with the commit. The trust may be gone since that began.
-            Request::StopCommit => {
-                self.stop_commit.store(true, Relaxed);
+            // The worker for Git is busy with what is to be stopped. The trust may be gone since that began.
+            Request::StopGit => {
+                self.stop_git.store(true, Relaxed);
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::StartTerminal { .. }
@@ -316,10 +316,10 @@ impl Dispatcher {
         };
         match body {
             Request::Git(request) => {
-                if matches!(request, GitRequest::Commit { .. }) {
-                    self.stop_commit = Arc::default();
+                if matches!(request, GitRequest::Commit { .. } | GitRequest::Switch(_)) {
+                    self.stop_git = Arc::default();
                 }
-                let (stop, send) = (Arc::clone(&self.stop_commit), SyncSender::clone(&self.send));
+                let (stop, send) = (Arc::clone(&self.stop_git), SyncSender::clone(&self.send));
                 // Sending fails only while the backend ends.
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 self.git.run(id, move || git::run(&folder, request, &stop, &tell));
@@ -377,7 +377,7 @@ impl Dispatcher {
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
-        self.stop_commit.store(true, Relaxed);
+        self.stop_git.store(true, Relaxed);
         self.stop_search.store(true, Relaxed);
         self.language.stop();
     }

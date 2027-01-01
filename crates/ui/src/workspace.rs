@@ -9,6 +9,7 @@
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
+use crate::branches::Branches;
 use crate::breakpoints::{BreakpointsChanged, Closed};
 use crate::changes::Changes;
 use crate::commit::{Commit, kept_message};
@@ -122,9 +123,10 @@ pub struct Workspace {
     /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
     pub(crate) presses: u8,
     pub(crate) files: Files,
-    /// The box for going to a file or a line, or for choosing tools.
+    /// The box for going to a file or a line, or for choosing tools or a branch.
     pub(crate) picking: Option<Picking>,
     pub(crate) environments: Environments,
+    pub(crate) branches: Branches,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,
@@ -243,6 +245,7 @@ impl Workspace {
             files: Files::default(),
             picking: None,
             environments: Environments::default(),
+            branches: Branches::default(),
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
@@ -703,6 +706,9 @@ impl Workspace {
         if !document.is_unsaved() {
             return self.go_on_closing(editor, window, cx);
         }
+        if let Some(work) = self.git.work.as_mut().filter(|work| work.branch.is_some()) {
+            return work.saves.push(editor.clone()); // It is saved after that, see `switch_is_over`.
+        }
         self.sync_now(cx);
         let now = cx.background_executor().now();
         if let Some(request) = editor.update(cx, |editor, _| editor.document.start_save(now)) {
@@ -1075,12 +1081,20 @@ impl Workspace {
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
-        if self.commit.started.is_none() {
+        let Some(work) = &self.git.work else {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
-        }
+        };
+        let (question, detail) = match &work.branch {
+            None => (
+                "A commit is still running",
+                "If the window closes now, Git and its hooks are stopped, and there may be no commit.",
+            ),
+            Some(_) => (
+                "Git is still switching to another branch",
+                "If the window closes now, Git and its hooks are stopped, and only some files may be those of that branch.",
+            ),
+        };
         self.stop_closing();
-        let question = "A commit is still running";
-        let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
         let hold = self.hold_requests();
         self.ask_user(question, detail, answers, window, cx, move |workspace, answer, window, cx| {

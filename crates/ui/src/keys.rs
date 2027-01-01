@@ -52,7 +52,7 @@ actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, 
 actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
-actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
+actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit, ChooseBranch]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
@@ -370,6 +370,8 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(WORKSPACE, "shift shift", ShiftTwice, cx);
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
+    // Ctrl+Shift+` on the keyboards that have the two signs on one key, also on a Mac. Every system sends the sign that Shift makes.
+    bind_in(WORKSPACE, "ctrl-~", ChooseBranch, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);
     bind_in(WORKSPACE, "secondary-shift-f", SearchFiles, cx);
     bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);

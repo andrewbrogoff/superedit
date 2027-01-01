@@ -8,6 +8,7 @@
 
 mod backend;
 mod bar;
+mod branches;
 mod breakpoints;
 mod button;
 mod changed_lines;

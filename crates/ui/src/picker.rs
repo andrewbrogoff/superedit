@@ -76,6 +76,15 @@ impl Picker {
         self.field.read(cx).document.text()
     }
 
+    /// Puts a text into the field, and the caret behind it. It must be a single line.
+    pub fn fill(&mut self, text: String, cx: &mut Context<Self>) {
+        let all = Edit { range: 0..self.field.read(cx).document.len(), insert: text };
+        self.field.update(cx, |field, cx| {
+            let change = field.document.edit(|buffer| buffer.replace(vec![all], Group::Join).ok());
+            field.changed(change.expect("a name is not too large"), cx);
+        });
+    }
+
     /// Which line the user takes. If that is not known before the next list, and `one_comes` is set, they take the first line of that one.
     /// A line that they have chosen is taken at once, also if they typed on before that and it does not fit any more: it is what they see.
     pub fn take(&mut self, one_comes: bool) -> Option<usize> {
@@ -125,11 +134,7 @@ impl Picker {
         }
         // A copied text can have a line ending behind it, but the field shows a single line. This edit comes here again.
         let insert = text.split(LINE_ENDINGS).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ");
-        let all = Edit { range: 0..text.len(), insert };
-        self.field.update(cx, |field, cx| {
-            let change = field.document.edit(|buffer| buffer.replace(vec![all], Group::Join).ok());
-            field.changed(change.expect("the text gets no longer"), cx);
-        });
+        self.fill(insert, cx);
     }
 
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {

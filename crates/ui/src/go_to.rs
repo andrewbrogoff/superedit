@@ -52,6 +52,10 @@ pub(crate) enum Purpose {
     Line,
     /// The tools of this language, see `environments.rs`.
     Tools(&'static str),
+    /// The branches, see `branches.rs`.
+    Branch,
+    /// The name of a new one.
+    NewBranch,
 }
 
 /// The open box.
@@ -168,8 +172,11 @@ impl Workspace {
             Picked::Typed => {
                 workspace.search_files(window, cx);
                 workspace.show_offers(window, cx);
+                workspace.show_branches(None, window, cx);
             }
             Picked::Taken => match purpose {
+                Purpose::Branch => workspace.take_branch(window, cx),
+                Purpose::NewBranch => workspace.make_branch(window, cx),
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },

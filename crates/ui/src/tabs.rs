@@ -170,6 +170,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::choose_tools))
+            .on_action(cx.listener(Self::choose_branch))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::find_text))

@@ -1,4 +1,4 @@
-//! Making a commit. Unlike anything else that Git is asked for, it runs the user's hooks, and a hook can hang or print without end.
+//! Making a commit. Like a switch to another branch, it runs the user's hooks, and a hook can hang or print without end.
 //!
 //! So another thread can stop it, and only the end of what is printed is kept. Ending only Git would leave the hook running. Therefore
 //! Git and its hooks are a [`Group`], and all of it is ended.
@@ -77,16 +77,16 @@ impl Repo {
 }
 
 /// How Git and its hooks came to their end.
-struct End {
-    has_worked: bool,
+pub(crate) struct End {
+    pub has_worked: bool,
     /// Whether something still ran and had to be ended. That can also be a program that a hook has left behind, after the end of Git.
-    was_stopped: bool,
+    pub was_stopped: bool,
     /// The end of what all of them have printed.
-    said: String,
+    pub said: String,
 }
 
 /// Runs Git until it and its hooks print nothing more, or until it is stopped.
-fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<End, Failure> {
+pub(crate) fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<End, Failure> {
     command.stdin(Stdio::piped());
     let (mut group, output) = Group::start(command).map_err(not_started)?;
     let number = group.id();

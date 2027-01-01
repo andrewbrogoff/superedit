@@ -3,7 +3,7 @@
 
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, start, this_program};
-use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, LineChange, Request, Response, Side};
+use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, LineChange, Request, Response, Side, SwitchTo};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -17,6 +17,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("git_does_not_run_in_a_folder_that_is_not_trusted", untrusted_repository),
     ("a_slow_hook_holds_up_only_git", slow_hook),
     ("a_commit_can_be_stopped_while_git_is_busy_with_it", stopped_commit),
+    ("a_switch_can_be_stopped_while_git_is_busy_with_it", stopped_switch),
     ("a_missing_git_is_explained", missing_git),
     #[cfg(unix)]
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
@@ -419,15 +420,22 @@ fn untrusted_repository() {
     interface.open(&folder, false);
     home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=second"]);
     assert!(!settle(&mut interface, &folder, "after the commit"));
+    for request in [GitRequest::Branches, GitRequest::Switch(SwitchTo::New("other".into()))] {
+        assert_eq!(interface.ask(Request::Git(request)), Err(Failure::Untrusted));
+    }
     end(child, interface);
 }
 
 /// From now on a commit in this repository tells that it has `started`, and then waits until there is a file `go`.
 pub fn make_hook_slow(folder: &Path) {
+    make_slow(folder, "pre-commit");
+}
+
+fn make_slow(folder: &Path, hook_name: &str) {
     // It waits for the test, but not for ever, so that a failed test leaves nothing running.
     let hook = "#!/bin/sh\ntouch started\nfor i in $(seq 600); do [ -e go ] && exit; sleep 0.1; done\n";
     fs::create_dir_all(folder.join(".git/hooks")).unwrap();
-    let hook_file = folder.join(".git/hooks/pre-commit");
+    let hook_file = folder.join(".git/hooks").join(hook_name);
     fs::write(&hook_file, hook).unwrap();
     #[cfg(unix)]
     fs::set_permissions(&hook_file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -469,20 +477,37 @@ fn stopped_commit() {
     interface.open(&folder, true);
     stage(&mut interface, &folder.join("file"));
     // It is too early, and must not reach the commit that comes later.
-    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let body = commit_request(&mut interface);
     let commit = interface.request(body.clone());
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
     // Whoever takes back their trust can still stop it.
     interface.open(&folder, false);
     assert!(!interface.is_answered(commit));
-    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let answer = interface.answer(commit);
     assert!(matches!(answer, Ok(Response::CommitStopped { made: Some(false), .. })), "{answer:?}");
 
     interface.open(&folder, true);
     fs::write(folder.join("go"), "").unwrap();
     assert_eq!(interface.ask(body), Ok(Response::Done));
+    end(child, interface);
+}
+
+fn stopped_switch() {
+    let home = Home::new("git-stop-switch", "");
+    let folder = home.repository("project");
+    make_slow(&folder, "post-checkout");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    let switch = interface.request(Request::Git(GitRequest::Switch(SwitchTo::New("other".into()))));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    assert!(!interface.is_answered(switch));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    // Git runs this hook after the switch.
+    let answer = interface.answer(switch);
+    assert!(matches!(answer, Ok(Response::Switched { switched: true, .. })), "{answer:?}");
+    assert_eq!(status(&mut interface).0, "other");
     end(child, interface);
 }
 

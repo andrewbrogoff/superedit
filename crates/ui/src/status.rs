@@ -38,7 +38,14 @@ impl Workspace {
             .children(starting)
             .children(renaming)
             .children(trashing)
-            .children(self.commit.news(cx).map(|text| news("work", text)))
+            .children(
+                self.git
+                    .work
+                    .as_ref()
+                    .map(|work| work.news(cx))
+                    .or(self.commit.made.clone())
+                    .map(|text| news("work", text)),
+            )
             .children(refused)
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
