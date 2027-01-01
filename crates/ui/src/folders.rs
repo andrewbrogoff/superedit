@@ -23,12 +23,15 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::{fs, iter, mem, thread};
+use std::{fs, mem, thread};
 
 /// Starts another window for a folder. Only the program knows how it is started itself.
 pub struct NewWindow(pub fn(&Path) -> io::Result<()>);
 
 impl Global for NewWindow {}
+
+/// How much of the name of a branch a line has, so that there is room for the path too.
+const MOST_OF_BRANCH: usize = 30;
 
 /// What Git's files say about a folder, or why the folder cannot be read.
 type Looked = Result<Option<WorkingCopy>, ErrorKind>;
@@ -45,15 +48,26 @@ impl Recent {
         Some(&self.looked.as_ref()?.as_ref().ok()?.as_ref()?.repository)
     }
 
-    /// `delete` is the name of the key that takes a folder off the list.
-    fn row(&self, is_open: bool, delete: &str) -> Row {
+    /// The name, and the branch or what is wrong.
+    fn name_and_more(&self) -> (String, &str) {
         let name = name_of(Some(&self.path)).to_owned();
-        let (label, more) = match &self.looked {
-            Some(Ok(Some(copy))) => (copy.name(), &*copy.branch),
+        match &self.looked {
+            Some(Ok(Some(copy))) => (copy.name(), &copy.branch),
             Some(Err(ErrorKind::NotFound)) => (name, "not found"),
             Some(Err(_)) => (name, "cannot be opened"),
             _ => (name, ""),
-        };
+        }
+    }
+
+    /// Whether the name, the path or the whole branch has this text in small letters.
+    fn fits(&self, typed: &str) -> bool {
+        let (name, more) = self.name_and_more();
+        [&name, &*self.path, more].iter().any(|text| text.to_lowercase().contains(typed))
+    }
+
+    /// `delete` is the name of the key that takes a folder off the list.
+    fn row(&self, is_open: bool, delete: &str) -> Row {
+        let (label, more) = self.name_and_more();
         let about = match is_open {
             true => "This folder is open in this window.".into(),
             false => format!(
@@ -61,8 +75,14 @@ impl Recent {
                  off this list, and deletes nothing on the disk."
             ),
         };
+        let detail = |more: &str| format!("{} · {more}", self.path).trim_end_matches(" · ").to_owned();
+        let mut short: String = more.chars().take(MOST_OF_BRANCH).collect();
+        if short.len() < more.len() {
+            short.push('…');
+        }
+        let about = format!("{}\n{about}", detail(more));
         // The path comes first, because its start is cut when there is too little room.
-        let detail = format!("{} · {more}", self.path).trim_end_matches(" · ").into();
+        let detail = detail(&short);
         let is_faint = matches!(self.looked, Some(Err(_)));
         Row { key: self.path.clone(), label, detail, about, is_faint, end_counts: true }
     }
@@ -154,9 +174,10 @@ impl Workspace {
         let mut folders: Vec<_> = self.recent.iter().collect();
         folders.sort_by_key(place);
         let delete = keys::shortcut(&RemoveSelected, cx);
+        folders.retain(|recent| recent.fits(&typed));
         let rows = folders.iter().map(|recent| recent.row(recent.path == self.tree.root, &delete));
-        let fits = |row: &Row| [&row.label, &row.detail].iter().any(|text| text.to_lowercase().contains(&typed));
-        let mut rows: Vec<_> = iter::once(other).chain(rows).filter(fits).collect();
+        let other = Some(other).filter(|row| row.label.to_lowercase().contains(&typed));
+        let mut rows: Vec<_> = other.into_iter().chain(rows).collect();
         if !typed.is_empty() {
             // Whoever types "old" means a folder of that name first, then one with it in its path, and not "Open folder…".
             rows.sort_by_key(|row| (row.key.is_empty(), !row.label.to_lowercase().contains(&typed)));

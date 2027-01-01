@@ -42,6 +42,7 @@ use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
 use crate::{Link, real_folder, state_file, trust};
+use futures::channel::oneshot;
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Subscription,
     Task, Window, prelude::*,
@@ -170,6 +171,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
         Self::with(Rc::new(connect), state_dir, window, cx)
     }
 
@@ -197,7 +199,6 @@ impl Workspace {
             }
             let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
         });
-        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
@@ -310,11 +311,11 @@ impl Workspace {
         }
         self.bring_back(window, cx);
         if let Some(open) = &self.picking {
-            // The user is choosing another folder meanwhile. What they type must not go into a tab that comes back.
+            // The user is choosing another folder meanwhile. What they type must not go into a tab that comes back, and Enter must not
+            // answer a question. The button "Trust…" stays for that.
             self.wanted = None;
             window.focus(&open.view.read(cx).field.read(cx).focus.clone(), cx);
-        }
-        if self.trusted.is_none() {
+        } else if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
         self.listening = self.listen(file, window, cx);
@@ -1223,6 +1224,20 @@ fn what_is_lost(is_saving: bool) -> &'static str {
 
 /// Asking the user.
 impl Workspace {
+    /// Shows a question above everything else, and returns the position of the answer. A view that has left its folder for another one
+    /// lives until the next drawing, and shows none: it would stand above the next folder.
+    pub(crate) fn show_question(
+        &self,
+        question: &str,
+        detail: &str,
+        answers: &[&str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<usize>> {
+        let has_left = self.hears.is_empty();
+        (!has_left).then(|| window.prompt(PromptLevel::Info, question, Some(detail), answers, cx))
+    }
+
     /// Shows a question above everything else. `then` gets the position of the chosen answer, or a position that no answer has if the
     /// user chose none. If another question takes its place, `then` is never called, because the user has not decided anything.
     /// What stands after an empty line in `detail` is shown letter by letter, such as commands.
@@ -1235,7 +1250,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let answer = window.prompt(PromptLevel::Info, question, Some(detail), answers, cx);
+        let Some(answer) = self.show_question(question, detail, answers, window, cx) else { return };
         cx.spawn_in(window, async move |workspace, cx| {
             // It fails if another question has taken its place.
             if let Ok(answer) = answer.await {

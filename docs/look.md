@@ -155,12 +155,12 @@ What the next start finds again:
 - A click on the name of the folder in the bar, or Alt+Shift+O, opens a box as for going to a file: "Open folder…" first, then those folders, the newest first.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
   Typing leaves what has the text in its name, branch or path, names first and "Open folder…" last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
-  which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. One in the network that does not answer holds up nothing else.
+  which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. Of a long branch the line has the first 30 characters, and the line below the list has everything. One in the network that does not answer holds up nothing else.
   The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
 - Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
   Then the open folder ends as it does with its window, and a question about it that is still open goes away. The window does not wait for the disk meanwhile: it says
   "Opening…" until the last folder has written where it was, so that no key can answer a question that is not on the screen yet. A window that is closed then still waits
-  for what the last folder had to write. The panels stay as wide as they were. Choosing a folder in the dialog of the system does the same.
+  for what the last folder had to write. The panels stay as wide as they were. While the list is open again, no question about trust comes: the button "Trust…" is there for it. Choosing a folder in the dialog of the system does the same.
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 

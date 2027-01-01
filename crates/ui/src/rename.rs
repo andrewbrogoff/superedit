@@ -13,9 +13,7 @@ use crate::editor::Editor;
 use crate::keys::{Rename, Undo};
 use crate::popup::{Content, Popup};
 use crate::workspace::Workspace;
-use gpui::{
-    App, AsyncWindowContext, Context, Entity, EntityId, Focusable, PromptLevel, WeakEntity, Window, prelude::*,
-};
+use gpui::{App, AsyncWindowContext, Context, Entity, EntityId, Focusable, WeakEntity, Window, prelude::*};
 use protocol::{Base, Failure, FileEdits, LanguageAsk, Request, Response, Stamp, TextEdit};
 use std::{cmp::Ordering, collections::HashMap, ops::Range};
 use text::{Buffer, Edit, Group, Selection};
@@ -133,12 +131,13 @@ async fn change_files(
 ) -> Result<(), Failure> {
     let closed = |_| Failure::Failed("the window was closed".into());
     if let Some((question, detail)) = warning {
-        let answers = ["Cancel", "Rename"];
-        let ask = |window: &mut Window, cx: &mut App| {
-            window.prompt(PromptLevel::Warning, &question, Some(&detail), &answers, cx)
-        };
+        let answers = &["Cancel", "Rename"];
+        let asked = workspace
+            .update_in(cx, |workspace, window, cx| workspace.show_question(&question, &detail, answers, window, cx))
+            .map_err(closed)?;
+        let Some(answer) = asked else { return Ok(()) };
         // It fails if another question has taken its place. Then the user has not decided anything.
-        if cx.update(ask).map_err(closed)?.await != Ok(1) {
+        if answer.await != Ok(1) {
             return Ok(());
         }
     }

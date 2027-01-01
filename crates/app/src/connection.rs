@@ -73,7 +73,10 @@ pub(crate) fn connect_for(agent: bool) -> io::Result<Link> {
     // The guard is first, because it cleans up if one of the others is refused: it sees that `receive` is gone. If the guard itself
     // is refused, the backend loses its input, and ends by itself.
     let guard = thread::Builder::new().spawn(move || guard.run())?;
-    GUARDS.lock().expect(NEVER_POISONED).push((Arc::clone(&outbox), guard));
+    let mut guards = GUARDS.lock().expect(NEVER_POISONED);
+    guards.retain(|(_, guard)| !guard.is_finished()); // Each folder that the window leaves has had a backend.
+    guards.push((Arc::clone(&outbox), guard));
+    drop(guards);
     let messages = Arc::clone(&outbox);
     thread::Builder::new().spawn(move || write_messages(input, &messages))?;
     let replies = Arc::clone(&outbox);

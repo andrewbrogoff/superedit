@@ -5,6 +5,7 @@ use crate::place::drag;
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::{Entity, Modifiers, OperatingSystem, WeakEntity};
+use protocol::Response;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -153,7 +154,7 @@ fn the_key_opens_the_list_on_each_system_also_without_a_folder() {
         let hint = format!(
             "with Shift in a new one. {name} in the empty field takes it off this list, and deletes nothing on the disk."
         );
-        let hint = format!("news:Enter or a click opens it in this window, {hint}");
+        let hint = format!("news:gone · not found\nEnter or a click opens it in this window, {hint}");
         assert!(screen.sees(&hint), "{key} on {os:?}");
         screen.press_exactly(remove);
         assert!(!screen.sees("chosen:gone:gone · not found") && screen.sees("chosen:Open folder…:"), "{remove}");
@@ -162,6 +163,19 @@ fn the_key_opens_the_list_on_each_system_also_without_a_folder() {
         screen.cx.simulate_path_prompt_response(|_| Some(vec![chosen.clone()]));
         screen.wait_until_sees("folder:chosen", true);
     }
+}
+
+/// Otherwise two folders with one long branch would look the same.
+#[test]
+fn a_long_branch_leaves_room_for_the_path_and_is_found_by_its_end() {
+    let [here, long] = copies(["here", "long"]);
+    fs::write(long.join(".git").join("HEAD"), format!("ref: refs/heads/{}-end\n", "é".repeat(90))).unwrap();
+    let (_fake, mut screen, _) = open(&here, &[&long]);
+    screen.press("alt-shift-o");
+    let row = format!("choice:long:{} · {}…", long.display(), "é".repeat(30));
+    screen.wait_until_sees(&row, true);
+    screen.type_text("É-END");
+    assert!(screen.sees(&row.replace("choice", "chosen")) && !screen.sees("choice:Open folder…:"));
 }
 
 /// A pipe that nobody writes to would never answer, so one in the place of a file of Git is not read.
@@ -193,7 +207,7 @@ fn shift_enter_opens_a_new_window_and_delete_takes_a_folder_off_the_list() {
     for key in ["enter", "shift-enter", REMOVE] {
         on_row(&mut screen, &open_one, key);
     }
-    assert!(screen.sees("news:This folder is open in this window."));
+    assert!(screen.sees(&format!("news:{} · main\nThis folder is open in this window.", open_one.display())));
     screen.press("escape");
 
     choose(&mut screen, "enter", &open_one.join(""));
@@ -248,9 +262,10 @@ fn shift_enter_opens_a_new_window_and_delete_takes_a_folder_off_the_list() {
     assert!(screen.sees(&row(&other)) || screen.sees(&row(&other).replace("choice", "chosen")));
     screen.press("escape alt-shift-o");
     let gone = format!("choice:third:{} · not found", third.display());
-    [&row(&other), &gone].iter().for_each(|row| screen.wait_until_sees(row, true));
+    [&row(&open_one), &row(&other), &gone].iter().for_each(|row| screen.wait_until_sees(row, true));
     screen.press("down");
-    assert!(screen.press(REMOVE).sees("news:This folder is open in this window."));
+    let open = format!("news:{} · main\nThis folder is open in this window.", open_one.display());
+    assert!(screen.press(REMOVE).sees(&open));
     screen.press("down").press(REMOVE);
     let gone = gone.replace("choice", "chosen");
     assert!(!screen.sees(&row(&other)) && screen.sees(&gone), "the line that came into its place is chosen now");
@@ -336,8 +351,31 @@ fn a_question_about_the_old_folder_goes_with_it() {
     // The answer of the dialog comes while the question is open.
     screen.cx.simulate_path_prompt_response(|_| Some(vec![third.clone()]));
     screen.cx.run_until_parked();
-    follow(&mut screen, &third);
+    screen.workspace = root(&mut screen);
     assert!(!screen.sees(TRUST));
+    follow(&mut screen, &third);
+}
+
+/// The answer of a language server and that of the last save can come together.
+#[test]
+fn a_rename_of_the_old_folder_asks_nothing_in_the_next_one() {
+    let [other] = copies(["other"]);
+    let fake = Fake::with_files(&[("a.py", "area\n")]);
+    let mut screen = fake.open(&empty_folder("folders"));
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    screen.type_text("1").press("shift-f6").type_text("size").press("enter");
+    choose(&mut screen, "enter", &other);
+    screen.click("button:Save");
+    fake.take_messages();
+    assert!(fake.do_file_work());
+    fake.send_answer(Ok(Response::Rename { files: Vec::new(), warning: Some("Some files may be missing.".into()) }));
+    assert!(fake.tell(true));
+    screen.cx.run_until_parked();
+    screen.workspace = root(&mut screen);
+    eprintln!("DBG old={} opening={}", screen.sees("folder:project"), screen.sees("folder:other"));
+    assert!(!screen.sees("question:Rename 1area to size anyway?"));
+    follow(&mut screen, &other);
 }
 
 /// A window that waited there would take the keys pressed meanwhile for an answer to the first question of the next folder.
@@ -348,8 +386,14 @@ fn the_window_does_not_wait_for_the_disk_between_two_folders() {
     let (_fake, mut screen, state) = open(&first, &[&second, &third, &gone]);
     let lock = fs::File::create(state.join("folders.json.lock")).unwrap();
     lock.lock().unwrap();
+    let of_theme = fs::File::create(state.join("theme.json.lock")).unwrap();
+    of_theme.lock().unwrap();
     drag(&mut screen, "edge of the panel", 50.0, 0.0);
     let edge = screen.place("edge of the panel");
+    screen.press("alt-6");
+    drag(&mut screen, "edge of the lower panel", 0.0, -50.0);
+    let lower_edge = screen.place("edge of the lower panel");
+    screen.press("alt-6").click("button:Theme: Slate");
     // With another panel, the place of the folder is not the one that the file has, and must be written.
     screen.press("alt-1 alt-shift-o");
     wait_at_once(&mut screen, &row(&second));
@@ -358,6 +402,7 @@ fn the_window_does_not_wait_for_the_disk_between_two_folders() {
     screen.workspace = root(&mut screen);
     let opening = format!("hint:Opening {}…", second.display());
     assert!(screen.sees(&opening) && !screen.sees(TRUST));
+    assert!(screen.sees("button:Theme: Paper"), "the file still has the theme before");
     // With the file locked, a wait for it would have taken five seconds, and five more when the view of the old folder went.
     assert!(start.elapsed() < Duration::from_secs(5), "the window waited for the disk");
     // A folder of the list that is gone is not opened meanwhile in the place of the one that was meant.
@@ -366,10 +411,13 @@ fn the_window_does_not_wait_for_the_disk_between_two_folders() {
     screen.type_text("gone").press("enter");
     assert!(screen.sees(&format!("notice:{} cannot be opened: it is not there any more", gone.display())));
     assert!(screen.sees(&opening) && !screen.sees(TRUST));
+    of_theme.unlock().unwrap();
     lock.unlock().unwrap();
     screen.wait_until_sees(TRUST, true);
     assert_eq!(screen.place("edge of the panel"), edge, "the panel is as wide as the user made it a moment ago");
-    screen.click("button:Do not trust");
+    screen.click("button:Do not trust").press("alt-6");
+    assert_eq!(screen.place("edge of the lower panel"), lower_edge);
+    screen.press("alt-6");
     wait_for_file(&state.join(FOLDERS), "second");
 
     // A disk that does not get on holds up the next folder for five seconds, as it holds up a window that closes.
@@ -436,7 +484,8 @@ fn an_answer_about_trust_that_is_on_its_way_to_the_disk_counts_when_the_folder_c
     assert!(!screen.sees(TRUST) && screen.sees("button:Trust…"));
 }
 
-/// The list can be opened while the window still says "Opening…". Its text must not go into a tab that comes back meanwhile.
+/// The list can be opened while the window still says "Opening…". Its text must not go into a tab that comes back meanwhile, and its
+/// Enter must not answer the question about trust.
 #[test]
 fn the_list_keeps_the_keyboard_while_the_folder_behind_it_opens() {
     let [first, second] = copies(["first", "second"]);
@@ -448,8 +497,6 @@ fn the_list_keeps_the_keyboard_while_the_folder_behind_it_opens() {
     lock.lock().unwrap();
     let listed = serde_json::json!([{ "path": second, "tabs": [tab], "front": file }]);
     fs::write(state.join(FOLDERS), listed.to_string()).unwrap();
-    wait_for_file(&state.join(TRUSTED), "first"); // Or that answer could still take the place of this one.
-    fs::write(state.join(TRUSTED), serde_json::json!({ second.to_str().unwrap(): false }).to_string()).unwrap();
     screen.press("alt-1");
     on_row(&mut screen, &second, "enter");
     screen.workspace = root(&mut screen);
@@ -463,6 +510,7 @@ fn the_list_keeps_the_keyboard_while_the_folder_behind_it_opens() {
         "{:?}",
         screen.fields()
     );
+    assert!(!screen.sees(TRUST) && screen.sees("button:Trust…"));
 }
 
 /// Two windows with one folder would not see each other's unsaved text.
