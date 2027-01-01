@@ -114,13 +114,13 @@ impl Workspace {
         let count = problems.len() + self.messages.len();
         for (index, problem) in problems.iter().cloned().enumerate() {
             let (tool, reason) = &problem;
-            let neighbour = Neighbour::of(index, count);
             let text = format!("{tool}: {reason}");
             // The panel is where something is left out or the history is cleared, which makes room.
             let history = (tool == "local history" && reason.starts_with("No room")).then(|| {
                 button("history without room", "Show history", cx)
                     .on_click(cx.listener(|workspace, _, window, cx| workspace.show_history(window, cx)))
             });
+            let neighbour = Neighbour::of(index, count, 1 + history.iter().len());
             let dismiss = dismiss_button(&text, cx).on_click(cx.listener(move |workspace, click, window, cx| {
                 neighbour.take_keyboard(click, window, cx);
                 workspace.dismiss_tool(problem.clone(), cx);
@@ -129,7 +129,7 @@ impl Workspace {
         }
         for (index, message) in self.messages.iter().enumerate() {
             let dismissed = message.clone();
-            let neighbour = Neighbour::of(problems.len() + index, count);
+            let neighbour = Neighbour::of(problems.len() + index, count, 1);
             let dismiss = dismiss_button(message, cx).on_click(cx.listener(move |workspace, click, window, cx| {
                 neighbour.take_keyboard(click, window, cx);
                 workspace.messages.retain(|message| *message != dismissed);
@@ -145,23 +145,24 @@ impl Workspace {
 #[derive(Clone, Copy)]
 enum Neighbour {
     Next,
-    Previous,
+    /// So many buttons back, because those of the dismissed notice go with it.
+    Previous(usize),
     None,
 }
 
 impl Neighbour {
-    fn of(index: usize, count: usize) -> Self {
+    fn of(index: usize, count: usize, buttons: usize) -> Self {
         match index {
             _ if index + 1 < count => Self::Next,
             0 => Self::None,
-            _ => Self::Previous,
+            _ => Self::Previous(buttons),
         }
     }
 
     fn take_keyboard(self, click: &ClickEvent, window: &mut Window, cx: &mut App) {
         match (click, self) {
             (ClickEvent::Keyboard(_), Self::Next) => window.focus_next(cx),
-            (ClickEvent::Keyboard(_), Self::Previous) => window.focus_prev(cx),
+            (ClickEvent::Keyboard(_), Self::Previous(buttons)) => (0..buttons).for_each(|_| window.focus_prev(cx)),
             _ => {}
         }
     }

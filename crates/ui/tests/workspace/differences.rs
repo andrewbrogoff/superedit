@@ -947,6 +947,8 @@ fn the_mouse_marks_from_letter_to_letter_and_exactly_that_is_copied() {
     }
 
     // The mouse finds larger letters too.
+    (0..3).for_each(|_| window.press("alt->"));
+    assert_ne!(ends_of(&mut window, "away"), away);
     let [away, last] = ["away", "last"].map(|word| ends_of(&mut window, word));
     drag(&mut window, &[away[0], last[1]], none);
     assert_eq!(window.copy().as_deref(), Some("away();\n} // last"));

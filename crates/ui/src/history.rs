@@ -617,7 +617,7 @@ impl Workspace {
             }
             HistoryRequest::LeaveOut { path, .. } => {
                 let name = self.path_inside(path);
-                let done = format!("{name} is in the local history again.");
+                let done = format!("{name} is off the list of what the local history leaves out.");
                 (format!("Taking in {name} again…"), format!("{name} was not taken in again: "), done)
             }
             HistoryRequest::Clear { leaving_out } => {

@@ -1011,6 +1011,21 @@ fn the_line_about_no_room_leads_to_the_panel_where_room_is_made() {
     sees_none(&mut screen, &["button:Show history"]);
 }
 
+/// Its second button goes with it, so the keyboard must go past that one.
+#[test]
+fn the_keyboard_goes_from_the_line_about_no_room_to_the_one_before() {
+    let fake = fake_with(&KEPT);
+    let mut screen = fake.open(&empty_folder("history"));
+    for tool in ["a tool", "local history"] {
+        let state = ToolState::Missing { hint: "No room".into() };
+        fake.say(Event::Tool { name: tool.into(), state }, &mut screen);
+    }
+    screen.press("tab tab tab").press_button();
+    assert!(!screen.sees("button:Show history") && screen.sees("notice:a tool: No room"));
+    screen.press_button();
+    assert!(!screen.sees("button:Dismiss"));
+}
+
 #[test]
 fn a_file_is_left_out_once_by_itself_or_with_its_folder() {
     let fake = Fake::with_files(&[("deep/a.rs", "a")]);

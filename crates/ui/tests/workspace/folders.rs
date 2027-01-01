@@ -429,9 +429,11 @@ fn the_window_does_not_wait_for_the_disk_between_two_folders() {
     of_theme.lock().unwrap();
     drag(&mut screen, "edge of the panel", 50.0, 0.0);
     let edge = screen.place("edge of the panel");
+    assert!(edge.is_some());
     screen.press("alt-6");
     drag(&mut screen, "edge of the lower panel", 0.0, -50.0);
     let lower_edge = screen.place("edge of the lower panel");
+    assert!(lower_edge.is_some());
     screen.press("alt-6").click("button:Theme: Slate");
     // With another panel, the place of the folder is not the one that the file has, and must be written.
     screen.press("alt-1 alt-shift-o");
@@ -496,7 +498,9 @@ fn a_window_that_closes_before_the_next_folder_is_open_waits_for_the_answers_abo
         lock.unlock().unwrap();
     });
     screen.kill();
-    assert!(disk.is_finished(), "the answer about trust was still waiting for the disk");
+    let trusted = fs::read_to_string(state.join(TRUSTED)).unwrap_or_default();
+    assert!(trusted.contains(first.to_str().unwrap()), "the answer about trust was still waiting for the disk");
+    disk.join().unwrap();
 }
 
 /// "Do not trust" is an answer too. Whoever leaves the folder and comes back before the disk has it is not asked again.
