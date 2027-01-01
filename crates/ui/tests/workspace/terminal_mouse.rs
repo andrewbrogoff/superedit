@@ -7,7 +7,6 @@ use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, Pixels, Point, Scro
 use protocol::Event;
 use std::ops::RangeInclusive;
 
-/// The size of a cell in these tests.
 const CELL: gpui::Size<Pixels> = gpui::size(px(7.8), px(22.0));
 const COPY: &str = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" };
 
@@ -62,7 +61,6 @@ impl Story {
         self.screen.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     }
 
-    /// Copies, and returns what is in the clipboard then.
     fn copied(&mut self, id: u64) -> String {
         self.screen.press_exactly(COPY);
         self.catch_up(id);
@@ -173,13 +171,15 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
     let bar = |y| point(area.right() - px(7.0), y);
     story.drag(bar(area.bottom() - px(2.0)), bar(area.top() - px(50.0)));
     story.until("the oldest row", |story| story.heard().1.contains(&"row 1".into()));
-    // The mouse holds it where it has pressed.
+    story.screen.cx.update(|window, _| {
+        let top = point(area.right() - px(10.), area.top()).scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|quad| quad.bounds.origin == top), "the thumb is at the top");
+    });
     story.screen.cx.simulate_mouse_down(bar(area.top() + px(20.0)), MouseButton::Left, Modifiers::none());
     story.screen.cx.simulate_mouse_move(bar(area.top() + px(20.0)), MouseButton::Left, Modifiers::none());
     assert!(story.heard().1.contains(&"row 1".into()));
     story.screen.cx.simulate_mouse_move(bar(area.bottom() + px(9.0)), MouseButton::Left, Modifiers::none());
     story.starts_with(&format!("row {}", 101 - rows));
-    // Without the button it moves no more, also if nobody has seen that the button went up.
     story.screen.cx.simulate_mouse_move(bar(area.top()), None, Modifiers::none());
     story.screen.cx.simulate_mouse_move(bar(area.top()), MouseButton::Left, Modifiers::none());
     story.catch_up(id);
