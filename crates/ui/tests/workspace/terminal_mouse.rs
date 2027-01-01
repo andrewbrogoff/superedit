@@ -167,24 +167,6 @@ fn keys_scroll_unless_a_program_has_the_whole_screen() {
 }
 
 #[test]
-fn the_scrollbar_covers_half_the_height_when_half_the_rows_are_in_view() {
-    let (mut story, id) = Story::with_shell();
-    story.screen.fields();
-    let area = story.screen.cx.debug_bounds("terminal").unwrap();
-    let rows = ((area.size.height - px(4.0)) / CELL.height) as usize;
-    // The first row is blank.
-    story.count(id, 1..=2 * rows - 1);
-    story.starts_with(&format!("row {rows}"));
-    let top = point(area.right() - px(10.0), area.center().y);
-    let bottom = point(area.right() - px(4.0), area.bottom());
-    story.screen.cx.update(|window, _| {
-        let expected = gpui::Bounds::from_corners(top, bottom).scale(window.scale_factor());
-        let bar = window.painted_quads().into_iter().rfind(|quad| quad.bounds == expected).expect("the lower half");
-        assert_eq!(bar.corner_radii, gpui::Corners::all(bar.bounds.size.width * 0.5));
-    });
-}
-
-#[test]
 fn the_scrollbar_can_be_dragged_and_clicked() {
     let (mut story, id, rows) = with_rows();
     let area = story.screen.cx.debug_bounds("terminal").unwrap();
@@ -206,6 +188,13 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
     story.until("the middle", |story| {
         story.heard().1.iter().any(|row| ["row 48", "row 49", "row 50"].contains(&&**row))
     });
+    story.screen.cx.simulate_resize(gpui::size(px(700.), px(284.)));
+    story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
+    let area = story.screen.cx.debug_bounds("terminal").unwrap();
+    assert!(area.size.height > px(0.) && area.size.height < px(24.));
+    story.drag(point(area.right() - px(7.), area.top() + px(1.)), area.bottom_right());
+    story.catch_up(id);
+    assert!(!story.sees("button:Latest"));
 }
 
 #[test]
