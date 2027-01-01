@@ -143,14 +143,14 @@ impl Workspace {
             .into_iter()
             .enumerate()
             .map(|(index, (text, line))| {
-                let state = window.use_keyed_state(line_id(index, text), cx, |_, cx| (cx.focus_handle(), false));
-                let (around, had_keyboard) = state.read(cx).clone();
-                let has_keyboard = around.contains_focused(window, cx);
-                // Only when the keyboard comes. After that, the mouse can scroll to another one.
-                if has_keyboard && !had_keyboard {
+                let state = window.use_keyed_state(line_id(index, text), cx, |_, cx| (cx.focus_handle(), None));
+                let (around, before) = state.read(cx).clone();
+                let now = around.contains_focused(window, cx).then(|| window.viewport_size());
+                // Only when the keyboard comes or the window gets another size. After that, the mouse can scroll to another one.
+                if now.is_some() && now != before {
                     self.notices_scroll.scroll_to_item(index);
                 }
-                state.update(cx, |state, _| state.1 = has_keyboard);
+                state.update(cx, |state, _| state.1 = now);
                 // A click on the text leaves the keyboard where it is.
                 line.track_focus(&around).on_any_mouse_down(|_, window, _| window.prevent_default())
             })

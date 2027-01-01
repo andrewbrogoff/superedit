@@ -497,3 +497,27 @@ fn a_notice_comes_into_view_when_its_button_gets_the_keyboard() {
     screen.press_button();
     assert!(!screen.sees(&notice(&folders[4])));
 }
+
+#[test]
+fn a_notice_with_the_keyboard_stays_in_view_when_the_window_gets_lower() {
+    let folders: Vec<_> = (0..4).map(|number| PathBuf::from(format!("/nowhere/{number}"))).collect();
+    let (_fake, mut screen, _) = start(&folders.iter().collect::<Vec<_>>());
+    for folder in &folders {
+        screen.wait_until_sees(&format!("chosen:{}:{} · not found", name(folder), folder.display()), true);
+        screen.press("enter down");
+    }
+    screen.press("tab tab tab tab");
+    screen.cx.simulate_resize(LEAST_SIZE);
+    screen.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let last = "notice:/nowhere/3 cannot be opened: it is not there any more";
+    let [line, room] = [last, "notices"].map(|name| screen.cx.debug_bounds(name).unwrap());
+    assert!(room.top() <= line.top() && line.bottom() <= room.bottom(), "{line:?} {room:?}");
+}
+
+/// A second window takes it from the disk.
+#[test]
+fn home_keeps_the_size_of_the_letters_before_it_closes() {
+    let (_fake, mut screen, state) = start(&[]);
+    screen.press("alt->").wait(3000);
+    wait_for_file(&state.join(WINDOW), r#""text_size":14"#);
+}

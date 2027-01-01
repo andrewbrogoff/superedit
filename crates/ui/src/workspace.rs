@@ -213,6 +213,7 @@ impl Workspace {
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
+        Self::keep_looking(window, cx);
         // Not every change is told by the backend, such as one on a disk in the network, or a commit in a submodule.
         cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() && workspace.store.is_some() {
@@ -352,7 +353,6 @@ impl Workspace {
         window.set_window_title(&self.window_title());
         self.show_tree(window, cx);
         self.recover(store, window, cx);
-        self.keep_looking(window, cx);
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
         self.recall_environments(cx);
@@ -689,7 +689,7 @@ impl Workspace {
 
     /// Looks at the journals from now on, until the window is closed. A thread of its own writes them, so this is how the user hears
     /// of what went wrong. What the next start should bring back is kept at the same times.
-    fn keep_looking(&self, window: &Window, cx: &mut Context<Self>) {
+    fn keep_looking(window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |workspace, cx| {
             let look = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 workspace.look_at_journals(cx);
