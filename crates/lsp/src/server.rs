@@ -1,4 +1,4 @@
-//! What differs between the six language servers: their names, and when a rename can be trusted.
+//! What differs between the six language servers: their names, how they write documentation, and when a rename can be trusted.
 //!
 //! A server that is asked to rename too early misses files and does not say so. Each has its own way to show that it has
 //! finished loading, and its own reason for not seeing the whole project. The design document has the measurements.
@@ -6,7 +6,7 @@
 use crate::NOTE_ABOUT_OTHER_PARTS;
 use crate::message::{Progress, ServerStatus};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::mem;
 use std::path::{Path, PathBuf};
 
@@ -67,6 +67,18 @@ impl Server {
             Self::Clangd => "cpp",
             Self::Zls => "zig",
         }
+    }
+
+    /// Whether the server's documentation is worse as plain text than as Markdown. The others add marks to what the user wrote.
+    pub fn needs_markdown(self) -> bool {
+        // TypeScript puts the text right behind the code, and rust-analyzer drops the user's own marks.
+        matches!(self, Self::TypeScript | Self::RustAnalyzer)
+    }
+
+    /// What the server should do in another way than it does by itself.
+    pub fn options(self) -> Option<Value> {
+        // Otherwise many names in the documentation come with a long address.
+        (self == Self::RustAnalyzer).then(|| json!({ "hover": { "links": { "enable": false } } }))
     }
 
     /// Whether the server loses track of files that change outside the editor, so that only a new one renames correctly.

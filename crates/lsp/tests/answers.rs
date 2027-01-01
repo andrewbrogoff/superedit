@@ -216,6 +216,7 @@ fn a_backwards_or_unreadable_answer_breaks_the_protocol() {
         (LanguageAsk::Complete, json!([{ "name": "label is missing" }])),
         (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": [] })),
         (FORMAT, json!([{ "newText": "range is missing" }])),
+        (LanguageAsk::Hover, json!({ "contents": 1 })),
     ] {
         let refused = read_with(&ask, point(0, 0), answer.clone(), "abc", OPEN);
         assert!(matches!(refused, Err(Refusal::Broken(_))), "{answer} gave {refused:?}");
@@ -250,6 +251,250 @@ fn a_file_may_be_listed_in_parts_but_not_under_two_addresses() {
     let same_file = address().replace("a.py", "%61.py");
     let twice = json!({ "documentChanges": [part(address(), 0), part(same_file, 0)] });
     assert!(matches!(rename_with(twice, "abc", OPEN), Err(Refusal::Broken(_))));
+}
+
+fn documentation(answer: Value) -> String {
+    let answer = read_with(&LanguageAsk::Hover, point(0, 0), answer, "abc", OPEN);
+    let Ok(Response::Documentation(text)) = answer else { panic!("{answer:?}") };
+    text
+}
+
+/// A user's own text, with everything that is taken out of Markdown.
+const TWO_DOCUMENTS: &str =
+    "Title\n-----\n```yaml\nname: a\\*b\n---\nname: &lt;\n```\n---------------------------------------\nc";
+
+/// The protocol has had several ways to send it, and some servers still use the older ones.
+#[test]
+fn documentation_is_read_in_every_form() {
+    let code = json!({ "language": "c", "value": "int a" });
+    for (contents, expected) in [
+        (json!({ "kind": "markdown", "value": "\n**a**\n\nb\n" }), "**a**\n\nb"),
+        (json!({ "kind": "plaintext", "value": "a" }), "a"),
+        (json!("a"), "a"),
+        (code.clone(), "int a"),
+        (json!([code, "b", { "value": "\\*c" }, { "language": "c", "value": "a\\*" }]), "int a\n\nb\n\n*c\n\na\\*"),
+        (json!({ "kind": "plaintext", "value": TWO_DOCUMENTS }), TWO_DOCUMENTS),
+        (json!([]), ""),
+        (json!(" \n"), ""),
+    ] {
+        assert_eq!(documentation(json!({ "contents": contents })), expected);
+    }
+    assert_eq!(documentation(Value::Null), "");
+}
+
+#[test]
+fn plain_documentation_keeps_lines_of_dashes() {
+    for length in [40, 45, 80] {
+        let plain = format!("Title\n{}\nBody", "-".repeat(length));
+        assert_eq!(documentation(json!({ "contents": { "kind": "plaintext", "value": plain } })), plain);
+    }
+}
+
+/// Each of these comes from a real server, or is a case of its own of the same kind.
+#[test]
+fn documentation_has_no_markup_that_only_a_program_needs() {
+    for (markdown, expected) in [
+        ("```python\nfloat\n```", "float"),
+        ("```\n```\u{a0}\n\\* &lt;\n```", "```\u{a0}\n\\* &lt;"),
+        (
+            "```python\n    def a(\n```\n---\nCounts &lt;b&gt; &amp;amp; a\\_b.  \n  \n&nbsp;&nbsp;c  ",
+            "    def a(\n\nCounts <b> &amp; a_b.\n\n  c",
+        ),
+        (
+            "### function `a`\n\n---\n→ `int`\n\nThe \\*sheep\\*.\n\n---\n```cpp\nint a()\n```",
+            "### function `a`\n\n→ `int`\n\nThe *sheep*.\n\nint a()",
+        ),
+        ("```zig\na\n```\n```zig\nb\n```\nc", "a\n\nb\n\nc"),
+        ("a\r\n\r\n\r\n--\n-----\n | --- |", "a\n\n--\n\n | --- |"),
+        // Code stays as it is.
+        ("```\n\\* &lt;\n\n\n---\n~~~\n``\n```text\n`````  \n\\*", "\\* &lt;\n\n\n---\n~~~\n``\n```text\n\n*"),
+        ("~~~~ a`b\n~~~\n````\n~~~~", "~~~\n````"),
+        ("```text\n    ```\n\\*\n```", "    ```\n\\*"),
+        ("   ~~~\n    ~~~\n&lt;\n   ~~~~  \n&gt;", "    ~~~\n&lt;\n\n>"),
+        ("~~~\n- item\n    ~~~\n     ~~~\n&lt;\n~~~\n&gt;", "- item\n    ~~~\n     ~~~\n&lt;\n\n>"),
+        ("- ```\n      ```\n  \\*\n     ```\n&gt;", "      ```\n  \\*\n\n>"),
+        ("- ~~~\n  \t  ~~~\n  &lt;\n  \t ~~~\n&gt;", "  \t  ~~~\n  &lt;\n\n>"),
+        ("  +\t~~~\n    &lt;\n       ~~~\n&gt;", "    &lt;\n\n>"),
+        ("*    ~~~\n     &lt;\n        ~~~\n&gt;", "     &lt;\n\n>"),
+        ("+     ~~~\n      \\*\n     &lt;", "+     ~~~\n      \\*\n     <"),
+        ("123456789. ~~~\n           &lt;\n           ~~~\n&gt;", "           &lt;\n\n>"),
+        ("1234567890. ~~~\n&lt;", "1234567890. ~~~\n<"),
+        (
+            "- item\n  1. example\n     ~~~\n     &lt;\n     ~~~\n     &gt;",
+            "- item\n  1. example\n\n     &lt;\n\n     >",
+        ),
+        ("- a\n  - b\n\n  ~~~\n  c\n     ~~~\nend\n\n    ~~~\n&gt;", "- a\n  - b\n\n  c\n\nend\n\n    ~~~\n>"),
+        ("`\\* &lt;` \\* ``a ` \\*`` &gt;", "`\\* &lt;` * ``a ` \\*`` >"),
+        ("```a``` \\*", "```a``` *"),
+        ("an <code>Option\\<[String](file:///a%20b.rs#1,2)\\></code>", "an Option<String>"),
+        ("[a](file:///a) [b](https://b) `[c](file:///c)` [d](file:", "a [b](https://b) `[c](file:///c)` [d](file:"),
+        (
+            "a\n\n    const re = /\\./g;\n\tconst escaped = \"&lt;\";\n    ---\n    ```\n   \\*",
+            "a\n\n    const re = /\\./g;\n\tconst escaped = \"&lt;\";\n    ---\n    ```\n   *",
+        ),
+        ("[`b[0]`](file:///b) c](file:///c)", "`b[0]` c](file:///c)"),
+        ("[a] text](file:x)", "[a] text](file:x)"),
+        ("[a\\]b](file:x) [c](file:y)", "a]b c"),
+        ("[a](https://x) ](file:x)", "[a](https://x) ](file:x)"),
+        ("[string[]](file:///a.ts)", "string[]"),
+        ("[a [b](file:y)](file:x)", "[a b](file:x)"),
+        ("[a](file:[b](file:c)", "[a](file:b"),
+        ("- ```rust\n  a\\*\n  ```\n- \\*\n1. ~~~\n   &lt;\n   ~~~", "  a\\*\n\n- *\n\n   &lt;"),
+        ("1) ```js\n   /\\./g\n   ```", "   /\\./g"),
+        // These stand for nothing.
+        ("C:\\new \\é &a \\", "C:\\new \\é &a \\"),
+        ("\\`a\\* \\\\*", "`a* \\*"),
+        ("```\nnever ends \\*", "never ends \\*"),
+    ] {
+        let contents = json!({ "kind": "markdown", "value": markdown });
+        assert_eq!(documentation(json!({ "contents": contents })), expected, "{markdown}");
+    }
+}
+
+#[test]
+fn a_quote_can_contain_code_and_ordinary_text() {
+    for (markdown, expected) in [
+        (">     \\* &lt;", ">     \\* &lt;"),
+        (">    \\* &lt;", ">    * <"),
+        ("   > &lt;\n\n    > &lt;", "   > <\n\n    > &lt;"),
+        (">     > &lt;", ">     > &lt;"),
+        ("A\n  >     \\*", "A\n  >     \\*"),
+        ("> >     &lt;\n> &lt;", "> >     &lt;\n> <"),
+        (">\t  \\*\n>\t \\*", ">\t  \\*\n>\t *"),
+        ("> words\n>     \\*", "> words\n>     *"),
+        ("> Use `a\n\\* &lt;` and &gt;", "> Use `a\n\\* &lt;` and >"),
+        ("> Use `a\n&lt;\n> \\*` &gt;", "> Use `a\n&lt;\n> \\*` >"),
+        ("> words\n    \\*", "> words\n    *"),
+        ("> > a\n>     \\*", "> > a\n>     *"),
+        ("- item\n  > quote\n\n    &lt;", "- item\n  > quote\n\n    <"),
+        ("1. item\n\n   > note\n\n     \\*", "1. item\n\n   > note\n\n     *"),
+        ("> - item\n\n    &lt;", "> - item\n\n    &lt;"),
+        ("  > - item\n>\n>       &lt;", "  > - item\n\n>       &lt;"),
+        ("> - item\n>\n  >      &lt;", "> - item\n\n  >      <"),
+        ("> -\n>       &lt;\n>      &lt;", "> -\n>       &lt;\n>      <"),
+        ("> -\n>\n>     \\*", "> -\n\n>     \\*"),
+        ("> a\n2. x\n\n    &lt;", "> a\n2. x\n\n    <"),
+        ("- >     \\*", "- >     \\*"),
+        ("- > ~~~\noutside\n\n    &lt;", "outside\n\n    &lt;"),
+        ("- > a\n>     \\*", "- > a\n>     \\*"),
+        ("- > a\n> b\n\n    &lt;", "- > a\n> b\n\n    &lt;"),
+        ("- > ~~~\n> &lt;", "> <"),
+        ("12. a\n\n    >     &lt;", "12. a\n\n    >     &lt;"),
+        ("> -     &amp;", "> -     &amp;"),
+        ("> -     &lt;\n>     &lt;", "> -     &lt;\n>     <"),
+        ("> ~~~\n>     ~~~\n> &lt;\n> ~~~\n&gt;", ">     ~~~\n> &lt;\n\n>"),
+        ("> text\n>\n>     &amp;", "> text\n\n>     &amp;"),
+        ("> ~~~\n> \\* &lt;\n> ~~~\n\\*", "> \\* &lt;\n\n*"),
+        ("> ~~~\n> > &gt;\n&lt;", "> > &gt;\n<"),
+        ("~~~\n>     \\*\n> ~~~\n&lt;\n~~~", ">     \\*\n> ~~~\n&lt;"),
+    ] {
+        assert_eq!(documentation(json!({ "contents": markdown })), expected, "{markdown:?}");
+    }
+}
+
+#[test]
+fn indented_code_in_documentation_can_follow_headings_rules_and_empty_list_items() {
+    for (before, spaces) in [
+        ("Title\n===", 4),
+        ("Title\n-", 4),
+        ("Title\n--", 4),
+        ("Text\n***", 4),
+        ("___", 4),
+        (" * * * ", 4),
+        ("- - -", 4),
+        ("Text\n- - -", 4),
+        ("_\t_\t_", 4),
+        ("- ***", 6),
+        ("+ 1. - - -", 9),
+        ("- item\n# Heading", 4),
+        ("-", 6),
+        ("+", 6),
+        ("1.", 7),
+        ("1. here\n2.", 7),
+        ("-\n", 4),
+    ] {
+        let code = format!("{}\\* &lt;", " ".repeat(spaces));
+        let contents = format!("{before}\n{code}");
+        let shown = documentation(json!({ "contents": contents }));
+        assert_eq!(shown, format!("{}\n{code}", before.trim_end_matches(' ')), "{before:?}");
+    }
+    // Three extra spaces beyond the item's content column still start ordinary text.
+    let contents = "12)\n       &lt;";
+    assert_eq!(documentation(json!({ "contents": contents })), "12)\n       <");
+    let contents = "===\n    &lt;";
+    assert_eq!(documentation(json!({ "contents": contents })), "===\n    <");
+    for (source, expected) in [
+        ("- a\n-\n    &lt;", "- a\n-\n    <"),
+        ("- a\n--\n    &lt;", "- a\n--\n    <"),
+        ("- a\ncontinued\n\n    &lt;", "- a\ncontinued\n\n    <"),
+        ("- a\n  - b\ncontinued\n\n      &lt;", "- a\n  - b\ncontinued\n\n      <"),
+        ("- item\n~~~\n    ~~~\n&lt;\n~~~\n&gt;", "- item\n\n    ~~~\n&lt;\n\n>"),
+        ("- +\n\n    &lt;", "- +\n\n    <"),
+    ] {
+        assert_eq!(documentation(json!({ "contents": source })), expected, "{source}");
+    }
+}
+
+#[test]
+fn inline_code_in_documentation_can_continue_in_the_same_paragraph() {
+    for (markdown, expected) in [
+        ("- ~~~\n> ~~~\n> &lt;\n> ~~~", "> &lt;"),
+        ("[a](file:bad [b](file:c))", "[a](file:bad b)"),
+        (r"Use `a \* &lt;", "Use `a * <"),
+        ("x `a\n\\* &lt;\n\ny`", "x `a\n* <\n\ny`"),
+        (r"Use `a ``\*`` &lt;", r"Use `a ``\*`` <"),
+        ("- ~~~\n  x\n~~~\n\\* &lt;\n~~~", "  x\n\n\\* &lt;"),
+        ("[f](file:///tmp/a(b).ts)", "f"),
+        (r"[f](file:///tmp/a\)b.ts)", "f"),
+        ("[f](file:a(b)", "[f](file:a(b)"),
+        ("Use `a\n\\* &lt;` and &gt;", "Use `a\n\\* &lt;` and >"),
+        ("Use `a\n    \\* &lt;` and &gt;", "Use `a\n    \\* &lt;` and >"),
+        ("`a\n    \n&lt;", "`a\n\n<"),
+        ("``a  \n` &lt;\nb ``` \\*`` &gt;  \n.", "``a  \n` &lt;\nb ``` \\*`` >\n."),
+        ("`a\n. &lt;\nend. &gt;`", "`a\n. &lt;\nend. &gt;`"),
+        ("Use `a\n2. &lt;` and &gt;", "Use `a\n2. &lt;` and >"),
+        ("Use `a\n002) &lt;` and &gt;", "Use `a\n002) &lt;` and >"),
+        ("Version\n2. release\n\n    \\* &lt;", "Version\n2. release\n\n    \\* &lt;"),
+        ("Use\n    `a\n&lt;` and &gt;", "Use\n    `a\n&lt;` and >"),
+        ("`a\n01. &gt;\n1. `b\n2. &lt;", "`a\n01. >\n1. `b\n2. <"),
+        ("`a\n## Heading &lt;\n&gt;", "`a\n## Heading <\n>"),
+        ("### Heading `a\n&lt;", "### Heading `a\n<"),
+        ("Title `a\n===\n&lt;", "Title `a\n===\n<"),
+        ("- `a\n===\n&lt;`", "- `a\n===\n&lt;`"),
+        ("`a\n*\n2.\n&lt;` &gt;", "`a\n*\n2.\n&lt;` >"),
+        ("`a\n__\n_*_\n&lt;` &gt;", "`a\n__\n_*_\n&lt;` >"),
+        ("`a\n######\n&lt;\n`b\n#\t&gt;", "`a\n######\n<\n`b\n#\t>"),
+        ("`a\n####### &lt;\n#number &gt;`", "`a\n####### &lt;\n#number &gt;`"),
+        ("`a\n    # &lt;` &gt;", "`a\n    # &lt;` >"),
+        ("`a\n\n\\*\n`b\n---\n&lt;\n`c\n```\n&amp;\n```\n&gt;", "`a\n\n*\n`b\n\n<\n`c\n\n&amp;\n\n>"),
+        ("- `a\n  &lt;`\n- `b\n- &gt;", "- `a\n  &lt;`\n- `b\n- >"),
+    ] {
+        assert_eq!(documentation(json!({ "contents": markdown })), expected, "{markdown}");
+    }
+}
+
+/// With time that grows with the square of the length, each of these would need minutes.
+#[test]
+fn a_huge_documentation_is_read_in_time() {
+    let start = Instant::now();
+    // Removing a marker must not make us scan the same long line again for a rule.
+    documentation(json!({ "contents": format!("{}end", "- ".repeat(250_000)) }));
+    // A stack of opening brackets must not make each unfinished link search to the end of the line.
+    documentation(json!({ "contents": "[".repeat(500_000) + &"](file:".repeat(500_000) }));
+    for part in ["](file:", "[](file:", "[a](file:b)", "`", "`a", "&", "\\", "[", "- ", "~~~\n", "- ```\n"] {
+        documentation(json!({ "contents": part.repeat(4 * 1024 * 1024 / part.len()) }));
+    }
+    assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
+}
+
+#[test]
+fn documentation_has_an_end() {
+    const MOST: usize = 65_536;
+    let whole = "é".repeat(MOST / 2);
+    assert_eq!(documentation(json!({ "contents": whole })), whole);
+    // The limit is in the middle of the last letter that fits.
+    let cut = documentation(json!({ "contents": format!("a{whole}") }));
+    assert_eq!(cut, format!("a{}\n… cut off", "é".repeat(MOST / 2 - 1)));
 }
 
 #[test]

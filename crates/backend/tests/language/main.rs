@@ -139,7 +139,7 @@ fn each_file_goes_to_the_servers_of_its_language() {
         }
     }
     editor.sync("notes.txt", 1, "text");
-    for ask in [LanguageAsk::Complete, LanguageAsk::Format { tab: 4, spaces: true }] {
+    for ask in [LanguageAsk::Complete, LanguageAsk::Hover, LanguageAsk::Format { tab: 4, spaces: true }] {
         let answer = editor.ask("notes.txt", ask);
         assert!(matches!(&answer, Err(Failure::Unsupported(reason)) if reason.contains("notes.txt")), "{answer:?}");
     }
@@ -158,9 +158,12 @@ fn ruff_hears_what_happens_and_is_asked_only_to_reformat() {
     editor.interface.open(&editor.folder.clone(), true);
     let mut servers = editor.servers(&["ty", "ruff"]);
     servers.iter_mut().for_each(|server| assert_eq!(server.expect_text("textDocument/didOpen").1, "one"));
-    for (ask, method) in
-        [(LanguageAsk::Complete, "completion"), (LanguageAsk::Definition, "definition"), (rename(), "rename")]
-    {
+    for (ask, method) in [
+        (LanguageAsk::Complete, "completion"),
+        (LanguageAsk::Definition, "definition"),
+        (LanguageAsk::Hover, "hover"),
+        (rename(), "rename"),
+    ] {
         editor.request("a.py", ask);
         servers[0].expect(&format!("textDocument/{method}"));
     }

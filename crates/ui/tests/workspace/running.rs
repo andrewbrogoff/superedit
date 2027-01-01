@@ -185,6 +185,38 @@ fn a_request_cannot_escape_the_folder_or_create_a_file_on_disk() {
 }
 
 #[test]
+fn opening_and_discarding_a_missing_path_leaves_the_report_current() {
+    let state = empty_folder("test-result");
+    let root = real_folder(&empty_folder("test-root"));
+    fs::create_dir(root.join("src")).unwrap();
+    let fake = Fake::default();
+    fake.state().disk.insert(root.join("src/lib.rs").display().to_string(), String::new());
+    let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
+    screen.click("button:Trust");
+    fake.work(&mut screen);
+    screen.press("shift-f10").click("button:Rust: cargo test");
+    crate::test_signs::asked_of(protocol::TestRunner::Cargo, &fake, &mut screen);
+    crate::test_signs::ends(&fake, &mut screen, vec![]);
+    let name = Path::new("src").join("new.js");
+    let file = root.join(&name);
+    let note = format!("note:Out of date: {} has changed since the start.", name.display());
+    for again in [false, true] {
+        if again {
+            screen.click("close:new.js").click("button:Discard");
+            assert!(!screen.sees("tab:new.js"));
+        }
+        post(&state, json!({"path": file}).to_string().as_bytes(), &mut screen);
+        fake.work(&mut screen);
+        assert!(screen.sees("front:new.js"));
+        assert!(!screen.sees(&note));
+    }
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(fake.state().disk.contains_key(file.to_str().unwrap()) && screen.sees(&note));
+    screen.kill();
+}
+
+#[test]
 fn typing_or_composing_before_the_poll_keeps_the_keyboard() {
     for composing in [false, true] {
         let state = empty_folder("typing");
