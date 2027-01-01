@@ -1632,11 +1632,11 @@ fn every_spelling_of_a_path_leaves_out_the_same_file() {
         sandbox.write(&format!("{one}/menu"), "secret");
         sandbox.write("a", "");
         let history = sandbox.history();
-        history.leave_out(&sandbox.path("keys/./secret"), true).unwrap();
+        history.leave_out(&format!("{}/keys/./secret", sandbox.root.display()), true).unwrap();
         history.leave_out(&sandbox.path(two), true).unwrap();
         history.record().unwrap();
         assert_eq!(sandbox.recorded(), ["a"]);
-        history.leave_out(&sandbox.path("keys//secret"), false).unwrap();
+        history.leave_out(&format!("{}/keys//secret", sandbox.root.display()), false).unwrap();
         history.leave_out(&sandbox.path(one), false).unwrap();
         assert_eq!(history.left_out().unwrap(), [""; 0]);
     });
