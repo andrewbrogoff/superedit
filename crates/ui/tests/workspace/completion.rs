@@ -95,8 +95,8 @@ fn it_appears_where_a_name_is_written_and_nowhere_else() {
         }
         assert_eq!(!fake.questions().is_empty(), is_asked, "{typed:?} after {text:?}");
     }
-    // Nobody can complete plain text or data.
-    for name in ["notes.txt", "notes.md", "a.json", "a.toml", "a.yaml"] {
+    // Nobody can complete plain text, data or a shell script.
+    for name in ["notes.txt", "notes.md", "a.json", "a.toml", "a.yaml", "a.sh"] {
         let (fake, mut screen) = open_file(name, "");
         screen.type_text("x");
         assert!(fake.questions().is_empty(), "{name}");
