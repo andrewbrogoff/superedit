@@ -58,7 +58,7 @@ fn top_line(screen: &mut Screen) -> usize {
     screen.text()[..screen.caret()].matches('\n').count()
 }
 
-fn drag(screen: &mut Screen, edge: &str, x: f32, y: f32) {
+pub fn drag(screen: &mut Screen, edge: &str, x: f32, y: f32) {
     let Some(start) = screen.place(edge) else { return };
     screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     for by in [0.5, 1.0] {

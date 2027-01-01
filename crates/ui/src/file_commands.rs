@@ -53,8 +53,9 @@ impl Workspace {
         }
         let rows = choices.into_iter().map(|(label, key)| {
             let target = target.clone();
-            list_row(label.into(), label, &key, false, cx).debug_selector(|| format!("command:{label}")).on_click(
-                cx.listener(move |workspace, _, window, cx| {
+            list_row(label.into(), label, &key, false, false, cx)
+                .debug_selector(|| format!("command:{label}"))
+                .on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.tree.menu = None;
                     cx.notify();
                     if workspace.tree.chosen.as_ref() != Some(&target) {
@@ -71,8 +72,7 @@ impl Workspace {
                         "Move to trash" => workspace.ask_to_trash(window, cx),
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }
-                }),
-            )
+                }))
         });
         let menu = floating(cx)
             .w(px(320.))

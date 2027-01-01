@@ -44,9 +44,9 @@ actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLin
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, RunTest, DebugPanel, TestPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
-actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
+actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools, RecentFolders]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
-actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
+actions!(panel, [SelectAbove, SelectBelow, OpenSelected, OpenAside, RemoveSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
 actions!(workspace, [NextButton, PreviousButton]);
@@ -132,9 +132,11 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(&list, "escape", LeavePanel, cx);
     }
     // Shift is often still held after a capital letter. A field has no line below.
-    for field in [NEW_NAME, PICKER] {
-        bind_in(&format!("{field} > {EDITOR}"), "shift-enter", OpenSelected, cx);
-    }
+    bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
+    bind_in(&format!("{PICKER} > {EDITOR}"), "shift-enter", OpenAside, cx);
+    // The key that a Mac calls "delete" deletes backwards.
+    let remove = if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" };
+    bind_in(&format!("{PICKER} > {EDITOR}"), remove, RemoveSelected, cx);
 
     // From a field of the panel to its list. A field has no line below.
     bind_in(&format!("{SEARCH} > {EDITOR}"), "down", SelectBelow, cx);
@@ -317,6 +319,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-e", GoToFile, cx);
         bind_in(WORKSPACE, "cmd-l", GoToLine, cx);
         bind_in(WORKSPACE, "cmd-,", ChooseTools, cx);
+        bind_in(WORKSPACE, "ctrl-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
         bind_in(WORKSPACE, "ctrl-shift-r", RunTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
@@ -333,6 +336,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-e", GoToFile, cx);
         bind_in(WORKSPACE, "ctrl-g", GoToLine, cx);
         bind_in(WORKSPACE, "ctrl-alt-s", ChooseTools, cx);
+        bind_in(WORKSPACE, "alt-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
         bind_in(WORKSPACE, "ctrl-shift-f10", RunTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);

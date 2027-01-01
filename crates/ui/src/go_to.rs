@@ -52,6 +52,8 @@ pub(crate) enum Purpose {
     Line,
     /// The tools of this language, see `environments.rs`.
     Tools(&'static str),
+    /// The folders that were opened lately, see `folders.rs`.
+    Folders,
 }
 
 /// The open box.
@@ -60,10 +62,10 @@ pub(crate) struct Picking {
     pub purpose: Purpose,
     /// What had the keyboard before.
     before: FocusHandle,
-    /// The files in the list.
-    found: Vec<String>,
+    /// The files or the folders in the list.
+    pub found: Vec<String>,
     /// Finds what fits the text of the field. `None` if that is on the screen.
-    search: Option<Task<()>>,
+    pub search: Option<Task<()>>,
 }
 
 /// Knowing the files.
@@ -168,9 +170,11 @@ impl Workspace {
             Picked::Typed => {
                 workspace.search_files(window, cx);
                 workspace.show_offers(window, cx);
+                workspace.show_folders(cx);
             }
-            Picked::Taken => match purpose {
+            Picked::Taken | Picked::Aside => match purpose {
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
+                Purpose::Folders => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },
             Picked::Left => workspace.close_picker(window, cx),
@@ -235,7 +239,7 @@ impl Workspace {
         open.search = None;
         let row = |path: &String| {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            Row { key: path.clone(), label: name.into(), detail: folder.into(), about: String::new() }
+            Row { key: path.clone(), label: name.into(), detail: folder.into(), ..Row::default() }
         };
         let rows = found.iter().map(row).collect();
         open.found = found;

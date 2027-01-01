@@ -4,19 +4,19 @@
 
 use crate::button::{floating, line_id};
 use crate::editor::{Edited, Editor};
-use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
+use crate::keys::{self, LeavePanel, OpenAside, OpenSelected, SelectAbove, SelectBelow};
 use crate::popup::{MOST_ROWS, ROW, list_row};
 use crate::theme::theme;
 use crate::title_bar;
 use gpui::{
-    App, Context, Entity, EventEmitter, MouseButton, Render, Role, ScrollStrategy, UniformListScrollHandle, Window,
-    div, prelude::*, px, rgb, uniform_list,
+    App, ClickEvent, Context, Entity, EventEmitter, MouseButton, Render, Role, ScrollStrategy, UniformListScrollHandle,
+    Window, div, prelude::*, px, rgb, uniform_list,
 };
 use std::ops::Range;
 use text::{Edit, Group};
 
 /// A line of the list: its name, and more about it.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Row {
     /// What the line stands for. The chosen line stays chosen while a new list has one for the same, whatever else is new about it.
     pub key: String,
@@ -24,6 +24,10 @@ pub(crate) struct Row {
     pub detail: String,
     /// Stands below the list while the line is chosen, where it has room for more than one line.
     pub about: String,
+    /// For a line that cannot be taken.
+    pub is_faint: bool,
+    /// For a path in `detail`: if there is too little room, its start is cut and not its end.
+    pub end_counts: bool,
 }
 
 /// What the user did in the box.
@@ -32,6 +36,8 @@ pub(crate) enum Picked {
     Typed,
     /// They pressed Enter, or clicked a line, which is the chosen one now.
     Taken,
+    /// The same with Shift. Only the list of folders makes a difference there.
+    Aside,
     Left,
 }
 
@@ -101,6 +107,11 @@ impl Picker {
         takes
     }
 
+    /// Chooses the line at this place, or the last one. The list has just lost the line that was there.
+    pub fn choose_near(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.choose(self.rows.len().checked_sub(1).map(|last| index.min(last)), cx);
+    }
+
     /// The user goes to another line.
     fn go(&mut self, to: impl FnOnce(usize) -> usize, cx: &mut Context<Self>) {
         if let Some(last) = self.rows.len().checked_sub(1) {
@@ -135,13 +146,14 @@ impl Picker {
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let drawn = self.rows[index].clone();
         let id = line_id(index, format_args!("{}/{}", drawn.detail, drawn.label));
-        list_row(id, &drawn.label, &drawn.detail, self.chosen == Some(index), cx).on_click(cx.listener(
-            move |picker, _, _, cx| {
+        let row = list_row(id, &drawn.label, &drawn.detail, drawn.end_counts, self.chosen == Some(index), cx);
+        row.when(drawn.is_faint, |row| row.text_color(rgb(theme(cx).faint_text))).on_click(cx.listener(
+            move |picker, click: &ClickEvent, _, cx| {
                 // Another list can have come since the last drawing.
                 if picker.rows.get(index).is_some_and(|row| row.key == drawn.key) {
                     picker.next = Next::Keeps;
                     picker.choose(Some(index), cx);
-                    cx.emit(Picked::Taken);
+                    cx.emit(if click.modifiers().shift { Picked::Aside } else { Picked::Taken });
                 }
             },
         ))
@@ -178,6 +190,7 @@ impl Render for Picker {
             .on_action(cx.listener(|picker, _: &SelectAbove, _, cx| picker.go(|chosen| chosen.saturating_sub(1), cx)))
             .on_action(cx.listener(|picker, _: &SelectBelow, _, cx| picker.go(|chosen| chosen + 1, cx)))
             .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.emit(Picked::Taken)))
+            .on_action(cx.listener(|_, _: &OpenAside, _, cx| cx.emit(Picked::Aside)))
             .on_action(cx.listener(|_, _: &LeavePanel, _, cx| cx.emit(Picked::Left)))
             .w(px(560.0))
             .max_w_full()

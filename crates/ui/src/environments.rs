@@ -226,6 +226,7 @@ impl Workspace {
             detail: format!("{}{}", offer.detail, mark(&offer)).trim_start_matches(" · ").into(),
             label: offer.choice.clone().filter(|_| !is_alone(&offer)).unwrap_or(offer.name),
             about: offer.about,
+            ..Row::default()
         });
         let more_come = self.is_looking(language);
         if view.update(cx, |view, cx| view.show(rows.collect(), news, more_come, cx)) {

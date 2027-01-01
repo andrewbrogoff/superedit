@@ -125,7 +125,7 @@ impl Workspace {
             Ending::Window => {
                 // Otherwise the question about the texts goes on from there.
                 if self.may_lose_texts(window, cx) {
-                    window.remove_window();
+                    self.leave(window, cx);
                 }
             }
         }

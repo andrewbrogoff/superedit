@@ -13,8 +13,8 @@ use crate::theme::theme;
 use crate::title_bar;
 use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
-    App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render,
-    Role, Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
+    App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, Global, PromptButton, PromptResponse,
+    Render, Role, Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
 };
 use std::cell::RefCell;
 
@@ -192,8 +192,21 @@ pub(crate) fn show_questions(workspace: WeakEntity<Workspace>, cx: &mut App) {
             detail: detail.map(String::from),
             answers: answers.iter().map(|answer| (answer.clone(), cx.focus_handle())).collect(),
         });
+        cx.set_global(Open(question.downgrade()));
         handle.with_view(question, window, cx)
     });
+}
+
+/// The question that was asked last. It is gone once it has an answer.
+struct Open(WeakEntity<Question>);
+
+impl Global for Open {}
+
+/// Takes the open question away without an answer, when the folder goes that it is about.
+pub(crate) fn withdraw_question(cx: &mut App) {
+    if let Some(question) = cx.try_global::<Open>().and_then(|open| open.0.upgrade()) {
+        question.update(cx, |_, cx| cx.emit(PromptResponse(usize::MAX)));
+    }
 }
 
 impl Question {

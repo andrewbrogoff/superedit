@@ -178,5 +178,11 @@ path = "fuzz_targets/only_in.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "working_copy"
+path = "fuzz_targets/working_copy.rs"
+test = false
+doc = false
+
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]

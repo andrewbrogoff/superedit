@@ -13,6 +13,7 @@ mod bounds;
 
 use crate::backend::Asked;
 use crate::editor::Editor;
+use crate::folders::why;
 use crate::keys::{self, GoToFile};
 use crate::panel::{FIRST_HEIGHT, FIRST_WIDTH};
 use crate::state_file;
@@ -227,7 +228,7 @@ pub(crate) struct Place {
     is_new: bool,
     /// Whether the user was told that nothing can be written.
     has_failed: bool,
-    /// The folder that was open last, until it is known whether it is still there.
+    /// The folder that opens as soon as the disk lets it.
     pub looking_for: Option<String>,
 }
 
@@ -384,6 +385,16 @@ pub fn folder_for_file(state_dir: &Path, file: &Path) -> std::path::PathBuf {
     known.or_else(project).unwrap_or_else(|| file.parent().unwrap_or(file)).to_owned()
 }
 
+/// The folders that were opened lately, the newest first.
+pub(crate) fn recent(state_dir: &Path) -> Vec<String> {
+    folders(state_dir).into_iter().map(|folder| folder.path).collect()
+}
+
+/// Takes a folder off that list, and leaves those of other windows as they are.
+pub(crate) fn forget(state_dir: &Path, path: &str) -> io::Result<()> {
+    state_file::change(state_dir, FOLDERS, |folders: &mut Vec<Folder>| folders.retain(|folder| folder.path != path))
+}
+
 /// Coming back.
 impl Workspace {
     /// Whether all tabs of the last time are open again, except for those that cannot be. Reading a text for its colours can end the
@@ -396,7 +407,7 @@ impl Workspace {
     /// Opens the folder that was opened last. If there is none any more, the user is asked for one.
     pub fn open_last_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Folder { path, .. }) = folders(&self.state_dir).into_iter().next() else {
-            return self.choose_folder(window, cx);
+            return self.choose_folder(false, window, cx);
         };
         self.place.looking_for = Some(path.clone());
         // The window must not wait for it, because it can be on a computer in the network that does not answer.
@@ -407,15 +418,14 @@ impl Workspace {
         cx.spawn_in(window, async move |workspace, cx| {
             let looked = looked.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                workspace.place.looking_for = None;
-                if workspace.store.is_some() {
+                if workspace.place.looking_for.take_if(|wanted| *wanted == path).is_none() {
                     return; // The user has chosen another one meanwhile.
                 }
                 match looked {
                     Ok(()) => workspace.open_folder(Path::new(&path), window, cx),
                     Err(error) => {
-                        workspace.tell(format!("The last folder, {path}, cannot be opened: {error}"), cx);
-                        workspace.choose_folder(window, cx);
+                        workspace.tell(format!("The last folder, {path}, cannot be opened: {}", why(&error)), cx);
+                        workspace.choose_folder(false, window, cx);
                     }
                 }
             });
@@ -546,6 +556,12 @@ impl Workspace {
         if Arc::strong_count(&self.place.on_disk) == 1 {
             self.write_place(true, cx);
         }
+    }
+
+    /// Takes the sizes of the window and its panels from the view of the folder before, which may not have written them yet.
+    pub(crate) fn keep_frame_of(&mut self, old: &Self) {
+        self.place.frame = old.place.frame.clone();
+        (self.tree.width, self.lower_height) = (old.tree.width, old.lower_height);
     }
 
     /// Notes where the window is. It is asked for before the window closes too.

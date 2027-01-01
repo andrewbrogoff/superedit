@@ -12,7 +12,8 @@ use futures::{SinkExt, executor::block_on};
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use protocol::{Event, Outbox, TerminalAction, ToBackend, ToUi, frame};
 use std::io::{self, Read, Write};
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -88,9 +89,7 @@ pub(crate) fn connect_for(agent: bool) -> io::Result<Link> {
 /// Its error output is ours. It says something there only when it crashes, and a user who wants to know why starts superedit
 /// in a terminal.
 fn start_backend(agent: bool) -> io::Result<Box<dyn ChildWrapper>> {
-    // On Linux an update can delete or replace the file of a running program. This still leads to the old one.
-    let program = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { env::current_exe()? };
-    let mut backend = CommandWrap::with_new(program, |command| {
+    let mut backend = CommandWrap::with_new(program()?, |command| {
         command.arg("--backend").stdin(Stdio::piped()).stdout(Stdio::piped());
         // An agent host can be working in a different copy from the one given on the command line.
         if agent {
@@ -120,6 +119,24 @@ fn start_backend(agent: bool) -> io::Result<Box<dyn ChildWrapper>> {
         backend.wrap(CreationFlags(CREATE_NO_WINDOW)).wrap(KillOnDrop).wrap(JobObject);
     }
     backend.spawn()
+}
+
+/// The file of this program. On Linux an update can delete or replace the file of a running program. This still leads to the old one.
+fn program() -> io::Result<PathBuf> {
+    if cfg!(target_os = "linux") { Ok("/proc/self/exe".into()) } else { env::current_exe() }
+}
+
+/// Starts this program once more, with a window of its own for the folder. It goes on when this one ends.
+pub fn new_window(folder: &Path) -> io::Result<()> {
+    let mut window = Command::new(program()?);
+    window.arg(folder).stdin(Stdio::null());
+    #[cfg(target_os = "linux")]
+    std::os::unix::process::CommandExt::arg0(&mut window, "superedit");
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut window, 0); // Ctrl+C in the terminal is for the first window.
+    let mut window = window.spawn()?;
+    // Otherwise the system keeps what is left of it until this window closes too.
+    thread::Builder::new().spawn(move || window.wait()).map(drop)
 }
 
 /// Writes until the outbox is closed. Then the backend's input closes too, which asks it to end.

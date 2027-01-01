@@ -50,6 +50,13 @@ fn main() {
         #[cfg(unix)]
         ["user of a shell"] => shell::user(),
         ["tool", name] => roles::tool(name),
+        ["asks for a window"] => ::superedit::new_window(Path::new("folder")).unwrap(),
+        // What `new_window` has started. It ends here whatever it was given, because the tests would start it again.
+        _ if env::var_os(roles::ADDRESS).is_some() => {
+            #[cfg(unix)]
+            assert_eq!(nix::unistd::getpgrp(), nix::unistd::getpid(), "Ctrl+C for the first window would end this one");
+            drop(roles::report(&format!("window:{}", arguments.join(":"))));
+        }
         _ => run_tests(),
     }
 }
@@ -74,6 +81,7 @@ fn run_tests() {
         ("an_interface_leaves_at_once_after_a_clean_end", leaving_after_a_clean_end),
         ("the_tools_of_a_dead_backend_end_while_the_interface_is_busy", busy_interface),
         ("a_search_in_all_files_goes_through_both_processes", search_in_all_files),
+        ("a_new_window_is_this_program_once_more_with_only_the_folder", new_window),
     ];
     if cfg!(unix) {
         tests.push(("a_new_backend_starts_while_the_old_tools_get_time_to_end", new_backend_at_once));
@@ -578,6 +586,12 @@ fn started_by_hand() {
 
     let output = start("nonsense", b"This is not a message.");
     assert!(String::from_utf8(output.stderr).unwrap().contains("the backend of superedit stopped"));
+}
+
+fn new_window() {
+    let mut superedit = Superedit::prepare();
+    assert!(superedit.program(&["asks for a window"]).status().unwrap().success());
+    superedit.meet("window:folder");
 }
 
 /// The debugged program gets no time, because its number could soon belong to a stranger.

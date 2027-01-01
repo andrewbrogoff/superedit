@@ -360,6 +360,7 @@ fn on_mac(key: &str) -> String {
         "alt-c" | "alt-w" | "alt-x" => format!("cmd-{key}"),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-alt-s" => "cmd-,".into(),
+        "alt-shift-o" => "ctrl-shift-o".into(),
         "ctrl-home" => "cmd-up".into(),
         "ctrl-end" => "cmd-down".into(),
         "ctrl-right" => "alt-right".into(),

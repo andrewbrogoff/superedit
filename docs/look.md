@@ -152,6 +152,16 @@ What the next start finds again:
 - This is written when the folder opens, every two seconds if it has changed, and when the window closes. If that fails, one line says so, and everything else works.
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
+- A click on the name of the folder in the bar, or Alt+Shift+O, opens a box as for going to a file: "Open folder…" first, then those folders, the newest first.
+  Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
+  Typing leaves what has the text in its name, branch or path, names first and "Open folder…" last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
+  which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. One in the network that does not answer holds up nothing else.
+  The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
+- Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
+  Then the open folder ends as it does with its window, and a question about it that is still open goes away. The window does not wait for the disk meanwhile: it says
+  "Opening…" until the last folder has written where it was, so that no key can answer a question that is not on the screen yet. A window that is closed then still waits
+  for what the last folder had to write. The panels stay as wide as they were. Choosing a folder in the dialog of the system does the same.
+  A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:
@@ -233,6 +243,7 @@ Rules for all of it:
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
+| Recent folders, to open one here or in a new window | Alt+Shift+O | Ctrl+Shift+O | recent folders |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
   of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
@@ -460,6 +471,7 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 | find: in the open file and in what a program has printed | look | It finds what `git grep` finds. Replacing everything is one step to undo. No key waits for a search, also in the largest file |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 | search in all files | find, go to file | It finds the lines that `git grep` finds, in the files that "go to file" lists and in unsaved text. A new search ends the one before, and saving never waits for one |
+| recent folders | go to file | The list comes without waiting for any folder. After ten other folders in the same window, no backend and no view of an earlier one is left |
 | environments | go to file | The bar names what the language in front uses. A choice reaches the server and the next debugging at once, holds after a restart, and is never replaced when it is gone |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file

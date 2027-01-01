@@ -170,6 +170,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::choose_tools))
+            .on_action(cx.listener(Self::recent_folders))
+            .on_action(cx.listener(Self::forget_folder))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::find_text))
@@ -308,7 +310,7 @@ impl Workspace {
             (true, false) => format!("Press {} to see the files.", keys::shortcut(&FilesPanel, cx)),
         };
         let open = button("open folder", "Open folder", cx).on_click(cx.listener(|workspace, _, window, cx| {
-            workspace.choose_folder(window, cx);
+            workspace.choose_folder(false, window, cx);
         }));
         let hint = div().debug_selector(|| format!("hint:{hint}")).text_color(rgb(theme.faint_text)).child(hint);
         column.items_center().justify_center().gap_3().child(hint).when(!is_open, |column| column.child(open))
