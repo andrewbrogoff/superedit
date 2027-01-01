@@ -135,14 +135,14 @@ impl Render for Workspace {
                     workspace.presses = workspace.presses.saturating_add(1);
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| {
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, cx| {
                 workspace.presses = 0;
-                workspace.user_acted();
+                workspace.user_acted(cx);
             }))
             .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, cx| {
                 workspace.scrolled(cx);
                 if workspace.is_home() {
-                    workspace.user_acted(); // Whoever looks through the list does not wait for the last folder.
+                    workspace.user_acted(cx); // Whoever looks through the list does not wait for the last folder.
                 }
                 // One that still turns by itself is not used.
                 if event.modifiers.modified() {
@@ -251,7 +251,7 @@ impl Render for Workspace {
                             }),
                     ),
             )
-            .child(self.render_notices(cx))
+            .child(self.render_notices(window, cx))
             .child(self.render_status(cx))
             .children(self.picking.as_ref().filter(|_| !self.is_home()).map(|open| open.view.clone()))
             .children(self.file_menu(cx))

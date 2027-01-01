@@ -5,11 +5,15 @@ use crate::folders::{FOLDERS, REMOVE, TRUST, copies, name, open, root, row, wait
 use crate::place::{drag, open_last, two_folders};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::{leave, wait_for_file};
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, point, px, size};
+use gpui::{
+    InputEvent, Keystroke, Modifiers, MouseDownEvent, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
+    VisualTestContext, point, px, size,
+};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use std::{env, fs, thread};
-use ui::{LEAST_SIZE, Workspace};
+use ui::{LEAST_SIZE, NewWindow, Workspace};
 
 const WINDOW: &str = "window.json";
 const OPEN: &str = "button:Open…";
@@ -183,9 +187,24 @@ fn start_slowly(fake: &Fake, state: &Path, seed: u64) -> (TestDispatcher, Screen
     (dispatcher, Screen { cx: VisualTestContext::from_window(window.into(), &cx), workspace })
 }
 
+/// A window that has ended can keep its lock for a moment, in a program that another test starts just then. The next window would
+/// take the folder for one that is still open.
+fn wait_until_no_window_is_left(state: &Path) {
+    let start = Instant::now();
+    for window in fs::read_dir(state.join("windows")).unwrap().flatten() {
+        let Ok(lock) = fs::File::open(window.path().join("lock")) else { continue };
+        while lock.try_lock().is_err() {
+            assert!(start.elapsed().as_secs() < 60, "a window is left");
+            thread::sleep(Duration::from_millis(5));
+        }
+        lock.unlock().unwrap(); // Not by closing it, for the same reason.
+    }
+}
+
 /// In some of these windows the time for the last folder is over before it has answered, as with one in a network that is slow.
 fn open_slow(fake: &Fake, state: &Path, last: &Path) -> Screen {
     for seed in 0..1000 {
+        wait_until_no_window_is_left(state);
         let (dispatcher, mut screen) = start_slowly(fake, state, seed);
         let hint = format!("hint:Opening {}…", last.display());
         dispatcher.scheduler().clock().advance(Duration::from_millis(300));
@@ -244,23 +263,84 @@ fn a_last_folder_that_answers_late_opens_only_if_nobody_has_begun_something_on_h
     assert!(!screen.sees("picker"));
     leave(screen, &state);
 
-    for act in ["key", "click", "wheel"] {
+    for act in ["key", "click", "wheel", "escape", "click beside"] {
         let mut screen = open_slow(&fake, &state, &last);
         let starts = fake.state().starts;
         let inside = screen.cx.debug_bounds("picker").unwrap();
         match act {
             "key" => drop(screen.type_text("f")),
             "click" => screen.cx.simulate_click(inside.origin + point(px(20.0), px(15.0)), Modifiers::none()), // The field.
+            // Right after these two, nothing else has happened that would have the window drawn again.
+            "escape" => screen.cx.update(|window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            }),
+            "click beside" => screen.cx.update(|window, cx| {
+                let event = MouseDownEvent { position: point(px(20.0), px(500.0)), ..Default::default() };
+                window.dispatch_event(event.to_platform_input(), cx);
+            }),
             _ => {
                 let delta = ScrollDelta::Lines(point(0.0, -1.0));
                 screen.cx.simulate_event(ScrollEvent { position: inside.center(), delta, ..Default::default() });
             }
         }
-        screen.wait_until_sees(&format!("hint:Opening {}…", last.display()), false);
+        assert!(screen.cx.debug_bounds(format!("hint:Opening {}…", last.display()).leak()).is_none(), "{act}");
         screen.wait(1000).type_text("irst");
         assert!(screen.sees(OPEN) && fake.state().starts == starts && !screen.sees("button:Dismiss"), "{act}");
         assert!(typed(&mut screen).unwrap().ends_with("irst"), "{act}");
     }
+}
+
+/// Presses a key, and draws the window before any other thread has answered.
+fn press_at_once(screen: &mut Screen, key: &'static str) {
+    screen.cx.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+#[test]
+fn home_says_which_folder_opens_until_it_does_or_another_one_is_chosen() {
+    let [first] = copies(["first"]);
+    let gone = first.with_file_name("gone");
+    let (_fake, mut screen, _) = start(&[&first, &gone]);
+    let missing = format!("choice:gone:{} · not found", gone.display());
+    [&chosen(&first), &missing].iter().for_each(|row| screen.wait_until_sees(row, true));
+    let hint = |folder: &Path| &*format!("hint:Opening {}…", folder.display()).leak();
+    let is_shown = |screen: &mut Screen, hint: &'static str| screen.cx.debug_bounds(hint).is_some();
+    press_at_once(&mut screen, "enter");
+    assert!(is_shown(&mut screen, hint(&first)));
+    press_at_once(&mut screen, "down"); // That is no other choice yet.
+    assert!(is_shown(&mut screen, hint(&first)));
+    press_at_once(&mut screen, "enter");
+    assert!(is_shown(&mut screen, hint(&gone)) && !is_shown(&mut screen, hint(&first)));
+    screen.cx.run_until_parked();
+    assert!(screen.sees(&format!("notice:{} cannot be opened: it is not there any more", gone.display())));
+    assert!(screen.sees(OPEN) && !screen.sees(hint(&gone)), "the first one is not wanted any more");
+
+    press_at_once(&mut screen, "up");
+    press_at_once(&mut screen, "enter");
+    press_at_once(&mut screen, "x");
+    assert!(is_shown(&mut screen, hint(&first)), "it still opens, so this is still said");
+    screen.wait_until_sees("folder:first", true);
+}
+
+static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[test]
+fn shift_enter_on_home_opens_a_new_window_and_this_one_stays_home() {
+    let [first] = copies(["first"]);
+    let (fake, mut screen, _) = start(&[&first]);
+    screen.cx.update(|_, cx| {
+        cx.set_global(NewWindow(|folder| {
+            OPENED.lock().unwrap().push(folder.into());
+            Ok(())
+        }));
+    });
+    screen.wait_until_sees(&chosen(&first), true);
+    screen.press("shift-enter");
+    assert_eq!(*OPENED.lock().unwrap(), std::slice::from_ref(&first));
+    assert!(screen.wait(6000).sees(OPEN) && fake.state().starts == 0);
+    assert!(!screen.sees(&format!("hint:Opening {}…", first.display())));
 }
 
 /// Such as a second click on the icon. That window is not asked for anything, or it would come to the front, before this one.
@@ -292,6 +372,20 @@ fn a_link_to_a_folder_that_another_window_has_is_not_opened() {
     assert!(screen.sees(OPEN) && fake.state().starts == starts);
 }
 
+/// The folder of another window can be on a computer that does not answer, and the last one must open all the same. So only the name
+/// counts that the other window has given. Here something else has taken the place of its folder since.
+#[cfg(unix)]
+#[test]
+fn nobody_looks_at_the_folder_of_another_window_at_a_start() {
+    let [first, second] = copies(["first", "second"]);
+    let (fake, _other, state) = open(&first, &[]);
+    fs::remove_dir_all(&first).unwrap();
+    std::os::unix::fs::symlink(&second, &first).unwrap();
+    fs::write(state.join(FOLDERS), serde_json::json!([{ "path": second }]).to_string()).unwrap();
+    let mut screen = open_last(&fake, &state);
+    screen.wait_until_sees("folder:second", true);
+}
+
 /// The file is locked here as by another window that closes its project and has not written that yet.
 #[test]
 fn a_folder_that_opens_while_another_window_writes_that_its_own_was_closed_counts() {
@@ -310,7 +404,8 @@ fn a_folder_that_opens_while_another_window_writes_that_its_own_was_closed_count
 
 #[test]
 fn in_the_least_window_many_notices_leave_room_for_the_button_the_field_and_a_folder() {
-    let folders: Vec<_> = (0..6).map(|number| env::temp_dir().join("nowhere").join(number.to_string())).collect();
+    let long = env::temp_dir().join("a-long-name/".repeat(12));
+    let folders: Vec<_> = (0..6).map(|number| long.join(number.to_string())).collect();
     let (_fake, mut screen, _) = start(&folders.iter().collect::<Vec<_>>());
     let line = |folder: &Path| format!("chosen:{}:{} · not found", name(folder), folder.display());
     for (number, size) in [LEAST_SIZE, size(px(420.0), px(400.0))].repeat(3).into_iter().enumerate() {
@@ -358,4 +453,47 @@ fn a_hundred_folders_scroll_and_the_least_window_has_room_for_the_chosen_one() {
         screen.wait_until_sees(&line(&folders[98]).replace("chosen:", "choice:"), true);
         inside(&mut screen, &line(&folders[98]).replace("chosen:", "choice:")); // So it can be seen that there are more.
     }
+}
+
+#[test]
+fn the_chosen_folder_stays_in_sight_when_the_window_gets_lower() {
+    let folders: Vec<_> = (0..30).map(|number| PathBuf::from(format!("/nowhere/{number}"))).collect();
+    let (_fake, mut screen, _) = start(&folders.iter().collect::<Vec<_>>());
+    screen.wait_until_sees("chosen:0:/nowhere/0 · not found", true);
+    screen.press(&["down"; 9].join(" "));
+    screen.cx.simulate_resize(LEAST_SIZE);
+    screen.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let [row, list] = ["chosen:9:/nowhere/9 · not found", "picker"].map(|name| screen.cx.debug_bounds(name).unwrap());
+    assert!(list.top() <= row.top() && row.bottom() <= list.bottom(), "{row:?} {list:?}");
+}
+
+#[test]
+fn a_notice_comes_into_view_when_its_button_gets_the_keyboard() {
+    let mut folders: Vec<_> = (0..4).map(|number| PathBuf::from(format!("/nowhere/{number}"))).collect();
+    folders.push(PathBuf::from("/nowhere").join("a-long-name/".repeat(20)));
+    let (_fake, mut screen, _) = start(&folders.iter().collect::<Vec<_>>());
+    for folder in &folders {
+        screen.wait_until_sees(&format!("chosen:{}:{} · not found", name(folder), folder.display()), true);
+        screen.press("enter down");
+    }
+    screen.cx.simulate_resize(LEAST_SIZE);
+    let notice = |folder: &Path| format!("notice:{} cannot be opened: it is not there any more", folder.display());
+    let bounds = |screen: &mut Screen, name: String| screen.cx.debug_bounds(name.leak()).unwrap();
+    for folder in &folders[..4] {
+        screen.press("tab");
+        let [line, room] = [notice(folder), "notices".into()].map(|name| bounds(&mut screen, name));
+        assert!(room.top() <= line.top() && line.bottom() <= room.bottom(), "{line:?} {room:?}");
+    }
+    // This one is higher than the room. It is seen from its start, and its button too, which is the last of this name.
+    screen.press("tab");
+    let [line, button, room] =
+        [notice(&folders[4]), "button:Dismiss".into(), "notices".into()].map(|name| bounds(&mut screen, name));
+    assert!(line.size.height > room.size.height && line.top() == room.top(), "{line:?} {room:?}");
+    assert!(room.top() <= button.top() && button.bottom() <= room.bottom(), "{button:?} {room:?}");
+    // The mouse can still scroll to another one.
+    let delta = ScrollDelta::Lines(point(0.0, 100.0));
+    screen.cx.simulate_event(ScrollEvent { position: room.center(), delta, ..Default::default() });
+    assert_eq!(bounds(&mut screen, notice(&folders[0])).top(), room.top());
+    screen.press_button();
+    assert!(!screen.sees(&notice(&folders[4])));
 }

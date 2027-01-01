@@ -77,7 +77,7 @@ impl Commit {
         cx.subscribe(&message, |workspace, message, _: &Edited, cx| {
             // Input methods write without a key. But the program empties the field too, after a commit.
             if message.read(cx).document.len() > 0 {
-                workspace.user_acted();
+                workspace.user_acted(cx);
             }
             workspace.keep_message(cx);
         })

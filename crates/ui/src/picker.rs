@@ -9,8 +9,8 @@ use crate::popup::{MOST_ROWS, ROW, list_row};
 use crate::theme::theme;
 use crate::title_bar;
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, MouseButton, Pixels, Render, Role, ScrollStrategy,
-    UniformListScrollHandle, Window, div, prelude::*, px, rgb, uniform_list,
+    App, Bounds, ClickEvent, Context, Entity, EventEmitter, MouseButton, Pixels, Render, Role, ScrollStrategy,
+    UniformListScrollHandle, Window, canvas, div, prelude::*, px, rgb, uniform_list,
 };
 use std::ops::Range;
 use text::{Edit, Group};
@@ -167,6 +167,18 @@ impl Picker {
             },
         ))
     }
+
+    /// Keeps the chosen line in sight when the list gets lower. This must be a child before the list, so that it is laid out first.
+    fn follow_height(&self) -> impl IntoElement + use<> {
+        let (scroll, chosen) = (self.scroll.clone(), self.chosen);
+        let follow = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+            let before = scroll.0.borrow().last_item_size.map(|size| size.item.height);
+            if let Some(chosen) = chosen.filter(|_| before.is_some_and(|before| before != bounds.size.height)) {
+                scroll.scroll_to_item(chosen, ScrollStrategy::Nearest);
+            }
+        };
+        canvas(follow, |_, _, _, _| {}).absolute().size_full()
+    }
 }
 
 impl Render for Picker {
@@ -182,15 +194,23 @@ impl Render for Picker {
         let count = self.rows.len();
         let list = uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll);
         let most = if self.floats { count.min(MOST_ROWS) } else { count };
-        let list = div().id("list").role(Role::ListBox).min_h_0().h(ROW * most as f32).child(list);
+        let list = div()
+            .id("list")
+            .role(Role::ListBox)
+            .min_h_0()
+            .h(ROW * most as f32)
+            .relative()
+            .child(self.follow_height())
+            .child(list);
         let has_room = self.floats || window.viewport_size().height >= LOW;
         let chosen = self.chosen.filter(|_| has_room);
         let about = || chosen.map(|chosen| self.rows[chosen].about.clone()).filter(|about| !about.is_empty());
         let above = title_bar::height(window) + px(8.0);
         let room = (window.viewport_size().height - above * 2.0).max(px(0.0));
+        let most_said = if self.floats { room / 2.0 } else { px(100.0) }; // `least_home` counts on this.
         let news = self.news.clone().or_else(about).map(|news| {
             let line = div().debug_selector(|| format!("news:{news}")).flex_none().px_2().py_1().text_color(faint);
-            line.max_h(room / 2.0).overflow_hidden().child(news) // In a small window, a long one would leave no room for the list.
+            line.max_h(most_said).overflow_hidden().child(news) // In a small window, a long one would leave no room for the list.
         });
         let frame = floating(cx)
             .id("picker")

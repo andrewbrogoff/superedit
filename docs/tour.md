@@ -99,6 +99,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 1. `open_last_folder` in [`place`](../crates/ui/src/place.rs) reads the newest folder from `folders.json`, and `is_closed` from `window.json`. On another thread it looks whether the folder can be read, and
    `has_window` in [`running`](../crates/ui/src/running.rs) whether another window has it, without asking that one for anything. If all is well, the folder opens. In every other case `go_home` in
    [`home`](../crates/ui/src/home.rs) shows Home. It does so too while the folder has not answered after `HOME_COMES`. From then on `user_acted` clears `looking_for`, and a late answer does nothing.
+   A folder that the user chooses there is in `opening` until `go_to_folder` has its answer, and no key clears that.
 2. Home is the same box as in "Opening another folder", opened by `open_folders` for `Purpose::Home`. So `show_folders`, `take_folder` and `forget_folder` do their work for both. The `Picker` is then a part of the
    window and does not float. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
 3. "Close project" in the list calls `close_project`. It goes the way of another folder, through `end_for`, `may_leave` and `leave`, with `Next::Home` in place of a folder. The new `Workspace` has `is_closed` written by

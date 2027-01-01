@@ -4,7 +4,7 @@
 //! shown above everything else. While the window is closing, that can be some time after the last key, so the first answer of a
 //! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
-use crate::button::button;
+use crate::button::{button, line_id};
 use crate::document::{Conflict, explain, name_of};
 use crate::font::{code_font, window_font};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
@@ -20,13 +20,15 @@ use std::cell::RefCell;
 
 /// The lines at the bottom.
 impl Workspace {
-    pub(crate) fn render_notices(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_notices(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let mut lines = Vec::new();
         let mut add = |text: String, buttons: Vec<Stateful<gpui::Div>>| {
-            let line = div().debug_selector(|| format!("notice:{text}")).flex().items_center().gap_3();
+            // The buttons are beside the start of a long text, and so in sight with it.
+            let line = div().debug_selector(|| format!("notice:{text}")).flex().items_start().gap_3();
             let line = line.px_3().py_1().bg(rgb(theme.notice)).border_t_1().border_color(rgb(theme.border));
-            lines.push(line.child(div().flex_1().min_w_0().child(text)).children(buttons));
+            let words = div().flex_1().min_w_0().self_center().child(text.clone());
+            lines.push((text, line.child(words).children(buttons)));
         };
 
         if self.store.is_some() && self.backend.outbox.is_none() {
@@ -132,7 +134,24 @@ impl Workspace {
             }));
             add(message.clone(), vec![dismiss]);
         }
-        div().id("notices").debug_selector(|| "notices".into()).max_h(px(200.0)).overflow_y_scroll().children(lines)
+        let lines: Vec<_> = lines
+            .into_iter()
+            .enumerate()
+            .map(|(index, (text, line))| {
+                let state = window.use_keyed_state(line_id(index, text), cx, |_, cx| (cx.focus_handle(), false));
+                let (around, had_keyboard) = state.read(cx).clone();
+                let has_keyboard = around.contains_focused(window, cx);
+                // Only when the keyboard comes. After that, the mouse can scroll to another one.
+                if has_keyboard && !had_keyboard {
+                    self.notices_scroll.scroll_to_item(index);
+                }
+                state.update(cx, |state, _| state.1 = has_keyboard);
+                // A click on the text leaves the keyboard where it is.
+                line.track_focus(&around).on_any_mouse_down(|_, window, _| window.prevent_default())
+            })
+            .collect();
+        let notices = div().id("notices").debug_selector(|| "notices".into()).max_h(px(200.0));
+        notices.overflow_y_scroll().track_scroll(&self.notices_scroll).children(lines)
     }
 }
 
@@ -186,7 +205,7 @@ pub(crate) fn show_questions(workspace: WeakEntity<Workspace>, cx: &mut App) {
         }
         let workspace = workspace.clone();
         // Not at once, because most questions come from the workspace itself, which is busy until then.
-        cx.defer(move |cx| drop(workspace.update(cx, |workspace, _| workspace.user_acted())));
+        cx.defer(move |cx| drop(workspace.update(cx, |workspace, cx| workspace.user_acted(cx))));
         let question = cx.new(|cx| Question {
             text: text.into(),
             detail: detail.map(String::from),

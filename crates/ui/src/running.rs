@@ -352,12 +352,12 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
     Ok(false)
 }
 
-/// Whether a window has this folder open, also by another name, such as that of a link. Nothing is asked of that window.
+/// Whether a window has this folder open. Nothing is asked of that window, and nobody looks at its folder, which can be on a computer
+/// that does not answer. Its name has come from [`crate::real_folder`], which follows links, except on Windows.
 pub(crate) fn has_window(state: &Path, folder: &Path) -> bool {
-    let Ok(folder) = real(folder) else { return false };
+    let folder = crate::real_folder(folder);
     let windows = fs::read_dir(state.join("windows")).into_iter().flatten().flatten();
-    let mut windows = windows.filter_map(|entry| Inbox::find(entry, false));
-    windows.any(|window| real(&window.folder).is_ok_and(|open| open == folder))
+    windows.filter_map(|entry| Inbox::find(entry, false)).any(|window| window.folder == folder)
 }
 
 impl Workspace {

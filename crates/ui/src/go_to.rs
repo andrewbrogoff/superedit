@@ -173,7 +173,7 @@ impl Workspace {
         let view = cx.new(|cx| Picker::new(name, hint, purpose != Purpose::Home, cx));
         cx.subscribe_in(&view, window, move |workspace, _, picked, window, cx| match picked {
             Picked::Typed => {
-                workspace.user_acted(); // Input methods write without a key.
+                workspace.user_acted(cx); // Input methods write without a key.
                 workspace.search_files(window, cx);
                 workspace.show_offers(window, cx);
                 workspace.show_folders(cx);

@@ -107,6 +107,7 @@ pub struct Workspace {
     /// Counts what the user did, see [`Workspace::user_acted`].
     pub(crate) acts: u64,
     pub(crate) tabs_scroll: ScrollHandle,
+    pub(crate) notices_scroll: ScrollHandle,
     pub(crate) tabs_in_view: TabsInView,
     /// The small window at the caret.
     pub(crate) popup: Option<Popup>,
@@ -151,6 +152,8 @@ pub struct Workspace {
     pub(crate) recent: Option<Vec<Recent>>,
     /// Looks at the folder that the user chose last. A new choice takes its place, so an older one that answers late changes nothing.
     pub(crate) looking_at: Task<()>,
+    /// The name of that folder in a window without one, so that Home can say what it waits for.
+    pub(crate) opening: Option<String>,
     /// Hears of every key, and of the end of this view. One that has left its folder for another one hears no more: see `folders.rs`.
     pub(crate) hears: Vec<Subscription>,
 }
@@ -202,7 +205,7 @@ impl Workspace {
             if event.keystroke.is_modifier_key() {
                 return; // Such as Ctrl, held for a click and then let go.
             }
-            let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
+            let _ = workspace.update(cx, |workspace, cx| workspace.user_acted(cx));
         });
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
@@ -253,6 +256,7 @@ impl Workspace {
             wanted: None,
             acts: 0,
             tabs_scroll: ScrollHandle::new(),
+            notices_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
             popup: None,
             asking: Asking::default(),
@@ -279,6 +283,7 @@ impl Workspace {
             next: None,
             recent: None,
             looking_at: Task::ready(()),
+            opening: None,
             hears: vec![keys, end],
         }
     }
@@ -407,11 +412,11 @@ impl Workspace {
     }
 
     /// Must be called for every key, click, typed text and question. Whatever the user waited for, they have gone on.
-    pub(crate) fn user_acted(&mut self) {
+    pub(crate) fn user_acted(&mut self, cx: &mut Context<Self>) {
         self.acts += 1;
         self.wanted = None;
-        if self.is_home() {
-            self.place.looking_for = None; // The last folder comes too late now.
+        if self.is_home() && self.place.looking_for.take().is_some() {
+            cx.notify(); // The last folder comes too late now, and Home must not say any more that it opens.
         }
     }
 
@@ -549,7 +554,7 @@ impl Workspace {
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
-                workspace.user_acted(); // Input methods write without a key.
+                workspace.user_acted(cx); // Input methods write without a key.
             } else {
                 workspace.git_changed(cx);
             }

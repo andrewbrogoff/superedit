@@ -283,6 +283,8 @@ impl Workspace {
     /// windows do not see each other's unsaved text.
     pub(crate) fn go_to_folder(&mut self, folder: PathBuf, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let acts = self.acts;
+        self.opening = self.store.is_none().then(|| folder.display().to_string());
+        cx.notify();
         let (open, state_dir) = (PathBuf::from(&self.tree.root), self.state_dir.clone());
         let found = cx.background_spawn(async move {
             let there = fs::read_dir(&folder);
@@ -296,11 +298,15 @@ impl Workspace {
         });
         self.looking_at = cx.spawn_in(window, async move |workspace, cx| {
             let found = found.await;
-            let _ = workspace.update_in(cx, |workspace, window, cx| match found {
-                // It took its time, and the user has gone on. Without a folder they only wait, so there it stays what they want.
-                _ if workspace.store.is_some() && workspace.acts != acts => {}
-                Ok(folder) => workspace.take_found(folder, aside, window, cx),
-                Err(problem) => workspace.tell(problem, cx),
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.opening = None;
+                cx.notify();
+                match found {
+                    // It took its time, and the user has gone on. Without a folder they only wait, so there it stays what they want.
+                    _ if workspace.store.is_some() && workspace.acts != acts => {}
+                    Ok(folder) => workspace.take_found(folder, aside, window, cx),
+                    Err(problem) => workspace.tell(problem, cx),
+                }
             });
         });
     }

@@ -143,9 +143,10 @@ From top to bottom:
 What the next start finds again:
 - `superedit` with no argument opens the last folder. Home appears instead at the very first start, after "Close project", if that folder is gone, which a line says, and if another window has it.
   If the last folder has not answered after 0.3 s, Home says that it is still opening and can be used already. Any key, click or scrolling there ends the wait, so the folder never takes the place of what the user has begun.
+  A folder that the user chooses on Home opens as soon as it answers. Home says so until then, whatever is typed meanwhile, or until another one is chosen.
 - Home is what a window without a folder shows: the button "Open…" for any folder of the computer, and below it the list of the last folders that Alt+Shift+O opens, with the same lines and keys
   and with the keyboard in its field. It has no lines for "Open folder…" and "Close project". Escape leaves it as it is, Shift+Tab goes to the button, and Tab never goes into a folder. A folder that
-  cannot be opened leaves Home as it was. Without such folders there is one sentence. In a low window, the line about the keys gives its room to the folders, and notices always leave room for the button, the field and a folder.
+  cannot be opened leaves Home as it was. Without such folders there is one sentence. In a low window, the line about the keys gives its room to the folders, and notices always leave room for the button, the field and a folder. With Tab, a notice that is out of sight comes into view.
 - `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
   A final colon as in `src/main.rs:12:5:` is optional. The longest existing name wins. Use `superedit -- -notes` for a name starting with a dash.
   A new file gets an empty tab and stays off disk until you save it. When a new window opens, the shell waits until it closes.

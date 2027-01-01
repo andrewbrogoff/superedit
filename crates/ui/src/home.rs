@@ -57,8 +57,9 @@ impl Workspace {
         let open = button("open", "Open…", cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.choose_folder(false, window, cx)));
         let hint = |hint: String| div().debug_selector(|| format!("hint:{hint}")).text_color(faint).child(hint);
-        // The folder of the last time, which has not answered yet. It comes unless the user does something here.
-        let opening = self.place.looking_for.as_ref().map(|folder| hint(format!("Opening {folder}…")));
+        // The folder that the user has chosen, or that of the last time, which comes unless the user does something here.
+        let opening =
+            self.opening.as_ref().or(self.place.looking_for.as_ref()).map(|folder| hint(format!("Opening {folder}…")));
         let list = self.home_field(cx).and(self.picking.as_ref()).map(|open| open.view.clone());
         let is_empty = list.is_none();
         let first = div().flex_none().flex().items_center().gap_3().child(open);
