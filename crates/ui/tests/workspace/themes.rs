@@ -141,7 +141,7 @@ impl Window {
     }
 
     /// Commits what is staged, which a hook does not let through.
-    fn fail_to_commit(&mut self) {
+    pub fn fail_to_commit(&mut self) {
         self.press("ctrl-k x");
         self.fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("a.rs: too long".into()));
         self.press("ctrl-enter");

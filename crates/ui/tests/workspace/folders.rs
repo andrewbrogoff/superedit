@@ -8,7 +8,7 @@ use gpui::{Entity, Modifiers, OperatingSystem, WeakEntity};
 use protocol::{Base, FileEdits, Response, TextEdit};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io, mem, thread};
 use text::Point;
 use ui::{NewWindow, Workspace, real_folder};
@@ -442,9 +442,11 @@ fn the_window_does_not_wait_for_the_disk_between_two_folders() {
     of_theme.lock().unwrap();
     drag(&mut screen, "edge of the panel", 50.0, 0.0);
     let edge = screen.place("edge of the panel");
+    assert!(edge.is_some());
     screen.press("alt-6");
     drag(&mut screen, "edge of the lower panel", 0.0, -50.0);
     let lower_edge = screen.place("edge of the lower panel");
+    assert!(lower_edge.is_some());
     screen.press("alt-6").click("button:Theme: Slate");
     // With another panel, the place of the folder is not the one that the file has, and must be written.
     screen.press("alt-1 alt-shift-o");
@@ -509,7 +511,10 @@ fn a_window_that_closes_before_the_next_folder_is_open_waits_for_the_answers_abo
         lock.unlock().unwrap();
     });
     screen.kill();
-    assert!(disk.is_finished(), "the answer about trust was still waiting for the disk");
+    // Before, the file has the answer "no".
+    let trusted: serde_json::Value = serde_json::from_slice(&fs::read(state.join(TRUSTED)).unwrap()).unwrap();
+    assert_eq!(trusted[first.to_str().unwrap()], true, "the answer about trust was still waiting for the disk");
+    disk.join().unwrap();
 }
 
 /// "Do not trust" is an answer too. Whoever leaves the folder and comes back before the disk has it is not asked again.
@@ -534,6 +539,21 @@ fn an_answer_about_trust_that_is_on_its_way_to_the_disk_counts_when_the_folder_c
     lock.unlock().unwrap();
     wait_at_once(&mut screen, "folder:second");
     assert!(!screen.sees(TRUST) && screen.sees("button:Trust…"));
+}
+
+/// Only the next start reads the size that another window has left.
+#[test]
+fn the_letters_keep_their_size_in_the_next_folder() {
+    let [here, there] = copies(["here", "there"]);
+    let (_fake, mut screen, state) = open(&here, &[&there]);
+    screen.press("alt->");
+    assert!(screen.sees("size:Text size 14"));
+    let now = serde_json::to_string(&SystemTime::now()).unwrap();
+    fs::write(state.join("window.json"), format!("{{\"text_size\": 20, \"text_size_changed\": {now}}}")).unwrap();
+    on_row(&mut screen, &there, "enter");
+    follow(&mut screen, &there);
+    screen.press("alt->");
+    assert!(screen.sees("size:Text size 15"));
 }
 
 /// The list can be opened while the window still says "Opening…". Its text must not go into a tab that comes back meanwhile, and its

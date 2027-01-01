@@ -15,5 +15,6 @@ mod picture;
 mod screen;
 mod speed;
 mod terminal;
+mod text_size;
 mod typing;
 mod wrap;

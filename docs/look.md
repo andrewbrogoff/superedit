@@ -33,6 +33,7 @@ From top to bottom:
   On Linux the trash must be private to the user and on the same disk as the file. A folder such as `.Trash-1000` can show in Files
   if the project is the whole disk. Some removable drives give every folder public permissions, so the trash cannot be used there.
   If there is no usable trash, the file stays in place and a line says why.
+  "Leave out of the history…" asks as the panel History does, for any file or folder here. If that panel is not shown, a line says when it is done.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
@@ -72,6 +73,14 @@ From top to bottom:
   The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
   oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
   the mouse rests on it.
+  Below that, the foot names each file and folder that the user has left out, with "Take in again" beside it, and has "Leave out…" for the file in
+  front and "Clear history…". "Leave out…" asks first, and offers clearing with it, because what was
+  recorded before stays, also a secret in it. From then on nothing new of it is recorded, as long as it and its folders keep their names.
+  A link is refused, and a line names the file to leave out instead.
+  "Clear history…" asks too, with "Cancel" first because it cannot be taken back: all earlier versions and deleted files of the folder go, in every
+  window, and what is left out stays left out. A tab that compares with an earlier version closes. Until either is done, the foot says "Leaving out target…" or "Clearing the local history…", or the
+  status bar does while the panel is not shown. If it fails, a line says what was not done, and why.
+  A folder that is too large to be recorded gets the line "No room for the local history of …", with the button "Show history" that shows this panel.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
@@ -158,11 +167,12 @@ What the next start finds again:
 - Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
   are open. If no file was in front, it is the first one. Unsaved texts come first. A file that is gone, or that cannot be read as text any more, is left out, and nothing is said. If the backend
   ends meanwhile, the next one reads the tabs that are missing.
-- The size and the place of the window, whether it was maximized, and the sizes of the panels. If its screen is gone or smaller now, the window moves
+- The size and the place of the window, whether it was maximized, the sizes of the panels, and the size of the letters. If its screen is gone or smaller now, the window moves
   to where it can be seen as a whole, and gets smaller if it must. Wayland chooses the place by itself. Until the user moves the window or changes its size, it opens in the middle.
 - This is written when the folder opens, every two seconds if it has changed, and when the window closes. If that fails, one line says so, and everything else works.
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
+  Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone, and so does one that writes later what was changed earlier.
 - A click on the name of the folder in the bar, or Alt+Shift+O, opens a box as for going to a file: "Open folder…" first, "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
   Typing leaves what has the text in its name, branch or path, names first and the two commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
@@ -215,6 +225,7 @@ Rules for all of it:
 | New file or folder in Files, untitled tab elsewhere | Alt+Insert | Cmd+N | names |
 | Rename or move in Files | Shift+F6 | Shift+F6 | names |
 | Move to the trash in Files | Delete | Cmd+Backspace | names |
+| Leave out of the local history in Files | Ctrl+Shift+H | Cmd+Shift+H | history |
 | Go to the next name in Files that begins so | letters | letters | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
@@ -264,6 +275,8 @@ Rules for all of it:
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 | Recent folders, to open one here or in a new window, or to close the open one | Alt+Shift+O | Ctrl+Shift+O | recent folders |
+| Larger, smaller letters | Alt+Shift+., Alt+Shift+, (Shift may be left out) or Ctrl and the wheel | Ctrl+Shift+., Ctrl+Shift+, (Shift may be left out) or Ctrl and the wheel | text size |
+| Letters of the normal size | Alt+Shift+/ or Alt+/ | Ctrl+Shift+/ or Ctrl+/ | text size |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
   of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
@@ -443,6 +456,9 @@ Rules for all of it:
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
   On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
   Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard.
+- The keys for the size of the letters go by the sign, and every keyboard has `.` and `,`. With Shift, a German or Swiss one sends `:` and `;`, which count as well.
+  The normal size is on `/` and `?`, wherever they are. Known limits: where Shift makes `?` of the comma, as on a French, Czech or Hungarian keyboard, Alt+Shift+, sets the normal size.
+  On Linux, GPUI takes Shift+. and Shift+, for each other with a Russian keyboard and others whose letters are not Latin. Without Shift, all of them do what they should.
 - Alt codes on Windows, such as Alt+130 for `é`, are no shortcuts. Known limit: while Num Lock is off, a code fails if 4, 6 or 0 is its first
   digit, or follows a 5 at the start. GPUI does not say that these keys are on the number pad.
   And after Alt+Up, Down, Home, End, PageUp or PageDown, the shortcuts Alt+Left, Alt+Right and Alt+Insert wait until Alt is let go.
@@ -480,16 +496,25 @@ There are three themes, each dark and light:
   The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour. Only black behind letters is another one, see above.
 - Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme. If that is reversed, the background becomes the letters, and these change if they cannot be read.
 - Lines, blocks and the arrows of some prompts are shapes and not letters, so they keep the colour that the program wants and have the same as the background beside them.
-  superedit draws them itself, up to the edge of their cell, because the lines of the font would leave gaps between rows that are 22 high.
+  superedit draws them itself, up to the edge of their cell, because the lines of the font would leave gaps between rows that are this high.
 - Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
 - Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.
 
-Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
+Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high, unless the user wants it larger or smaller. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
 so that columns do not line up and the caret has no place inside. Characters that it lacks, such as most of Greek, come from a font of the system.
 On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
 one colour, that of the text. A character that no font has is shown as a box, which is a sign of Geist Mono. The coloured emoji font of some systems, such as Fedora,
 cannot be drawn by GPUI, which leaves a gap for the few newest emoji that only this font has. Code, differences and what a program prints show a box in the faint colour there, as wide as the emoji.
 A keycap such as `1️⃣` can overlap what follows it in notices, questions, tooltips and the messages of problems. Names of files, folders and branches show it whole.
+
+The size of the letters goes from 8 to 32, for all code, differences, terminals and what programs print. Their lines grow with them. Panels, tabs and fields stay as they are, also the message of a commit.
+The status bar shows the new size for two seconds. For the keys, the line at the top stays there, and for the wheel the line under the mouse does. The caret stays in view if it was.
+One notch of the wheel is one size. On a touchpad it is 66 pixels, and slow movements add up. A swipe stays what it began as: one that scrolls does not change the size if Ctrl is pressed before it has come to rest.
+On a Mac, only the fingers count for the size, and not how far a swipe rolls on without them. Known limit: Windows does not say when the fingers are gone, so a fast flick there goes further.
+While the mouse selects something, another size changes nothing about that until the mouse or its wheel moves.
+Known limit: if Windows is set to scroll one or two lines for each notch, a size takes three or two notches.
+A long line in the output of a hook that is wrapped can move a little. In a terminal, the wheel changes the size but the three keys go to its program, because editors that run there use them.
+That program hears how many rows and columns there are 0.2 seconds after the last change. A smaller or larger number in the file counts as 8 or 32.
 
 ## Pull requests
 

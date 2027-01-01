@@ -45,6 +45,7 @@ impl Workspace {
             ("New folder", "End with /".into()),
             ("Rename", shortcut(&keys::Rename, cx)),
             ("Move to trash", shortcut(&keys::MoveToTrash, cx)),
+            ("Leave out of the history…", shortcut(&keys::LeaveOut, cx)),
             ("Copy path", shortcut(&keys::CopyPath, cx)),
             ("Copy relative path", shortcut(&keys::CopyRelativePath, cx)),
         ];
@@ -71,6 +72,7 @@ impl Workspace {
                             workspace.run_tests(runner, TestScope::File(target.clone()).into(), window, cx);
                         }
                         "Move to trash" => workspace.ask_to_trash(window, cx),
+                        "Leave out of the history…" => workspace.leave_out_entry(window, cx),
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }
                 }))

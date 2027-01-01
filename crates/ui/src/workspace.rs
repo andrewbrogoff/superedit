@@ -39,6 +39,7 @@ use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
 use crate::terminal_panel::{Ending, TerminalPanel};
 use crate::test_panel::TestPanel;
+use crate::text_size::set_text_size;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
@@ -180,7 +181,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
-        Self::with(Rc::new(connect), state_dir, window, cx)
+        let workspace = Self::with(Rc::new(connect), state_dir, window, cx);
+        set_text_size(workspace.place.text_size(), cx);
+        workspace
     }
 
     /// The same, for a window that had another folder before.
