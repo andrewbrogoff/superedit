@@ -98,7 +98,7 @@ All of them hold before the release.
 | Promise | Limit |
 | --- | --- |
 | From a warm start to the visible window, with a folder given | 0.5 s |
-| Opening a Python file of 100,000 lines and 4 MB, made of real code | Text in 0.25 s, colours in 1 s |
+| Opening a Python file of 100,000 lines and 4 MB, made of real code | Text in 0.25 s, colours in 1 s. The colours of the other languages take no longer, up to 100,000 lines or 4 MB, whichever comes first. YAML has them up to 32,768 lines |
 | From a key to the end of our own drawing, in that file | 95% within 16 ms, none over 100 ms, also while the disk is stuck |
 | From a key to the moment when the system has taken the frame that shows it, in that file | 95% within 50 ms |
 | Saving a small file while another program makes 12,000 files in the folder | 95% within 150 ms |

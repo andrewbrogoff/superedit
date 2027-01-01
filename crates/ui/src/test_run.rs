@@ -223,8 +223,9 @@ impl TestRun {
             NOT_OURS.contains(&name) || name.starts_with(".coverage.") || name.starts_with("pytest-cache-files-")
         };
         let file = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        // These tools also write data and a `README.md`, but no code.
         let cache = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools)
-            && Language::of(file).is_none()
+            && !Language::of(file).is_some_and(Language::is_code)
             && !matches!(path.extension().and_then(OsStr::to_str), Some("ts" | "tsx" | "cts" | "mts"));
         was_never_there || is_from_cargo || is_temporary || cache || html_report::contains(path)
     }

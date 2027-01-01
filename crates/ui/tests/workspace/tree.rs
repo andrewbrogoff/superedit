@@ -301,9 +301,28 @@ fn the_name_of_a_file_says_how_to_colour_it() {
         ("css", "p { color: red }"),
         ("rs", "let a = 1;"),
         ("zig", "const a = 1;"),
+        ("json", "{\"a\": 1}"),
+        ("jsonc", "{\"a\": 1}"),
+        ("toml", "a = 1"),
+        ("yaml", "a: 1 # b"),
+        ("yml", "a: 1 # b"),
+        ("md", "# a"),
+        ("sh", "echo 'a'"),
+        ("bash", "echo 'a'"),
+        ("zsh", "echo 'a'"),
     ];
-    for (ending, code) in javascript.into_iter().chain(c).chain(others) {
-        let name = format!("a.{ending}");
+    let with_ending = javascript.into_iter().chain(c).chain(others).map(|(ending, code)| (format!("a.{ending}"), code));
+    // A well known name, or a first line that names the program, is as good as an ending.
+    let without = [
+        ("Cargo.lock", "a = 1"),
+        (".bashrc", "echo 'a'"),
+        (".zshrc", "echo 'a'"),
+        ("run", "#!/bin/sh\necho 'a'"),
+        ("run-bash", "#!/usr/bin/env -S bash -e\necho 'a'"),
+        ("run-python", "#!/usr/bin/env python3.12\na = 'b'"),
+        ("run-node", "#! /usr/local/bin/node\nlet a = 'b';"),
+    ];
+    for (name, code) in with_ending.chain(without.map(|(name, code)| (name.to_owned(), code))) {
         let fake = Fake::with_files(&[(&name, code)]);
         let mut screen = fake.open(&empty_folder("tree"));
         screen.double_click(&format!("tree:{name}"));
@@ -313,6 +332,30 @@ fn the_name_of_a_file_says_how_to_colour_it() {
             editor.syntax(0..code.len())
         });
         assert!(colours.iter().any(|colour| *colour != colours[0]), "{name} has only one colour");
+    }
+}
+
+/// A first line counts only for a name without an ending, and a program that is not known says nothing.
+#[test]
+fn a_file_that_names_no_known_language_is_plain() {
+    let plain = [
+        ("Dockerfile", "FROM a # b 'c' 1"),
+        ("other.lock", "a = 1 # b"),
+        ("notes.txt", "#!/bin/sh\necho 'a'"),
+        ("run-perl", "#!/usr/bin/perl\nprint 'a';"),
+        ("run-env", "#!/usr/bin/env\necho 'a'"),
+        ("no-sign", "/bin/sh\necho 'a'"),
+    ];
+    for (name, code) in plain {
+        let fake = Fake::with_files(&[(name, code)]);
+        let mut screen = fake.open(&empty_folder("tree"));
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+        let colours = screen.cx.read(|cx| {
+            let editor = screen.workspace.read(cx).editor().unwrap().read(cx);
+            editor.syntax(0..code.len())
+        });
+        assert_eq!(colours, vec![ui::Syntax::Plain; code.len()], "{name}");
     }
 }
 

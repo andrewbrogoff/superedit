@@ -146,6 +146,45 @@ fn a_hundred_thousand_lines_are_drawn_in_time() {
     assert!(measure("100,000 lines", &lines_of_code(100_000), 0, Some(Language::Rust), KEYS, 300, 20) < FRAME);
 }
 
+/// A hundred thousand lines of each language without a server, but no more than 4 MB, as large as so much Python: the last line has colours a
+/// second after the file is opened, and no key takes longer than a frame. YAML's grammar counts lines in 16 bits and gives up behind line 32,768.
+#[test]
+#[ignore = "needs a release build"]
+fn large_files_of_data_and_text_have_colours_and_take_keys_in_time() {
+    let json = tree_sitter_bash::NODE_TYPES.trim_end();
+    let files = [
+        // One list of many copies, because two documents in one file would be a mistake.
+        (Language::Json, format!("[\n{json}{}\n]\n", format!(",\n{json}").repeat(100_000 / json.lines().count() - 1))),
+        (Language::Toml, include_str!("../../../../Cargo.lock").into()),
+        (Language::Yaml, include_str!("../../../../.github/workflows/ci.yml").into()),
+        (Language::Markdown, include_str!("../../../../docs/look.md").into()),
+        // So many paragraphs beside each other that looking at each of them would take too long.
+        (Language::Markdown, "a `b`\n\n".into()),
+        (Language::Shell, include_str!("../../../../ci/install-debuggers.sh").into()),
+    ];
+    // All of them are measured before any is judged, so that one run says everything.
+    let mut late = Vec::new();
+    for (language, file) in files {
+        let most_lines = if language == Language::Yaml { 32_000 } else { 100_000 };
+        let copies = (most_lines / file.lines().count()).min(4_000_000 / file.len()).max(1);
+        let text = file.repeat(copies);
+        let mut cx = program();
+        let mut window = None;
+        let [_, until_text] = time_of(|| window = Some(open(&text, &[0], Some(language), &mut cx)));
+        let [_, until_colours] = time_of(|| cx.run_until_parked());
+        let editor = window.unwrap().downcast::<Editor>().unwrap();
+        let end = cx.update(|cx| editor.read(cx).unwrap().syntax(text.len() - 2000..text.len()));
+        let name = format!("{language:?}, {} lines, {} bytes", text.lines().count(), text.len());
+        println!("{name}: colours after {:.1?}", until_text + until_colours);
+        assert!(end.iter().any(|kind| *kind != ui::Syntax::Plain), "{name}: no colours at its end");
+        let typing = measure(&name, &text, 0, Some(language), KEYS, 300, 20);
+        if until_text + until_colours >= Duration::from_secs(1) || typing >= FRAME {
+            late.push((name, until_text + until_colours, typing));
+        }
+    }
+    assert!(late.is_empty(), "{late:?}");
+}
+
 #[test]
 #[ignore = "needs a release build"]
 fn the_largest_documents_stay_usable() {

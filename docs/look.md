@@ -314,10 +314,12 @@ Rules for all of it:
   where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
 - In code, an opening bracket or quote brings its closing one, if there is nothing right behind the caret but a blank, a closing bracket, `,`, `;`, `:`, `<` or `>`.
   A quote does so only as the first thing of a text: not behind a letter or digit, except behind letters that belong to the text, as in `f""`. Three quotes
-  bring three in Python. In Rust, `'` is most often a lifetime and stays alone. With a selection, both signs go around it, and it stays selected.
+  bring three in Python. In Rust, `'` is most often a lifetime and stays alone, and JSON has no such quotes. With a selection, both signs go around it, and it stays selected.
   A bracket whose other one is there already gets none, as when the `{` of `if a {` is typed again above its lines.
 - Nothing is closed in strings, comments and macros, nor behind `\`. In HTML only the values of attributes are closed, and in the text between the tags
   of JavaScript only `{`. A missing sign is better than a wrong one.
+  In Markdown and YAML, text needs no quotes, so nobody can tell whether a sign is code. Nothing is closed there, and Enter keeps the indentation.
+  Nothing is closed in the here-documents of a shell script either.
 - A closing sign that is typed in front of the same sign steps over it, if none is missing around it: `foo(1|)` needs no other one, but
   `foo(bar(1|)` does. It does not matter who typed it or when. Stepping over changes no text, so there is nothing to undo.
   A closing bracket as the first thing in its line also steps over blanks before the one that is there.
@@ -344,8 +346,16 @@ Rules for all of it:
   a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page get the comments of its own
   language. If its start tag is chosen too, the whole block is a part of the page and gets those of HTML. If the chosen lines need different signs, nothing
   happens either.
-  Some files have no colours, but their comments are known to begin with `#`: `.toml`, `.yaml`, `.yml`, `.sh`, `.bash`, `.zsh`, `Makefile`, `Dockerfile`
-  and `.gitignore`. In all other files, Ctrl+/ does nothing.
+  TOML, YAML and shell scripts get `#`, Markdown gets the comment of HTML, and JSON gets `//`, which only some readers of JSON accept.
+  Some files have no colours, but their comments are known to begin with `#`: `Makefile`, `Dockerfile` and `.gitignore`. In all other files, Ctrl+/ does nothing.
+- The ending of a file's name says which language it is: `.json` and `.jsonc`, `.toml`, `.yaml` and `.yml`, `.md`, and `.sh`, `.bash` and `.zsh` have
+  colours beside the languages with a server. So have a few well known names, such as `Cargo.lock` and `.bashrc`. A file whose name has no ending gets
+  its language from a first line such as `#!/bin/sh` or `#!/usr/bin/env python3`, as it was when the file was opened.
+  Keys in JSON, TOML and YAML are plain and their values have colours, and the name of a table in TOML has one. In Markdown, titles, the signs of
+  titles, lists and quotes, code and the addresses of links have colours. Nothing is bold.
+  Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
+  120 levels inside of each other, or with as many pairs such as `a: 1` in one line. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
+  has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the

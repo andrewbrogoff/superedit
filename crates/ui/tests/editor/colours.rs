@@ -20,6 +20,11 @@ const RUST: &str = "// note\nfn area(r: f64) -> Shape { let s = \"é\\n\"; if r 
 const C: &str = "// note\n#define LIMIT 4\nint area(char *s) { return s[LIMIT] + 42; }\nstruct p { int x; };\n";
 const CPP: &str = "// note\nclass Shape { public: int area() { return 42; } };\nauto s = \"é\";\n";
 const ZIG: &str = "// note\nconst Shape = struct { size: u8 };\nfn area(limit: u8) u8 { return limit + 42; }\n";
+const JSON: &str = "{\n  \"name\": \"é\\n\",\n  \"size\": [42, true, null]\n}\n";
+const TOML: &str = "# note\n[package.\"a b\"]\nname = \"é\"\n\"size\" = 42\nfast = true\n[['list']]\n";
+const YAML: &str = "# note\nname: é\nsize: 42\nlist:\n  - \"word\"\n  - true\n";
+const MARKDOWN: &str = "# Title\nA `code` and a [link](https://example.org/é).\n\n- one\n\n```\nfenced\n```\n";
+const SHELL: &str = "#!/bin/sh\n# note\nif true; then\n  echo \"é\" > out\nfi\n";
 
 /// After so long without a change, a document is read afresh.
 const REST: Duration = Duration::from_secs(5);
@@ -33,6 +38,11 @@ const SAMPLES: &[(Language, &str)] = &[
     (Language::C, C),
     (Language::Cpp, CPP),
     (Language::Zig, ZIG),
+    (Language::Json, JSON),
+    (Language::Toml, TOML),
+    (Language::Yaml, YAML),
+    (Language::Markdown, MARKDOWN),
+    (Language::Shell, SHELL),
 ];
 
 fn open(text: &str, language: Language) -> Screen {
@@ -158,7 +168,66 @@ fn every_language_has_its_colours() {
                 ("42", Syntax::Number),
             ],
         ),
+        (
+            Language::Json,
+            &[
+                ("\"name\"", Syntax::Plain),
+                ("\"é", Syntax::String),
+                ("\\n", Syntax::Number),
+                ("42", Syntax::Number),
+                ("true", Syntax::Number),
+                ("null", Syntax::Number),
+            ],
+        ),
+        (
+            Language::Toml,
+            &[
+                ("# note", Syntax::Comment),
+                ("package.\"a b\"", Syntax::Type),
+                ("'list'", Syntax::Type),
+                ("name", Syntax::Plain),
+                ("\"é\"", Syntax::String),
+                ("\"size\"", Syntax::Plain),
+                ("42", Syntax::Number),
+                ("true", Syntax::Number),
+            ],
+        ),
+        (
+            Language::Yaml,
+            &[
+                ("# note", Syntax::Comment),
+                ("name", Syntax::Plain),
+                ("é", Syntax::String),
+                ("42", Syntax::Number),
+                ("\"word\"", Syntax::String),
+                ("true", Syntax::Number),
+            ],
+        ),
+        (
+            Language::Markdown,
+            &[
+                ("#", Syntax::Keyword),
+                ("Title", Syntax::Type),
+                ("A ", Syntax::Plain),
+                ("`code`", Syntax::String),
+                ("https://example.org/é", Syntax::Function),
+                ("-", Syntax::Keyword),
+                ("one", Syntax::Plain),
+                ("fenced", Syntax::String),
+            ],
+        ),
+        (
+            Language::Shell,
+            &[
+                ("# note", Syntax::Comment),
+                ("if", Syntax::Keyword),
+                ("echo", Syntax::Function),
+                ("\"é\"", Syntax::String),
+                ("out", Syntax::Plain),
+            ],
+        ),
     ];
+    assert_eq!(expected.len(), SAMPLES.len());
     for ((language, text), (_, words)) in SAMPLES.iter().zip(expected) {
         let screen = open(text, *language);
         for (word, syntax) in *words {
@@ -172,6 +241,107 @@ fn every_language_has_its_colours() {
 fn a_small_name_in_zig_is_not_a_type() {
     let screen = open("const a = b;", Language::Zig);
     assert_eq!(screen.syntax_of("b"), Syntax::Plain);
+}
+
+/// Markdown's second grammar is too slow for more, and nobody reads such a paragraph for its colours.
+#[test]
+fn a_paragraph_of_markdown_that_takes_too_long_is_plain_and_the_next_one_is_not() {
+    let long = |bytes: usize| format!("{}`long`", "word ".repeat(bytes).split_at(bytes - 6).0);
+    let signs = |count: usize| format!("{}`long`", "*a ".repeat(count));
+    for (paragraph, expected) in [
+        (long(10_000), Syntax::String),
+        (long(10_001), Syntax::Plain),
+        (signs(500), Syntax::String),
+        (signs(501), Syntax::Plain),
+    ] {
+        let screen = open(&format!("{paragraph}\n\nA `short` one.\n"), Language::Markdown);
+        assert_eq!(screen.syntax_of("`long`"), expected, "{} bytes", paragraph.len());
+        assert_eq!(screen.syntax_of("`short`"), Syntax::String);
+    }
+}
+
+/// Between the list and what is above it, nothing in the tree of the code says where to go on.
+#[test]
+fn a_list_far_below_the_paragraph_before_it_has_its_colours() {
+    for empty_lines in [1, 200, 20_000] {
+        let text = format!("a\n\nb\n{}- `c`\n`d`\n", "\n".repeat(empty_lines));
+        let screen = open(&text, Language::Markdown);
+        let list = text.find("- ").unwrap()..text.len();
+        let syntax = screen.cx.read(|cx| screen.editor.read(cx).syntax(list));
+        assert_eq!(syntax[2..5], [Syntax::String; 3], "{empty_lines}");
+    }
+}
+
+#[test]
+fn code_in_a_table_has_its_colour() {
+    let screen = open("| a | `top` |\n| - | - |\n| `low` | b |\n", Language::Markdown);
+    for (word, syntax) in [("`top`", Syntax::String), ("`low`", Syntax::String), ("b", Syntax::Plain)] {
+        assert_eq!(screen.syntax_of(word), syntax, "{word}");
+    }
+}
+
+/// The editor remembers paragraphs by their text, and forgets them when there are too many.
+#[test]
+fn each_of_many_paragraphs_has_its_own_colours() {
+    let text: String = (0..2500).map(|number| format!("{number} `a` b\n\n")).collect();
+    let syntax = open(&text, Language::Markdown).syntax();
+    for (at, sign) in text.char_indices() {
+        assert_eq!(syntax[at] == Syntax::String, "`a".contains(sign), "{at}");
+    }
+}
+
+/// Nobody writes this, but one line of it would end the program in the grammar.
+#[test]
+fn yaml_that_nests_too_deep_is_plain_until_it_does_not() {
+    let screen = |levels| open(&format!("{}1", "- ".repeat(levels)), Language::Yaml);
+    assert_eq!(screen(120).syntax_of("1"), Syntax::Number);
+    for levels in [121, 300, 10_000] {
+        assert_eq!(screen(levels).syntax_of("1"), Syntax::Plain, "{levels}");
+    }
+    let mut screen = open(&format!("a: 1\n{}", "- ".repeat(300)), Language::Yaml);
+    assert_eq!(screen.syntax_of("1"), Syntax::Plain);
+    screen.press("ctrl-end shift-home backspace");
+    assert_eq!((screen.text(), screen.syntax_of("1")), ("a: 1\n".into(), Syntax::Number));
+    assert_eq!(screen.press("ctrl-z").syntax_of("1"), Syntax::Plain);
+    // Nor does Enter give it the lines around the caret.
+    for key in ["ctrl-end", "x", "enter"] {
+        press_only(&mut screen, key);
+    }
+}
+
+/// What counts is how many levels are open at once: each line ends those that begin behind its own start.
+#[test]
+fn a_long_yaml_file_with_many_short_levels_has_colours() {
+    let steps: String = (0..100).map(|level| format!("{}é:\n", " ".repeat(level))).collect();
+    for text in ["a:\n  - b: 1\n".repeat(200), "a: 1\r".repeat(200), steps.repeat(2)] {
+        assert_eq!(open(&format!("{text}z: 42\n"), Language::Yaml).syntax_of("42"), Syntax::Number);
+    }
+    // A letter of two bytes is one column. The lists of the first line that begin at column 52 to 120 are open in the second one too.
+    let deep = format!("z: 42\n{}: {}\n{}{}", "é".repeat(50), "- ".repeat(80), " ".repeat(120), "- ".repeat(90));
+    assert_eq!(open(&deep, Language::Yaml).syntax_of("42"), Syntax::Plain);
+    assert_eq!(open(&deep[..deep.len() - 30], Language::Yaml).syntax_of("42"), Syntax::Number);
+    // Text in the column of a list does not end it.
+    let stairs: String = (0..130).map(|level| format!("{0}-\n{0}x\n", " ".repeat(level))).collect();
+    assert_eq!(open(&format!("z: 42\n{stairs}"), Language::Yaml).syntax_of("42"), Syntax::Plain);
+}
+
+/// YAML's grammar counts lines in 16 bits. One line more, and it gives up on the whole file.
+#[test]
+fn a_yaml_file_has_colours_up_to_its_last_line_if_it_has_no_more_than_32768() {
+    let screen = open(&"a: 1\n".repeat(32_768), Language::Yaml);
+    assert_eq!(screen.syntax().last(), Some(&Syntax::Plain));
+    assert_eq!(screen.syntax()[32_768 * 5 - 2], Syntax::Number);
+}
+
+/// The sign of the quote at the start of the second line does not end the code.
+#[test]
+fn code_over_two_lines_of_a_quote_has_its_colour() {
+    let screen = open("> a `one\n> two` b\n", Language::Markdown);
+    let syntax = screen.syntax();
+    let text = screen.text();
+    assert_eq!(syntax[text.find("`one").unwrap()], Syntax::String);
+    assert_eq!(syntax[text.find("two`").unwrap()], Syntax::String);
+    assert_eq!(syntax[text.find(" b").unwrap() + 1], Syntax::Plain);
 }
 
 #[test]

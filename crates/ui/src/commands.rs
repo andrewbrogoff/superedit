@@ -42,7 +42,7 @@ impl Editor {
     pub(crate) fn start_line_below(&mut self, _: &keys::StartLineBelow, window: &mut Window, cx: &mut Context<Self>) {
         let unit = self.indent_unit();
         self.read_code();
-        let known = self.highlighter.as_ref();
+        let known = typing::code_in(&self.highlighter);
         let change = self.document.edit(|buffer| {
             buffer.start_line_below(&unit, |buffer, place| typing::line_break(known, buffer, place)).ok()
         });
@@ -64,7 +64,7 @@ impl Editor {
         let group = self.group(Burst::Typing, cx);
         let unit = self.indent_unit();
         self.read_code();
-        let known = self.highlighter.as_ref();
+        let known = typing::code_in(&self.highlighter);
         let change = self.document.edit(|buffer| {
             buffer.insert_line_break(&unit, |buffer, place| typing::line_break(known, buffer, place), group).ok()
         });
@@ -102,7 +102,7 @@ impl Editor {
 }
 
 /// Files without colours whose comments begin with `#`: the ending of the name, or all of it.
-const WITH_HASH: [&str; 9] = ["toml", "yaml", "yml", "sh", "bash", "zsh", "Makefile", "Dockerfile", "gitignore"];
+const WITH_HASH: [&str; 3] = ["Makefile", "Dockerfile", "gitignore"];
 
 /// Selecting.
 impl Editor {
@@ -203,10 +203,11 @@ impl Language {
     /// Taking `//` from `///` would leave a `/`, which is never what was meant. In Rust and Zig, `//!` also starts documentation.
     pub(crate) fn comment_signs(self) -> CommentSigns {
         let (start, end, code) = match self {
-            Self::Python => ("#", "", &[][..]),
-            Self::Html => ("<!--", "-->", &[][..]),
+            Self::Python | Self::Toml | Self::Yaml | Self::Shell => ("#", "", &[][..]),
+            Self::Html | Self::Markdown => ("<!--", "-->", &[][..]),
             Self::Css => ("/*", "*/", &[][..]),
-            Self::JavaScript | Self::C | Self::Cpp => ("//", "", &["///"][..]),
+            // Plain JSON has no comments, but many of its files are read by tools that allow these.
+            Self::JavaScript | Self::C | Self::Cpp | Self::Json => ("//", "", &["///"][..]),
             Self::Rust | Self::Zig => ("//", "", &["///", "//!"][..]),
         };
         CommentSigns { start, end, code }
@@ -215,8 +216,8 @@ impl Language {
     /// One level of indentation in most code of this language.
     fn usual_indentation(self) -> &'static str {
         match self {
-            Self::JavaScript | Self::Html | Self::Css => "  ",
-            Self::Python | Self::Rust | Self::C | Self::Cpp | Self::Zig => "    ",
+            Self::JavaScript | Self::Html | Self::Css | Self::Json | Self::Yaml => "  ",
+            _ => "    ",
         }
     }
 }

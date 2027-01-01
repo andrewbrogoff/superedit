@@ -9,7 +9,9 @@
 
 use crate::editor::{clip, range_of};
 use crate::walk::Walk;
-use rustc_hash::FxHashSet;
+use crate::yaml_depth::is_too_deep;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
@@ -29,6 +31,11 @@ pub enum Language {
     C,
     Cpp,
     Zig,
+    Json,
+    Toml,
+    Yaml,
+    Markdown,
+    Shell,
 }
 
 /// What is needed to read and colour one language.
@@ -73,7 +80,11 @@ const NAMES: &[(&str, Syntax)] = &[
     ("property", Syntax::Plain),
     ("string", Syntax::String),
     ("string.escape", Syntax::Number),
+    ("string.special.key", Syntax::Plain),
     ("tag", Syntax::Keyword),
+    ("text.literal", Syntax::String),
+    ("text.title", Syntax::Type),
+    ("text.uri", Syntax::Function),
     ("type", Syntax::Type),
     ("variable", Syntax::Plain),
     ("variable.builtin", Syntax::Keyword),
@@ -90,9 +101,18 @@ fn meaning(mut name: &str) -> Option<Syntax> {
 }
 
 impl Language {
-    /// Tells the language of a file by the ending of its name.
+    /// Tells the language of a file by the ending of its name, or by the whole name if that is a well known one.
     pub(crate) fn of(path: &str) -> Option<Self> {
-        Some(match Path::new(path).extension()?.to_str()? {
+        let path = Path::new(path);
+        let Some(ending) = path.extension() else {
+            return Some(match path.file_name()?.to_str()? {
+                ".bashrc" | ".bash_profile" | ".bash_login" | ".bash_logout" | ".profile" | ".zshrc" | ".zshenv"
+                | ".zprofile" => Self::Shell,
+                ".clang-format" | ".clang-tidy" => Self::Yaml,
+                _ => return None,
+            });
+        };
+        Some(match ending.to_str()? {
             "py" | "pyi" => Self::Python,
             "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
             "html" | "htm" => Self::Html,
@@ -101,8 +121,37 @@ impl Language {
             "c" | "h" => Self::C,
             "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Self::Cpp,
             "zig" => Self::Zig,
+            "json" | "jsonc" => Self::Json,
+            "toml" => Self::Toml,
+            "lock" if ["Cargo.lock", "uv.lock", "poetry.lock"].iter().any(|name| path.ends_with(name)) => Self::Toml,
+            "yaml" | "yml" => Self::Yaml,
+            "md" => Self::Markdown,
+            "sh" | "bash" | "zsh" => Self::Shell,
             _ => return None,
         })
+    }
+
+    /// Tells the language of a file whose name has no ending by its first line, such as `#!/usr/bin/env python3`.
+    pub(crate) fn of_first_line(path: Option<&str>, buffer: &Buffer) -> Option<Self> {
+        if Path::new(path?).extension().is_some() {
+            return None;
+        }
+        let line: String = buffer.characters_after(0).take(LINE).take_while(|sign| *sign != '\n').collect();
+        let mut words = line.strip_prefix("#!")?.split_whitespace().filter(|word| !word.starts_with('-'));
+        let name_of = |word: &'_ str| word.rsplit('/').next().unwrap_or_default().to_owned();
+        let program = words.next().map(name_of).filter(|name| name != "env").or_else(|| words.next().map(name_of))?;
+        // Such as `python3.12`.
+        Some(match program.trim_end_matches(|sign: char| sign.is_ascii_digit() || sign == '.') {
+            "sh" | "bash" | "zsh" | "dash" | "ksh" => Self::Shell,
+            "python" => Self::Python,
+            "node" => Self::JavaScript,
+            _ => return None,
+        })
+    }
+
+    /// Whether programs are written in it. The others are for data and text.
+    pub(crate) fn is_code(self) -> bool {
+        !matches!(self, Self::Json | Self::Toml | Self::Yaml | Self::Markdown)
     }
 
     fn parser(self) -> Parser {
@@ -114,17 +163,26 @@ impl Language {
     /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed. `text_from` gives the
     /// text from an offset on, or a first piece of it. This can take a second for a large document.
     pub(crate) fn parse<'text>(self, text_from: impl Fn(usize) -> &'text [u8], old: Option<&Tree>) -> Option<Tree> {
+        let mut next = 0;
+        let pieces = iter::from_fn(|| {
+            let piece = text_from(next);
+            next += piece.len();
+            (!piece.is_empty()).then_some(piece)
+        });
+        if self == Self::Yaml && is_too_deep(pieces.flatten().copied()) {
+            return self.parser().parse("", None); // It has no colours.
+        }
+        // That empty tree must not be taken for what the text was.
+        let old = old.filter(|old| old.root_node().child(0).is_some());
         self.parser().parse_with_options(&mut |offset, _| text_from(offset), old, None)
     }
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
     fn grammar(self) -> &'static Grammar {
-        static GRAMMARS: [OnceLock<Grammar>; 8] = [const { OnceLock::new() }; 8];
+        static GRAMMARS: [OnceLock<Grammar>; 13] = [const { OnceLock::new() }; 13];
         GRAMMARS[self as usize].get_or_init(|| {
             let (language, query) = self.source();
-            let query = Query::new(&language, &query).expect("each query belongs to its grammar");
-            let meanings = query.capture_names().iter().map(|name| meaning(name)).collect();
-            Grammar { language, query, meanings }
+            Grammar::new(language, &query)
         })
     }
 
@@ -147,8 +205,70 @@ impl Language {
             Self::Zig => {
                 (tree_sitter_zig::LANGUAGE.into(), tree_sitter_zig::HIGHLIGHTS_QUERY.replace("#lua-match?", "#match?"))
             }
+            // A key is a string too, and the last rule wins. Keys are plain in all three, so that the values stand out.
+            Self::Json => (
+                tree_sitter_json::LANGUAGE.into(),
+                [tree_sitter_json::HIGHLIGHTS_QUERY, "(pair key: (_) @property)"].join("\n"),
+            ),
+            // Its query gives every key the colour of a type. Here only the names of tables have it.
+            Self::Toml => (
+                tree_sitter_toml_ng::LANGUAGE.into(),
+                tree_sitter_toml_ng::HIGHLIGHTS_QUERY
+                    .replace("(bare_key) @type", "")
+                    .replace("(quoted_key) @string", "")
+                    + TOML_KEYS,
+            ),
+            Self::Yaml => (tree_sitter_yaml::LANGUAGE.into(), tree_sitter_yaml::HIGHLIGHTS_QUERY.into()),
+            Self::Markdown => (tree_sitter_md::LANGUAGE.into(), with_list_signs(tree_sitter_md::HIGHLIGHT_QUERY_BLOCK)),
+            Self::Shell => (tree_sitter_bash::LANGUAGE.into(), tree_sitter_bash::HIGHLIGHT_QUERY.into()),
         }
     }
+}
+
+const TOML_KEYS: &str = "(table [(bare_key) (quoted_key) (dotted_key)] @type) \
+    (table_array_element [(bare_key) (quoted_key) (dotted_key)] @type)";
+
+/// In Markdown's queries, the signs of titles and lists have a name that other languages use for signs without a colour.
+fn with_list_signs(query: &str) -> String {
+    query.replace("@punctuation.special", "@keyword")
+}
+
+impl Grammar {
+    fn new(language: tree_sitter::Language, query: &str) -> Self {
+        let query = Query::new(&language, query).expect("each query belongs to its grammar");
+        let meanings = query.capture_names().iter().map(|name| meaning(name)).collect();
+        Self { language, query, meanings }
+    }
+}
+
+/// Markdown has a second grammar for what is inside a paragraph or a title, such as code and links.
+fn markdown_inline() -> &'static Grammar {
+    static GRAMMAR: OnceLock<Grammar> = OnceLock::new();
+    GRAMMAR.get_or_init(|| Grammar::new(tree_sitter_md::INLINE_LANGUAGE.into(), tree_sitter_md::HIGHLIGHT_QUERY_INLINE))
+}
+
+/// A longer paragraph of Markdown stays plain inside, and so does one with more signs such as `*`. Reading it would take longer than a frame:
+/// each sign that begins something without an end is compared with all others.
+const LONG_PARAGRAPH: usize = 10_000;
+const MANY_SIGNS: usize = 500;
+
+/// So many paragraphs are remembered, which is far more than fit into a window.
+const MANY_PARAGRAPHS: usize = 1000;
+
+/// Reads a paragraph, a title or a cell of a table with Markdown's second grammar. What that says nothing about is plain.
+fn read_paragraph(text: &str) -> Vec<Syntax> {
+    let mut syntax = vec![Syntax::Plain; text.len()];
+    let signs = text.bytes().filter(|byte| b"*_~[".contains(byte)).count();
+    if text.len() > LONG_PARAGRAPH || signs > MANY_SIGNS {
+        return syntax;
+    }
+    let grammar = markdown_inline();
+    let mut parser = Parser::new();
+    parser.set_language(&grammar.language).expect("the grammars fit this version of tree-sitter");
+    if let (Some(tree), Ok(buffer)) = (parser.parse(text, None), Buffer::new(text)) {
+        paint(&mut syntax, grammar, &tree, &buffer, &(0..text.len()));
+    }
+    syntax
 }
 
 /// The thread that reads one document for its colours, and takes its old trees apart. When no `Reader` is left, it ends.
@@ -191,6 +311,8 @@ pub(crate) struct Highlighter {
     pub unneeded: Vec<Tree>,
     /// `None` until the document is read for the first time.
     pub reader: Option<Reader>,
+    /// The paragraphs of Markdown that were drawn, by their text. Reading all in view again for each key would take too long.
+    paragraphs: RefCell<FxHashMap<String, Vec<Syntax>>>,
 }
 
 /// When the document is closed or gets another language, its reader takes the last trees apart too.
@@ -227,6 +349,7 @@ impl Highlighter {
             newer: Vec::new(),
             unneeded: Vec::new(),
             reader: None,
+            paragraphs: RefCell::default(),
         }
     }
 
@@ -286,7 +409,12 @@ impl Highlighter {
             }
         }
         let mut walk = Walk::new(self);
-        let mut text_around = |place: usize| Some(walk.outer_text_around(place.checked_sub(1)?..place)?.byte_range());
+        let mut text_around = |place: usize| {
+            let text = walk.outer_text_around(place.checked_sub(1)?..place)?;
+            // A here-document of a shell script is only read as one behind its command.
+            let whole = if text.kind() == "heredoc_redirect" { text.parent()? } else { text };
+            Some(whole.byte_range())
+        };
         let (before, behind) = (text_around(start), text_around(end));
         let whole = before.as_ref().map_or(start, |text| text.start)..behind.as_ref().map_or(end, |text| text.end);
         if whole.len() <= NEAR {
@@ -400,7 +528,7 @@ impl Highlighter {
     fn embedded_code(&self, text: &str, lines: &[Range<usize>]) -> Vec<(Range<usize>, Language)> {
         let (Some(first), Some(last), Some(tree)) = (lines.first(), lines.last(), &self.tree) else { return vec![] };
         let mut embedded = Vec::new();
-        for code in outermost(tree, first.start..last.end, "raw_text") {
+        for code in outermost(tree, first.start..last.end, &["raw_text"]) {
             // Not from the element around both, because there is none before the end tag is typed.
             let Some(tag) = code.prev_sibling() else { continue };
             let next = lines.partition_point(|line| line.end <= tag.start_byte());
@@ -417,29 +545,54 @@ impl Highlighter {
     pub fn syntax(&self, buffer: &Buffer, part: Range<usize>) -> Vec<Syntax> {
         let mut syntax = vec![Syntax::Plain; part.len()];
         let Some(tree) = &self.tree else { return syntax };
-        let grammar = self.language.grammar();
-
-        let mut found = Vec::new();
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(part.clone());
-        for (node, depth) in searched(tree, &part) {
-            cursor.set_max_start_depth(depth);
-            let text_of = |node: Node| iter::once(start_of(buffer, node.byte_range()));
-            let mut captures = cursor.captures(&grammar.query, node, text_of);
-            while let Some((matched, index)) = captures.next() {
-                let capture = matched.captures()[*index];
-                if let Some(meaning) = grammar.meanings[capture.index as usize] {
-                    found.push((capture.node.byte_range(), matched.pattern_index, meaning));
-                }
-            }
-        }
-
-        // The last one wins. That must be the inner part, or for the same part, the later rule in the query.
-        found.sort_by_key(|(range, pattern, _)| (range.start, Reverse(range.end), *pattern));
-        for (range, _, meaning) in found {
-            syntax[clip(&range, part.clone())].fill(meaning);
+        paint(&mut syntax, self.language.grammar(), tree, buffer, &part);
+        if self.language == Language::Markdown {
+            self.paint_inside_paragraphs(&mut syntax, tree, buffer, &part);
         }
         syntax
+    }
+
+    /// Markdown's second grammar reads only the paragraphs, titles and cells of tables in this part. Over a whole document it can take a minute.
+    fn paint_inside_paragraphs(&self, syntax: &mut [Syntax], tree: &Tree, buffer: &Buffer, part: &Range<usize>) {
+        let mut paragraphs = self.paragraphs.borrow_mut();
+        for paragraph in outermost(tree, part.clone(), &["inline", "pipe_table_cell"]) {
+            let place = paragraph.byte_range();
+            // ponytail: the signs of a quote at the start of its later lines are read as text. That changes none of the colours we show.
+            let Some(text) = buffer.slice(place.clone()) else { continue };
+            if paragraphs.len() >= MANY_PARAGRAPHS {
+                paragraphs.clear();
+            }
+            let inside = paragraphs.entry(text).or_insert_with_key(|text| read_paragraph(text));
+            let seen = clip(&place, part.clone());
+            let inside = &inside[part.start.saturating_sub(place.start)..][..seen.len()];
+            for (shown, found) in syntax[seen].iter_mut().zip(inside).filter(|(_, found)| **found != Syntax::Plain) {
+                *shown = *found;
+            }
+        }
+    }
+}
+
+/// Gives each byte in a part of the document the meaning that the rules of a grammar find for it in a tree.
+fn paint(syntax: &mut [Syntax], grammar: &Grammar, tree: &Tree, buffer: &Buffer, part: &Range<usize>) {
+    let mut found = Vec::new();
+    let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(part.clone());
+    for (node, depth) in searched(tree, part) {
+        cursor.set_max_start_depth(depth);
+        let text_of = |node: Node| iter::once(start_of(buffer, node.byte_range()));
+        let mut captures = cursor.captures(&grammar.query, node, text_of);
+        while let Some((matched, index)) = captures.next() {
+            let capture = matched.captures()[*index];
+            if let Some(meaning) = grammar.meanings[capture.index as usize] {
+                found.push((capture.node.byte_range(), matched.pattern_index, meaning));
+            }
+        }
+    }
+
+    // The last one wins. That must be the inner part, or for the same part, the later rule in the query.
+    found.sort_by_key(|(range, pattern, _)| (range.start, Reverse(range.end), *pattern));
+    for (range, _, meaning) in found {
+        syntax[clip(&range, part.clone())].fill(meaning);
     }
 }
 
@@ -491,16 +644,21 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
     found
 }
 
-/// Finds the nodes of a kind that reach into a part of the document or up to it, without those inside of others, from top to bottom.
-fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kind: &str) -> Vec<Node<'tree>> {
+/// Finds the nodes of some kinds that reach into a part of the document or up to it, without those inside of others, from top to bottom.
+fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kinds: &[&str]) -> Vec<Node<'tree>> {
     let mut found = Vec::new();
     let mut cursor = tree.walk();
-    loop {
+    while cursor.node().start_byte() < part.end {
         let node = cursor.node();
         if node.end_byte() >= part.start {
-            if node.kind() == kind {
+            if kinds.contains(&node.kind()) {
                 found.push(node);
-            } else if cursor.goto_first_child() {
+            // Above the part there can be 100,000 paragraphs, too many to look at one by one. This quick way down fails at a byte between
+            // two of them, such as an empty line. Then it starts farther up, and at last from the top.
+            } else if [1, 100, 10_000, part.start]
+                .iter()
+                .any(|above| cursor.goto_first_child_for_byte(part.start.saturating_sub(*above)).is_some())
+            {
                 continue;
             }
         }
@@ -509,10 +667,8 @@ fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kind: &str) -> Vec<No
                 return found;
             }
         }
-        if cursor.node().start_byte() >= part.end {
-            return found;
-        }
     }
+    found
 }
 
 /// Returns the text of a node, for the rules that look at it, such as "a name in capitals is a constant".

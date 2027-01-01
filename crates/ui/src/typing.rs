@@ -37,7 +37,7 @@ impl Editor {
     pub(crate) fn type_sign(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let sign = text.chars().next().filter(|sign| text.len() == sign.len_utf8());
         let is_special = |known: &Highlighter, sign| pair_with(sign).or(known.language.quote(sign)).is_some();
-        let Some(sign) = sign.filter(|sign| self.highlighter.as_ref().is_some_and(|known| is_special(known, *sign)))
+        let Some(sign) = sign.filter(|sign| code_in(&self.highlighter).is_some_and(|known| is_special(known, *sign)))
         else {
             return self.type_text(text, window, cx);
         };
@@ -55,12 +55,12 @@ impl Editor {
     pub(crate) fn backspace(&mut self, group: Group) -> Option<Change> {
         let unit = self.indent_unit();
         let is_between_signs = |one: &Selection| {
-            self.highlighter.as_ref().is_some_and(|known| known.is_between_signs(&self.document, one.head))
+            code_in(&self.highlighter).is_some_and(|known| known.is_between_signs(&self.document, one.head))
         };
         if self.document.selections().iter().any(is_between_signs) {
             self.read_code();
         }
-        let known = self.highlighter.as_ref();
+        let known = code_in(&self.highlighter);
         let closing_behind = |buffer: &Buffer, caret| match known {
             Some(known) if known.is_between_signs(buffer, caret) => known.closing_behind(buffer, caret),
             _ => 0,
@@ -70,10 +70,18 @@ impl Editor {
 
     /// Finds out what is code around the carets as the text is now.
     pub(crate) fn read_code(&mut self) {
-        if let Some(highlighter) = &mut self.highlighter {
+        if code_in(&self.highlighter).is_some()
+            && let Some(highlighter) = &mut self.highlighter
+        {
             highlighter.read_near_carets(&self.document);
         }
     }
+}
+
+/// What knows the code of a document. In Markdown and YAML, text needs no quotes, so nobody can tell whether a typed sign is code. Nothing is
+/// closed there, and Enter goes no level deeper.
+pub(crate) fn code_in(highlighter: &Option<Highlighter>) -> Option<&Highlighter> {
+    highlighter.as_ref().filter(|known| !matches!(known.language, Language::Markdown | Language::Yaml))
 }
 
 /// How deep the line is that Enter starts when it replaces `place`.
@@ -409,7 +417,7 @@ impl Highlighter {
     /// nothing like it in the tree, and its start counts as code.
     fn is_behind_loose_start(&self, buffer: &Buffer, caret: usize) -> bool {
         let starts: &[&str] = match self.language {
-            Language::Python | Language::Html | Language::Zig => return false,
+            Language::Python | Language::Html | Language::Zig | Language::Toml | Language::Shell => return false,
             Language::Rust => &["/*", "r\"", "#\""],
             _ => &["/*"],
         };
@@ -466,8 +474,8 @@ impl Language {
     fn quote(self, sign: char) -> Option<&'static str> {
         Some(match sign {
             '"' => "\"",
-            // In Rust it is most often the start of a lifetime.
-            '\'' if self != Self::Rust => "'",
+            // In Rust it is most often the start of a lifetime. JSON has no such quotes.
+            '\'' if !matches!(self, Self::Rust | Self::Json) => "'",
             '`' if self == Self::JavaScript => "`",
             _ => return None,
         })

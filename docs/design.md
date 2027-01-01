@@ -532,7 +532,9 @@ reading thread shares one with the window, and the space of its tree stays: 100 
 in the same process, with a setting for more areas. That takes 2 ms. The backend and what it starts do not get the setting.
 Nor may the window free anything that a reading thread allocated: it would keep those few bytes, and with them the space of the tree before them. So that
 thread waits for work at a channel of the standard library, not at one of GPUI, where the sender frees what the waiting thread wrote.
-A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried. A crash in a C grammar
+A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried.
+Markdown has a second grammar for the inside of a paragraph. Over all of a 1.1 MB file it took 84 s, so the window reads only the paragraphs in view, and keeps
+the colours of the last ones by their text. YAML's grammar ends the program if more than 253 levels are open, so such a file is not given to it. A crash in a C grammar
 would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
@@ -554,7 +556,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Cursor movement | `unicode-segmentation` 1 |
 | Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
-| Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
+| Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++, Zig, JSON, TOML, YAML, Markdown and shell scripts, all under the MIT licence |
 | Messages | `serde` 1, `serde_json` 1 |
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
