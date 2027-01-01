@@ -74,7 +74,7 @@ impl Workspace {
         let Output { title, text, focus, scroll, line } = output;
         let height = sized(LINE, cx);
         if line.get() != height {
-            keep_place(scroll, height / line.replace(height), cx);
+            keep_place(scroll, focus, height / line.replace(height), cx);
         }
         let copied = text.clone();
         let copy = button("copy output", "Copy", cx)
@@ -112,7 +112,7 @@ impl Workspace {
             .text_size(sized(px(13.0), cx))
             .line_height(height)
             .child(div().debug_selector(|| format!("output says:{text}")).child(text.clone()));
-        let lines = div().relative().flex_1().min_h_0().flex().flex_col().child(lines).child(size_wheel());
+        let lines = div().relative().flex_1().min_h_0().flex().flex_col().child(lines).child(size_wheel(focus.clone()));
         self.render_lower_panel(head, lines, window, cx)
     }
 }

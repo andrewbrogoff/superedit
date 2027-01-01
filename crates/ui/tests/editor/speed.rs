@@ -187,12 +187,11 @@ fn another_size_of_the_letters_is_drawn_in_time() {
             let (position, delta) =
                 (point(px(900.0), px(600.0)), ScrollDelta::Pixels(point(px(0.0), px(66.0 * steps))));
             let turn = ScrollEvent { position, delta, modifiers: Modifiers::control(), ..Default::default() };
+            // In a test, GPUI draws right after the event. One more drawing here would count twice.
             let [at_work, by_clock] = time_of(|| {
-                let draw = |_, window: &mut Window, cx: &mut App| {
-                    window.dispatch_event(turn.to_platform_input(), cx);
-                    window.draw(cx).clear(cx);
-                };
-                cx.update_window(window, draw).unwrap();
+                let send =
+                    |_, window: &mut Window, cx: &mut App| _ = window.dispatch_event(turn.to_platform_input(), cx);
+                cx.update_window(window, send).unwrap();
             });
             println!("{name}, {steps} steps: {at_work:.1?} at work, {by_clock:.1?} by the clock");
             assert!(at_work < Duration::from_millis(100), "{name}");

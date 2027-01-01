@@ -733,6 +733,6 @@ impl Render for Editor {
             .on_scroll(cx.listener(Self::scroll))
             .relative()
             .child(drawing::text_area(cx.entity()))
-            .when(!is_field, |text| text.child(size_wheel()))
+            .when(!is_field, |text| text.child(size_wheel(self.focus.clone())))
     }
 }

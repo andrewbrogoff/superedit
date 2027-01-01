@@ -448,7 +448,7 @@ small window lists them. Each edit moves the places on the way back along with t
    `turn` makes sizes of what the system says: every system counts a notch in its own way, and a touchpad sends many tiny movements, which are added up.
 2. `change` notes the size for the whole program and has the window drawn again. Whatever shows such text calls `sized` in each drawing, as it calls `theme` for a colour.
 3. The [`Editor`](../crates/ui/src/drawing.rs), the [`Differences`](../crates/ui/src/differences.rs) and the [`Output`](../crates/ui/src/output.rs) know how high their lines were in the last drawing.
-   If that is different now, they scroll so that the line at the top or under the mouse stays, and the editor forgets the widths of letters.
+   If that is different now, they scroll so that the line at the top stays, or the one under the mouse in the view that got the wheel, and the editor forgets the widths of letters.
 4. A terminal is drawn with the new cells at once, but `fit_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) tells its program only when `is_settling` has ended.
 5. [`place`](../crates/ui/src/place.rs) writes the size with the place of the window.
 

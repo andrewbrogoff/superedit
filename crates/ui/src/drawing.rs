@@ -248,10 +248,11 @@ impl Editor {
     fn follow_size(&mut self, column: Pixels, line_height: Pixels, cx: &App) {
         let caret = self.screen.place_of(self.lead().head);
         self.reveal |= caret.is_some_and(|caret| self.screen.area.contains(&caret));
-        let fixed = fixed_place(self.screen.area, cx);
+        let fixed = fixed_place(&self.focus, self.screen.area.top(), cx);
         self.top += f64::from(fixed / self.screen.line_height) - f64::from(fixed / line_height);
         self.left *= f64::from(column / self.screen.column);
         self.widths = Widths::default();
+        self.keep_selection();
     }
 
     /// Scrolls sideways to the caret if needed, but not past the end of the longest line in view.

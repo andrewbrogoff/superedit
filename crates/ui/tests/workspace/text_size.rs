@@ -5,8 +5,10 @@ use crate::screen::{Screen, empty_folder};
 use crate::state_files::leave;
 use crate::terminals::Story;
 use crate::themes::Window;
-use gpui::{Modifiers, MouseButton, OperatingSystem, Pixels, Point, ScrollDelta, ScrollEvent, point, px, size};
-use protocol::{ChangeKind, Failure, FileStatus, Side};
+use gpui::{
+    Modifiers, MouseButton, OperatingSystem, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, point, px, size,
+};
+use protocol::{ChangeKind, Diagnostic, Event, Failure, FileStatus, Severity, Side};
 use std::fs;
 use std::path::Path;
 use std::thread::sleep;
@@ -179,6 +181,47 @@ fn the_line_at_the_top_stays_there_for_the_keys() {
         screen.press("alt->");
     }
     assert_eq!(line_at(&mut screen, 5.0), 40);
+}
+
+/// The wheel was turned over another tab, so nobody has pointed at a line of this one.
+#[test]
+fn a_tab_behind_another_one_keeps_its_first_line() {
+    let fake = Fake::with_files(&[("a", &"a\n".repeat(100)), ("b", "b")]);
+    let mut screen = fake.open(&empty_folder("text-size"));
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    let position = screen.cx.debug_bounds("text").unwrap().center();
+    let delta = ScrollDelta::Pixels(point(px(0.0), px(-22.0 * 40.0)));
+    screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    screen.double_click("tree:b");
+    fake.work(&mut screen);
+    turn(&mut screen, "text", 13);
+    screen.click("tab:a");
+    assert_eq!(line_at(&mut screen, 5.0), 40);
+}
+
+/// What belongs to a line is where the line is now.
+#[test]
+fn the_numbers_and_the_small_windows_follow_the_lines() {
+    let fake = Fake::with_files(&[("a.py", "one\ntwo\nthree\nfour\n")]);
+    let mut screen = fake.open(&empty_folder("text-size"));
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    let [start, end] = [0, 5].map(|utf16| text::Point { line: 2, utf16 });
+    let (severity, message, source) = (Severity::Error, "wrong".into(), "ty".into());
+    let items = vec![Diagnostic { start, end, severity, message, source, code: None }];
+    fake.say(Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: None, items }, &mut screen);
+    (0..19).for_each(|_| _ = screen.press("alt->"));
+    let text = screen.cx.debug_bounds("text").unwrap().origin;
+    // The middle of a letter. The line numbers have one digit, and the code begins with the fifth column.
+    let place = |line: f32, column: f32| text + point(px(19.2 * (column + 0.5)), px(54.0 * (line + 0.5)));
+    screen.cx.simulate_click(place(3.0, 1.0), Modifiers::none());
+    assert_eq!(screen.breakpoints(), [3]);
+    screen.cx.simulate_mouse_move(place(2.0, 8.0), None, Modifiers::none());
+    screen.wait(600);
+    assert!(screen.sees("message at its place:wrong"), "the mouse is on the last letter");
+    let window = screen.cx.debug_bounds("popup").unwrap().origin - text;
+    assert!((window.x - px(19.2 * 4.0)).abs() < px(1.0) && window.y == px(54.0 * 3.0), "{window:?}");
 }
 
 #[test]
@@ -359,6 +402,36 @@ fn a_swipe_goes_on_as_it_began() {
     assert_eq!(line_at(&mut screen, 5.0), 40, "it does not scroll");
 }
 
+/// macOS and Windows say when two fingers begin, and macOS says when they are gone. What comes after that has no end in sight, and one
+/// flick must not go to the largest letters.
+#[test]
+fn a_swipe_begins_and_ends_with_the_fingers() {
+    let (_, mut screen) = open_file(&empty_folder("text-size"));
+    let swipe = |screen: &mut Screen, touch_phase, pixels: f32, modifiers| {
+        let position = screen.cx.debug_bounds("text").unwrap().center();
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(pixels)));
+        let event = ScrollEvent { position, delta, modifiers, touch_phase, ..Default::default() };
+        screen.cx.simulate_event(event);
+    };
+    let (none, ctrl) = (Modifiers::none(), Modifiers::control());
+    swipe(&mut screen, TouchPhase::Started, -220.0, none);
+    swipe(&mut screen, TouchPhase::Ended, 0.0, none);
+    swipe(&mut screen, TouchPhase::Moved, -220.0, ctrl); // It rolls on.
+    assert_eq!(shown_size(&mut screen), None);
+    swipe(&mut screen, TouchPhase::Started, 0.0, ctrl);
+    swipe(&mut screen, TouchPhase::Moved, 132.0, ctrl);
+    assert_eq!(shown_size(&mut screen), Some(15));
+    swipe(&mut screen, TouchPhase::Ended, 0.0, ctrl);
+    for _ in 0..10 {
+        swipe(&mut screen, TouchPhase::Moved, 132.0, none);
+        screen.wait(100);
+    }
+    assert_eq!(shown_size(&mut screen), Some(15));
+    swipe(&mut screen, TouchPhase::Started, 220.0, none);
+    assert_eq!(shown_size(&mut screen), Some(15));
+    assert_eq!(line_at(&mut screen, 5.0), 12, "the first and the last one have scrolled");
+}
+
 /// The keys are for the program, but the wheel with Ctrl is not.
 #[test]
 fn a_program_in_a_terminal_hears_of_its_new_room_once() {
@@ -392,26 +465,12 @@ fn the_next_window_has_the_same_size() {
 }
 
 #[test]
-fn a_size_that_cannot_be_costs_nothing_but_the_size() {
-    for (kept, size) in [
-        ("7", 13),
-        ("33", 13),
-        ("8", 8),
-        ("32", 32),
-        ("-1", 13),
-        ("269", 13), // It would be 13 in one byte.
-        ("264", 13),
-        ("20.5", 13),
-        ("1e300", 13),
-        ("\"large\"", 13),
-        ("null", 13),
-        ("{}", 13),
-    ] {
+fn a_size_beyond_the_last_one_counts_as_that() {
+    for (kept, size) in [(-1, 8), (7, 8), (8, 8), (32, 32), (33, 32), (500, 32)] {
         let state_dir = empty_folder("text-size");
-        fs::write(state_dir.join(WINDOW), format!("{{\"text_size\": {kept}, \"panel_width\": 300}}")).unwrap();
+        fs::write(state_dir.join(WINDOW), format!("{{\"text_size\": {kept}}}")).unwrap();
         let (_, mut screen) = open_file(&state_dir);
-        assert_eq!(screen.cx.debug_bounds("panel").unwrap().size.width, px(300.0), "{kept}");
-        let row = (22.0 * f32::from(size as u8) / 13.0).round();
+        let row = (22.0 * size as f32 / 13.0).round();
         assert_eq!(line_at(&mut screen, row * 5.0 - 1.0), 4, "{kept}");
         assert_eq!(line_at(&mut screen, row * 5.0 + 1.0), 5, "{kept}");
     }
@@ -447,6 +506,31 @@ fn of_two_windows_the_one_counts_that_changed_the_size_last() {
     write_until(&mut first, &state_dir, "\"text_size\":21");
     leave(second, &state_dir);
     assert!(kept().contains("\"text_size\":21"), "{}", kept());
+}
+
+/// The one that changed it first writes last, when it is closed.
+#[test]
+fn a_window_that_writes_late_leaves_a_newer_size_alone() {
+    let state_dir = empty_folder("text-size");
+    let [mut first, mut second] = [(); 2].map(|()| open_file(&state_dir).1);
+    turn(&mut first, "text", 1);
+    turn(&mut second, "text", 3);
+    write_until(&mut second, &state_dir, "\"text_size\":16");
+    let kept = || fs::read_to_string(state_dir.join(WINDOW)).unwrap();
+    let before = kept();
+    leave(first, &state_dir);
+    assert_eq!(kept(), before);
+}
+
+/// A time that is still to come would win for years.
+#[test]
+fn a_size_from_a_wrong_clock_can_be_changed() {
+    let state_dir = empty_folder("text-size");
+    let later = "{\"secs_since_epoch\": 9000000000, \"nanos_since_epoch\": 0}";
+    fs::write(state_dir.join(WINDOW), format!("{{\"text_size\": 20, \"text_size_changed\": {later}}}")).unwrap();
+    let (_, mut screen) = open_file(&state_dir);
+    screen.press("alt->");
+    write_until(&mut screen, &state_dir, "\"text_size\":21");
 }
 
 /// The mouse stays where it is while the letters grow under it. Letting go must not select anything else.

@@ -102,6 +102,8 @@ impl Marked {
 /// The left mouse button went down on the lines and is still down. Then the marks follow the mouse.
 struct Drag {
     pointer: Point<Pixels>,
+    /// The letters have another size since the mouse moved and the lines were scrolled. Nobody has marked what is under the mouse now.
+    is_kept: bool,
     /// Scrolls while the mouse is beyond the edge, where no events come if it stays still. It ends with the drag.
     _scrolling: Task<()>,
 }
@@ -253,7 +255,7 @@ impl Differences {
                 }
             }
         });
-        self.drag = Some(Drag { pointer: event.position, _scrolling: scrolling });
+        self.drag = Some(Drag { pointer: event.position, is_kept: false, _scrolling: scrolling });
         self.mark(anchor, place, false, cx);
     }
 
@@ -280,7 +282,8 @@ impl Differences {
     /// Makes the marks reach to the mouse, if its button went down here.
     fn drag_to(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         // Without a drag, nobody asks which letter the mouse is on. And a key can have taken the marks away.
-        if let (Some(drag), Some(marked)) = (self.drag.take(), self.marked)
+        let is_wanted = |drag: &mut Drag| !(drag.is_kept && drag.pointer == pointer);
+        if let (Some(drag), Some(marked)) = (self.drag.take_if(is_wanted), self.marked)
             && let Some(place) = self.place_at(pointer)
         {
             self.drag = Some(Drag { pointer, ..drag });
@@ -291,10 +294,11 @@ impl Differences {
 
     /// Scrolls faster the further the mouse is beyond the edge, as a text does.
     fn scroll_while_dragging(&mut self, cx: &mut Context<Self>) {
-        let Some(drag) = &self.drag else { return };
+        let Some(drag) = &mut self.drag else { return };
         let base = self.scroll.0.borrow().base_handle.clone();
         // The numbers of the lines are inside. A press on one of them is no drag beyond an edge.
         let (pointer, beyond) = (drag.pointer, beyond(drag.pointer, base.bounds()));
+        drag.is_kept &= beyond == Point::default();
         if beyond.x != px(0.0) {
             self.scroll_sideways(beyond.x / self.column, cx); // This measures every line.
         }
@@ -379,11 +383,14 @@ impl Differences {
         }
         let list = self.scroll.0.borrow().base_handle.clone();
         let chosen = self.row * self.chosen as f32 + list.offset().y;
-        keep_place(&list, row / self.row, cx);
+        keep_place(&list, &self.focus, row / self.row, cx);
         if (px(0.0)..list.bounds().size.height).contains(&chosen) {
             self.scroll.scroll_to_item(self.chosen, ScrollStrategy::Nearest);
         }
         self.row = row;
+        if let Some(drag) = &mut self.drag {
+            drag.is_kept = true;
+        }
     }
 
     fn page(&self) -> usize {
@@ -450,6 +457,9 @@ impl Differences {
     }
 
     fn scrolled(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.drag {
+            drag.is_kept = false;
+        }
         // The list scrolls up and down by itself.
         let x = event.delta.pixel_delta(self.row).x;
         if x != px(0.0) {
@@ -515,7 +525,7 @@ impl Render for Differences {
             .child(uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll))
             .child(follow_mouse(cx.entity()))
             .relative()
-            .child(size_wheel());
+            .child(size_wheel(self.focus.clone()));
         self.listen(view.child(list), cx)
     }
 }

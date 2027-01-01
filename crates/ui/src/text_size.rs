@@ -5,12 +5,11 @@
 
 use crate::keys::{LargerText, NormalText, SmallerText};
 use gpui::{
-    App, Bounds, Div, Global, InteractiveElement, Modifiers, OperatingSystem, Pixels, Point, ScrollDelta, ScrollEvent,
-    ScrollHandle, Styled, Task, div, point, px,
+    App, Div, FocusHandle, Global, InteractiveElement, Modifiers, OperatingSystem, Pixels, ScrollDelta, ScrollEvent,
+    ScrollHandle, Styled, Task, TouchPhase, div, point, px,
 };
-use serde::{Deserialize, Deserializer};
 use std::ops::RangeInclusive;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const NORMAL: i32 = 13;
 const POSSIBLE: RangeInclusive<i32> = 8..=32;
@@ -32,24 +31,43 @@ const SHOWN: Duration = Duration::from_millis(1800);
 
 struct TextSize {
     size: i32,
-    /// Where the mouse was if the last step came from its wheel.
-    pointer: Option<Point<Pixels>>,
+    /// When the user changed it for the last time, in whichever window.
+    changed: Option<SystemTime>,
+    /// If the last step came from the wheel, the view that the mouse was over, and how far down in the window it was.
+    pointer: Option<(FocusHandle, Pixels)>,
     /// The part of a step that the wheel has turned.
     turned: f32,
-    /// Whether the last swipe changes the size, and when it was last heard of.
-    swipe: Option<(bool, Instant)>,
+    swipe: Option<Swipe>,
     is_settling: bool,
     is_shown: bool,
     /// Ends both.
     waiting: Task<()>,
 }
 
+/// The last movement of two fingers on a touchpad. It stays what it began as. macOS and Windows let it roll on after the fingers are
+/// gone, and Ctrl can be pressed for something else or let go by then.
+#[derive(Clone, Copy)]
+struct Swipe {
+    is_for_size: bool,
+    /// Only macOS says it at once. On Windows, a swipe ends when it has come to rest.
+    are_fingers_gone: bool,
+    last: Instant,
+}
+
 impl Global for TextSize {}
 
 impl Default for TextSize {
     fn default() -> Self {
-        let waiting = Task::ready(());
-        Self { size: NORMAL, pointer: None, turned: 0.0, swipe: None, is_settling: false, is_shown: false, waiting }
+        Self {
+            size: NORMAL,
+            changed: None,
+            pointer: None,
+            turned: 0.0,
+            swipe: None,
+            is_settling: false,
+            is_shown: false,
+            waiting: Task::ready(()),
+        }
     }
 }
 
@@ -58,9 +76,19 @@ pub(crate) fn text_size(cx: &App) -> i32 {
     cx.try_global::<TextSize>().map_or(NORMAL, |text| text.size)
 }
 
-/// Starts with the size that the last window has left.
-pub(crate) fn set_text_size(size: i32, cx: &mut App) {
-    cx.default_global::<TextSize>().size = size;
+/// The size, and when the user changed it for the last time.
+pub(crate) fn chosen_size(cx: &App) -> (i32, Option<SystemTime>) {
+    (text_size(cx), cx.try_global::<TextSize>().and_then(|text| text.changed))
+}
+
+/// Starts with what the last window has left.
+pub(crate) fn set_text_size((size, changed): (i32, Option<SystemTime>), cx: &mut App) {
+    let text = cx.default_global::<TextSize>();
+    (text.size, text.changed) = (possible(size), changed);
+}
+
+fn possible(size: i32) -> i32 {
+    size.clamp(*POSSIBLE.start(), *POSSIBLE.end())
 }
 
 /// How long something is now that has this length beside letters of the normal size.
@@ -78,12 +106,6 @@ pub(crate) fn size_news(cx: &App) -> Option<String> {
     cx.try_global::<TextSize>().filter(|text| text.is_shown).map(|text| format!("Text size {}", text.size))
 }
 
-/// Reads the size from a file. Whatever is no possible size counts as the normal one, so that it does not cost the rest of the file.
-pub(crate) fn possible_size<'file, D: Deserializer<'file>>(file: D) -> Result<i32, D::Error> {
-    let size = serde_json::Value::deserialize(file)?.as_i64().and_then(|size| size.try_into().ok());
-    Ok(size.filter(|size| POSSIBLE.contains(size)).unwrap_or(NORMAL))
-}
-
 /// Listens for the keys, wherever in the program they are pressed.
 pub(crate) fn listen_for_keys(cx: &mut App) {
     cx.on_action(|_: &LargerText, cx| change(None, |size| size + 1, cx));
@@ -91,7 +113,7 @@ pub(crate) fn listen_for_keys(cx: &mut App) {
     cx.on_action(|_: &NormalText, cx| change(None, |_| NORMAL, cx));
 }
 
-fn change(pointer: Option<Point<Pixels>>, next: impl FnOnce(i32) -> i32, cx: &mut App) {
+fn change(pointer: Option<(FocusHandle, Pixels)>, next: impl FnOnce(i32) -> i32, cx: &mut App) {
     let waiting = cx.spawn(async move |cx| {
         cx.background_executor().timer(SETTLED).await;
         cx.update(|cx| {
@@ -105,37 +127,44 @@ fn change(pointer: Option<Point<Pixels>>, next: impl FnOnce(i32) -> i32, cx: &mu
         });
     });
     let text = cx.default_global::<TextSize>();
-    text.size = next(text.size).clamp(*POSSIBLE.start(), *POSSIBLE.end());
+    (text.size, text.changed) = (possible(next(text.size)), Some(SystemTime::now()));
     text.pointer = pointer;
     (text.is_settling, text.is_shown, text.waiting) = (true, true, waiting);
     cx.refresh_windows();
 }
 
-/// Lies over a text, and takes the wheel while Ctrl is held. It must be the last child, which hears of the wheel first.
-pub(crate) fn size_wheel() -> Div {
-    div().absolute().inset_0().on_scroll(|event, _, cx| {
-        if is_for_size(event, cx) {
+/// Lies over the text of a view, and takes the wheel while Ctrl is held. It must be the last child, which hears of the wheel first.
+pub(crate) fn size_wheel(view: FocusHandle) -> Div {
+    div().absolute().inset_0().on_scroll(move |event, _, cx| {
+        let has_ctrl = event.modifiers == Modifiers::control();
+        let (is_for_size, rolls_on) = if event.delta.precise() {
+            let swipe = go_on(event, has_ctrl, cx);
+            (swipe.is_for_size, swipe.are_fingers_gone)
+        } else {
+            (has_ctrl, false)
+        };
+        if is_for_size {
             cx.stop_propagation();
-            turn(event, cx);
+            if !rolls_on {
+                turn(event, &view, cx);
+            }
         }
     })
 }
 
-/// A swipe stays what it began as. macOS and Windows let it roll on after the fingers are gone, and Ctrl can be pressed for
-/// something else or let go by then.
-fn is_for_size(event: &ScrollEvent, cx: &mut App) -> bool {
-    let has_ctrl = event.modifiers == Modifiers::control();
-    if !event.delta.precise() {
-        return has_ctrl;
-    }
-    let now = cx.background_executor().now();
-    let swipe = &mut cx.default_global::<TextSize>().swipe;
-    let is_for_size = swipe.filter(|(_, last)| now - *last < PAUSE).map_or(has_ctrl, |(is_for_size, _)| is_for_size);
-    *swipe = Some((is_for_size, now));
-    is_for_size
+/// Finds out whether a movement belongs to the last swipe or begins a new one. Linux never says that one begins.
+fn go_on(event: &ScrollEvent, has_ctrl: bool, cx: &mut App) -> Swipe {
+    let (now, phase) = (cx.background_executor().now(), event.touch_phase);
+    let last = cx.default_global::<TextSize>().swipe;
+    let last = last.filter(|swipe| phase != TouchPhase::Started && now - swipe.last < PAUSE);
+    let mut swipe = last.unwrap_or(Swipe { is_for_size: has_ctrl, are_fingers_gone: false, last: now });
+    swipe.last = now;
+    swipe.are_fingers_gone |= phase == TouchPhase::Ended;
+    cx.default_global::<TextSize>().swipe = Some(swipe);
+    swipe
 }
 
-fn turn(event: &ScrollEvent, cx: &mut App) {
+fn turn(event: &ScrollEvent, view: &FocusHandle, cx: &mut App) {
     let steps = match (event.delta, cx.platform_info().os) {
         (ScrollDelta::Pixels(delta), _) => delta.y / STEP,
         // One notch is between 0.1 and more than 10 lines there, depending on how fast the wheel turns.
@@ -151,18 +180,19 @@ fn turn(event: &ScrollEvent, cx: &mut App) {
     let whole = (turned * 1.001).trunc();
     text.turned = turned - whole;
     if whole != 0.0 {
-        change(Some(event.position), |size| size.saturating_add(whole as i32), cx);
+        change(Some((view.clone(), event.position.y)), |size| size.saturating_add(whole as i32), cx);
     }
 }
 
-/// How far below the upper end of a text the place is that must not move when the size changes: the mouse, or else the upper end itself.
-pub(crate) fn fixed_place(area: Bounds<Pixels>, cx: &App) -> Pixels {
-    let pointer = cx.try_global::<TextSize>().and_then(|text| text.pointer).filter(|pointer| area.contains(pointer));
-    pointer.map_or(px(0.0), |pointer| pointer.y - area.top())
+/// How far below its upper end a view has the place that must not move when the size changes. That is where the mouse turned the wheel, or
+/// else the upper end itself, also if the mouse was over another view.
+pub(crate) fn fixed_place(view: &FocusHandle, top: Pixels, cx: &App) -> Pixels {
+    let pointer = cx.try_global::<TextSize>().and_then(|text| text.pointer.as_ref());
+    pointer.filter(|(over, _)| over == view).map_or(px(0.0), |(_, y)| *y - top)
 }
 
 /// Scrolls a list whose rows are higher or lower now, so that this place in it does not move.
-pub(crate) fn keep_place(list: &ScrollHandle, growth: f32, cx: &App) {
-    let (fixed, offset) = (fixed_place(list.bounds(), cx), list.offset());
+pub(crate) fn keep_place(list: &ScrollHandle, view: &FocusHandle, growth: f32, cx: &App) {
+    let (fixed, offset) = (fixed_place(view, list.bounds().top(), cx), list.offset());
     list.set_offset(point(offset.x, fixed - (fixed - offset.y) * growth));
 }

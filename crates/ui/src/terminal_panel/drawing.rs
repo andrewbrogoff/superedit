@@ -79,7 +79,7 @@ impl Workspace {
             .text_size(sized(px(13.0), cx))
             .line_height(sized(ROW, cx))
             .child(cells.size_full())
-            .child(size_wheel())
+            .child(size_wheel(self.terminals.focus.clone()))
     }
 
     /// Tells the terminal in front how many whole cells there is room for.

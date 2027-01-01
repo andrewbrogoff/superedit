@@ -158,7 +158,7 @@ What the next start finds again:
 - This is written when the folder opens, every two seconds if it has changed, and when the window closes. If that fails, one line says so, and everything else works.
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
-  Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone.
+  Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone, and so does one that writes later what was changed earlier.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:
@@ -483,9 +483,11 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 The size of the letters goes from 8 to 32, for all code, differences, terminals and what programs print. Their lines grow with them. Panels, tabs and fields stay as they are, also the message of a commit.
 The status bar shows the new size for two seconds. For the keys, the line at the top stays there, and for the wheel the line under the mouse does. The caret stays in view if it was.
 One notch of the wheel is one size. On a touchpad it is 66 pixels, and slow movements add up. A swipe stays what it began as: one that scrolls does not change the size if Ctrl is pressed before it has come to rest.
+On a Mac, only the fingers count for the size, and not how far a swipe rolls on without them. Known limit: Windows does not say when the fingers are gone, so a fast flick there goes further.
+While the mouse selects something, another size changes nothing about that until the mouse moves or the text scrolls.
 Known limit: if Windows is set to scroll one or two lines for each notch, a size takes three or two notches.
 A long line in the output of a hook that is wrapped can move a little. In a terminal, the wheel changes the size but the three keys go to its program, because editors that run there use them.
-That program hears how many rows and columns there are 0.2 seconds after the last change. A size in the file that is none of these counts as 13.
+That program hears how many rows and columns there are 0.2 seconds after the last change. A smaller or larger number in the file counts as 8 or 32.
 
 ## Pull requests
 

@@ -22,6 +22,8 @@ pub(crate) struct Drag {
     /// One click selects by character, two by word, and more by line.
     clicks: usize,
     pointer: Point<Pixels>,
+    /// The letters have another size since the mouse moved and the text was scrolled. Nobody has selected what is under the mouse now.
+    is_kept: bool,
     /// Scrolls while the mouse is beyond the edge, where no events come if it stays still. It ends with the drag.
     _scrolling: Task<()>,
 }
@@ -77,7 +79,7 @@ impl Editor {
             }
         });
         let (clicks, pointer) = (event.click_count, event.position);
-        self.drag = Some(Drag { others, origin, clicks, pointer, _scrolling: scrolling });
+        self.drag = Some(Drag { others, origin, clicks, pointer, is_kept: false, _scrolling: scrolling });
         self.drag_to(event.position, cx);
     }
 
@@ -95,7 +97,8 @@ impl Editor {
 
     /// Makes the selection reach to the mouse.
     fn drag_to(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(mut drag) = self.drag.take() else { return };
+        let is_wanted = |drag: &mut Drag| !(drag.is_kept && drag.pointer == pointer);
+        let Some(mut drag) = self.drag.take_if(is_wanted) else { return };
         drag.pointer = pointer;
         let unit = self.unit_at(pointer, drag.clicks);
         let selection = if unit.start < drag.origin.start {
@@ -111,6 +114,13 @@ impl Editor {
         let reached = |other: &Selection| range_of(other).end >= selection.head;
         self.lead = self.document.selections().iter().position(reached).unwrap_or(0);
         self.drag = Some(drag);
+    }
+
+    /// Must be called when the letters get another size.
+    pub(crate) fn keep_selection(&mut self) {
+        if let Some(drag) = &mut self.drag {
+            drag.is_kept = true;
+        }
     }
 
     /// Scrolls faster the further the mouse is beyond the edge.
@@ -134,6 +144,9 @@ impl Editor {
 
     /// Scrolls by a distance. The next drawing makes sure that it does not go past the end of the text.
     fn scroll_by(&mut self, x: Pixels, y: Pixels) {
+        if let Some(drag) = &mut self.drag {
+            drag.is_kept = false;
+        }
         self.left += f64::from(x);
         self.top = self.below(self.top, f64::from(y / self.screen.line_height));
     }
