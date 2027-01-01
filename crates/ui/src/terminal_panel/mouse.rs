@@ -8,11 +8,17 @@ use crate::mouse::{SCROLL_INTERVAL, beyond};
 use crate::terminal::{Picture, Screen, Scroll, TermMode};
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClipboardItem, Context, Entity, Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, Task, Window, px,
+    App, ClipboardItem, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window, px,
 };
 use std::mem::replace;
 use std::sync::Arc;
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct PendingPrimary(Option<Task<()>>);
+#[cfg(target_os = "linux")]
+impl gpui::Global for PendingPrimary {}
 
 /// The left button is down.
 pub(crate) struct Drag {
@@ -124,7 +130,7 @@ impl Workspace {
         rows as i32
     }
 
-    pub(super) fn turn_wheel_in_terminal(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn turn_wheel_in_terminal(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
         let rows = event.delta.pixel_delta(drawing::ROW).y / drawing::ROW;
         let Some(tab) = self.front() else { return };
         let (id, mode) = (tab.id, tab.terminal.mode());
@@ -140,7 +146,7 @@ impl Workspace {
         if whole != 0 {
             let start = if mode.contains(TermMode::APP_CURSOR) { 'O' } else { '[' };
             let letter = if whole.is_positive() { 'A' } else { 'B' };
-            self.type_in_terminal(id, format!("\x1b{start}{letter}").repeat(whole.unsigned_abs() as usize), cx);
+            self.send_terminal_input(id, format!("\x1b{start}{letter}").repeat(whole.unsigned_abs() as usize));
         }
     }
 
@@ -184,7 +190,7 @@ impl Workspace {
         if let Some(Drag { held: Held::Text, .. }) = self.terminals.drag.take() {
             #[cfg(target_os = "linux")]
             {
-                self.terminals.primary = self.take_selected_text(cx, App::write_to_primary);
+                cx.default_global::<PendingPrimary>().0 = self.take_selected_text(cx, App::write_to_primary);
             }
         }
     }
@@ -200,7 +206,7 @@ impl Workspace {
 pub(super) fn follow_mouse(workspace: &Entity<Workspace>, picture: Arc<Picture>, window: &mut Window) {
     let on_move = workspace.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-        if phase.bubble() {
+        if phase.bubble() && matches!(event.pressed_button, None | Some(MouseButton::Left)) {
             on_move.update(cx, |workspace, _| {
                 if !event.dragging() {
                     workspace.terminals.drag = None; // The button may have been released where this window could not see it.
@@ -210,8 +216,8 @@ pub(super) fn follow_mouse(workspace: &Entity<Workspace>, picture: Arc<Picture>,
         }
     });
     let on_release = workspace.clone();
-    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-        if phase.bubble() {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        if phase.bubble() && event.button == MouseButton::Left {
             on_release.update(cx, |workspace, cx| workspace.release_mouse_in_terminal(cx));
         }
     });

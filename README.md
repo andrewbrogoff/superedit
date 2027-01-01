@@ -57,8 +57,9 @@ cargo test --workspace    # run the tests; some open a window for a moment
 | How each part is built, and why | [docs/design.md](docs/design.md) |
 | How it looks, and all shortcuts | [docs/look.md](docs/look.md) |
 
-A change is a small pull request, for one crate if possible. It is tested on Linux and Windows, its new tests are tried on code that was broken on purpose,
-and several AI models and CodeRabbit review it.
+A change is a small pull request, for one crate if possible. Full tests run on Linux and Windows, and several AI models and CodeRabbit review it.
+CI samples up to six mutations per shard before merge and runs the full mutation sweep for every change pushed to `main`. The sweep reports surviving
+mutations in the push run, where they can be fixed without holding up every pull request.
 
 ## Trying a package
 
