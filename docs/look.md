@@ -402,7 +402,7 @@ Rules for all of it:
   folder by folder, so new rows only come at the end and the chosen row stays where it is. A line shows at most 250 characters around the match,
   and in a narrow window it starts shortly before the match. Down goes from a field to the first line of the list and Up at its top goes back. Enter or a click opens the file
   with the caret at the match. Escape goes back to the text and leaves the panel open.
-- The head says "Searching… 12 lines in 3 files", then "214 lines in 37 files" or "No file has this text. Ignored files are not searched."
+- The head says "Searching… 12 lines in 3 files", then "214 lines in 37 files" or "No matches in the files searched. Ignored files are not searched."
   The list ends at 10,000 lines or 4 MiB of lines and paths, and the head says to narrow the search as soon as it is full. Files that are larger than 8 MiB,
   are not text in UTF-8 or cannot be read are left out and counted: "3 files were not searched", with the reasons when the mouse rests there.
   Folders that may not be opened, or whose rules for Git are too long, are counted by themselves, unless "Only in" leaves them out: "2 folders were not read".

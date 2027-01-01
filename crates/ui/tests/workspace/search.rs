@@ -211,7 +211,7 @@ fn a_late_line_of_an_older_search_changes_nothing() {
     assert!(screen.sees("found:a.rs:2:two:let two = one();"));
     fake.respond(third, all_searched());
     screen.cx.run_until_parked();
-    says(&mut screen, "No file has this text. Ignored files are not searched.");
+    says(&mut screen, "No matches in the files searched. Ignored files are not searched.");
     assert!(!screen.sees("found:a.rs:2:two:let two = one();"));
 }
 
@@ -386,12 +386,13 @@ fn the_head_says_what_became_of_the_search() {
     };
     screen.press("ctrl-shift-f").type_text("(a");
     answer(&mut screen, all_searched());
-    says(&mut screen, "No file has this text. Ignored files are not searched.");
+    says(&mut screen, "No matches in the files searched. Ignored files are not searched.");
     assert!(!screen.sees("button:Search again") && !screen.sees("unread:0 folders were not read"));
     assert!(!screen.sees("left out:0 files were not searched:"));
 
     let left_out = vec![("larger than 8 MiB".into(), 2), ("not text in UTF-8".into(), 1)];
     answer(&mut screen, Ok(Response::Searched { left_out, unread: 2, more: false }));
+    says(&mut screen, "No matches in the files searched. Ignored files are not searched.");
     assert!(screen.sees("left out:3 files were not searched:2 larger than 8 MiB, 1 not text in UTF-8"));
     assert!(screen.sees("unread:2 folders were not read"));
     let left_out = vec![("could not be read".into(), 1)];
@@ -485,6 +486,27 @@ fn search_again_is_offered_when_a_file_of_the_list_has_changed() {
     assert!(!screen.sees("●:a.rs") && !changed(&mut screen));
     screen.press("ctrl-f4");
     assert!(!screen.sees("front:a.rs") && !changed(&mut screen), "its file is as the tab was");
+}
+
+#[test]
+fn saving_unsaved_matches_under_another_name_marks_the_old_results() {
+    let (fake, mut screen) = open();
+    screen.type_text("needle").press("ctrl-shift-f").type_text("needle").press("enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.send(Event::Found { id, files: vec![file("a.rs", Vec::new())] });
+    fake.respond(id, all_searched());
+    screen.cx.run_until_parked();
+    says(&mut screen, "1 line in 1 file");
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.press("escape ctrl-s");
+    fake.work(&mut screen);
+    fake.state().save_failure = None;
+    screen.click("button:Save as");
+    assert!(!screen.sees("files have changed"));
+    screen.cx.simulate_new_path_selection(|_| Some(path("saved.rs").into()));
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").as_deref(), Some(CODE));
+    assert!(screen.sees("front:saved.rs") && screen.sees("files have changed"));
 }
 
 #[test]

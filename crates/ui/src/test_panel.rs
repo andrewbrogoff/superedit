@@ -275,7 +275,7 @@ impl Workspace {
             let mut names = match results.test(self.test_panel.chosen) {
                 Some(test) => vec![test.name.clone()],
                 None if results.is_whole()
-                    && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget(_)) =>
+                    && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget { .. }) =>
                 {
                     Vec::new()
                 }
@@ -284,9 +284,9 @@ impl Workspace {
             // A custom harness reports the target itself as "All of it", without a test name.
             names.retain(|name| !name.is_empty());
             if names.is_empty() {
-                return Some(TestScope::CargoTarget(target).into());
+                return Some(TestScope::CargoTarget { group: target, features: tests.features.clone() }.into());
             }
-            return Some(TestScope::Cargo { group: target, names }.into());
+            return Some(TestScope::Cargo { group: target, names, features: tests.features.clone() }.into());
         }
         if results.unknown_caller || group.is_helper() {
             return Some(tests.selected.clone()); // The source can be a helper that registers nothing on its own.

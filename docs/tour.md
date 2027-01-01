@@ -753,7 +753,7 @@ The tests take the place of a debugged program, in the window and in the backend
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
    summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
-   For a selection, [`cargo_selection`](../crates/backend/src/test_run.rs) checks target and test names and builds the exact filters. Only then may libtest report filtered tests. `selected` checks the whole
+   For a selection, [`cargo_selection`](../crates/backend/src/test_run.rs) checks target and test names and builds the exact filters. The window keeps the chosen tests’ Cargo features from rust-analyzer for the run and any reruns. Only then may libtest report filtered tests. `selected` checks the whole
    exit status before keeping the chosen target's results and `test_run` tells how many of the requested names went missing.
    “All of it” for a harness that gave no names reruns the target. For a partial group with names, the window sends just those names.
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)

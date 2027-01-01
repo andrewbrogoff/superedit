@@ -164,15 +164,31 @@ fn rust_tests(answer: Value, source: &Source) -> Result<Response, Refusal> {
         // A dependency with the same name makes rust-analyzer give the package ID.
         let package = string(&cargo[2])?;
         let package = protocol::cargo_package(&package).unwrap_or(&package);
-        let target = match cargo[3].as_str() {
-            Some("--lib") => "lib".into(),
-            Some(kind @ ("--bin" | "--test" | "--example")) => format!("{} {}", &kind[2..], string(&cargo[4])?),
+        let (target, first_option) = match cargo[3].as_str() {
+            Some("--lib") => ("lib".into(), 4),
+            Some(kind @ ("--bin" | "--test" | "--example")) => (format!("{} {}", &kind[2..], string(&cargo[4])?), 5),
             _ => continue,
         };
         let Some(range) = parse::<message::Range>(location["targetSelectionRange"].clone())? else { continue };
         let at = range.start.into();
         let name = string(&args["executableArgs"][0])?;
-        tests.push(protocol::RustTest { group: format!("{package} · {target}"), name, at });
+        let mut features = Vec::new();
+        let mut extra = cargo.as_array().unwrap().iter().skip(first_option);
+        while let Some(arg) = extra.next() {
+            if arg == "--" {
+                break;
+            }
+            if arg == "--features" {
+                let value = extra
+                    .next()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| failed("rust-analyzer gave no Cargo feature.".into()))?;
+                features.push(value.to_owned());
+            } else if let Some(value) = arg.as_str().and_then(|s| s.strip_prefix("--features=")) {
+                features.push(value.to_owned());
+            }
+        }
+        tests.push(protocol::RustTest { features, group: format!("{package} · {target}"), name, at });
     }
     check_points(&source.text, tests.iter().map(|test| test.at))?;
     tests.sort_by_key(|test| test.at);

@@ -32,10 +32,14 @@ fn discover(interface: &mut Interface, path: &Path) -> Vec<RustTest> {
 }
 
 fn run(interface: &mut Interface, group: &str, names: &[&str], exit: i32) -> Vec<TestNews> {
+    run_with(interface, group, names, exit, vec![])
+}
+
+fn run_with(interface: &mut Interface, group: &str, names: &[&str], exit: i32, features: Vec<String>) -> Vec<TestNews> {
     let scope = if names.is_empty() {
-        TestScope::CargoTarget(group.into())
+        TestScope::CargoTarget { group: group.into(), features: vec![] }
     } else {
-        TestScope::Cargo { group: group.into(), names: names.iter().map(|s| s.to_string()).collect() }
+        TestScope::Cargo { features, group: group.into(), names: names.iter().map(|s| s.to_string()).collect() }
     };
     let response = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, scope))).unwrap();
     let Response::TestsStarted { command } = response else { panic!() };
@@ -61,11 +65,24 @@ fn run(interface: &mut Interface, group: &str, names: &[&str], exit: i32) -> Vec
 fn windows_counts_utf16_units_and_a_separator_for_each_test() {
     let group = "shop · lib";
     let mut names = ["🦀".repeat(15_998), "ab".into()];
-    assert!(backend::cargo_selection(group, Some(&names), true).is_ok());
+    assert!(backend::cargo_selection(group, Some(&names), &[], true).is_ok());
+    assert!(backend::cargo_selection(group, Some(&names), &["prices".into()], true).is_err());
     names[1].push('c');
-    let error = backend::cargo_selection(group, Some(&names), true).unwrap_err();
+    let error = backend::cargo_selection(group, Some(&names), &[], true).unwrap_err();
     assert!(matches!(error, protocol::Failure::Failed(why) if why.contains("too long for one command")));
-    assert!(backend::cargo_selection(group, Some(&names), false).is_ok());
+    assert!(backend::cargo_selection(group, Some(&names), &[], false).is_ok());
+}
+
+#[test]
+fn features_belong_to_cargo_and_never_to_the_test_binary() {
+    let select = |value: &str| backend::cargo_selection("shop · lib", Some(&["total".into()]), &[value.into()], false);
+    for value in [" ", "price\n", "a\0b"] {
+        assert!(select(value).is_err());
+    }
+    assert_eq!(
+        select("prices,tax shop/extra").unwrap(),
+        ["--lib", "--features=shop/prices", "--features=shop/tax", "--features=shop/extra", "--", "--exact", "total"]
+    );
 }
 
 #[test]
@@ -74,13 +91,17 @@ fn only_the_chosen_target_counts() {
     let folder = directory.path();
     for (path, contents) in [
         ("Cargo.toml", "[workspace]\nmembers=['shop','other']\nresolver='3'"),
-        ("other/Cargo.toml", "[package]\nname='other'\nedition='2024'"),
-        ("other/src/lib.rs", "#[test] fn same() { panic!() }"),
+        ("other/Cargo.toml", "[package]\nname='other'\nedition='2024'\n[features]\nprices=[]"),
+        (
+            "other/src/lib.rs",
+            "#[cfg(feature=\"prices\")] compile_error!(\"wrong member\"); #[test] fn same() { panic!() }",
+        ),
         ("other/tests/own.rs", "#[test] fn one() {}"),
         (
             "shop/Cargo.toml",
-            "[package]\nname='shop'\nedition='2024'\n[lib]\nname='prices'\n[[test]]\nname='own'\nharness=false",
+            "[package]\nname='shop'\nedition='2024'\n[lib]\nname='prices'\n[[test]]\nname='own'\nharness=false\n[features]\nprices=[]\n[[test]]\nname='gated'\nrequired-features=['prices']",
         ),
+        ("shop/tests/gated.rs", "#[test] fn sale() {}"),
         ("shop/tests/own.rs", "fn main() {println!(\"custom harness\")}"),
         ("shop/src/lib.rs", "#[test] fn same() {}\n#[path=\"tax.rs\"] mod rate;\n#[test] fn wrong(){ panic!() }"),
         ("shop/src/tax.rs", "#[test] fn r#try() {}\n#[test] fn été() {}"),
@@ -98,6 +119,7 @@ fn only_the_chosen_target_counts() {
     let (mut interface, end) = Interface::with_backend();
     interface.open(folder, true);
     for (path, group, names) in [
+        ("shop/tests/gated.rs", "shop · test gated", &["sale"][..]),
         ("shop/src/lib.rs", "shop · lib", &["same", "wrong"][..]),
         ("shop/src/tax.rs", "shop · lib", &["rate::r#try", "rate::été"]),
         ("shop/tests/cart/orders.rs", "shop · test cart", &["orders::one"]),
@@ -112,15 +134,16 @@ fn only_the_chosen_target_counts() {
             continue;
         }
         let names = if names[0] == "same" { &names[..1] } else { names };
-        let news = run(&mut interface, group, names, if names[0] == "same" { 101 } else { 0 });
+        let news =
+            run_with(&mut interface, group, names, if names[0] == "same" { 101 } else { 0 }, tests[0].features.clone());
         assert_eq!(news.last(), Some(&TestNews::End), "{path}: {news:?}");
         let found: Vec<_> =
             news.iter().filter_map(|n| if let TestNews::Result(t) = n { Some(t) } else { None }).collect();
-        assert_eq!(found.len(), names.len(), "{news:?}");
+        let mut reported: Vec<_> = found.iter().map(|test| test.name.as_str()).collect();
+        reported.sort_unstable();
+        assert_eq!(reported, names, "{path}: {news:?}");
         assert!(
-            found.iter().all(|t| t.outcome == TestOutcome::Passed
-                && protocol::cargo_group(&t.group) == group
-                && names.contains(&t.name.as_str())),
+            found.iter().all(|t| t.outcome == TestOutcome::Passed && protocol::cargo_group(&t.group) == group),
             "{news:?}"
         );
     }
@@ -147,12 +170,12 @@ fn only_the_chosen_target_counts() {
         ("shop · doc shop", "doc"),
         ("shop · lib", ""),
     ] {
-        let scope = TestScope::Cargo { group: group.into(), names: vec![name.into()] };
+        let scope = TestScope::Cargo { features: vec![], group: group.into(), names: vec![name.into()] };
         assert!(interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, scope))).is_err());
     }
     #[cfg(any(target_os = "linux", windows))]
     {
-        let long = TestScope::Cargo { group: "shop · lib".into(), names: vec!["a".repeat(1 << 20)] };
+        let long = TestScope::Cargo { features: vec![], group: "shop · lib".into(), names: vec!["a".repeat(1 << 20)] };
         let reason = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, long))).unwrap_err();
         assert!(
             matches!(reason, protocol::Failure::Failed(ref why) if why.contains("too long for one command")),
@@ -160,7 +183,7 @@ fn only_the_chosen_target_counts() {
         );
     }
     // Cargo accepts this literal selector even on toolchains that reject the resulting crate name.
-    let dotted = TestScope::CargoTarget("shop · test v1.2".into());
+    let dotted = TestScope::CargoTarget { group: "shop · test v1.2".into(), features: vec![] };
     let response = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, dotted))).unwrap();
     assert!(matches!(response, Response::TestsStarted{command} if command.ends_with(" --test v1.2")));
     interface.wait_for(|e| matches!(e, Event::DebugEnded { .. }));

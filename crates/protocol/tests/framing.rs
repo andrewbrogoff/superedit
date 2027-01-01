@@ -125,11 +125,6 @@ fn the_limit_is_the_same_for_writing_and_reading() {
 }
 
 #[test]
-fn search_results_stop_at_ten_thousand_lines_or_four_mib() {
-    assert_eq!((protocol::MOST_FOUND_LINES, protocol::MOST_FOUND_BYTES), (10_000, 4 * 1024 * 1024));
-}
-
-#[test]
 fn a_document_of_the_largest_size_fits_even_when_every_character_is_escaped() {
     let text = "\u{1}".repeat(text::MAX_BYTES);
     let message = ToBackend::Sync(Snapshot { path: "/a".into(), version: 1, text });

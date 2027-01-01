@@ -77,7 +77,8 @@ fn bright(interface: &mut Interface, root: &Path) -> Vec<String> {
 
 fn same_in_the_tree() {
     // The usual place for tests is in the repository of superedit.
-    let folder = std::env::temp_dir().join(format!("superedit-ignored-{}", std::process::id()));
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("project");
     let (child, interface) = Home::new("no-repository", "").backend();
     let interface = RefCell::new(interface);
     let check = || {
@@ -87,7 +88,6 @@ fn same_in_the_tree() {
     };
     in_random_projects(&folder, || (), check);
     end(child, interface.into_inner());
-    fs::remove_dir_all(folder).unwrap();
 }
 
 fn same_as_git() {

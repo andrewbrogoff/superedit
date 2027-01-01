@@ -49,7 +49,11 @@ impl Highlighter {
                 if matches!(node.kind(), "mod_item" | "function_item")
                     && let Some(id) = node.child_by_field_name("name")
                 {
-                    let name = start_of(text, id.byte_range());
+                    let name = if id.byte_range().len() <= protocol::LONGEST_CARGO_NAME {
+                        text.slice(id.byte_range()).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
                     let (start, is_test) = attributes(node, text);
                     let kind = if node.kind() == "function_item" {
                         is_test.then_some(Kind::Function)
@@ -59,7 +63,11 @@ impl Highlighter {
                         Some(Kind::Elsewhere(name.clone()))
                     };
                     if let Some(kind) = kind {
-                        let name = modules.last().map_or(name.clone(), |&i| format!("{}::{name}", found[i].name));
+                        let name = match modules.last().map(|&i| &found[i].name) {
+                            None => name,
+                            Some(parent) if parent.is_empty() || name.is_empty() => String::new(),
+                            Some(parent) => format!("{parent}::{name}"),
+                        };
                         if kind == Kind::Module {
                             modules.push(found.len());
                         }
@@ -186,8 +194,11 @@ impl Editor {
         if chosen.iter().any(|case| case.group != group) {
             return Err(": rust-analyzer found more than one target here. Run all tests instead.");
         }
+        let mut features: Vec<_> = chosen.iter().flat_map(|test| test.features.iter().cloned()).collect();
+        features.sort_unstable();
+        features.dedup();
         let names = chosen.into_iter().map(|test| test.name.clone()).collect();
-        Ok(TestScope::Cargo { group, names })
+        Ok(TestScope::Cargo { group, names, features })
     }
 
     pub(super) fn rust_result(
@@ -224,7 +235,7 @@ impl Editor {
             complete &= cases.clone().all(|case| checked.contains(&case.group));
         }
         let all = match &run.selected.scope {
-            TestScope::All | TestScope::CargoTarget(_) => true,
+            TestScope::All | TestScope::CargoTarget { .. } => true,
             TestScope::File(file) => file == path,
             TestScope::Named { path: file, name } => {
                 run.selected.is_module
@@ -316,7 +327,7 @@ impl Workspace {
                 tests.runner == TestRunner::Cargo
                     && matches!(
                         tests.selected.scope,
-                        TestScope::All | TestScope::CargoTarget(_) | TestScope::Cargo { .. }
+                        TestScope::All | TestScope::CargoTarget { .. } | TestScope::Cargo { .. }
                     )
             })
         {

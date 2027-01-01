@@ -506,7 +506,7 @@ impl Workspace {
             State::Searching if panel.are_old => "Searching…".into(),
             State::Searching if !panel.is_full => format!("Searching… {found}"),
             State::Done { more: false, .. } if lines == 0 => {
-                "No file has this text. Ignored files are not searched.".into()
+                "No matches in the files searched. Ignored files are not searched.".into()
             }
             State::Done { more: false, .. } => found,
             // A full list says so at once. The backend goes on, to say at its end what it has left out.

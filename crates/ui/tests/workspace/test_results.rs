@@ -480,7 +480,7 @@ fn running_a_partial_cargo_group_again_keeps_the_same_tests() {
     screen.press(RUN);
     assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), TestScope::All);
     ends(&fake, &mut screen, vec![right.clone()]);
-    let one = TestScope::Cargo { group: "first · lib".into(), names: vec!["right".into()] };
+    let one = TestScope::Cargo { features: vec![], group: "first · lib".into(), names: vec!["right".into()] };
     screen.click("test:right: passed").press(HERE);
     assert_eq!(asked_of(TestRunner::Cargo, &fake, &mut screen), one);
     ends(&fake, &mut screen, vec![right]);
@@ -520,7 +520,13 @@ fn cargo_reruns_an_uncounted_target_from_either_row() {
         let news = of_cargo(group, "", TestOutcome::NotCounted, "");
         run_all(&fake, &mut screen, news.to_vec(), Some(0));
         screen.click(row).click(&format!("button:Run again: {group}"));
-        assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, TestScope::CargoTarget(group.into()))]);
+        assert_eq!(
+            fake.debugging(),
+            [DebugRequest::RunTests(
+                TestRunner::Cargo,
+                TestScope::CargoTarget { group: group.into(), features: vec![] }
+            )]
+        );
     }
 }
 
@@ -532,7 +538,7 @@ fn cargo_keeps_the_listed_names_when_part_of_a_target_was_not_counted() {
     let other = of_cargo(group, "", TestOutcome::NotCounted, "");
     run_all(&fake, &mut screen, [good, other].concat(), Some(0));
     screen.click("test:first · test other: 1 passed, 1 not counted").click(&format!("button:Run again: {group}"));
-    let scope = TestScope::Cargo { group: group.into(), names: vec!["right".into()] };
+    let scope = TestScope::Cargo { features: vec![], group: group.into(), names: vec!["right".into()] };
     assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
 }
 
@@ -542,7 +548,7 @@ fn cargo_reruns_only_the_listed_tests_after_an_incomplete_report() {
     let news = of_cargo("first · lib first", "right", TestOutcome::Passed, "");
     run_all(&fake, &mut screen, news.to_vec(), Some(101));
     screen.click("test:first · lib first: 1 passed");
-    let scope = TestScope::Cargo { group: "first · lib".into(), names: vec!["right".into()] };
+    let scope = TestScope::Cargo { features: vec![], group: "first · lib".into(), names: vec!["right".into()] };
     for (button, exit, note) in [
         ("first · lib first", 0, OTHER_PACKAGES),
         ("right", 101, "note:A test in another package failed. See the output of all the tests."),

@@ -17,6 +17,7 @@ libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 lsp = { path = "../crates/lsp" }
 protocol = { path = "../crates/protocol" }
 serde_json = "1"
+tempfile = "3"
 text = { path = "../crates/text" }
 tree-sitter = "0.27"
 tree-sitter-javascript = "0.25"

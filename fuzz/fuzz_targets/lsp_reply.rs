@@ -41,7 +41,7 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
             &text,
             caret,
             json!([{"kind":"cargo","location":{"targetUri":uri,"targetSelectionRange":range},
-            "args":{"cargoArgs":["test","--package","one","--lib"],"executableArgs":[text,"--exact"]}}]),
+            "args":{"cargoArgs":["test","--package","one","--lib","--features",text],"executableArgs":[text,"--exact"]}}]),
         );
     }
     let edits: Vec<Value> = ranges.clone().map(|range| json!({ "range": range, "newText": text })).collect();

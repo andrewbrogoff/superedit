@@ -77,15 +77,16 @@ impl TestRun {
                 .env("CARGO_TERM_QUIET", "false");
         }
         let cargo = match scope {
-            TestScope::CargoTarget(group) => Some((group.clone(), None)),
-            TestScope::Cargo { group, names } => Some((group.clone(), Some(names.clone()))),
+            TestScope::CargoTarget { group, features } => Some((group.clone(), None, features)),
+            TestScope::Cargo { group, names, features } => Some((group.clone(), Some(names.clone()), features)),
             _ => None,
         };
-        if let Some((group, names)) = &cargo {
-            let selection = cargo_selection(group, names.as_deref(), cfg!(windows))?;
+        if let Some((group, names, features)) = &cargo {
+            let selection = cargo_selection(group, names.as_deref(), features, cfg!(windows))?;
             shown += &format!(" {}", selection.join(" "));
             command.args(selection);
         }
+        let cargo = cargo.map(|(group, names, _)| (group, names));
         if cancelled() {
             return Err(Failure::Stale);
         }
@@ -203,7 +204,7 @@ fn find_runner(
         (runner, scope),
         (_, TestScope::All)
             | (TestRunner::Pytest | TestRunner::Node, TestScope::Named { .. } | TestScope::File(_))
-            | (TestRunner::Cargo, TestScope::Cargo { .. } | TestScope::CargoTarget(_))
+            | (TestRunner::Cargo, TestScope::Cargo { .. } | TestScope::CargoTarget { .. })
     ) {
         return Err(Failure::Failed("the selection does not belong to this test runner".into()));
     }
@@ -235,9 +236,14 @@ fn find_runner(
 }
 
 /// Cargo accepts globs for targets, and libtest reads options even after a name. Accept only literal names.
-pub fn cargo_selection(group: &str, names: Option<&[String]>, windows: bool) -> Result<Vec<String>, Failure> {
+pub fn cargo_selection(
+    group: &str,
+    names: Option<&[String]>,
+    features: &[String],
+    windows: bool,
+) -> Result<Vec<String>, Failure> {
     let invalid = || Failure::Failed("Cargo needs a target and exact test names. Run all tests instead.".into());
-    let (_, target) = group.split_once(" · ").ok_or_else(invalid)?;
+    let (package, target) = group.split_once(" · ").ok_or_else(invalid)?;
     let mut args = match target.split_once(' ') {
         None if target == "lib" => vec!["--lib".into()],
         Some((kind @ ("test" | "bin" | "example"), name))
@@ -249,10 +255,33 @@ pub fn cargo_selection(group: &str, names: Option<&[String]>, windows: bool) -> 
         }
         _ => return Err(invalid()),
     };
-    let Some(names) = names else { return Ok(args) };
-    if windows && names.iter().map(|name| name.encode_utf16().count() + 1).sum::<usize>() > 32_000 {
+    let target_len = args.len();
+    for value in features {
+        if value.contains(char::is_control) {
+            return Err(invalid());
+        }
+        // rust-analyzer uses --package. With --workspace a bare feature would enable it in other packages too.
+        let mut values = value.split([',', ' ']).filter(|name| !name.is_empty()).peekable();
+        if values.peek().is_none() {
+            return Err(invalid());
+        }
+        for name in values {
+            let feature = if name.contains('/') { name.to_owned() } else { format!("{package}/{name}") };
+            args.push(format!("--features={feature}"));
+        }
+    }
+    if windows
+        && names
+            .unwrap_or_default()
+            .iter()
+            .chain(&args[target_len..])
+            .map(|name| name.encode_utf16().count() + 1)
+            .sum::<usize>()
+            > 32_000
+    {
         return Err(Failure::Failed(TOO_LONG.into()));
     }
+    let Some(names) = names else { return Ok(args) };
     if names.is_empty()
         || names
             .iter()
@@ -289,7 +318,7 @@ fn file_and_name<'scope>(
     let (path, name) = match scope {
         TestScope::All => return Ok(None),
         TestScope::File(path) => (path, None),
-        TestScope::Cargo { .. } | TestScope::CargoTarget(_) => unreachable!("checked by find_runner"),
+        TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => unreachable!("checked by find_runner"),
         TestScope::Named { path, name } => (path, Some(name.as_str())),
     };
     let is_below = |inside: &&Path| inside.components().all(|part| matches!(part, Component::Normal(_)));

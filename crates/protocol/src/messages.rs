@@ -956,9 +956,15 @@ pub enum TestRunner {
 /// How many characters of a qualified test name our pytest plugin reports without shortening it.
 pub const LONGEST_PYTEST_NAME: usize = 1000;
 
+/// Most bytes in a test name that the Cargo report reader can match.
+pub const LONGEST_CARGO_NAME: usize = 4 << 10;
+
 /// A test that rust-analyzer can place in a file and name exactly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RustTest {
+    /// Cargo features needed to run this test.
+    #[serde(default)]
+    pub features: Vec<String>,
     /// Package and target, such as `shop · test prices` or `shop · lib`.
     pub group: String,
     /// The full path of the test, including its modules.
@@ -992,11 +998,19 @@ pub enum TestScope {
     /// Those of a file, which is its path.
     File(String),
     /// A whole target from a complete run, or one whose harness gave no test names.
-    CargoTarget(String),
+    CargoTarget {
+        /// The package and target as in [`RustTest::group`].
+        group: String,
+        /// Cargo features from the original run.
+        features: Vec<String>,
+    },
     /// A selection from one Cargo target.
     Cargo {
         /// The package and target as in [`RustTest::group`].
         group: String,
+        /// Cargo features for these tests.
+        #[serde(default)]
+        features: Vec<String>,
         /// Exact names, never a filter that matches other tests too.
         names: Vec<String>,
     },

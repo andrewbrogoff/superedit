@@ -535,13 +535,14 @@ fn many_edits_with_line_endings_take_no_longer_than_few() {
 fn only_exact_tests_in_this_document_give_places_and_names() {
     let item = json!({"kind":"cargo",
         "location":{"targetUri":address(),"targetSelectionRange":range(point(0,3),point(0,6))},
-        "args":{"cargoArgs":["test","--package","shop","--test","basket","--features","optional"],
+        "args":{"cargoArgs":["test","--package","shop","--test","basket","--features","optional","--features=two,three","--release","--","--features","ignored"],
                 "executableArgs":["a::one","--exact","--nocapture"], "overrideCargo":"not cargo"}});
     let tests = |item: Value| read_with(&LanguageAsk::RustTests, point(0, 0), json!([item]), "fn one() {}", OPEN);
     let mut library = item.clone();
     library["args"]["cargoArgs"] = json!(["test", "--package", "path+file:///project#shop@0.1.0", "--lib"]);
     for (answer, group) in [(item.clone(), "shop · test basket"), (library, "shop · lib")] {
-        let test = protocol::RustTest { group: group.into(), name: "a::one".into(), at: point(0, 3) };
+        let features = if group == "shop · lib" { vec![] } else { vec!["optional".into(), "two,three".into()] };
+        let test = protocol::RustTest { features, group: group.into(), name: "a::one".into(), at: point(0, 3) };
         assert_eq!(tests(answer), Ok(Response::RustTests(vec![test])));
     }
     for (pointer, value) in [

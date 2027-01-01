@@ -329,7 +329,13 @@ impl Workspace {
             tests.changed.clear();
             tests.missed_changes = false;
             tests.node_states.clear();
-            DebugRequest::RunTests(tests.runner, selection.unwrap_or_else(|| tests.selected.for_runner()))
+            let scope = selection.unwrap_or_else(|| tests.selected.for_runner());
+            if let protocol::TestScope::Cargo { features, .. } | protocol::TestScope::CargoTarget { features, .. } =
+                &scope
+            {
+                tests.features.clone_from(features);
+            }
+            DebugRequest::RunTests(tests.runner, scope)
         } else {
             started.files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
             self.debugger.started = started;
