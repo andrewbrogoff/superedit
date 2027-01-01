@@ -4,8 +4,9 @@ use crate::buttons::hears;
 use crate::fake::{Fake, Repo, no_repository, path};
 use crate::real::Story;
 use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, point, px};
 use protocol::ChangeKind::Modified;
-use protocol::{Branch, Failure, FileStatus, Response, SwitchTo};
+use protocol::{Branch, DebugRequest, Failure, FileStatus, GitRequest, Request, Response, SwitchTo, ToBackend};
 use std::{fs, path::Path, process::Command};
 
 const NOT_SWITCHED: &str = "output:The branch was not switched";
@@ -52,7 +53,25 @@ fn switches(fake: &Fake, expected: &[SwitchTo]) {
 }
 
 fn answer(switched: bool, said: &str) -> Result<Response, Failure> {
-    Ok(Response::Switched { switched, said: said.into() })
+    Ok(Response::Switched { switched, left_files: false, said: said.into() })
+}
+
+fn left_files(said: &str) -> Result<Response, Failure> {
+    Ok(Response::Switched { switched: false, left_files: true, said: said.into() })
+}
+
+/// Opens this file, chooses `fix-login`, and Git takes its time.
+fn begin_switch_with(name: &str) -> (Fake, Screen) {
+    let (fake, mut screen) = open();
+    fake.write(name, Some("a"));
+    fake.settle(&mut screen);
+    screen.double_click(&format!("tree:{name}"));
+    fake.settle(&mut screen);
+    screen.press("ctrl-~");
+    fake.settle(&mut screen);
+    fake.state().git_waits = true;
+    screen.press("down down enter");
+    (fake, screen)
 }
 
 /// Chooses `fix-login`, and Git takes its time.
@@ -208,8 +227,18 @@ fn a_switch_that_hangs_can_be_stopped() {
     assert!(fake.is_told_to_stop());
     assert!(screen.sees("work:Stopping the switch…") && !screen.sees("button:Stop the switch"));
     fake.end_switch(answer(false, ""), &mut screen);
-    assert!(screen.sees("output:The switch was stopped. Some files may be those of the other branch already"));
+    assert!(screen.sees("output:The switch was stopped"));
     assert!(screen.sees("output says:Nothing was printed.") && !screen.sees("work:Stopping the switch…"));
+}
+
+#[test]
+fn a_switch_to_a_new_branch_can_be_stopped_too() {
+    let (fake, mut screen) = list();
+    fake.state().git_waits = true;
+    screen.press("enter").type_text("new").press("enter").wait(2000);
+    screen.click("button:Stop the switch");
+    fake.end_switch(answer(false, ""), &mut screen);
+    assert!(screen.sees("output:The switch was stopped"));
 }
 
 #[test]
@@ -238,14 +267,32 @@ fn a_second_switch_waits_for_the_first() {
     screen.press("enter").type_text("new");
     fake.state().git_waits = true;
     screen.press("enter enter");
-    assert!(screen.sees("news:Git is still switching to another branch."));
+    assert!(screen.sees("news:Git is still busy with a switch."));
     fake.end_switch(answer(true, ""), &mut screen);
     assert!(!screen.sees("picker"));
 }
 
-/// Git would not see a text that reaches the disk after it has looked there.
+/// Our backend answers in turn, so the list does not come before the end of a commit. But nothing else keeps the two apart.
 #[test]
-fn a_switch_waits_for_a_save() {
+fn a_switch_does_not_begin_during_a_commit() {
+    let (fake, mut screen) = open();
+    fake.change_repo(&mut screen, |repo| repo.files[0].staged = Some(Modified));
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter ctrl-~");
+    fake.take_messages();
+    let asks = |message: &ToBackend| match message {
+        ToBackend::Request { id, body: Request::Git(GitRequest::Branches) } => Some(*id),
+        _ => None,
+    };
+    let id = fake.state().received.iter().find_map(asks).unwrap();
+    fake.respond(id, Ok(Response::Branches(repo().branches)));
+    screen.wait(0).press("down down enter");
+    assert!(screen.sees("news:Git is still busy with a commit.") && !screen.sees("work:Switching to fix-login… 0 s"));
+}
+
+/// Git waits for it, so there is nothing to ask.
+#[test]
+fn a_text_that_is_being_saved_is_not_asked_about() {
     let (fake, mut screen) = open();
     screen.double_click("tree:a");
     fake.settle(&mut screen);
@@ -255,12 +302,60 @@ fn a_switch_waits_for_a_save() {
     fake.take_messages();
     while fake.do_git_work() {}
     screen.wait(0).press("down down enter");
-    assert!(screen.sees("news:A file is still being saved. Try again."));
+    assert!(screen.sees("work:Switching to fix-login… 0 s"));
+}
+
+/// A filter of the user fails on the way.
+#[test]
+fn it_is_said_if_files_of_the_other_branch_were_left() {
+    let (fake, mut screen) = begin_switch();
+    fake.end_switch(left_files("the filter failed"), &mut screen);
+    assert!(screen.sees("output:The branch was not switched, but some files are those of the other branch already"));
+    assert!(screen.sees("output says:the filter failed"));
+
+    fake.state().git_waits = true;
+    screen.press("ctrl-~");
+    fake.state().git_waits = false;
     fake.settle(&mut screen);
-    screen.press("enter");
+    fake.state().git_waits = true;
+    screen.press("down down enter").wait(2000);
+    screen.click("button:Stop the switch");
+    fake.end_switch(left_files(""), &mut screen);
+    assert!(screen.sees("output:The switch was stopped. Some files are those of the other branch already"));
+}
+
+#[test]
+fn a_screen_reader_hears_why_git_refuses() {
+    let (fake, mut screen) = list();
+    fake.state().repo.as_mut().unwrap().refusal = Some("fatal: no such name".into());
+    screen.press("enter").type_text("a b").press("enter");
     fake.settle(&mut screen);
-    switches(&fake, &[SwitchTo::Local("fix-login".into())]);
-    assert_eq!(fake.read("a").unwrap(), "1a");
+    assert!(hears(&mut screen, "Status").iter().any(|news| news["label"] == "no such name"));
+    screen.press("escape ctrl-~");
+    fake.settle(&mut screen);
+    screen.press("down down enter");
+    fake.settle(&mut screen);
+    assert!(hears(&mut screen, "Document").iter().any(|output| output["value"] == "fatal: no such name"));
+}
+
+#[test]
+fn the_name_of_the_button_does_not_cover_the_list() {
+    let (fake, mut screen) = open();
+    let place = screen.place("branch:main").unwrap();
+    screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+    screen.wait(600);
+    let shown = hears(&mut screen, "Button").iter().any(|button| button["label"] == "Branch: main");
+    assert!(shown && screen.sees(&format!("tooltip:Branch: main ({})", key())));
+    screen.click("branch:main");
+    fake.settle(&mut screen);
+    // The click took it away, and the next movement would bring it back.
+    screen.cx.simulate_mouse_move(place + point(px(1.0), px(0.0)), None, Modifiers::none());
+    screen.wait(1000);
+    assert!(screen.sees("picker") && !screen.sees(&format!("tooltip:Branch: main ({})", key())));
+}
+
+fn key() -> &'static str {
+    "Ctrl+~"
 }
 
 /// The files of the folder count, and a new text that has no place yet does not.
@@ -314,28 +409,46 @@ fn unsaved_text_asks_first_and_stays() {
     assert!(screen.sees("●:a"));
 }
 
-/// Git has looked at the file before, so it would replace the text without a word, or be overwritten by it.
+/// The backend keeps the save until the switch is over. By then the file can be another one.
 #[test]
-fn a_save_waits_until_the_switch_is_over_and_then_asks() {
+fn a_save_during_a_switch_has_the_text_of_that_moment() {
     for theirs in [None, Some("theirs")] {
-        let (fake, mut screen) = open();
-        screen.double_click("tree:a");
-        fake.settle(&mut screen);
-        screen.press("ctrl-~");
-        fake.settle(&mut screen);
-        fake.state().git_waits = true;
-        screen.press("down down enter").type_text("mine ").press("ctrl-s ctrl-s");
-        fake.settle(&mut screen);
-        assert!(fake.saves().is_empty() && fake.read("a").unwrap() == "a");
+        let (fake, mut screen) = begin_switch_with("a");
+        screen.type_text("mine ").press("ctrl-s").type_text("later ");
+        let saves = fake.saves();
+        assert_eq!(saves.iter().map(|(snapshot, _)| &*snapshot.text).collect::<Vec<_>>(), ["mine a"]);
         if let Some(theirs) = theirs {
             fake.write("a", Some(theirs));
-            fake.settle(&mut screen);
         }
         fake.end_switch(answer(true, ""), &mut screen);
         assert_eq!(fake.read("a").unwrap(), theirs.unwrap_or("mine a"));
+        assert_eq!(screen.sees("changed on disk:a") && screen.sees("button:Choose"), theirs.is_some());
+        screen.shows("mine later a").press("ctrl-s");
         assert_eq!(screen.sees("button:Save mine"), theirs.is_some());
-        screen.shows("mine a");
     }
+}
+
+#[test]
+fn a_program_starts_only_after_a_save_that_waits_for_a_switch() {
+    let (fake, mut screen) = begin_switch_with("main.py");
+    screen.type_text("1").press("shift-f9");
+    assert!(fake.debugging().is_empty() && screen.sees("program is:Starting…"));
+    fake.end_switch(answer(true, ""), &mut screen);
+    assert_eq!(fake.read("main.py").unwrap(), "1a");
+    assert!(matches!(&fake.debugging()[..], [DebugRequest::Launch(_)]));
+}
+
+/// The save waits for a hook that may hang, and the user has said that it can be stopped.
+#[test]
+fn closing_during_a_switch_stops_it_and_keeps_what_is_being_saved() {
+    let (fake, mut screen) = begin_switch_with("a");
+    screen.type_text("mine ").press("ctrl-s");
+    assert!(!screen.cx.simulate_close());
+    assert!(!fake.is_told_to_stop());
+    screen.click("button:Close");
+    assert!(screen.is_open() && fake.is_told_to_stop());
+    fake.end_switch(answer(false, ""), &mut screen);
+    assert!(!screen.is_open() && fake.read("a").unwrap() == "mine a");
 }
 
 fn git(folder: &Path, arguments: &[&str]) {

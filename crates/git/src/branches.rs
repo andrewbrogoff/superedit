@@ -20,13 +20,16 @@ const REMOTE: &str = "refs/remotes/";
 impl Repo {
     pub(crate) fn branches(&self) -> Result<Response, Failure> {
         // Every field ends with a zero byte, because the path of a folder can have any other sign in it.
-        let format = "--format=%(HEAD)%00%(refname)%00%(symref)%00%(upstream)%00%(worktreepath)%00";
+        let format =
+            "--format=%(HEAD)%00%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)%00%(worktreepath)%00";
         let listing = self.git(&["for-each-ref", "--sort=-committerdate", format, LOCAL, REMOTE], b"")?;
         let listing = String::from_utf8_lossy(&listing);
         let fields: Vec<_> = listing.split('\0').collect();
-        let (listed, _) = fields.as_chunks::<5>();
-        let followed: HashSet<_> = listed.iter().map(|[_, _, _, upstream, _]| *upstream).collect();
-        let branch = |[head, name, leads_to, _, folder]: &[&str; 5]| {
+        let (listed, _) = fields.as_chunks::<6>();
+        // One with another name is no stand-in, or nobody would find `release` when `fix` follows it.
+        let namesakes = listed.iter().filter(|[_, name, _, _, there, _]| name == there);
+        let followed: HashSet<_> = namesakes.map(|[_, _, _, upstream, _, _]| *upstream).collect();
+        let branch = |[head, name, leads_to, _, _, folder]: &[&str; 6]| {
             let is_current = head.ends_with('*'); // Before it is the end of the last line.
             let is_remote = name.starts_with(REMOTE);
             // `origin/HEAD` is only another name for a branch.
@@ -63,18 +66,26 @@ impl Repo {
 
     pub(crate) fn switch(&self, to: &SwitchTo, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<Response, Failure> {
         let (before, _) = self.head()?;
-        if before.trim_end() == "HEAD" && !matches!(to, SwitchTo::New(_)) && self.has_commits_without_a_branch()? {
+        // Git would take it for the branch before this one.
+        if *to == SwitchTo::Local("-".into()) {
+            return Err(failed("Git cannot switch to a branch with the name -. Rename it in a terminal."));
+        }
+        let is_left = before.trim_end() == "HEAD" && !matches!(to, SwitchTo::New(_)) && !self.is_busy()?;
+        if is_left && self.has_commits_without_a_branch()? {
             let text = "The last commits here are on no branch, and would be hard to find after this. Make a new branch first, \
                 which keeps them.";
             return Err(failed(text));
         }
         // It can have waited for a long time behind other work.
         if stop.load(Relaxed) {
-            return Ok(Response::Switched { switched: false, said: String::new() });
+            return Ok(Response::Switched { switched: false, left_files: false, said: String::new() });
         }
+        let files = self.status()?.1;
         let mut command = git(&self.root);
         // Git would explain in a terminal how its advice is turned off.
         command.args(["-c", "advice.refSyntax=false", "switch", "--quiet", "--no-overwrite-ignore"]);
+        // In those it would overwrite what it ignores all the same, and what nobody has added.
+        command.arg("--no-recurse-submodules");
         // No name can be taken for an option like this.
         match to {
             SwitchTo::Local(name) => command.args(["--no-guess", "--", name]),
@@ -84,7 +95,15 @@ impl Repo {
         let end = run(command, "", stop, tell)?;
         // The hook after a switch can fail or hang too.
         let switched = end.has_worked || self.head().is_ok_and(|(now, _)| now != before);
-        Ok(Response::Switched { switched, said: end.said })
+        let left_files = !switched && self.status().is_ok_and(|(_, now)| now != files);
+        Ok(Response::Switched { switched, left_files, said: end.said })
+    }
+
+    /// Whether a rebase or the like is not finished. Git then refuses every switch, also to a new branch, and says what helps.
+    fn is_busy(&self) -> Result<bool, Failure> {
+        let folder = self.git_folder()?;
+        let marks = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+        Ok(marks.iter().any(|mark| folder.join(mark).exists()))
     }
 
     fn has_commits_without_a_branch(&self) -> Result<bool, Failure> {

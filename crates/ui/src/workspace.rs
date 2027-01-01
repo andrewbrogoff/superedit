@@ -718,9 +718,6 @@ impl Workspace {
         if !document.is_unsaved() {
             return self.go_on_closing(editor, window, cx);
         }
-        if let Some(work) = self.git.work.as_mut().filter(|work| work.branch.is_some()) {
-            return work.saves.push(editor.clone()); // It is saved after that, see `switch_is_over`.
-        }
         self.sync_now(cx);
         let now = cx.background_executor().now();
         if let Some(request) = editor.update(cx, |editor, _| editor.document.start_save(now)) {
@@ -1094,7 +1091,7 @@ impl Workspace {
     }
 
     /// Whether the text will soon be on disk without any more questions.
-    fn is_being_saved(&self, editor: &Entity<Editor>, cx: &App) -> bool {
+    pub(crate) fn is_being_saved(&self, editor: &Entity<Editor>, cx: &App) -> bool {
         self.backend.outbox.is_some() && editor.read(cx).document.is_being_saved()
     }
 
@@ -1152,6 +1149,10 @@ impl Workspace {
         // As for a single tab.
         if unsaved.iter().all(|editor| self.is_being_saved(editor, cx)) && !self.quitting {
             self.quitting = true;
+            // The saves wait for it, and it may hang. The user has just said that it can be stopped.
+            if self.git.work.as_ref().is_some_and(|work| work.branch.is_some()) {
+                self.stop_git(cx);
+            }
             return false;
         }
         self.stop_closing();

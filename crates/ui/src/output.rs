@@ -82,6 +82,7 @@ impl Workspace {
             .debug_selector(|| "output".into())
             .role(Role::Document)
             .aria_label(*title)
+            .when(window.is_a11y_active(), |lines| lines.aria_value(text.clone()))
             .key_context(keys::OUTPUT)
             .track_focus(focus)
             .on_action(cx.listener(Self::hide_output))

@@ -116,7 +116,7 @@ impl Workspace {
             return self.close_picker(window, cx);
         }
         if let Some(reason) = self.why_not_now() {
-            return self.show_branches(Some(reason.into()), window, cx);
+            return self.show_branches(Some(reason), window, cx);
         }
         self.close_picker(window, cx);
         self.ask_before_switch(branch, window, cx);
@@ -131,7 +131,7 @@ impl Workspace {
             return; // The field says what it waits for.
         }
         match self.why_not_now() {
-            Some(reason) => self.show_branches(Some(reason.into()), window, cx),
+            Some(reason) => self.show_branches(Some(reason), window, cx),
             None => self.switch(SwitchTo::New(name), window, cx),
         }
     }
@@ -139,22 +139,17 @@ impl Workspace {
 
 /// Switching.
 impl Workspace {
-    /// What a switch has to wait for.
-    fn why_not_now(&self) -> Option<&'static str> {
-        match &self.git.work {
-            Some(work) if work.branch.is_some() => Some("Git is still switching to another branch."),
-            Some(_) => Some("A commit is still running."),
-            // Git would not see what comes onto the disk after it has looked there.
-            None => {
-                self.backend.is_writing_inside(&self.tree.root).then_some("A file is still being saved. Try again.")
-            }
-        }
+    /// The user can stop only the last work of Git, so there is one at a time.
+    fn why_not_now(&self) -> Option<String> {
+        self.git.work.as_ref().map(|work| format!("Git is still busy with a {}.", work.name()))
     }
 
     fn ask_before_switch(&mut self, branch: Branch, window: &mut Window, cx: &mut Context<Self>) {
         let Branch { name, is_remote, .. } = branch;
         let to = if is_remote { SwitchTo::Remote(name.clone()) } else { SwitchTo::Local(name.clone()) };
-        let documents = self.editors.iter().map(|editor| &editor.read(cx).document);
+        // Git waits for what is being saved.
+        let editors = self.editors.iter().filter(|editor| !self.is_being_saved(editor, cx));
+        let documents = editors.map(|editor| &editor.read(cx).document);
         let inside = documents.filter(|document| document.is_unsaved()).filter_map(|document| document.path());
         let inside: Vec<_> = inside.filter(|path| Path::new(path).starts_with(&self.tree.root)).collect();
         let (who, its_file) = match inside[..] {
@@ -199,14 +194,14 @@ impl Workspace {
     ) {
         let Some(work) = self.git.work.take() else { return };
         let asks_for_name = self.picking.as_ref().is_some_and(|open| open.purpose == Purpose::NewBranch);
-        let (switched, said) = match answer {
-            Some(Ok(Response::Switched { switched, said })) => (switched, said),
-            Some(answer) => (false, answer.err().map(explain).unwrap_or_default()),
+        let (switched, left_files, said) = match answer {
+            Some(Ok(Response::Switched { switched, left_files, said })) => (switched, left_files, said),
+            Some(answer) => (false, false, answer.err().map(explain).unwrap_or_default()),
             None => {
                 let text = "Nobody knows whether the branch was switched, because the backend ended meanwhile. \
                     Look at its name in the bar on top.";
                 self.tell(text.into(), cx);
-                (true, String::new())
+                (true, false, String::new())
             }
         };
         if switched {
@@ -216,18 +211,16 @@ impl Workspace {
             if !said.is_empty() {
                 self.show_output("The branch was switched, and this was printed", &said, cx);
             }
-        } else if work.is_stopping {
-            let title = "The switch was stopped. Some files may be those of the other branch already";
-            self.show_output(title, if said.is_empty() { "Nothing was printed." } else { &said }, cx);
-        } else if asks_for_name {
+        } else if asks_for_name && !work.is_stopping {
             self.show_branches(Some(said.trim_start_matches("fatal: ").into()), window, cx);
         } else {
-            self.show_output(NOT_SWITCHED, &said, cx);
-        }
-        for editor in work.saves {
-            if self.find(editor.entity_id()).is_some() {
-                self.save(&editor, window, cx);
-            }
+            let title = match (work.is_stopping, left_files) {
+                (true, false) => "The switch was stopped",
+                (true, true) => "The switch was stopped. Some files are those of the other branch already",
+                (false, false) => NOT_SWITCHED,
+                (false, true) => "The branch was not switched, but some files are those of the other branch already",
+            };
+            self.show_output(title, if said.is_empty() { "Nothing was printed." } else { &said }, cx);
         }
         self.look_at_everything(cx); // Where changes are not told, such as on a disk in the network, this is how they are seen.
     }

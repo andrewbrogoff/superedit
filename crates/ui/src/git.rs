@@ -8,10 +8,9 @@
 //! In a folder that the user does not trust, nothing is asked, because the settings of a repository can start programs.
 
 use crate::changed_lines;
-use crate::editor::Editor;
 use crate::staging;
 use crate::workspace::Workspace;
-use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
+use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side, Stamp};
 use std::time::{Duration, Instant};
 
@@ -49,8 +48,6 @@ pub(crate) struct Work {
     started: Instant,
     /// Whether the user has stopped it. Its hook gets a moment to end.
     pub is_stopping: bool,
-    /// The documents to save after a switch. Git looks only at its start whether a change would be overwritten.
-    pub saves: Vec<Entity<Editor>>,
     /// Draws how long it takes.
     _clock: Task<()>,
 }
@@ -137,7 +134,7 @@ impl Workspace {
             }
         });
         let started = cx.background_executor().now();
-        self.git.work = Some(Work { branch, started, is_stopping: false, saves: Vec::new(), _clock: clock });
+        self.git.work = Some(Work { branch, started, is_stopping: false, _clock: clock });
     }
 
     pub(crate) fn stop_git(&mut self, cx: &mut Context<Self>) {

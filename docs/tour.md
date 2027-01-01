@@ -103,9 +103,9 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Creating and renaming files
 
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
-   Both processes check that the path stays in the project. On Windows they also check for reserved names. The file worker in
-   [`names`](../crates/backend/src/names.rs) refuses to go through a link. It can rename the link itself.
-   A relative link must stay in its folder. Before moving a folder, the worker checks each part of the path below it for every
+   Both processes check that the path stays in the project. On Windows they also check for reserved names. The thread that saves, with
+   [`names`](../crates/backend/src/names.rs), refuses to go through a link. It can rename the link itself.
+   A relative link must stay in its folder. Before moving a folder, it checks each part of the path below it for every
    open file and every file still opening. `Asked::opening_path` counts both ordinary reads for a tab and source reads for the debugger.
    A link can lead out and back through the old folder name, so even one that ends inside
    stops the move. If any part cannot be checked, the move also stops. Closing the tab lets the link move with the folder.
@@ -122,8 +122,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
 4. A change of case on a disk that treats both names as one is checked against the listing and stays in the same folder. On Windows, `FindFirstFile` checks
    the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
-   The file worker holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
-   If Windows denies access or reports a sharing violation, the file worker retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
+   The backend holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
+   If Windows denies access or reports a sharing violation, it retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
    On Unix, a move needs an exclusive rename from the disk. If the disk does not support one, the backend refuses the move without creating a destination entry.
 5. The trash is a move without a new name: it waits, and others wait for it, as for a rename. `ask_to_trash` first asks the backend what is at
    the path, and only then the user, unless they have gone on. If something else is there after the answer, it stays. A save changes what is
@@ -581,9 +581,10 @@ and the interface hears `GitChanged` and asks again.
 3. `show_branches` filters with each letter. Enter calls `take_branch`. For a new branch, a second box asks for the name, and stays open until Git has taken it.
    If a document with a place is not saved, `ask_before_switch` says what becomes of it.
 4. `switch` has Git do it. Git runs the hooks as for a commit, so there is the same button "Stop" in a line of [`notice`](../crates/ui/src/notice.rs), and only one of the two can run at a time:
-   `Work` in `git` stands for either. `save` puts the documents that the user saves meanwhile into `Work::saves`.
-5. In the backend, `switch` runs `git switch` with what keeps it from overwriting anything, and then looks where `HEAD` is. A hook that fails afterwards does not undo a switch.
-6. `switch_is_over` shows what Git said, if it said anything, and saves what has waited. If a file is another one by now, that asks which text counts. Open files, marks and the list of
+   `Work` in `git` stands for either.
+5. In the backend, a [`Turn`](../crates/backend/src/turns.rs) has the switch wait for what was written before, and has everything that writes files wait for the switch.
+   Then `switch` runs `git switch` with what keeps it from overwriting anything, and then looks where `HEAD` is. A hook that fails afterwards does not undo a switch.
+6. `switch_is_over` shows what Git said, if it said anything. A save that has waited finds another file than it expects, and the user chooses which text counts. Open files, marks and the list of
    changes follow without more code: the backend [notices](#noticing-changes-by-other-programs) the files and the branch as after a switch in a terminal.
 
 ## Keeping earlier versions

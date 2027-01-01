@@ -24,7 +24,7 @@ fn switch(sandbox: &Sandbox, to: SwitchTo) -> (bool, String) {
 
 fn told(answer: Result<Response, Failure>) -> (bool, String) {
     match answer {
-        Ok(Response::Switched { switched, said }) => (switched, said),
+        Ok(Response::Switched { switched, left_files: false, said }) => (switched, said),
         other => panic!("{other:?}"),
     }
 }
@@ -145,6 +145,10 @@ fn a_remote_branch_gets_a_local_one_that_follows_it() {
         let copy =
             Sandbox { opened: sandbox.home.join("copy"), root: sandbox.home.join("copy"), home: sandbox.home.clone() };
         copy.git(&["tag", "origin/other"]); // The branch is meant, whatever else has its name.
+        // The local one that follows it has another name, and whoever looks for this one must find it.
+        copy.git(&["switch", "--quiet", "--create", "fix", "--track", "refs/remotes/origin/other"]);
+        assert_eq!(names(&copy), ["fix", "main", "origin/other"]);
+        copy.git(&["switch", "--quiet", "main"]);
         // Somebody has deleted the local one while the list was open.
         assert!(!switch(&copy, local("other")).0);
         assert_eq!(switch(&copy, SwitchTo::Remote("origin/other".into())), WELL);
@@ -152,7 +156,7 @@ fn a_remote_branch_gets_a_local_one_that_follows_it() {
         assert_eq!(switch(&copy, local("other")), WELL);
         assert_eq!(copy.branch(), "other");
         assert_eq!(copy.git(&["rev-parse", "--symbolic-full-name", "@{upstream}"]), b"refs/remotes/origin/other\n");
-        assert_eq!(names(&copy), ["other", "main"]);
+        assert_eq!(names(&copy), ["other", "main", "fix"]);
         copy.git(&["switch", "--quiet", "main"]);
         let (switched, said) = switch(&copy, SwitchTo::Remote("origin/other".into()));
         assert!(!switched && said.contains("'other' already exists"), "{said}");
@@ -220,6 +224,12 @@ fn git_decides_about_names_and_none_is_an_option() {
             let (switched, said) = switch(&sandbox, local(name));
             assert!(!switched && !said.is_empty(), "{name}");
         }
+        // Git would go back to the branch before this one.
+        sandbox.git(&["update-ref", "refs/heads/-", "main"]);
+        let reason = sandbox.failure(GitRequest::Switch(local("-")));
+        assert!(reason.contains("the name -"), "{reason}");
+        assert!(!switch(&sandbox, new("-")).0);
+        sandbox.git(&["update-ref", "-d", "refs/heads/-"]);
         assert_eq!((sandbox.branch().as_str(), names(&sandbox)), ("main", vec!["main".into(), "other".into()]));
         assert_eq!(fs::read(sandbox.path("file")).unwrap(), b"changed\n");
         // Git makes no such branch by itself, but it can be there.
@@ -263,9 +273,69 @@ fn a_filter_that_hangs_can_be_stopped_and_the_branch_stays() {
         two_branches(&sandbox);
         sandbox.write(".git/info/attributes", "more filter=slow\n");
         sandbox.script("slow", &format!("{HANGS} >&2"));
-        let (switched, _) = told(stopped(&sandbox, GitRequest::Switch(local("other"))));
-        assert!(!switched);
+        let answer = stopped(&sandbox, GitRequest::Switch(local("other")));
+        assert!(matches!(answer, Ok(Response::Switched { switched: false, .. })), "{answer:?}");
         assert_eq!(sandbox.branch(), "main");
+    });
+}
+
+#[test]
+fn a_filter_that_fails_on_the_way_leaves_files_behind_and_that_is_told() {
+    isolated("[filter \"broken\"]\nsmudge = exit 1\nclean = cat\nrequired = true", &[], |sandbox| {
+        two_branches(&sandbox);
+        sandbox.write(".git/info/attributes", "more filter=broken\n");
+        sandbox.write("mine", "was there before\n");
+        let answer = sandbox.run(GitRequest::Switch(local("other")));
+        let Ok(Response::Switched { switched: false, left_files: true, said }) = &answer else { panic!("{answer:?}") };
+        assert!(said.contains("more"), "{said}");
+        assert_eq!((sandbox.branch().as_str(), fs::read(sandbox.path("file")).unwrap()), ("main", b"other\n".to_vec()));
+    });
+}
+
+/// With this setting Git would also switch in there, and there it replaces what nobody has added, whatever else it is told.
+#[test]
+fn nothing_is_overwritten_in_a_submodule() {
+    isolated("[submodule]\nrecurse = true", &[], |sandbox| {
+        sandbox.git(&["init", "--quiet", "../source"]);
+        sandbox.write("../source/file", "1\n");
+        sandbox.git(&["-C", "../source", "add", "file"]);
+        sandbox.git(&["-C", "../source", "commit", "--quiet", "--message=1"]);
+        let source = sandbox.path("../source");
+        sandbox.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &source, "inner"]);
+        sandbox.git(&["commit", "--quiet", "--message=with inner"]);
+        sandbox.git(&["switch", "--quiet", "--create", "other"]);
+        for name in ["ignored", "new"] {
+            sandbox.write(&format!("inner/{name}"), "theirs\n");
+        }
+        sandbox.git(&["-C", "inner", "add", "--all"]);
+        sandbox.git(&["-C", "inner", "commit", "--quiet", "--message=2"]);
+        sandbox.git(&["commit", "--quiet", "--all", "--message=newer inner"]);
+        sandbox.git(&["switch", "--quiet", "--recurse-submodules", "main"]);
+        sandbox.write(".git/modules/inner/info/exclude", "ignored\n");
+        for name in ["ignored", "new"] {
+            sandbox.write(&format!("inner/{name}"), "mine\n");
+        }
+        assert_eq!(switch(&sandbox, local("other")), WELL);
+        for name in ["ignored", "new"] {
+            assert_eq!(fs::read(sandbox.path(&format!("inner/{name}"))).unwrap(), b"mine\n", "{name}");
+        }
+    });
+}
+
+/// Git refuses a new branch too, so that would be no help.
+#[test]
+fn during_a_rebase_git_says_what_helps() {
+    isolated("", &[], |sandbox| {
+        two_branches(&sandbox);
+        sandbox.git(&["switch", "--quiet", "--create", "third"]);
+        sandbox.commit("new", "picked\n");
+        sandbox.commit("file", "in conflict\n");
+        // The first commit is picked, and the second one cannot be. So the first one is on no branch.
+        sandbox.git(&["-c", "alias.try=!git rebase --quiet other || true", "try"]);
+        for to in [local("main"), new("fourth")] {
+            let (switched, said) = switch(&sandbox, to);
+            assert!(!switched && said.contains("git rebase --quit"), "{said}");
+        }
     });
 }
 

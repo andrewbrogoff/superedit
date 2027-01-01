@@ -49,7 +49,7 @@ fn is_about_history(event: &Event) -> bool {
 }
 
 /// Waits for the end of a recording, and returns how it went.
-fn next_state(interface: &mut Interface) -> ToolState {
+pub fn next_state(interface: &mut Interface) -> ToolState {
     match interface.wait_for(is_about_history) {
         Event::Tool { state, .. } => state,
         other => panic!("{other:?}"),
@@ -77,7 +77,7 @@ fn texts(interface: &mut Interface, file: &Path) -> Vec<String> {
 }
 
 /// The files that are gone, once a recording has noticed one.
-fn gone(interface: &mut Interface) -> Vec<Version> {
+pub fn gone(interface: &mut Interface) -> Vec<Version> {
     loop {
         let gone = versions_of(interface, HistoryRequest::Deleted);
         if !gone.is_empty() {

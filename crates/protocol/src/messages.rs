@@ -346,9 +346,10 @@ pub enum Response {
     Branches(Vec<Branch>),
     /// A switch to another branch is over.
     Switched {
-        /// Whether the branch is checked out now. That can also be so after a stop, because a hook runs after the switch. If not, and it was
-        /// stopped or a filter has failed, some files may be those of the other branch already.
+        /// Whether the branch is checked out now. That can also be so after a stop, because a hook runs after the switch.
         switched: bool,
+        /// Whether files have changed although it is not. That is so if it was stopped or a filter has failed on the way.
+        left_files: bool,
         /// What Git and the hooks have printed. Git says nothing if all went well.
         said: String,
     },
@@ -837,7 +838,8 @@ pub enum GitRequest {
 pub enum SwitchTo {
     /// A local branch.
     Local(String),
-    /// A new local branch that follows this remote one, and has its name without that of the remote.
+    /// A new local branch that follows this remote one, and has its name from the first `/` on. Git does not ask whether the
+    /// name of the remote has one too.
     Remote(String),
     /// A new branch with this name, from the last commit. Git decides whether the name is allowed.
     New(String),
@@ -848,7 +850,8 @@ pub enum SwitchTo {
 pub struct Branch {
     /// Its name, such as `main`, or `origin/main` if it is remote.
     pub name: String,
-    /// Whether it is one of another repository, as it was when Git last asked there. One that a local branch follows is not listed.
+    /// Whether it is one of another repository, as it was when Git last asked there. One that a local branch of the same
+    /// name follows is not listed.
     pub is_remote: bool,
     /// Whether it is checked out in the open folder.
     pub is_current: bool,

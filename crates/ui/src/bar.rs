@@ -1,6 +1,6 @@
 //! The bar on top of the window: the name of the open folder, the branch it is on, and at its right end what starts and stops a program.
 
-use crate::button::sign_button;
+use crate::button::{quiet_sign_button, sign_button};
 use crate::document::name_of;
 use crate::font::with_keycaps;
 use crate::git::Status;
@@ -30,7 +30,12 @@ impl Workspace {
                 let sign = div().min_w_0().flex().items_center().gap(px(5.0)).text_color(rgb(theme.faint_text));
                 let sign = sign.child(icon(BRANCH, px(14.0), theme.faint_text));
                 let sign = sign.child(name.child(with_keycaps(branch.clone())));
-                sign_button("branch", format!("Branch: {branch}"), Some(&ChooseBranch), sign, false, cx)
+                let hint = format!("Branch: {branch}");
+                let button = match self.picking {
+                    Some(_) => quiet_sign_button("branch", hint, sign, false, cx),
+                    None => sign_button("branch", hint, Some(&ChooseBranch), sign, false, cx),
+                };
+                button
                     .h(px(24.0))
                     .px_2()
                     .mx(px(-8.0)) // The name keeps its distance from the others.

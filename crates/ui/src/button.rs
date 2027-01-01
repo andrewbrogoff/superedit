@@ -73,12 +73,22 @@ pub(crate) fn sign_button(
         Some(action) => format!("{name} ({})", keys::shortcut(action, cx)),
         None => name.to_string(),
     };
-    choosable(bare_button(id, name, cx), is_chosen, cx)
+    quiet_sign_button(id, name, sign, is_chosen, cx).tooltip(move |_, cx| tooltip(hint.clone(), cx))
+}
+
+/// The same while something is open below it, which its name would cover.
+pub(crate) fn quiet_sign_button(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    sign: impl IntoElement,
+    is_chosen: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    choosable(bare_button(id, name.into(), cx), is_chosen, cx)
         .flex()
         .items_center()
         .justify_center()
         .border_color(transparent_black())
-        .tooltip(move |_, cx| tooltip(hint.clone(), cx))
         .child(sign)
 }
 

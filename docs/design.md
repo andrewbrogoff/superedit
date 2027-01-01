@@ -70,7 +70,8 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
 after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
 Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
-The backend saves on a thread of its own, one file after the other, so a save never waits for reading, watching or Git.
+The backend saves on a thread of its own, one file after the other, so a save never waits for reading or watching. Of Git's work it waits only
+for a switch to another branch.
 If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
 After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
 
@@ -236,7 +237,7 @@ pub enum Response {
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
     CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     Branches(Vec<Branch>),                                       // in the order of the list
-    Switched { switched: bool, said: String },                   // said: what Git and the hooks printed, also after a switch that worked
+    Switched { switched: bool, left_files: bool, said: String }, // left_files: not switched, but files have changed. said: what Git and the hooks printed, also after a switch that worked
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
@@ -441,9 +442,15 @@ impl Repo {
   `HEAD.lock` behind, as Ctrl+C can (5 of 400 stops within the first 40 ms). On Windows, where Git cannot tidy up, any lock that it holds then stays. Git names the file the next time.
 - **A switch to another branch never puts anything away.** Git refuses if a change would be lost, and the user reads which files it names. We never stash, force or merge.
   Git alone would replace files that it ignores without a word, such as a `.env` that the other branch has, so we pass `--no-overwrite-ignore`. It would also leave commits behind that
-  no branch has, if a single commit was checked out. Then we refuse, and a new branch keeps them. A name always stands behind `--` or `=`, so it is never an option.
+  no branch has, if a single commit was checked out. Then we refuse, and a new branch keeps them. During a rebase that is no help, so Git's own refusal comes first.
+  With `submodule.recurse` Git would overwrite what nobody has added in a submodule, so a switch never goes into those. A name always stands behind `--` or `=`, so it is never an option.
   Stopping works as for a commit. But a switch writes the files first and the branch last, so after a stop, or if a filter fails, some files can be those of the other branch.
-  The window says so, and the changes show them. Git looks only at its start whether a file would be overwritten, so saves wait until the switch is over.
+  We compare the status with the one before, and the window says so.
+- **A switch and everything of ours that writes files of the folder take turns.** Git looks only at its start whether a file would be lost, and could replace what we write after that.
+  So `Turns` in the backend puts a switch in order with saves, with new, renamed and trashed files, and with files that come back from the history. The order is that of the requests.
+  For the window, a save that waits is a save like any other slow one. Reading, Stop and work in another folder do not wait. Questions to the history wait behind a file that comes back.
+  A closing window stops the switch and stays until the saves are done. If the window crashes and a hook ignores Ctrl+C, the backend ends before the save, and the text is in the journal.
+  A second window, a terminal and an agent are other programs, and are not covered.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that

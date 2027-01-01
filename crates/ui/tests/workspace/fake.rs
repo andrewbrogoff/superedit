@@ -807,11 +807,11 @@ impl Repo {
             GitRequest::Switch(to) => {
                 self.switches.push(to.clone());
                 if let Some(said) = self.refusal.clone() {
-                    return Ok(Response::Switched { switched: false, said });
+                    return Ok(Response::Switched { switched: false, left_files: false, said });
                 }
                 let (SwitchTo::Local(name) | SwitchTo::Remote(name) | SwitchTo::New(name)) = to;
                 self.branch = name;
-                Ok(Response::Switched { switched: true, said: String::new() })
+                Ok(Response::Switched { switched: true, left_files: false, said: String::new() })
             }
             GitRequest::Commit { seen, .. } if seen != self.stamp() => Err(Failure::Stale),
             GitRequest::Commit { message, .. } => {
