@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::str::Lines;
 
 const MAX_LINE: usize = 1 << 20;
-const MAX_NAME: usize = 4 << 10;
+const MAX_NAME: usize = protocol::LONGEST_CARGO_NAME;
 const MAX_MESSAGE: usize = 16 << 10;
 const MAX_GROUP: usize = 256;
 /// The window keeps what it is told, so no more tests are counted than this.

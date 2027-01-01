@@ -838,7 +838,10 @@ fn missing_runners() {
     let tools = json!({ "node": [text_of(&wrong)], "cargo": [text_of(&wrong)] });
     let (child, mut interface, project) = start_backend("wrong-runner-setting", &tools, None);
     write(&project, &[("Cargo.toml", "")]);
-    let selected = DebugRequest::RunTests(TestRunner::Cargo, TestScope::CargoTarget("shop · lib".into()));
+    let selected = DebugRequest::RunTests(
+        TestRunner::Cargo,
+        TestScope::CargoTarget { group: "shop · lib".into(), features: vec![] },
+    );
     for request in [run_tests(TestRunner::Node), Request::Debug(selected)] {
         let answer = interface.ask(request);
         let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };

@@ -72,6 +72,7 @@ pub(crate) struct TestRun {
     pub runner: TestRunner,
     /// What was asked for, and its name for the user.
     pub selected: TestSelection,
+    pub features: Vec<String>,
     pub rust: HashMap<String, RustTests>,
     pub what: String,
     pub started: Instant,
@@ -144,7 +145,7 @@ impl TestRun {
         let TestScope::Named { path, name } = test else { return None };
         let had_all_to_run = match &self.selected.scope {
             TestScope::All | TestScope::File(_) => true,
-            TestScope::Cargo { .. } | TestScope::CargoTarget(_) => false,
+            TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => false,
             TestScope::Named { name: asked, .. } => {
                 name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
             }
@@ -176,7 +177,7 @@ impl TestRun {
         let cargo = (self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All).then(|| {
             if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
                 "A test in another package failed. See the output of all the tests.".into()
-            } else if matches!(self.selected.scope, TestScope::CargoTarget(_)) {
+            } else if matches!(self.selected.scope, TestScope::CargoTarget { .. }) {
                 "Matching targets in other packages run too. Only the chosen target counts.".into()
             } else {
                 "Tests with the same names in other packages run too. Only the chosen target counts.".into()
@@ -350,6 +351,7 @@ impl Workspace {
             workspace.debugger.tests = Some(TestRun {
                 runner,
                 selected,
+                features: Vec::new(),
                 rust: HashMap::new(),
                 what,
                 started,
@@ -374,8 +376,8 @@ impl Workspace {
             TestScope::All => "All tests".into(),
             TestScope::File(path) => self.path_inside(path),
             TestScope::Named { name, .. } => name.clone(),
-            TestScope::CargoTarget(group) => group.clone(),
-            TestScope::Cargo { group, names } => {
+            TestScope::CargoTarget { group, .. } => group.clone(),
+            TestScope::Cargo { group, names, .. } => {
                 if names.len() == 1 {
                     names[0].clone()
                 } else {

@@ -299,7 +299,13 @@ impl Workspace {
         let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
             tests.files = started;
             tests.changed.clear();
-            DebugRequest::RunTests(tests.runner, selection.unwrap_or_else(|| tests.selected.scope.clone()))
+            let scope = selection.unwrap_or_else(|| tests.selected.scope.clone());
+            if let protocol::TestScope::Cargo { features, .. } | protocol::TestScope::CargoTarget { features, .. } =
+                &scope
+            {
+                tests.features.clone_from(features);
+            }
+            DebugRequest::RunTests(tests.runner, scope)
         } else {
             self.debugger.started = started;
             DebugRequest::Launch(Launch {

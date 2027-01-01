@@ -261,7 +261,7 @@ impl Workspace {
             let mut names = match self.test_panel.chosen {
                 Row::Group(_)
                     if results.is_whole()
-                        && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget(_)) =>
+                        && matches!(tests.selected.scope, TestScope::All | TestScope::CargoTarget { .. }) =>
                 {
                     Vec::new()
                 }
@@ -274,9 +274,9 @@ impl Workspace {
             // A custom harness reports the target itself as "All of it", without a test name.
             names.retain(|name| !name.is_empty());
             if names.is_empty() {
-                return Some(TestScope::CargoTarget(group).into());
+                return Some(TestScope::CargoTarget { group, features: tests.features.clone() }.into());
             }
-            return Some(TestScope::Cargo { group, names }.into());
+            return Some(TestScope::Cargo { group, names, features: tests.features.clone() }.into());
         }
         let mut path = (tests.runner == TestRunner::Pytest).then(|| path.clone())?;
         self.test_panel.follow_moves(&mut path);

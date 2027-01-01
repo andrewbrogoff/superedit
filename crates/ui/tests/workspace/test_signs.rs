@@ -775,6 +775,7 @@ const RUST: &str = "fn helper() {}\nmod tests {\n    #[test]\n    fn one() {}\n 
 
 fn rust_cases() -> Response {
     let case = |name: &str, line, utf16| protocol::RustTest {
+        features: vec!["prices".into()],
         group: "shop · lib".into(),
         name: format!("tax::{name}"),
         at: text::Point { line, utf16 },
@@ -786,6 +787,21 @@ fn rust_cases() -> Response {
 fn rust_modules_without_tests_have_no_sign_even_at_the_end_of_the_file() {
     let (_, mut screen) = open("lib.rs", "mod prelude {}\n#[test] fn parse() {}\nmod tools {}");
     assert_eq!(signs(&mut screen), ["parse"]);
+}
+
+#[test]
+fn rust_test_names_are_not_cut_at_the_highlighting_limit() {
+    for name in ["a".repeat(1001), format!("{}é", "a".repeat(999)), "b".repeat(protocol::LONGEST_CARGO_NAME)] {
+        let (fake, mut screen) = open("lib.rs", &format!("#[test] fn {name}() {{}}"));
+        screen.press(HERE);
+        fake.work(&mut screen);
+        fake.answer(Ok(rust_answer(&[(name.clone(), 0)])), &mut screen);
+        assert!(matches!(
+            &fake.debugging()[..],
+            [DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { names, .. })]
+                if names == &[format!("root::{name}")]
+        ));
+    }
 }
 
 #[test]
@@ -808,8 +824,12 @@ fn rust_uses_exact_names_only_after_saving_and_asking_the_server() {
         fake.answer(Ok(rust_cases()), &mut screen);
         let names: Vec<String> =
             ["tax::tests::one", "tax::tests::two", "tax::third"][..count].iter().map(|s| s.to_string()).collect();
-        let run =
-            |names| DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { group: "shop · lib".into(), names });
+        let run = |names| {
+            DebugRequest::RunTests(
+                TestRunner::Cargo,
+                TestScope::Cargo { features: vec!["prices".into()], group: "shop · lib".into(), names },
+            )
+        };
         assert_eq!(fake.debugging(), [run(names.clone())]);
         fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
         fake.answer_debugging(
@@ -879,12 +899,14 @@ fn renaming_while_waiting_for_rust_analyzer_repeats_the_check_at_the_new_path() 
         matches!(fake.questions().as_slice(), [(at, protocol::LanguageAsk::RustTests)] if at.path == path("cost.rs"))
     );
     let case = protocol::RustTest {
+        features: vec![],
         group: "shop · lib".into(),
         name: "cost::tests::one".into(),
         at: text::Point { line: 3, utf16: 7 },
     };
     fake.answer(Ok(Response::RustTests(vec![case])), &mut screen);
-    let scope = TestScope::Cargo { group: "shop · lib".into(), names: vec!["cost::tests::one".into()] };
+    let scope =
+        TestScope::Cargo { features: vec![], group: "shop · lib".into(), names: vec!["cost::tests::one".into()] };
     assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
 }
 
@@ -969,7 +991,10 @@ fn a_rust_test_does_not_take_the_result_of_another_package() {
     fake.work(&mut screen);
     assert_eq!(
         fake.debugging(),
-        [DebugRequest::RunTests(TestRunner::Cargo, TestScope::CargoTarget("other · lib".into()))]
+        [DebugRequest::RunTests(
+            TestRunner::Cargo,
+            TestScope::CargoTarget { group: "other · lib".into(), features: vec![] }
+        )]
     );
 }
 
@@ -978,6 +1003,7 @@ fn rust_answer(names: &[(String, u32)]) -> Response {
         names
             .iter()
             .map(|(name, line)| protocol::RustTest {
+                features: vec![],
                 group: "shop · lib".into(),
                 name: format!("root::{name}"),
                 at: text::Point { line: *line, utf16: 11 },
@@ -1174,7 +1200,8 @@ fn an_inline_module_and_a_sibling_test_each_run_from_their_own_sign() {
         }
         fake.work(&mut screen);
         fake.answer(Ok(rust_answer(&cases)), &mut screen);
-        let scope = TestScope::Cargo { group: "shop · lib".into(), names: vec![format!("root::{name}")] };
+        let scope =
+            TestScope::Cargo { features: vec![], group: "shop · lib".into(), names: vec![format!("root::{name}")] };
         assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
         fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
         fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
