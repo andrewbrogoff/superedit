@@ -190,7 +190,8 @@ impl Highlighter {
                 && !self.is_in_unfinished_text(buffer, caret)
                 && self.partner(buffer, pair, caret, 0) != Partner::Missing;
         }
-        let is_quoted = |text: Node| ["string", "char", "quoted"].iter().any(|kind| text.kind().contains(kind));
+        let is_quoted =
+            |text: Node| ["string", "char", "quoted", "heredoc_start"].iter().any(|kind| text.kind().contains(kind));
         self.quotes_behind(buffer, caret).is_some_and(|(text, _)| is_quoted(text))
             // Such as `''` in C, which is no character yet.
             || self.is_between_signs(buffer, caret) && self.is_loose(&mut Walk::new(self), buffer, sign, caret)
@@ -413,18 +414,27 @@ impl Highlighter {
         first == Some('#')
     }
 
-    /// Whether a comment such as `/* a` or a string such as `r#"a` begins before the caret and has no end in the document. Then there is
-    /// nothing like it in the tree, and its start counts as code.
+    /// Whether a comment such as `/* a`, a string such as `r#"a` or a here-document begins before the caret and has no end in the document.
+    /// Then there is nothing like it in the tree, and its start counts as code.
     fn is_behind_loose_start(&self, buffer: &Buffer, caret: usize) -> bool {
         let starts: &[&str] = match self.language {
-            Language::Python | Language::Html | Language::Zig | Language::Toml | Language::Shell => return false,
+            Language::Python | Language::Html | Language::Zig | Language::Toml => return false,
+            Language::Shell => &["<<"],
             Language::Rust => &["/*", "r\"", "#\""],
             _ => &["/*"],
         };
         let start = near(buffer, caret).start;
         let before = buffer.slice(start..caret).unwrap_or_default();
         let mut walk = Walk::new(self);
-        starts.iter().any(|sign| before.match_indices(sign).any(|(at, _)| walk.is_code(start + at)))
+        let mut begins_text = |at: usize| match self.language {
+            // A here-document, which begins in the next line. In `$((1 << 2))`, the sign is a part of something whole.
+            Language::Shell => {
+                before[at..].contains('\n')
+                    && walk.leaf(start + at).is_some_and(|sign| sign.parent().is_some_and(|code| code.is_error()))
+            }
+            _ => walk.is_code(start + at),
+        };
+        starts.iter().any(|sign| before.match_indices(sign).any(|(at, _)| begins_text(at)))
     }
 
     /// Whether a string begins before the caret in its line and has no end.

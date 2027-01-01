@@ -490,6 +490,13 @@ fn a_new_document_gets_its_place_when_it_is_saved() {
     let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..12));
     assert_ne!(colours[0], colours[11], "the name says that this is Rust");
 
+    // A name without an ending says nothing, but the first line does.
+    screen.press("alt-insert").type_text("#!/bin/sh").press("enter").type_text("ls # a").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("run").into()));
+    fake.work(&mut screen);
+    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(10..16));
+    assert_ne!(colours[0], colours[5], "the first line says that this is a shell script");
+
     // It can also be empty.
     screen.press("alt-insert ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("empty").into()));

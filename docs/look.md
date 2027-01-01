@@ -348,11 +348,11 @@ Rules for all of it:
   happens either.
   TOML, YAML and shell scripts get `#`, Markdown gets the comment of HTML, and JSON gets `//`, which only some readers of JSON accept.
   Some files have no colours, but their comments are known to begin with `#`: `Makefile`, `Dockerfile` and `.gitignore`. In all other files, Ctrl+/ does nothing.
-- The ending of a file's name says which language it is: `.json` and `.jsonc`, `.toml`, `.yaml` and `.yml`, `.md`, and `.sh`, `.bash` and `.zsh` have
-  colours beside the languages with a server. So have a few well known names, such as `Cargo.lock` and `.bashrc`. A file whose name has no ending gets
+- The ending of a file's name says which language it is: `.json` and `.jsonc`, `.toml`, `.yaml` and `.yml`, `.md` and `.markdown`, and `.sh`, `.bash` and `.zsh` have
+  colours beside the languages with a server. So have a few well known names, such as `Cargo.lock`, `Pipfile` and `.bashrc`. Capitals do not matter, as in `README.MD`. A file whose name has no ending gets
   its language from a first line such as `#!/bin/sh` or `#!/usr/bin/env python3`, as it was when the file was opened.
   Keys in JSON, TOML and YAML are plain and their values have colours, and the name of a table in TOML has one. In Markdown, titles, the signs of
-  titles, lists and quotes, code and the addresses of links have colours. Nothing is bold.
+  titles, lists and quotes, code, comments and the addresses of links have colours. Nothing is bold.
   Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
   120 levels inside of each other, or with as many pairs such as `a: 1` in one line. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
   has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.

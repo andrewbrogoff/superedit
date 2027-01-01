@@ -112,7 +112,7 @@ fn colour(rows: &mut [Row], language: Language, file: Option<&str>) -> Option<()
     let (mut old, mut new) = (String::new(), String::new());
     let mut unread = file.unwrap_or_default().split_inclusive('\n');
     let mut next = 0;
-    let mut places = Vec::new();
+    let (mut old_places, mut new_places) = (Vec::new(), Vec::new());
     for row in rows.iter() {
         let RowKind::Line(kind) = row.kind else { continue };
         if file.is_some() {
@@ -129,9 +129,9 @@ fn colour(rows: &mut [Row], language: Language, file: Option<&str>) -> Option<()
                 next += 1;
             }
         }
-        let is_old = kind == LineKind::Removed;
-        let version = if is_old { &mut old } else { &mut new };
-        places.push((is_old, version.len()..version.len() + row.text.len()));
+        let (version, places) =
+            if kind == LineKind::Removed { (&mut old, &mut old_places) } else { (&mut new, &mut new_places) };
+        places.push(version.len()..version.len() + row.text.len());
         *version += &row.text;
         version.push('\n');
         if kind == LineKind::Context {
@@ -143,15 +143,24 @@ fn colour(rows: &mut [Row], language: Language, file: Option<&str>) -> Option<()
         old += line;
         new += line;
     }
-    let read = |text: String| {
+    // The colours of each of these lines. Those of a whole file can take a second, in Markdown.
+    let read = |text: String, lines: Vec<Range<usize>>| {
         let mut highlighter = Highlighter::new(language);
         highlighter.tree = language.parse(|offset| text.as_bytes().get(offset..).unwrap_or_default(), None);
-        Some(highlighter.syntax(&Buffer::new(&text).ok()?, 0..text.len()))
+        let buffer = Buffer::new(&text).ok()?;
+        let mut colours = Vec::new();
+        for block in lines.chunk_by(|line, next| line.end + 1 == next.start) {
+            let start = block[0].start;
+            let syntax = highlighter.syntax(&buffer, start..block[block.len() - 1].end);
+            colours.extend(block.iter().map(|line| syntax[line.start - start..line.end - start].to_vec()));
+        }
+        Some(colours.into_iter())
     };
-    let (old, new) = (read(old)?, read(new)?);
-    let lines = rows.iter_mut().filter(|row| matches!(row.kind, RowKind::Line(_)));
-    for (row, (is_old, place)) in lines.zip(places) {
-        row.code = if is_old { &old } else { &new }[place].to_vec();
+    let (mut old, mut new) = (read(old, old_places)?, read(new, new_places)?);
+    for row in rows {
+        if let RowKind::Line(kind) = row.kind {
+            row.code = if kind == LineKind::Removed { old.next() } else { new.next() }?;
+        }
     }
     Some(())
 }

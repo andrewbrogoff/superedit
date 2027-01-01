@@ -307,6 +307,8 @@ fn the_name_of_a_file_says_how_to_colour_it() {
         ("yaml", "a: 1 # b"),
         ("yml", "a: 1 # b"),
         ("md", "# a"),
+        ("markdown", "# a"),
+        ("MD", "# a"),
         ("sh", "echo 'a'"),
         ("bash", "echo 'a'"),
         ("zsh", "echo 'a'"),
@@ -315,6 +317,7 @@ fn the_name_of_a_file_says_how_to_colour_it() {
     // A well known name, or a first line that names the program, is as good as an ending.
     let without = [
         ("Cargo.lock", "a = 1"),
+        ("Pipfile", "a = 1"),
         (".bashrc", "echo 'a'"),
         (".zshrc", "echo 'a'"),
         ("run", "#!/bin/sh\necho 'a'"),

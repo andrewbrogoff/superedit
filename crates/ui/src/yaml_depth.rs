@@ -12,7 +12,14 @@ pub fn is_too_deep(text: impl Iterator<Item = u8>) -> bool {
     // Where the current piece of the line begins: behind the indentation, or behind the sign before it, as the `b` in `- a: b`.
     let mut piece = None;
     let (mut column, mut before) = (0, b' ');
+    let mut is_comment = false;
     for byte in text {
+        // A comment ends no level, wherever it begins.
+        is_comment = !b"\r\n\0".contains(&byte) && (is_comment || byte == b'#' && piece.is_none());
+        if is_comment {
+            before = byte;
+            continue;
+        }
         let is_blank = b" \t\r\n\0".contains(&byte);
         if !is_blank && piece.is_none() {
             piece = Some(column);

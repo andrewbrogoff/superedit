@@ -24,7 +24,7 @@ const JSON: &str = "{\n  \"name\": \"é\\n\",\n  \"size\": [42, true, null]\n}\n
 const TOML: &str = "# note\n[package.\"a b\"]\nname = \"é\"\n\"size\" = 42\nfast = true\n[['list']]\n";
 const YAML: &str = "# note\nname: é\nsize: 42\nlist:\n  - \"word\"\n  - true\n";
 const MARKDOWN: &str = "# Title\nA `code` and a [link](https://example.org/é).\n\n- one\n\n```\nfenced\n```\n";
-const SHELL: &str = "#!/bin/sh\n# note\nif true; then\n  echo \"é\" > out\nfi\n";
+const SHELL: &str = "#!/bin/sh\n# note\nif true; then\n  echo \"é\" > out\nfi\nreadonly a=b\n";
 
 /// After so long without a change, a document is read afresh.
 const REST: Duration = Duration::from_secs(5);
@@ -108,13 +108,7 @@ fn every_language_has_its_colours() {
         ),
         (
             Language::Html,
-            &[
-                ("<!-- note -->", Syntax::Comment),
-                ("p", Syntax::Keyword),
-                ("class", Syntax::Function),
-                ("é", Syntax::String),
-                ("text", Syntax::Plain),
-            ],
+            &[("p", Syntax::Keyword), ("class", Syntax::Function), ("é", Syntax::String), ("text", Syntax::Plain)],
         ),
         (
             Language::Css,
@@ -224,6 +218,7 @@ fn every_language_has_its_colours() {
                 ("echo", Syntax::Function),
                 ("\"é\"", Syntax::String),
                 ("out", Syntax::Plain),
+                ("readonly", Syntax::Keyword),
             ],
         ),
     ];
@@ -270,6 +265,15 @@ fn a_list_far_below_the_paragraph_before_it_has_its_colours() {
         let syntax = screen.cx.read(|cx| screen.editor.read(cx).syntax(list));
         assert_eq!(syntax[2..5], [Syntax::String; 3], "{empty_lines}");
     }
+}
+
+#[test]
+fn comments_in_markdown_have_their_colour_and_other_tags_do_not() {
+    let screen = open("<!-- block\n`a` -->\n\nb <!-- inside --> <i>c</i>\n\n<p>\n", Language::Markdown);
+    for (word, syntax) in [("block", Syntax::Comment), ("inside", Syntax::Comment), ("<p>", Syntax::Plain)] {
+        assert_eq!(screen.syntax_of(word), syntax, "{word}");
+    }
+    assert_ne!(screen.syntax_of("<i>"), Syntax::Comment);
 }
 
 #[test]
@@ -320,6 +324,14 @@ fn a_long_yaml_file_with_many_short_levels_has_colours() {
     let deep = format!("z: 42\n{}: {}\n{}{}", "é".repeat(50), "- ".repeat(80), " ".repeat(120), "- ".repeat(90));
     assert_eq!(open(&deep, Language::Yaml).syntax_of("42"), Syntax::Plain);
     assert_eq!(open(&deep[..deep.len() - 30], Language::Yaml).syntax_of("42"), Syntax::Number);
+    // Nor does a comment, wherever it stands. A file with these lines ended the program at every start, because its tab was opened again.
+    for comment in ["# c", "#", "   # - c: d"] {
+        let blanks = [0, 200, 400].map(|blanks| " ".repeat(blanks));
+        let lists: String = blanks.iter().map(|blanks| format!("{blanks}{}\n{comment}\n", "- ".repeat(100))).collect();
+        assert_eq!(open(&format!("z: 42\n{lists}"), Language::Yaml).syntax_of("42"), Syntax::Plain, "{comment}");
+    }
+    let harmless = format!("{}z: 42\n", "# - - a: b\na: 1 # - - b\n".repeat(200));
+    assert_eq!(open(&harmless, Language::Yaml).syntax_of("42"), Syntax::Number);
     // Text in the column of a list does not end it.
     let stairs: String = (0..130).map(|level| format!("{0}-\n{0}x\n", " ".repeat(level))).collect();
     assert_eq!(open(&format!("z: 42\n{stairs}"), Language::Yaml).syntax_of("42"), Syntax::Plain);
@@ -342,6 +354,10 @@ fn code_over_two_lines_of_a_quote_has_its_colour() {
     assert_eq!(syntax[text.find("`one").unwrap()], Syntax::String);
     assert_eq!(syntax[text.find("two`").unwrap()], Syntax::String);
     assert_eq!(syntax[text.find(" b").unwrap() + 1], Syntax::Plain);
+    // The view can begin in the middle of it.
+    let below = text.find("two`").unwrap();
+    let seen = screen.cx.read(|cx| screen.editor.read(cx).syntax(below..text.len()));
+    assert_eq!(seen, syntax[below..]);
 }
 
 #[test]

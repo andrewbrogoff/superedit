@@ -143,7 +143,6 @@ fn a_bracket_or_a_quote_is_closed_at_once() {
     Screen::open("|").type_text("(\"").shows("(\"|");
 }
 
-/// Text needs no quotes there, so nobody can tell whether a sign is code.
 /// Each sign that closes something steps over the one that is there already.
 #[test]
 fn code_that_is_typed_to_its_end_has_no_sign_too_many() {
@@ -161,6 +160,7 @@ fn code_that_is_typed_to_its_end_has_no_sign_too_many() {
     }
 }
 
+/// Text needs no quotes there, so nobody can tell whether a sign is code.
 #[test]
 fn in_markdown_and_yaml_there_is_exactly_what_was_typed() {
     for language in [Markdown, Yaml] {
@@ -187,6 +187,13 @@ fn nothing_is_closed_in_a_here_document() {
         screen.shows(&format!("cat <<E\nit a {key}|\nE\n"));
     }
     check(Shell, "\"", "cat <<E\n$(a |)\nE\n", "cat <<E\n$(a \"|\")\nE\n");
+    // While it is typed, it has no end yet, and its name can stand in quotes.
+    for typed in ["cat <<'EOF'\na (b \"c", "cat <<\"EOF\" > \"d\"\na 'b (", "echo $((1 << 2))\na \"(b)\"\nc"] {
+        let mut screen = open(Shell, "|");
+        typed.chars().for_each(|sign| _ = screen.type_text(&sign.to_string()));
+        assert_eq!(screen.text(), typed);
+    }
+    check(Shell, "(", "echo $((1 << 2))\na |\n", "echo $((1 << 2))\na (|)\n");
 }
 
 #[test]

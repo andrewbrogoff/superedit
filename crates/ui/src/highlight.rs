@@ -109,10 +109,12 @@ impl Language {
                 ".bashrc" | ".bash_profile" | ".bash_login" | ".bash_logout" | ".profile" | ".zshrc" | ".zshenv"
                 | ".zprofile" => Self::Shell,
                 ".clang-format" | ".clang-tidy" => Self::Yaml,
+                "Pipfile" => Self::Toml,
                 _ => return None,
             });
         };
-        Some(match ending.to_str()? {
+        // Such as `README.MD`.
+        Some(match ending.to_str()?.to_ascii_lowercase().as_str() {
             "py" | "pyi" => Self::Python,
             "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
             "html" | "htm" => Self::Html,
@@ -125,7 +127,7 @@ impl Language {
             "toml" => Self::Toml,
             "lock" if ["Cargo.lock", "uv.lock", "poetry.lock"].iter().any(|name| path.ends_with(name)) => Self::Toml,
             "yaml" | "yml" => Self::Yaml,
-            "md" => Self::Markdown,
+            "md" | "markdown" => Self::Markdown,
             "sh" | "bash" | "zsh" => Self::Shell,
             _ => return None,
         })
@@ -219,8 +221,12 @@ impl Language {
                     + TOML_KEYS,
             ),
             Self::Yaml => (tree_sitter_yaml::LANGUAGE.into(), tree_sitter_yaml::HIGHLIGHTS_QUERY.into()),
-            Self::Markdown => (tree_sitter_md::LANGUAGE.into(), with_list_signs(tree_sitter_md::HIGHLIGHT_QUERY_BLOCK)),
-            Self::Shell => (tree_sitter_bash::LANGUAGE.into(), tree_sitter_bash::HIGHLIGHT_QUERY.into()),
+            Self::Markdown => (tree_sitter_md::LANGUAGE.into(), markdown_rules()),
+            // Its query has a colour for `export`, but not for its relatives.
+            Self::Shell => (
+                tree_sitter_bash::LANGUAGE.into(),
+                [tree_sitter_bash::HIGHLIGHT_QUERY, r#"["declare" "local" "readonly" "typeset"] @keyword"#].join("\n"),
+            ),
         }
     }
 }
@@ -228,9 +234,11 @@ impl Language {
 const TOML_KEYS: &str = "(table [(bare_key) (quoted_key) (dotted_key)] @type) \
     (table_array_element [(bare_key) (quoted_key) (dotted_key)] @type)";
 
-/// In Markdown's queries, the signs of titles and lists have a name that other languages use for signs without a colour.
-fn with_list_signs(query: &str) -> String {
-    query.replace("@punctuation.special", "@keyword")
+/// In Markdown's rules, the signs of titles and lists have a name that other languages use for signs without a colour, and there is none
+/// for comments, which are those of HTML.
+fn markdown_rules() -> String {
+    tree_sitter_md::HIGHLIGHT_QUERY_BLOCK.replace("@punctuation.special", "@keyword")
+        + r#"((html_block) @comment (#match? @comment "^ *<!--"))"#
 }
 
 impl Grammar {
@@ -244,7 +252,9 @@ impl Grammar {
 /// Markdown has a second grammar for what is inside a paragraph or a title, such as code and links.
 fn markdown_inline() -> &'static Grammar {
     static GRAMMAR: OnceLock<Grammar> = OnceLock::new();
-    GRAMMAR.get_or_init(|| Grammar::new(tree_sitter_md::INLINE_LANGUAGE.into(), tree_sitter_md::HIGHLIGHT_QUERY_INLINE))
+    let comments = r#"((html_tag) @comment (#match? @comment "^<!--"))"#;
+    let rules = || [tree_sitter_md::HIGHLIGHT_QUERY_INLINE, comments].join("\n");
+    GRAMMAR.get_or_init(|| Grammar::new(tree_sitter_md::INLINE_LANGUAGE.into(), &rules()))
 }
 
 /// A longer paragraph of Markdown stays plain inside, and so does one with more signs such as `*`. Reading it would take longer than a frame:
@@ -258,8 +268,7 @@ const MANY_PARAGRAPHS: usize = 1000;
 /// Reads a paragraph, a title or a cell of a table with Markdown's second grammar. What that says nothing about is plain.
 fn read_paragraph(text: &str) -> Vec<Syntax> {
     let mut syntax = vec![Syntax::Plain; text.len()];
-    let signs = text.bytes().filter(|byte| b"*_~[".contains(byte)).count();
-    if text.len() > LONG_PARAGRAPH || signs > MANY_SIGNS {
+    if text.bytes().filter(|byte| b"*_~[".contains(byte)).count() > MANY_SIGNS {
         return syntax;
     }
     let grammar = markdown_inline();
@@ -557,7 +566,10 @@ impl Highlighter {
         let mut paragraphs = self.paragraphs.borrow_mut();
         for paragraph in outermost(tree, part.clone(), &["inline", "pipe_table_cell"]) {
             let place = paragraph.byte_range();
-            // ponytail: the signs of a quote at the start of its later lines are read as text. That changes none of the colours we show.
+            if place.len() > LONG_PARAGRAPH {
+                continue;
+            }
+            // Known limit: the signs of a quote at the start of its later lines are read as text. That changes none of the colours we show.
             let Some(text) = buffer.slice(place.clone()) else { continue };
             if paragraphs.len() >= MANY_PARAGRAPHS {
                 paragraphs.clear();
