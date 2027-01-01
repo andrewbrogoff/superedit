@@ -1587,6 +1587,14 @@ fn clearing_fails_as_long_as_the_rest_of_an_interrupted_one_cannot_be_deleted() 
         }
         history.clear().unwrap();
         assert!(!cleared.exists());
+
+        // Something else can have its place, and then the store could not go there.
+        sandbox.record();
+        fs::write(&cleared, "").unwrap();
+        assert!(matches!(history.clear(), Err(Failure::Failed(_))));
+        fs::remove_file(&cleared).unwrap();
+        history.clear().unwrap();
+        assert!(!sandbox.everything().contains("secret"));
     });
 }
 
@@ -1667,6 +1675,24 @@ fn every_spelling_of_a_path_leaves_out_the_same_file() {
         history.leave_out(&format!("{}/keys//secret", sandbox.root.display()), false).unwrap();
         history.leave_out(&sandbox.path(one), false).unwrap();
         assert_eq!(history.left_out().unwrap(), [""; 0]);
+
+        // A user can write the list too, such as to repair it.
+        history.leave_out(&sandbox.path(one), true).unwrap();
+        for by_hand in ["keys/", "keys/./secret", "./keys//secret"] {
+            let list = serde_json::to_string(&[by_hand, one]).unwrap();
+            fs::write(sandbox.store().with_extension("left-out"), list).unwrap();
+            sandbox.write("a", by_hand);
+            history.record().unwrap();
+            assert_eq!(sandbox.recorded(), ["a"], "{by_hand}");
+            history.leave_out(&history.left_out().unwrap()[0], false).unwrap();
+            assert_eq!(history.left_out().unwrap(), [sandbox.path(one)], "{by_hand}");
+        }
+        history.record().unwrap();
+        for secret in ["keys/secret", "keys/./secret"] {
+            let secret = format!("{}/{secret}", sandbox.root.display());
+            let versions = history.versions(&secret, None).unwrap();
+            assert_eq!(versions.into_iter().map(|version| version.path).collect::<Vec<_>>(), [secret]);
+        }
     });
 }
 

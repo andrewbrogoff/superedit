@@ -23,7 +23,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use protocol::{Failure, Stamp, Version};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -194,7 +194,8 @@ impl History {
         Ok(changes(&listing)
             .filter(|change| change.is_version(text.as_deref()))
             .map(|change| self.version(&change))
-            .filter(|version| version.path == path)
+            .filter(|version| Path::new(&version.path) == Path::new(path))
+            .map(|version| Version { path: path.into(), ..version })
             .collect())
     }
 
@@ -385,7 +386,7 @@ impl History {
         let cleared = self.store.with_extension("cleared");
         // Without a store, the rest of an interrupted clearing can still be there.
         for done in [fs::rename(&self.store, &cleared), fs::remove_dir_all(&cleared)] {
-            done.or_else(|error| if is_gone(&error) { Ok(()) } else { Err(failed(error)) })?;
+            done.or_else(|error| if error.kind() == ErrorKind::NotFound { Ok(()) } else { Err(failed(error)) })?;
         }
         // The old text is gone, which is what was asked for. If the new store cannot be made now, the next lock makes it.
         let _ = self.start();
@@ -690,8 +691,7 @@ impl History {
 /// Whether a file is one of those that are left out, or in a folder that is.
 fn is_in(name: &str, left_out: &[String]) -> bool {
     let name = folded(name);
-    let is_it = |rest: &str| rest.is_empty() || rest.starts_with('/');
-    left_out.iter().any(|out| name.strip_prefix(&folded(out)).is_some_and(is_it))
+    left_out.iter().any(|out| name.starts_with(folded(out)))
 }
 
 /// A name as it is compared with what is left out. For Windows, `Secret` and `secret` are the same file. On a Mac that depends on
@@ -700,9 +700,11 @@ fn is_in(name: &str, left_out: &[String]) -> bool {
 ///
 /// A Mac also takes an `é` of one character and one of `e` and an accent for the same, and its Git lists the first for a file that
 /// has the second. No system shows the two as different, so they count as the same everywhere.
-fn folded(name: &str) -> String {
+///
+/// It is a path, because a user who repairs the list can also write `keys/` or `./keys`. That only counts behind a `/`.
+fn folded(name: &str) -> PathBuf {
     let name = if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.into() };
-    ComposingNormalizerBorrowed::new_nfc().normalize(&name).into_owned()
+    Path::new("/").join(&*ComposingNormalizerBorrowed::new_nfc().normalize(&name))
 }
 
 /// Opens the file beside a store that is there to be locked, and makes it if there is none.
