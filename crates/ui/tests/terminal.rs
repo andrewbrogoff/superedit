@@ -819,11 +819,11 @@ fn marked(screen: &Screen) -> Vec<(usize, String)> {
 
 #[test]
 fn a_delayed_press_selects_the_row_in_the_picture_even_when_history_is_full() {
-    for earlier in [0, 12, 10_000] {
+    for (earlier, newline) in [(0, "\r\n"), (12, "\r\n"), (10_000, "\r\n"), (10_000, "\x1bE")] {
         let mut screen = screen_with("old\r\n".repeat(earlier));
         screen.print(b"first\r\nsecond\r\nthird\r\nfourth\r\nlast");
         let seen = screen.picture();
-        screen.print(b"\r\nnew\r\nnewer");
+        screen.print(format!("{newline}new{newline}newer").as_bytes());
         screen.press(&seen, 2, at(0, 1), false);
         assert_eq!(screen.selected_text().as_deref(), Some("first"), "{earlier}");
         screen.press(&seen, 1, at(1, 6), true);

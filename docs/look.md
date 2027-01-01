@@ -208,6 +208,7 @@ Rules for all of it:
   While an input method composes, or without a running shell, a line says that nothing was pasted.
 - Scroll back through up to 10,000 rows. Latest, typing and pasting return to the end. An alternate screen has no history and can receive the wheel as arrow keys.
 - Drag to select text. Double-click selects a word, triple-click selects a line, and Shift+click extends the selection. Copy joins wrapped lines. On Linux, middle-click pastes the primary selection.
+  A selection starting more than 100 rows above the screen can disappear after a resize or an erase below it.
 - Known limits of the terminal: no program there gets the mouse yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
   those while NumLock is off, but superedit does not know whether it is.
   Ctrl with a sign that needs Option on a Mac sends nothing, and neither does Ctrl with a dead key, such as `^` on a German keyboard on Linux, or with the first letter after one: Ctrl+C then works the second time.

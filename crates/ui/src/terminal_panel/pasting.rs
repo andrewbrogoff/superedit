@@ -73,7 +73,7 @@ impl Workspace {
             return self.tell(format!("{refusal} {problem}"), cx);
         }
         if !must_ask {
-            return self.type_in_terminal(id, input, cx);
+            return self.type_in_terminal(id, input);
         }
         let lines = text.replace('\r', "\n");
         let (count, length) = (lines.lines().count(), lines.chars().count());

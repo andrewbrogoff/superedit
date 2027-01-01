@@ -347,19 +347,17 @@ impl Differences {
         if text.is_empty() {
             return; // Such as on the title of a change. What is on the clipboard stays there.
         }
-        crate::write_to_clipboard(
-            cx,
-            match marked {
-                Some(_) => ClipboardItem::new_string(text),
-                None => {
-                    if !text.ends_with('\n') {
-                        text.push('\n'); // A line needs an ending where it is pasted.
-                    }
-                    let copied = Copied { pieces: vec![text.clone()], whole_lines: true };
-                    ClipboardItem::new_string_with_json_metadata(text, copied)
+        let item = match marked {
+            Some(_) => ClipboardItem::new_string(text),
+            None => {
+                if !text.ends_with('\n') {
+                    text.push('\n'); // A line needs an ending where it is pasted.
                 }
-            },
-        );
+                let copied = Copied { pieces: vec![text.clone()], whole_lines: true };
+                ClipboardItem::new_string_with_json_metadata(text, copied)
+            }
+        };
+        crate::write_to_clipboard(cx, item);
     }
 
     fn page(&self) -> usize {

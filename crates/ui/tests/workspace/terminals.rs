@@ -1,12 +1,12 @@
 //! The panel with the terminals. The backend is not real, but the thread that works out what a terminal shows is, so some tests wait for it.
 
 use crate::fake::{FOLDER, Fake, Repo, path};
-use crate::picture::{Glyph, ICON, Picture};
+use crate::picture::{Glyph, ICON, Picture, all_themes, contrast};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
 use gpui::{
-    Bounds, ClipboardItem, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba,
-    point, px, size,
+    Bounds, ClipboardItem, EntityInputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent, OperatingSystem,
+    Pixels, Point, Rgba, point, px, size,
 };
 use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
@@ -502,10 +502,13 @@ fn a_key_closes_the_terminal_and_not_the_document() {
         screen.press_exactly(close);
         fake.work(&mut screen);
         assert!(screen.sees("question:End node in bash?"));
+        assert!(!fake.told(id).contains(&TerminalAction::Stop));
         screen.click("button:End");
         assert!(!screen.sees("lower panel") && screen.sees("front:a"));
-        assert_eq!(fake.told(id).last(), Some(&TerminalAction::Stop));
-        assert!(!fake.told(id).iter().any(|action| matches!(action, TerminalAction::Input(_))));
+        // A resize already in progress on the terminal thread can arrive after Stop.
+        let mut actions = fake.told(id);
+        actions.retain(|action| !matches!(action, TerminalAction::Resize(_)));
+        assert_eq!(actions, [TerminalAction::Stop]);
     }
 }
 
@@ -1234,6 +1237,39 @@ fn a_prompt_can_have_arrows() {
         let is_whole = |corner: &Point<Pixels>| corner.x == (corner.x * 2.0).round() / 2.0;
         assert!(is_edge || at_base.all(is_whole), "{arrow:?} {:?}", shown.corners);
         assert_eq!(number(shown.letter(ICON).colour.unwrap()), panel, "as a black background would be");
+    }
+}
+
+#[test]
+fn the_scrollbar_and_selected_text_have_contrast_in_every_theme() {
+    for choice in all_themes() {
+        let mut drawn = Drawn::new();
+        drawn.window.with_app(|cx| ui::choose(choice, cx));
+        drawn.window.fake.send(Event::TerminalOutput { id: drawn.id, bytes: "\r\n".repeat(99).into() });
+        drawn.print("\x1b[31;44mØ\x1b[0mÆ");
+        let picture = drawn.window.picture();
+        let plain = picture.glyphs.iter().find(|glyph| glyph.character == 'Æ').unwrap();
+        let (_, bar) =
+            picture.places.iter().find(|(place, _)| place.left() >= px(1190.) && place.right() <= px(1196.)).unwrap();
+        assert!(contrast(*bar, plain.behind) >= 3., "{choice:?}");
+        let position = plain.place + point(px(2.), px(2.));
+        drawn.window.send(MouseDownEvent { position, click_count: 3, ..MouseDownEvent::default() });
+        let start = Instant::now();
+        loop {
+            drawn.window.settle();
+            let picture = drawn.window.picture();
+            let selected = picture.glyphs.iter().filter(|glyph| "ØÆ".contains(glyph.character)).collect::<Vec<_>>();
+            if selected.len() == 2 && selected[1].behind != plain.behind {
+                assert!(
+                    selected.iter().all(|glyph| contrast(glyph.colour.unwrap(), glyph.behind) >= 4.5
+                        && contrast(plain.behind, glyph.behind) > 1.3),
+                    "{choice:?}"
+                );
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "the selection was never painted in {choice:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

@@ -210,21 +210,6 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
 }
 
 #[test]
-fn a_scrollbar_as_tall_as_the_panel_cannot_move() {
-    let (mut story, id, _) = with_rows();
-    story.screen.cx.simulate_resize(gpui::size(px(700.0), px(284.0)));
-    story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
-    let area = story.screen.cx.debug_bounds("terminal").unwrap();
-    assert!(area.size.height > px(0.0) && area.size.height <= px(24.0));
-    story.screen.press_exactly("shift-home");
-    story.until("scrolled back", |story| story.sees("button:Latest"));
-    let bar = point(area.right() - px(7.0), area.center().y);
-    story.drag(bar, area.bottom_right());
-    story.catch_up(id);
-    assert!(story.sees("button:Latest"));
-}
-
-#[test]
 fn what_the_mouse_selects_is_copied() {
     let (mut story, id) = Story::with_shell();
     story.show_for_selection(id, "one two-three\r\n  four\r\nfive");

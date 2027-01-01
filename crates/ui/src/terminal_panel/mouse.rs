@@ -124,7 +124,7 @@ impl Workspace {
         rows as i32
     }
 
-    pub(super) fn turn_wheel_in_terminal(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn turn_wheel_in_terminal(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
         let rows = event.delta.pixel_delta(drawing::ROW).y / drawing::ROW;
         let Some(tab) = self.front() else { return };
         let (id, mode) = (tab.id, tab.terminal.mode());
@@ -140,7 +140,7 @@ impl Workspace {
         if whole != 0 {
             let start = if mode.contains(TermMode::APP_CURSOR) { 'O' } else { '[' };
             let letter = if whole.is_positive() { 'A' } else { 'B' };
-            self.type_in_terminal(id, format!("\x1b{start}{letter}").repeat(whole.unsigned_abs() as usize), cx);
+            self.type_in_terminal(id, format!("\x1b{start}{letter}").repeat(whole.unsigned_abs() as usize));
         }
     }
 
