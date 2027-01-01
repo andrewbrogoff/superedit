@@ -68,7 +68,7 @@ impl Workspace {
         let Output { title, text, focus, scroll } = output;
         let copied = text.clone();
         let copy = button("copy output", "Copy", cx)
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
+            .on_click(move |_, _, cx| crate::write_to_clipboard(cx, ClipboardItem::new_string(copied.clone())));
         let close = sign_button("close output", "Close", Some(&HidePanel), "×", false, cx)
             .size(px(24.0))
             .rounded_md()

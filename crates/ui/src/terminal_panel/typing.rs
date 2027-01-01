@@ -4,8 +4,9 @@
 //! keys and input methods work. A program keeps its text to itself, so the system can only add to it, and never replace a part.
 
 use super::Tab;
+use crate::editor::LastEdit;
 use crate::keys::is_in_alt_code;
-use crate::terminal::TermMode;
+use crate::terminal::{Scroll, TermMode};
 use crate::workspace::Workspace;
 use gpui::{
     Bounds, Context, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, OperatingSystem, Pixels, Point,
@@ -89,6 +90,9 @@ fn with_control(sign: &str) -> Option<char> {
 
 impl Workspace {
     pub(super) fn press_in_terminal(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_with_key(&event.keystroke) {
+            return cx.stop_propagation();
+        }
         // With AltGr or a number on the pad, Windows makes a character.
         let is_text = event.prefer_character_input || is_in_alt_code(cx);
         if is_text || !self.terminals.takes_keys(window) {
@@ -106,7 +110,7 @@ impl Workspace {
             cx.notify();
         }
         if let Some(bytes) = bytes {
-            self.type_in_terminal(id, bytes);
+            self.type_in_terminal(id, bytes, cx);
             cx.stop_propagation(); // Or the system would type the character of the key too.
         }
     }
@@ -124,8 +128,14 @@ impl Workspace {
         }
     }
 
-    pub(super) fn type_in_terminal(&mut self, id: u64, text: String) {
+    pub(super) fn type_in_terminal(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
+        // Enter may start superedit itself. Its request should be allowed to take the keyboard.
+        let typing = (text != "\r").then(|| (self.terminals.focus.downgrade(), cx.background_executor().now()));
+        cx.set_global(LastEdit(typing));
         self.keep_terminal(id);
+        if let Some(tab) = self.terminals.find(id) {
+            tab.terminal.change(|screen| screen.scroll(Scroll::Bottom)); // The user wants to see what comes of it.
+        }
         self.tell_terminal(id, TerminalAction::Input(text.into()));
     }
 }
@@ -143,7 +153,7 @@ impl EntityInputHandler for Workspace {
         self.terminals.composing.clear();
         // The shell can have ended since the window was drawn.
         if !text.is_empty() && self.terminals.takes_keys(window) {
-            self.type_in_terminal(self.terminals.tabs[self.terminals.active].id, text.into());
+            self.type_in_terminal(self.terminals.tabs[self.terminals.active].id, text.into(), cx);
         }
         cx.notify();
     }
@@ -161,6 +171,9 @@ impl EntityInputHandler for Workspace {
             self.keep_terminal(self.terminals.tabs[self.terminals.active].id);
         }
         self.terminals.composing = text.into();
+        if !text.is_empty() {
+            self.change_front(|screen| screen.scroll(Scroll::Bottom));
+        }
         cx.notify();
     }
 
