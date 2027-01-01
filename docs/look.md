@@ -147,11 +147,12 @@ What the next start finds again:
 - Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
   are open. If no file was in front, it is the first one. Unsaved texts come first. A file that is gone, or that cannot be read as text any more, is left out, and nothing is said. If the backend
   ends meanwhile, the next one reads the tabs that are missing.
-- The size and the place of the window, whether it was maximized, and the sizes of the panels. If its screen is gone or smaller now, the window moves
+- The size and the place of the window, whether it was maximized, the sizes of the panels, and the size of the letters. If its screen is gone or smaller now, the window moves
   to where it can be seen as a whole, and gets smaller if it must. Wayland chooses the place by itself. Until the user moves the window or changes its size, it opens in the middle.
 - This is written when the folder opens, every two seconds if it has changed, and when the window closes. If that fails, one line says so, and everything else works.
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
+  Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:
@@ -233,6 +234,8 @@ Rules for all of it:
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
+| Larger, smaller letters | Alt+Shift+., Alt+Shift+, (Shift may be left out) or Ctrl and the wheel | Ctrl+Shift+., Ctrl+Shift+, (Shift may be left out) or Ctrl and the wheel | text size |
+| Letters of the normal size | Alt+Shift+/ or Alt+/ | Ctrl+Shift+/ or Ctrl+/ | text size |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
   of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
@@ -399,6 +402,9 @@ Rules for all of it:
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
   On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
   Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard.
+- The keys for the size of the letters go by the sign, and every keyboard has `.` and `,`. With Shift, a German or Swiss one sends `:` and `;`, which count as well.
+  The normal size is on `/` and `?`, wherever they are. Known limits: where Shift makes `?` of the comma, as on a French, Czech or Hungarian keyboard, Alt+Shift+, sets the normal size.
+  On Linux, GPUI takes Shift+. and Shift+, for each other with a Russian keyboard and others whose letters are not Latin. Without Shift, all of them do what they should.
 - Alt codes on Windows, such as Alt+130 for `é`, are no shortcuts. Known limit: while Num Lock is off, a code fails if 4, 6 or 0 is its first
   digit, or follows a 5 at the start. GPUI does not say that these keys are on the number pad.
   And after Alt+Up, Down, Home, End, PageUp or PageDown, the shortcuts Alt+Left, Alt+Right and Alt+Insert wait until Alt is let go.
@@ -436,16 +442,23 @@ There are three themes, each dark and light:
   The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour. Only black behind letters is another one, see above.
 - Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme. If that is reversed, the background becomes the letters, and these change if they cannot be read.
 - Lines, blocks and the arrows of some prompts are shapes and not letters, so they keep the colour that the program wants and have the same as the background beside them.
-  superedit draws them itself, up to the edge of their cell, because the lines of the font would leave gaps between rows that are 22 high.
+  superedit draws them itself, up to the edge of their cell, because the lines of the font would leave gaps between rows that are this high.
 - Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
 - Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.
 
-Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
+Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high, unless the user wants it larger or smaller. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
 so that columns do not line up and the caret has no place inside. Characters that it lacks, such as most of Greek, come from a font of the system.
 On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
 one colour, that of the text. A character that no font has is shown as a box, which is a sign of Geist Mono. The coloured emoji font of some systems, such as Fedora,
 cannot be drawn by GPUI, which leaves a gap for the few newest emoji that only this font has. Code, differences and what a program prints show a box in the faint colour there, as wide as the emoji.
 A keycap such as `1️⃣` can overlap what follows it in notices, questions, tooltips and the messages of problems. Names of files, folders and branches show it whole.
+
+The size of the letters goes from 8 to 32, for all code, differences, terminals and what programs print. Their lines grow with them. Panels, tabs and fields stay as they are, also the message of a commit.
+The status bar shows the new size for two seconds. For the keys, the line at the top stays there, and for the wheel the line under the mouse does. The caret stays in view if it was.
+One notch of the wheel is one size. On a touchpad it is 66 pixels, and slow movements add up. A swipe stays what it began as: one that scrolls does not change the size if Ctrl is pressed before it has come to rest.
+Known limit: if Windows is set to scroll one or two lines for each notch, a size takes three or two notches.
+A long line in the output of a hook that is wrapped can move a little. In a terminal, the wheel changes the size but the three keys go to its program, because editors that run there use them.
+That program hears how many rows and columns there are 0.2 seconds after the last change. A size in the file that is none of these counts as 13.
 
 ## Pull requests
 

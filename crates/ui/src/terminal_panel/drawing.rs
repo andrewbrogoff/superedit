@@ -9,18 +9,20 @@ use super::mouse::follow_mouse;
 use crate::drawing::plain_line;
 use crate::line::column_width;
 use crate::terminal::{Cursor, CursorShape, Picture, Place, Run, Style, possible};
+use crate::text_size::{is_settling, size_wheel, sized};
 use crate::theme::{CellColour, cell_colours, theme};
 use crate::workspace::Workspace;
 use gpui::{
     Along, App, Axis, BorderStyle, Bounds, ContentMask, Context, ElementInputHandler, FontWeight, IntoElement,
-    PathBuilder, Pixels, Point, Styled, TextStyleRefinement, Window, canvas, fill, outline, point, px, rgb, size,
+    ParentElement, PathBuilder, Pixels, Point, Styled, TextStyleRefinement, Window, canvas, div, fill, outline, point,
+    px, rgb, size,
 };
 use protocol::TerminalSize;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// The height of a row.
+/// The height of a row with letters of the normal size.
 pub(super) const ROW: Pixels = px(22.0);
 
 /// The room at each side, so that the text begins below the title of the panel, and the room above it.
@@ -45,11 +47,11 @@ impl Workspace {
         let cursor = picture.cursor;
         let input_column = composed.first().map_or(cursor.column, |run| run.column);
         let (is_over, takes_keys) = (tab.terminal.end().is_some(), self.terminals.takes_keys(window));
-        canvas(
+        let cells = canvas(
             move |bounds, window, cx| {
-                let grid = Grid { area: bounds, cell: size(column_width(window), ROW) };
-                workspace.update(cx, |workspace, _| {
-                    workspace.fit_terminal(grid);
+                let grid = Grid { area: bounds, cell: size(column_width(window), window.line_height()) };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.fit_terminal(grid, cx);
                     workspace.terminals.input_place = grid.cells(cursor.row, input_column, 1);
                 });
                 grid
@@ -71,12 +73,17 @@ impl Workspace {
                     }
                 });
             },
-        )
-        .size_full()
+        );
+        div()
+            .size_full()
+            .text_size(sized(px(13.0), cx))
+            .line_height(sized(ROW, cx))
+            .child(cells.size_full())
+            .child(size_wheel())
     }
 
     /// Tells the terminal in front how many whole cells there is room for.
-    fn fit_terminal(&mut self, grid: Grid) {
+    fn fit_terminal(&mut self, grid: Grid, cx: &App) {
         let count = |room: Pixels, each: Pixels| (room / each) as u16;
         // The notice of an ended shell can leave no room for a single row. The backend starts nothing in that.
         let size = possible(TerminalSize {
@@ -87,7 +94,10 @@ impl Workspace {
         });
         self.terminals.size = size;
         self.terminals.grid = grid;
-        self.terminals.tabs[self.terminals.active].terminal.resize(size);
+        // Its program draws everything anew for each size, so it hears only of the last one. The window is drawn once more then.
+        if !is_settling(cx) {
+            self.terminals.tabs[self.terminals.active].terminal.resize(size);
+        }
     }
 }
 
@@ -96,7 +106,7 @@ impl Workspace {
 pub(super) struct Grid {
     /// All that belongs to the terminal, with the room around the cells.
     pub area: Bounds<Pixels>,
-    cell: gpui::Size<Pixels>,
+    pub cell: gpui::Size<Pixels>,
 }
 
 impl Grid {

@@ -16,6 +16,7 @@ use crate::editor::Editor;
 use crate::keys::{self, GoToFile};
 use crate::panel::{FIRST_HEIGHT, FIRST_WIDTH};
 use crate::state_file;
+use crate::text_size::{NORMAL, possible_size, text_size};
 use crate::workspace::{Goal, Workspace};
 use futures::channel::oneshot::{self, Canceled};
 use gpui::{
@@ -101,6 +102,8 @@ struct Frame {
     is_maximized: bool,
     panel_width: Pixels,
     lower_height: Pixels,
+    #[serde(deserialize_with = "possible_size")]
+    text_size: i32,
 }
 
 impl Default for Frame {
@@ -113,6 +116,7 @@ impl Default for Frame {
             is_maximized: false,
             panel_width,
             lower_height,
+            text_size: NORMAL,
         }
     }
 }
@@ -179,7 +183,11 @@ impl OnDisk {
 
     fn write_frame(&mut self, state_dir: &Path, frame: Frame) -> io::Result<()> {
         if self.frame != frame {
-            state_file::change(state_dir, WINDOW, |kept| *kept = frame.clone())?;
+            state_file::change(state_dir, WINDOW, |kept: &mut Frame| {
+                // Another window may have changed it since. If this one has not, it was only moved.
+                let text_size = if frame.text_size == self.frame.text_size { kept.text_size } else { frame.text_size };
+                *kept = Frame { text_size, ..frame.clone() };
+            })?;
             self.frame = frame;
         }
         Ok(())
@@ -261,6 +269,10 @@ impl Place {
     /// Which one a tab was the last time.
     fn rank(&self, path: &str) -> Option<usize> {
         self.order.iter().position(|known| known == path)
+    }
+
+    pub fn text_size(&self) -> i32 {
+        self.frame.text_size
     }
 
     /// The width of the panel at the side and the height of the one below, as the user left them.
@@ -584,7 +596,8 @@ impl Workspace {
     /// Gives what the next start should find to the thread that writes. If `is_well`, the folder is not "opening" any more.
     pub(crate) fn hand_over_place(&self, is_well: bool, cx: &App) -> oneshot::Receiver<io::Result<()>> {
         let folder = self.folder_now(cx);
-        let frame = Frame { panel_width: self.tree.width, lower_height: self.lower_height, ..self.place.frame.clone() };
+        let (panel_width, lower_height, text_size) = (self.tree.width, self.lower_height, text_size(cx));
+        let frame = Frame { panel_width, lower_height, text_size, ..self.place.frame.clone() };
         let on_disk = self.place.on_disk.clone();
         self.state_writer.run(move |state_dir| {
             let mut on_disk = on_disk.lock().unwrap();

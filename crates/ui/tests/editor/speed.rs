@@ -11,7 +11,10 @@
 //! On Linux, only the time counts in which the thread was working, so that other programs do not matter. Elsewhere it is the clock.
 
 use crate::screen::document;
-use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
+use gpui::{
+    AnyWindowHandle, App, Focusable, HeadlessAppContext, InputEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent,
+    Window, point, px, size,
+};
 #[cfg(target_os = "linux")]
 use gpui::{AppContext, AsyncApp, Entity};
 use std::{
@@ -162,6 +165,38 @@ fn the_largest_documents_stay_usable() {
     ];
     for (name, text, language) in documents {
         assert!(measure(name, &text, 0, language, KEYS, 60, 20) < 2 * FRAME, "{name}");
+    }
+}
+
+/// Each letter has another width then.
+#[test]
+#[ignore = "needs a release build"]
+fn another_size_of_the_letters_is_drawn_in_time() {
+    let fill = |piece: &str| piece.repeat(8 * 1024 * 1024 / piece.len());
+    let documents = [
+        ("100,000 lines", lines_of_code(100_000)),
+        ("one line of 8 MiB", fill("let a = \"b\"; ")),
+        ("one line of Greek", fill("αβγ δέ ")),
+        ("one line of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é")),
+    ];
+    for (name, text) in documents {
+        let mut cx = program();
+        let window = open(&text, &[0], None, &mut cx);
+        cx.run_until_parked();
+        for steps in [1.0, 18.0, -24.0, 5.0] {
+            let (position, delta) =
+                (point(px(900.0), px(600.0)), ScrollDelta::Pixels(point(px(0.0), px(66.0 * steps))));
+            let turn = ScrollEvent { position, delta, modifiers: Modifiers::control(), ..Default::default() };
+            let [at_work, by_clock] = time_of(|| {
+                let draw = |_, window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(turn.to_platform_input(), cx);
+                    window.draw(cx).clear(cx);
+                };
+                cx.update_window(window, draw).unwrap();
+            });
+            println!("{name}, {steps} steps: {at_work:.1?} at work, {by_clock:.1?} by the clock");
+            assert!(at_work < Duration::from_millis(100), "{name}");
+        }
     }
 }
 

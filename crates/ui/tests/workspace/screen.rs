@@ -357,6 +357,7 @@ fn on_mac(key: &str) -> String {
         "ctrl-shift-f10" => "ctrl-shift-r".into(),
         "f3" => "cmd-g".into(),
         "shift-f3" => "cmd-shift-g".into(),
+        "alt->" | "alt-<" | "alt-?" | "alt-." | "alt-," | "alt-/" | "alt-:" | "alt-;" => key.replace("alt", "ctrl"),
         "alt-c" | "alt-w" | "alt-x" => format!("cmd-{key}"),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-alt-s" => "cmd-,".into(),

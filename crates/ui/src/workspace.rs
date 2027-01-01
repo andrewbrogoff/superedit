@@ -37,6 +37,7 @@ use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
 use crate::terminal_panel::{Ending, TerminalPanel};
 use crate::test_panel::TestPanel;
+use crate::text_size::set_text_size;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
@@ -193,6 +194,7 @@ impl Workspace {
         .detach();
         let place = Place::new(&state_dir, window);
         let (panel_width, lower_height) = place.panel_sizes();
+        set_text_size(place.text_size(), cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.

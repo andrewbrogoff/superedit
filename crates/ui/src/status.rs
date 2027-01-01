@@ -6,6 +6,7 @@ use crate::document::name_of;
 use crate::editor::Editor;
 use crate::font::with_keycaps;
 use crate::state_file;
+use crate::text_size::size_news;
 use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
@@ -40,6 +41,7 @@ impl Workspace {
             .children(trashing)
             .children(self.commit.news(cx).map(|text| news("work", text)))
             .children(refused)
+            .children(size_news(cx).map(|size| part("size", size)))
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
             .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))

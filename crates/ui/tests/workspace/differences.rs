@@ -350,6 +350,7 @@ fn many(numbers: impl Iterator<Item = u32>) -> Vec<Hunk> {
 #[test]
 fn it_stays_where_it_is_when_changes_above_come_and_go() {
     let (fake, mut screen) = open(many(0..100));
+    screen.press("alt-> alt-> alt->"); // Its rows are not always as high as usual.
     screen.press("f7 ".repeat(50).trim_end()).press("down down down");
     sees(&mut screen, &["keyboard:new line 502: new 50"]);
     let place = screen.place("row:line 503: after");
@@ -438,18 +439,26 @@ fn the_wheel_and_the_arrow_keys_scroll_sideways() {
     assert_eq!(text(&mut window), "4 5 6 7 ");
     window.press("left left");
     assert_eq!(text(&mut window), start);
-    let mut wheel = |x| {
+    let wheel = |window: &mut Window, x| {
         let delta = ScrollDelta::Pixels(point(px(x), px(0.0)));
         window.send(ScrollEvent { position: place, delta, ..Default::default() });
-        text(&mut window)
+        text(window)
     };
-    let end = wheel(-50_000.0);
+    assert_eq!(wheel(&mut window, -78.0), "5 6 7 8 ", "ten letters");
+    wheel(&mut window, 78.0);
+    let end = wheel(&mut window, -50_000.0);
     assert!(end.ends_with("98 399 "), "it stops at the end of the longest line, not at {end}");
-    assert_eq!(wheel(-50.0), end);
-    assert_eq!(wheel(50_000.0), start);
+    assert_eq!(wheel(&mut window, -50.0), end);
+    assert_eq!(wheel(&mut window, 50_000.0), start);
+
+    // The largest letters are 19.2 pixels wide, and the text still goes as far as the fingers.
+    (0..19).for_each(|_| window.press("alt->"));
+    wheel(&mut window, -192.0);
+    assert_eq!(text(&mut window), "5 6 7 8 ");
+    window.press("alt-?");
 
     // Another content has only short lines. They are not out of view.
-    wheel(-50_000.0);
+    wheel(&mut window, -50_000.0);
     window.fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged)[0] = hunk(0, 0, "+short");
     window.fake.send(Event::GitChanged);
     window.settle();
@@ -936,6 +945,12 @@ fn the_mouse_marks_from_letter_to_letter_and_exactly_that_is_copied() {
         let copied = window.copy().filter(|_| from != to);
         assert_eq!(lines_of(copied), seen, "{from:?} {to:?}");
     }
+
+    // The mouse finds larger letters too.
+    window.press("alt-> alt-> alt-> alt-> alt-> alt-> alt-> alt-> alt->");
+    let [away, last] = ["away", "last"].map(|word| ends_of(&mut window, word));
+    drag(&mut window, &[away[0], last[1]], none);
+    assert_eq!(window.copy().as_deref(), Some("away();\n} // last"));
 }
 
 #[test]

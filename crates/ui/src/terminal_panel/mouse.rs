@@ -2,7 +2,7 @@
 //!
 //! The terminal thread owns the rows and the selection. The window tells it which cell the mouse is over and which picture it drew.
 
-use super::{Tab, drawing};
+use super::Tab;
 use crate::keys::Copy;
 use crate::mouse::{SCROLL_INTERVAL, beyond};
 use crate::terminal::{Picture, Screen, Scroll, TermMode};
@@ -109,7 +109,7 @@ impl Workspace {
         let Some(Drag { held: Held::Text, pointer, .. }) = self.terminals.drag else { return };
         let beyond = beyond(pointer, self.terminals.grid.area).y;
         if beyond != px(0.0) {
-            self.scroll_terminal(-(beyond / drawing::ROW));
+            self.scroll_terminal(-(beyond / self.terminals.grid.cell.height));
             // Follow the scroll we just queued, even before the window has shown it.
             let place = self.terminals.grid.place_at(pointer);
             self.change_front(move |screen| {
@@ -131,7 +131,8 @@ impl Workspace {
     }
 
     pub(super) fn turn_wheel_in_terminal(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
-        let rows = event.delta.pixel_delta(drawing::ROW).y / drawing::ROW;
+        let row = self.terminals.grid.cell.height;
+        let rows = event.delta.pixel_delta(row).y / row;
         let Some(tab) = self.front() else { return };
         let (id, mode) = (tab.id, tab.terminal.mode());
         // On the second screen there are no older rows, so programs such as less scroll by themselves. But if one asks for the mouse, arrows are keys to it.
