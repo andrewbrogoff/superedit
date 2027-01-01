@@ -423,10 +423,15 @@ impl Highlighter {
             Language::Rust => &["/*", "r\"", "#\""],
             _ => &["/*"],
         };
-        // If it is missing, the tree can have an empty one instead.
+        // If it is missing, the tree can have an empty one instead, or the rest of the text. The name can stand in quotes.
         let has_end = |document: Node| {
             let mut parts = document.walk();
-            document.children(&mut parts).any(|part| part.kind() == "heredoc_end" && !part.byte_range().is_empty())
+            let text_of = |kind: &str| {
+                let part = document.children(&mut parts).find(|part| part.kind() == kind)?;
+                buffer.slice(part.byte_range())
+            };
+            let [name, end] = ["heredoc_start", "heredoc_end"].map(text_of).map(Option::unwrap_or_default);
+            !end.is_empty() && end.trim() == name.replace(['\'', '"', '\\'], "")
         };
         let start = near(buffer, caret).start;
         let before = buffer.slice(start..caret).unwrap_or_default();
