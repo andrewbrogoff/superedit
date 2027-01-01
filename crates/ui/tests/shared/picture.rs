@@ -11,6 +11,7 @@ use gpui::{
 #[cfg(target_os = "linux")]
 use gpui::{App, Window};
 use image::RgbaImage;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
 use ui::{Choice, Mode, ThemeName};
 
@@ -31,10 +32,14 @@ pub struct Glyph {
     /// The colour of everything below it.
     pub behind: Rgba,
     pub is_bold: bool,
+    /// Whether it is in the font of the code.
+    #[allow(dead_code, reason = "only the tests of the workspace need it")]
+    pub is_code: bool,
 }
 
-/// Marks the number of a bold glyph. All others are below this one.
+/// These mark the number of a glyph. The numbers themselves are below them.
 const BOLD: u32 = 1 << 24;
+const CODE: u32 = 1 << 25;
 
 /// A program whose windows can be asked for a [`Picture`].
 pub struct Studio {
@@ -58,7 +63,15 @@ pub struct Picture {
 
 impl Studio {
     pub fn new() -> Self {
-        Self::with_fonts(Arc::new(Letters))
+        Self::with_fonts(Arc::new(Letters(None)))
+    }
+
+    /// How often the editor asks the font to measure a matching piece of text.
+    #[allow(dead_code, reason = "only the editor tests count measurements")]
+    pub fn counting(wanted: fn(&str) -> bool) -> (Self, impl Fn() -> usize) {
+        let counter = Arc::new(Measurements { wanted, count: AtomicUsize::new(0) });
+        let fonts = Arc::new(Letters(Some(counter.clone())));
+        (Self::with_fonts(fonts), move || counter.count.load(Ordering::Relaxed))
     }
 
     /// With the fonts that a user sees. Then the character of a glyph is only its number in its font.
@@ -138,7 +151,8 @@ impl PlatformHeadlessRenderer for Recorder {
             let below = scene.quads.iter().filter(|quad| quad.order <= order && covers(quad, bounds.center()));
             glyphs.push(Glyph {
                 character: char::from_u32(tile.tile_id.0 % BOLD).unwrap(),
-                is_bold: tile.tile_id.0 >= BOLD,
+                is_bold: tile.tile_id.0 & BOLD > 0,
+                is_code: tile.tile_id.0 & CODE > 0,
                 place: in_our_pixels(bounds.origin),
                 colour,
                 behind: below.fold(rgba(0), |behind, quad| {
@@ -164,6 +178,7 @@ impl PlatformHeadlessRenderer for Recorder {
             glyphs.push(Glyph {
                 character: ICON,
                 is_bold: false,
+                is_code: false,
                 place: in_our_pixels(icon.bounds.center()),
                 colour: icon.color.as_solid(),
                 behind: opaque.next_back().unwrap().into(),
@@ -190,12 +205,17 @@ impl PlatformHeadlessRenderer for Recorder {
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-        Arc::new(Letters)
+        Arc::new(Letters(None))
     }
 }
 
 /// GPUI's font for tests, except that the number of each glyph is its character.
-struct Letters;
+struct Letters(Option<Arc<Measurements>>);
+
+struct Measurements {
+    wanted: fn(&str) -> bool,
+    count: AtomicUsize,
+}
 
 /// An emoji that [`Letters`] has, but cannot draw.
 pub const UNDRAWABLE: char = '\u{1fae9}';
@@ -208,13 +228,27 @@ const LETTER: Bounds<DevicePixels> = Bounds {
 
 impl PlatformTextSystem for Letters {
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        if let Some(counter) = &self.0
+            && (counter.wanted)(text)
+        {
+            counter.count.fetch_add(1, Ordering::Relaxed);
+        }
         let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
+        let mut shift = px(0.0);
         for run in &mut layout.runs {
             let letter = |glyph: &ShapedGlyph| GlyphId(text[glyph.index..].chars().next().unwrap() as u32);
-            let place = |glyph: &ShapedGlyph| {
+            let mut place = |glyph: &ShapedGlyph| {
                 let end = glyph.position.x + font_size * if glyph.is_emoji { 1.2 } else { 0.6 };
                 // A line that starts with the Hebrew letter Alef begins at its right end.
-                if text.starts_with('\u{5d0}') { point(layout.width - end, px(0.0)) } else { glyph.position }
+                if text.starts_with('\u{5d0}') {
+                    return point(layout.width - end, px(0.0));
+                }
+                // Only some system fonts pull a period closer to a Greek tau. Here it always moves a quarter column.
+                let position = glyph.position - point(shift, px(0.0));
+                if text[glyph.index..].starts_with("Τ.") {
+                    shift += font_size * 0.15;
+                }
+                position
             };
             let glyphs = run
                 .glyphs
@@ -223,6 +257,7 @@ impl PlatformTextSystem for Letters {
                 .collect();
             *run = ShapedRun { font_id: runs[0].font_id, glyphs }; // No line here has two fonts.
         }
+        layout.width -= shift;
         layout
     }
 
@@ -250,7 +285,7 @@ impl PlatformTextSystem for Letters {
     /// Fails for other fonts than that of the window and the one for code.
     fn font_id(&self, font: &Font) -> Result<FontId> {
         assert!([TextStyle::default().font_family, "Geist Mono".into()].contains(&font.family), "{font:?}");
-        Ok(FontId((font.weight > FontWeight::NORMAL).into()))
+        Ok(FontId(usize::from(font.weight > FontWeight::NORMAL) + 2 * usize::from(font.family == "Geist Mono")))
     }
 
     fn font_metrics(&self, font: FontId) -> FontMetrics {
@@ -282,7 +317,9 @@ impl PlatformAtlas for Letters {
     ) -> Result<Option<AtlasTile>> {
         let texture_id = AtlasTextureId { index: 0, kind: key.texture_kind() };
         let AtlasKey::Glyph(glyph) = key else { panic!("only text is painted") };
-        let tile_id = TileId(glyph.glyph_id.0 + if glyph.font_id == FontId(1) { BOLD } else { 0 });
+        // As `font_id` numbers them.
+        let marks = [0, BOLD, CODE, BOLD | CODE].get(glyph.font_id.0).copied().unwrap_or(0);
+        let tile_id = TileId(glyph.glyph_id.0 + marks);
         Ok(Some(AtlasTile { texture_id, tile_id, padding: 0, bounds: LETTER }))
     }
 

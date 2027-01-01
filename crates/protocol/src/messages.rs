@@ -113,6 +113,18 @@ pub enum Request {
         /// recorded, which is for windows only: a backend that works for an AI agent must not do it.
         history: Option<String>,
     },
+    /// Open a trusted folder for an agent. No history and no guesses about which text a report belongs to.
+    OpenAgentFolder {
+        /// The real folder.
+        path: String,
+        /// The same choices as in the window.
+        chosen: Vec<(String, String)>,
+    },
+    /// Read a saved source for an agent, after checking the path and the working copy.
+    ReadSource {
+        /// The full path.
+        path: String,
+    },
     /// Create a file or folder and missing folders above it. Never replace anything.
     Create {
         /// The new path.
@@ -369,6 +381,26 @@ pub enum Event {
         /// if the file is not open.
         version: Option<u64>,
         /// The problems.
+        items: Vec<Diagnostic>,
+    },
+    /// A server needs to check the same text again. Even a partial report for the agent is now out of date.
+    Rechecking {
+        /// Which server.
+        tool: String,
+        /// The open document.
+        path: String,
+        /// Which snapshot is being checked again.
+        version: u64,
+    },
+    /// A server could not finish checking this document for an agent.
+    Unchecked {
+        /// Which server.
+        tool: String,
+        /// The open document.
+        path: String,
+        /// Which snapshot was waiting.
+        version: u64,
+        /// Problems already published for this version before the request failed.
         items: Vec<Diagnostic>,
     },
     /// An outside tool started, stopped or could not be found. This also comes after each recording of the `local history`: `Ready` if it
@@ -791,8 +823,8 @@ pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
-    /// Run all tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
-    RunTests(TestRunner),
+    /// Run tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
+    RunTests(TestRunner, TestScope),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -837,6 +869,25 @@ pub enum TestRunner {
     Node,
 }
 
+/// How many characters of a qualified test name our pytest plugin reports without shortening it.
+pub const LONGEST_PYTEST_NAME: usize = 1000;
+
+/// Which tests are to run. A part of them can only be run with pytest so far.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestScope {
+    /// Those that the tool finds in the open folder by itself.
+    All,
+    /// Those of a file, which is its path.
+    File(String),
+    /// What has a name in a file: a class, a test with all its cases, or one of the cases.
+    Named {
+        /// The path of the file.
+        path: String,
+        /// The name as in [`TestResult::name`].
+        name: String,
+    },
+}
+
 /// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestNews {
@@ -855,7 +906,7 @@ pub enum TestNews {
 pub struct TestResult {
     /// What it belongs to: the path of a file, or a package and its target.
     pub group: String,
-    /// Its name in there. It is empty if this is about the whole group.
+    /// Its name in there. It is empty if this is about the whole group. A name of more than 1000 characters has lost its middle.
     pub name: String,
     /// How it ended.
     pub outcome: TestOutcome,
@@ -886,6 +937,8 @@ pub enum TestOutcome {
     Unreadable,
     /// It ran, but its output does not say which tests there were.
     NotCounted,
+    /// Node passed the file but reported no tests from it.
+    NoTests,
 }
 
 /// The program to debug.

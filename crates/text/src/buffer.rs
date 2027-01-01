@@ -90,6 +90,11 @@ impl Buffer {
         self.text.get_byte_slice(range).map(String::from)
     }
 
+    /// Like [`Self::slice`], but check the character count before copying a possibly very long name.
+    pub fn short_slice(&self, range: Range<usize>, limit: usize) -> Option<String> {
+        self.text.get_byte_slice(range).filter(|part| part.len_chars() <= limit).map(String::from)
+    }
+
     /// The text from an offset on, up to where the next piece of it begins. It is only empty at the end. The offset may be inside a
     /// character.
     ///

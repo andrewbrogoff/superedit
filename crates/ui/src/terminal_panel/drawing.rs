@@ -8,7 +8,7 @@ use super::Tab;
 use crate::drawing::plain_line;
 use crate::line::column_width;
 use crate::terminal::{Cursor, CursorShape, Picture, Run, Style, possible};
-use crate::theme::{cell_colours, theme};
+use crate::theme::{CellColour, cell_colours, theme};
 use crate::workspace::Workspace;
 use gpui::{
     Along, App, Axis, BorderStyle, Bounds, ContentMask, Context, ElementInputHandler, FontWeight, IntoElement,
@@ -17,7 +17,7 @@ use gpui::{
 use protocol::TerminalSize;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The height of a row.
 pub(super) const ROW: Pixels = px(22.0);
@@ -36,22 +36,29 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let (workspace, painted) = (cx.entity(), cx.entity());
         let focus = self.terminals.focus.clone();
+        let composed = composed(&self.terminals.composing, &picture);
+        let cursor = picture.cursor;
+        let input_column = composed.first().map_or(cursor.column, |run| run.column);
         let (is_over, takes_keys) = (tab.terminal.end().is_some(), self.terminals.takes_keys(window));
         canvas(
             move |bounds, window, cx| {
                 let cell = size(column_width(window), ROW);
-                workspace.update(cx, |workspace, _| workspace.fit_terminal(bounds, cell));
-                Grid { origin: bounds.origin + point(MARGIN, UPPER_MARGIN), cell }
+                let grid = Grid { origin: bounds.origin + point(MARGIN, UPPER_MARGIN), cell };
+                workspace.update(cx, |workspace, _| {
+                    workspace.fit_terminal(bounds, cell);
+                    workspace.terminals.input_place = grid.cells(cursor.row, input_column, 1);
+                });
+                grid
             },
             move |bounds, grid, window, cx| {
-                let cursor = picture.cursor.filter(|_| !is_over);
                 if takes_keys {
-                    let place = cursor.map_or(grid.cells(0, 0, 1), |cursor| grid.cells(cursor.row, cursor.column, 1));
-                    window.handle_input(&focus, ElementInputHandler::new(place, painted), cx);
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, painted), cx);
                 }
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     grid.paint(&picture, window, cx);
-                    if let Some(cursor) = cursor {
+                    if !composed.is_empty() {
+                        grid.paint_composed(cursor.row, &composed, window, cx);
+                    } else if !is_over {
                         grid.paint_cursor(&picture, cursor, takes_keys, window, cx);
                     }
                 });
@@ -100,13 +107,21 @@ impl Grid {
         }
         for (row, runs) in picture.rows.iter().enumerate() {
             for run in runs {
-                self.paint_run(row, run, None, window, cx);
+                self.paint_run(row, run, None, width, window, cx);
             }
         }
     }
 
     /// Paints the characters, in the colours of the program or in this one.
-    fn paint_run(&self, row: usize, run: &Run, colour: Option<u32>, window: &mut Window, cx: &mut App) {
+    fn paint_run(
+        &self,
+        row: usize,
+        run: &Run,
+        colour: Option<u32>,
+        measure: fn(&Run) -> usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let of_letters = colour.unwrap_or_else(|| colours(run.style, false, cx).0);
         let weight = if run.style.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
         let style = TextStyleRefinement { font_weight: Some(weight), ..Default::default() };
@@ -128,9 +143,17 @@ impl Grid {
             run.text.graphemes(true).for_each(paint);
         }
         if run.style.underline {
-            let place = self.cells(row, run.column, width(run));
+            let place = self.cells(row, run.column, measure(run));
             let line = Bounds::new(place.bottom_left() - point(px(0.0), px(4.0)), size(place.size.width, px(1.0)));
             window.paint_quad(fill(line, rgb(of_letters)));
+        }
+    }
+
+    /// Paints what an input method composes over what is there.
+    fn paint_composed(&self, row: usize, runs: &[Run], window: &mut Window, cx: &mut App) {
+        for run in runs {
+            window.paint_quad(fill(self.cells(row, run.column, composed_width(run)), rgb(theme(cx).background)));
+            self.paint_run(row, run, None, composed_width, window, cx);
         }
     }
 
@@ -154,7 +177,7 @@ impl Grid {
                 window.paint_quad(fill(place, caret));
                 let colour = theme(cx).background;
                 window.with_content_mask(Some(ContentMask { bounds: place }), |window| {
-                    below.into_iter().for_each(|run| self.paint_run(row, run, Some(colour), window, cx));
+                    below.into_iter().for_each(|run| self.paint_run(row, run, Some(colour), width, window, cx));
                 });
             }
             CursorShape::Beam | CursorShape::Underline | CursorShape::Block | CursorShape::HollowBlock => {
@@ -162,6 +185,28 @@ impl Grid {
             }
         }
     }
+}
+
+/// Puts what an input method composes at the cursor, sign by sign. If there is too little room, it moves to the left, and its start is cut.
+fn composed(text: &str, picture: &Picture) -> Vec<Run> {
+    let style = Style {
+        letters: CellColour::Default,
+        behind: CellColour::Default,
+        bold: false,
+        dim: false,
+        reverse: false,
+        underline: true,
+    };
+    let runs = text.graphemes(true).map(|sign| Run { column: 0, text: sign.into(), is_wide: false, style });
+    let runs: Vec<_> = runs.collect();
+    let all: usize = runs.iter().map(composed_width).sum();
+    let mut next = (picture.cursor.column as isize).min(picture.columns as isize - all as isize);
+    let place = |run: Run| {
+        let column = next;
+        next += composed_width(&run) as isize;
+        Some(Run { column: usize::try_from(column).ok()?, ..run })
+    };
+    runs.into_iter().filter_map(place).collect()
 }
 
 fn colours(style: Style, is_shape: bool, cx: &App) -> (u32, u32) {
@@ -175,7 +220,11 @@ pub(super) fn text_of(picture: &Picture) -> String {
     rows.collect::<Vec<_>>().join("\n").trim_end().into()
 }
 
-/// How many cells a run fills.
+/// An input method gives us whole signs, while the terminal assigns cells to each character a program prints.
+fn composed_width(run: &Run) -> usize {
+    run.text.width()
+}
+
 fn width(run: &Run) -> usize {
     run.text.chars().filter_map(UnicodeWidthChar::width).sum()
 }

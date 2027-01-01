@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use protocol::{DebugRequest, Event, Failure, Launch, Response, TestRunner};
+use protocol::{DebugRequest, Event, Failure, Launch, Response, TestRunner, TestScope};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -314,7 +314,11 @@ fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
     assert_eq!(fake.debugging(), []);
     assert!(screen.sees("program is:Not started"));
     screen.press("shift-f10").click("button:Rust: cargo test");
-    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo)], "tests do not need the program");
+    assert_eq!(
+        fake.debugging(),
+        [DebugRequest::RunTests(TestRunner::Cargo, TestScope::All)],
+        "tests do not need the program"
+    );
     fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
     screen.press(START);
     assert!(screen.sees(question));

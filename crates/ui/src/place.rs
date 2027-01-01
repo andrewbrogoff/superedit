@@ -65,7 +65,7 @@ struct Tab {
     caret: text::Point,
     /// How far it is scrolled, as in [`Editor`].
     top: f64,
-    left: Pixels,
+    left: f64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

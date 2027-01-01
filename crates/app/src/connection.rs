@@ -5,6 +5,8 @@
 //! - one guards the backend and cleans up after it. `cleanup.rs` explains what there is to clean up.
 
 use crate::cleanup::{Groups, NEVER_POISONED};
+#[cfg(target_os = "linux")]
+use crate::startup::MEMORY_SETTING;
 use futures::channel::mpsc::{Sender, channel};
 use futures::{SinkExt, executor::block_on};
 use process_wrap::std::{ChildWrapper, CommandWrap};
@@ -51,7 +53,11 @@ pub fn finish_cleanup() {
 /// When it ends for any reason, [`Link::receive`] ends at once. The cleaning up goes on behind the scenes, so a new backend can be
 /// started right away.
 pub fn connect() -> io::Result<Link> {
-    let mut backend = start_backend()?;
+    connect_for(false)
+}
+
+pub(crate) fn connect_for(agent: bool) -> io::Result<Link> {
+    let mut backend = start_backend(agent)?;
     let number = backend.id();
     let input = backend.stdin().take().expect("the input is a pipe");
     let output = backend.stdout().take().expect("the output is a pipe");
@@ -81,14 +87,25 @@ pub fn connect() -> io::Result<Link> {
 ///
 /// Its error output is ours. It says something there only when it crashes, and a user who wants to know why starts superedit
 /// in a terminal.
-fn start_backend() -> io::Result<Box<dyn ChildWrapper>> {
+fn start_backend(agent: bool) -> io::Result<Box<dyn ChildWrapper>> {
     // On Linux an update can delete or replace the file of a running program. This still leads to the old one.
     let program = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { env::current_exe()? };
     let mut backend = CommandWrap::with_new(program, |command| {
         command.arg("--backend").stdin(Stdio::piped()).stdout(Stdio::piped());
+        // An agent host can be working in a different copy from the one given on the command line.
+        if agent {
+            for name in backend::GIT_OVERRIDES {
+                command.env_remove(name);
+            }
+        }
         // The command line in lists of programs.
         #[cfg(target_os = "linux")]
         std::os::unix::process::CommandExt::arg0(command, "superedit");
+        // That is for the window. The user's tools and terminals get their variables from the backend.
+        #[cfg(target_os = "linux")]
+        if env::var(MEMORY_SETTING.0).is_ok_and(|value| value == MEMORY_SETTING.1) {
+            command.env_remove(MEMORY_SETTING.0);
+        }
     });
     // A session is a group that is also cut off from us. A Git hook cannot ask a question in our terminal, where nobody would
     // see it. And if we die while a debugger is frozen, the system does not end the whole group before the backend has cleaned up.

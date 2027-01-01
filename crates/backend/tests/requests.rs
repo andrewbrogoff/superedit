@@ -2,7 +2,7 @@
 
 mod support;
 
-use protocol::{DebugRequest, Failure, MAX_MESSAGE_BYTES, Request, TestRunner, ToBackend, ToUi, frame};
+use protocol::{DebugRequest, Failure, MAX_MESSAGE_BYTES, Request, TestRunner, TestScope, ToBackend, ToUi, frame};
 use std::io::{self, Read};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -31,7 +31,7 @@ fn a_queued_test_run_keeps_the_python_of_its_folder() {
     for id in 2..34 {
         send(id, Request::Debug(DebugRequest::Stop));
     }
-    send(34, Request::Debug(DebugRequest::RunTests(TestRunner::Pytest)));
+    send(34, Request::Debug(DebugRequest::RunTests(TestRunner::Pytest, TestScope::All)));
     send(35, open("queued-next", false, "next-python"));
 
     let (ready, wait) = mpsc::channel();

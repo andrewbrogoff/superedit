@@ -12,6 +12,13 @@ use std::{fs, thread};
 /// How long a test waits for something that must happen. Only a broken backend takes this long, however slow the machine is.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
+/// Whether the installed Node gives us the counts we need.
+pub fn node_reports() -> bool {
+    let bytes = std::process::Command::new("node").arg("--version").output().unwrap().stdout;
+    let version = semver::Version::parse(String::from_utf8(bytes).unwrap().trim().trim_start_matches('v')).unwrap();
+    matches!((version.major, version.minor), (22, 15..) | (23, 9..) | (24.., _))
+}
+
 /// Runs a backend between two pipes, as the program does.
 pub fn run_backend(input: impl Read, mut output: impl Write + Send + 'static) -> io::Result<()> {
     backend::run(input, move |message| frame::write_frame(&mut output, message))

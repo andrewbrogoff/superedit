@@ -69,10 +69,10 @@ impl Language {
     }
 
     /// Another folder is open now, or the same one again. The servers of the old one are stopped.
-    pub fn open_folder(&self, path: &Path, trusted: bool, chosen: &Chosen) {
+    pub fn open_folder(&self, path: &Path, trusted: bool, agent: bool, chosen: &Chosen) {
         let chosen = chosen.lock().expect(NEVER_POISONED).clone();
         self.tell_all(|news| {
-            news.folder = Some((path.to_owned(), trusted));
+            news.folder = Some((path.to_owned(), trusted, agent));
             news.chosen = Some(chosen.clone());
             news.chose = false;
         });
@@ -160,7 +160,7 @@ impl Language {
 #[derive(Default, PartialEq)]
 struct News {
     /// The folder that was opened, and whether the user trusts it.
-    folder: Option<(PathBuf, bool)>,
+    folder: Option<(PathBuf, bool, bool)>,
     /// The choices when that folder opened or its language was chosen again.
     chosen: Option<BTreeMap<String, String>>,
     /// Whether the user chose other tools for the language.

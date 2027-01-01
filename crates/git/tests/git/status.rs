@@ -18,6 +18,22 @@ fn a_repository_is_found_from_any_folder_in_it() {
 }
 
 #[test]
+fn an_agent_gets_the_working_copy_of_source_that_git_includes() {
+    isolated("", &[], |sandbox| {
+        sandbox.write(".gitignore", "*.tmp\n");
+        sandbox.write("src/example.tmp", "");
+        sandbox.write("src/example.rs", "");
+        let repo = Repo::find(&sandbox.root.join("src")).unwrap().unwrap();
+        let copy = |name: &str| repo.source_copy(&sandbox.root.join(name));
+        assert_eq!(copy("src/example.tmp"), Ok(None));
+        let [root, git] = copy("src/example.rs").unwrap().unwrap();
+        assert_eq!(root, sandbox.root);
+        assert_eq!(git.canonicalize().unwrap(), root.join(".git").canonicalize().unwrap());
+        assert_eq!(repo.source_copy(&sandbox.home.join("other")), Err(Failure::Stale));
+    });
+}
+
+#[test]
 fn a_folder_without_a_repository_is_not_a_failure_but_a_broken_repository_is() {
     // The language matters only where Git's German messages are installed. Elsewhere Git speaks English anyway.
     isolated("", &[("LC_ALL", "en_US.UTF-8"), ("LANGUAGE", "de")], |sandbox| {

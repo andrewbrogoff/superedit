@@ -30,8 +30,8 @@ use std::{fs, io, mem, thread};
 use text::MAX_BYTES;
 
 /// Settings that Git passes to programs it starts, such as an editor, and that would point us at another repository,
-/// refuse our [`LITERAL`], or overrule our `-U3`.
-const INHERITED: [&str; 9] = [
+/// refuse literal path names, or overrule our `-U3`.
+pub const INHERITED: [&str; 9] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
@@ -108,6 +108,18 @@ impl Repo {
     /// that is somewhere else than its files.
     pub fn git_folder(&self) -> Result<PathBuf, Failure> {
         first_line(&self.git(&["rev-parse", "--absolute-git-dir"], b"")?).map(PathBuf::from)
+    }
+
+    /// Identifies the working copy for an agent. An ignored file gives no answer.
+    pub fn source_copy(&self, path: &Path) -> Result<Option<[PathBuf; 2]>, Failure> {
+        let relative = path.strip_prefix(&self.root).map_err(|_| Failure::Stale)?;
+        let mut command = git(&self.root);
+        command.args(["check-ignore", "-q", "--"]).arg(relative);
+        match command.output().map_err(not_started)?.status.code() {
+            Some(1) => Ok(Some([self.root.clone(), self.git_folder()?])),
+            Some(0) => Ok(None),
+            _ => Err(Failure::Failed("Cannot check Git's ignore rules. Check the working copy.".into())),
+        }
     }
 
     /// Carries out one request and waits for it. A commit waits for the user's hooks, so it can take long. It also waits for

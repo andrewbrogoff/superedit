@@ -15,6 +15,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 
 1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
    finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
+   On Linux, `restart_with_memory_setting` comes before that: the same process begins once more, with a setting for how memory is shared out.
    On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
    or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` in
@@ -115,17 +116,37 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 ## Answering an agent
 
-A program that runs an AI agent, such as T3 Code, can start `superedit mcp` in the folder that the agent works in. This opens no window and starts
-no backend. So far it has one tool, `folder`, which names that folder. It shows whether superedit was started in the right place.
+A host such as T3 Code starts `superedit mcp` in the agent's working folder, or passes that folder as the next argument.
+On Linux, if the window uses a custom `XDG_STATE_HOME`, set it in the host's environment for this command too.
+Some hosts drop it. Without the same state folder the agent cannot see the same trust decisions and tool choices.
+Diagnostics can quote source text, including secrets, and the host may send them on.
 
-1. `main` calls [`serve_agent`](../crates/app/src/mcp.rs). `real_folder` in [`trust`](../crates/ui/src/trust.rs) follows links to the real folder,
-   as the window does. From then on no message can choose another one.
-2. `read_messages` takes one line after the other from the standard input, with [`read_line`](../crates/protocol/src/line.rs). `receive` answers at once what needs no tool, and puts the calls of a tool into
-   a queue, `Calls`. If that is full, the call is refused.
-3. `answer_calls`, on the main thread, takes the calls in their order. For each one it asks `is_trusted`, which reads the answers that the user gave in the
-   window. Without trust, the agent hears only what the user can do about it.
-4. If the agent cancels a call, `receive` takes it out of the queue, and it gets no answer.
-5. When the input ends, the calls that still wait are answered, and the program ends. It also ends as soon as an answer cannot be written.
+1. [`serve_agent`](../crates/app/src/mcp.rs) opens no window. It keeps a handle to the original folder.
+   `read_messages` takes one line at a time from standard input, answers simple requests and queues tool calls in order.
+   Cancellation removes a call, including one already waiting for a server. Only protocol messages go to standard output.
+2. [`Agent`](../crates/app/src/agent.rs) checks [trust](../crates/ui/src/trust.rs) and the folder's identity before each call,
+   every two seconds while running tools and before returning results. Without trust every tool gives the same advice.
+   `folder` names the folder. Only `problems` needs one of four file locks shared by all this user's agent processes.
+3. `connect_for` starts a private backend with the window's environment choices and no local history.
+   [`ReadSource`](../crates/backend/src/agent.rs) checks the relative path, the working copy and Git's ignore rules.
+   Outside a repository it uses the same global ignore file as the file picker. A nearer `.gitignore` can make an exception.
+   A missing file and an ignored one get the same refusal. Tracked files still count if they match an ignore rule.
+   It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
+   Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
+   has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
+   can finish the previous check. While the document is open, a server refresh or a change on disk that triggers
+   a new check sends `Rechecking`. This withdraws that server's report, even a partial one, and expires any remaining pages.
+   Reports from servers that did not request or start a new check still count.
+   If the check was interrupted, the agent still sees problems already reported for this version,
+   with a note that the check was incomplete.
+   Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
+   ZLS 0.17.1 gives no version at all, so Zig is reported as unchecked.
+4. The backend reads the file again. A different stamp gets one retry. A refused file leaves the servers running.
+   Large answers continue with a cursor tied to the whole report. A changed file or a replaced report starts a new check.
+   After 30 seconds a slow check stays open for the next call.
+   The backend closes the document when done or switching files.
+5. After ten minutes without a tool call, loss of trust, replacement of the folder or the end of input,
+   `finish_cleanup` stops the backend and its tools before the lock is released.
 
 ## Pressing a shortcut
 
@@ -203,11 +224,15 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
 2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
-   [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
+   [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
+   A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
+   up the widths of all letters and words, which says where each piece starts. Each editor keeps up to 4,096 word widths and
+   uses the next word's hash to choose which one to forget at that limit. If one grapheme is longer than a piece, the editor
+   measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_line`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
-   its part of the line, and everything after this step looks at rows only.
+   its part of the line, whether that is a wrapped row or some of the pieces, and everything after this step looks at rows only.
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, marked matches, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
@@ -306,12 +331,16 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Colouring code
 
-1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
+1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
+   The interface never waits for it. A second thread does, only until the tree is there, so that searches and other work keep all of GPUI's threads.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
+   After a mistake, one node of the tree can hold the whole document. So `searched` picks the nodes in and around these lines, and only they cost time.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
    that would take too long, so the text has no colours until it is read again.) Then the changed parts are
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
+5. Five seconds after the last change, a new `Reader` reads the document afresh. The old one takes the old trees apart and ends. Only then does the
+   system get their memory back, which can be more than 100 MB.
 
 ## Choosing a theme, dark or light
 
@@ -538,16 +567,24 @@ What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/sr
 A program can print faster than the window reads. So `start_backend` in [`backend`](../crates/ui/src/backend.rs) rests for a millisecond after four of work,
 and keys and drawing get their turn. The pipe is full meanwhile, and the program waits.
 
-## Running all tests
+## Running tests
 
 The tests take the place of a debugged program, in the window and in the backend. So there is one Stop, one output, and one of the two at a time.
 
-1. Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
+1. A `TestScope` says which tests are to run: all, those of a file, or what has a name in a file.
+   Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
+   A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   For Python, `tests_around` refuses a test if a later definition with the same name in the same block or an enclosing one replaces it.
+   Definitions in separate branches of an `if` can still be chosen.
+   Before launch, `go_on_starting` follows renames confirmed during a question or a save. The report keeps the names the tool used.
+   To open a result or run it again, `follow_moves` applies the renames confirmed since launch.
    For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
+   `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`. It refuses paths outside
+   the open folder and paths containing `[` or `::`, since pytest would read those as part of a test selection.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    After the tests end, `wait_for_output` allows a second for the pipe to close and at most one more mebibyte of text. Unless stopped, it discounts
    up to ten seconds spent sending output to a slow window. It keeps draining a detached child’s pipe after the cutoff without sending more to the window.
@@ -558,6 +595,7 @@ The tests take the place of a debugged program, in the window and in the backend
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
    file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
    writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
+   Stop keeps the results already sent. The reader ignores anything pytest or Node reports while shutting down.
    The [report reader](../crates/backend/src/test_report/reader.rs) keeps partial lines between reads and counts names and messages
    across batches. A malformed record stops the reader. If a message does not fit, a short notice takes its place.
    All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
@@ -565,17 +603,28 @@ The tests take the place of a debugged program, in the window and in the backend
    there were too many.
 5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
-   summary, they are sent as `Event::Tests`, with a `Found` for just these. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
+   summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
-6. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
+6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
+   checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
+   [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
+   the parents' names before each test. The final summary also counts files passed without tests. These get their own rows.
+   A failed TODO suite is an expected failure. Suites do not count as test cases in Node's summaries.
+   A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
+   uses workers, the file summaries too, before the reporter writes `End`.
+7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
-7. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
+8. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
    changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.
    A directory named `htmlcov` can hold source files too. A change to `src/htmlcov/mod.rs` counts, while the generated
    pages, styles and scripts of a coverage.py 7 report do not make the result out of date.
+8. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
+   `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. A name longer than 1000 characters
+   including the classes has no sign, because a shortened name could run a different test. `became` knows nothing about a file in `changed`. It calls
+   a single test good at once, and a class or a test with several cases only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
 
 ## Inside the backend
 
@@ -676,9 +725,15 @@ If the settings make `PATH` or one of the two names read-only, all of them stay 
 ## Typing into a terminal and reading from it
 
 While a program takes the keys, `takes_keys` gives the whole window the name `Terminal` in place of `Workspace`, so [`keys`](../crates/ui/src/keys.rs) finds only the few
-shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter or a sign such as `[`, into what xterm
-sends for them. `Terminal::mode` tells it when the program wants application cursor keys for the arrows, Home and End.
-Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
+shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and those with Ctrl or Alt, into what xterm
+sends for them. A program can ask for other bytes. The thread that keeps the rows reads that, and `Terminal::mode` says it.
+Text comes from the system through `replace_text_in_range`, as in the editor. Until an input method commits it, `composing` holds it and
+[`drawing`](../crates/ui/src/terminal_panel/drawing.rs) shows it at the cursor. The input method knows nothing of tabs, so it stays there when another tab comes to the front.
+`paste_in_terminal` in [`pasting`](../crates/ui/src/terminal_panel/pasting.rs) puts the marks around a text if the program has asked for them, and otherwise asks the user about line breaks.
+The program may have asked in output that is not read yet, so `Terminal::newest_mode` waits until it is. Nothing else on the window's thread waits for that of a terminal. It usually takes
+about a millisecond, because the backend sends only 256 KiB ahead, and never more than `LONGEST_WAIT`. After that nothing is pasted, and a question says so, which also catches an Enter that was meant for the text. A key that comes meanwhile waits in the queue of the system.
+All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
+At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
 then wait for the next thing. The dispatcher queues commands and wakes the worker through a Unix socket or a Windows channel.
@@ -700,6 +755,20 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
    It reports lost output only when it discarded bytes. It also names a signal that has ended the shell.
    On Unix, when the window has no room, `send_tail` calls `Terminal::wait` with empty buffers so only a command or the timeout wakes it.
 6. A size or a position that cannot be right ends its own terminal and no other.
+
+## Closing a tab or the window while a program runs in a terminal
+
+1. "×" on a tab calls `end` in [`ending`](../crates/ui/src/terminal_panel/ending.rs) with `Ending::Tab`. When the window should close, `may_close` in
+   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last.
+   If a new check starts while the question is open, "Discard" leaves the text alone until the window can ask again.
+   If a shell starts while a question is open, `has_new_shell` makes "Save", "Discard", "End" and "End anyway" check again before closing.
+2. `may_end` lets both close at once if no shell runs there. Otherwise it sends `Running` and waits for two seconds at most. The backend looks for programs in the session of each shell, without
+   those that the prompt had started before the first key. A save that finishes while the check is under way cannot close the window.
+3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. `end_now` removes the tab,
+   or asks about the texts before it removes the window. After "End" it does not wait for a save that is under way.
+4. "Cancel" also ends a check that has begun under the question. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`.
+   Starting a shell, composing text or sending input calls `keep_terminal`. This cancels a check for that tab or the window. Another tab may still close.
+   Checking whether a terminal tab can close cancels a window close that was waiting for a save.
 
 ## From the output of a program to a picture of it
 

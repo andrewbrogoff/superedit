@@ -48,6 +48,7 @@ fn open_document(interface: &mut Interface, servers: &Receiver<Fake>, folder: &P
 
 /// Lets one after the other get stuck. Those that are not stuck yet go on.
 fn busy(name: &str) -> Busy {
+    let start = Instant::now();
     let home = Home::new(name, "");
     let project = home.repository("project");
     let (address, servers) = fake_servers();
@@ -82,8 +83,8 @@ fn busy(name: &str) -> Busy {
     let completion = interface.request(complete(&project));
     ty.expect("textDocument/completion");
     assert_eq!(interface.save(&project.join("note"), "text", None), saved("text"));
-    for id in [completion, stack, commit] {
-        assert!(!interface.is_answered(id));
+    for (name, id) in [("completion", completion), ("stack", stack), ("commit", commit)] {
+        assert!(!interface.is_answered(id), "the {name} was not stuck, {:?} after the start", start.elapsed());
     }
     Busy { home, project, child, interface, servers, ty, debugged, completion, stack, commit }
 }

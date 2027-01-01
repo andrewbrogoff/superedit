@@ -109,6 +109,7 @@ fn save(screen: &mut Screen) {
     }
 }
 
+#[track_caller]
 pub fn until(screen: &mut Screen, is_so: impl Fn(&mut Screen) -> bool) {
     let start = Instant::now();
     while !is_so(screen) {

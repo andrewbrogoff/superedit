@@ -6,6 +6,7 @@
 //! One thread reads the messages, so that a call can be cancelled while others wait. Another one answers the calls in their order.
 //! If it cannot write any more, the program ends, whatever the other thread waits for.
 
+use crate::agent::{Agent, Problems, RECHECK};
 use protocol::line::{Line, read_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use ui::{is_trusted, real_folder};
+use ui::real_folder;
 
 /// The version of the protocol that we speak. An agent that knows only others ends the connection when it hears this.
 const VERSION: &str = "2025-11-25";
@@ -25,7 +26,7 @@ const MAX_MESSAGE_BYTES: usize = 256 << 10;
 /// How many calls can wait. Together with the longest line, this limits what the waiting ones take to 32 MiB.
 const MAX_WAITING: usize = 128;
 
-const NOT_TRUSTED: &str = "Folder not trusted. Open the folder in superedit and choose Trust.";
+pub(crate) const NOT_TRUSTED: &str = "Folder not trusted. Open the folder in superedit and choose Trust.";
 
 // What JSON-RPC calls the reasons for a refusal.
 const NOT_JSON: i32 = -32700;
@@ -60,9 +61,14 @@ struct Calls {
 
 #[derive(Default)]
 struct Waiting {
-    ids: VecDeque<Id>,
+    queue: VecDeque<Arc<Call>>,
     /// No more calls will come.
     is_over: bool,
+}
+
+struct Call {
+    id: Id,
+    problems: Option<Problems>,
 }
 
 impl Calls {
@@ -76,15 +82,27 @@ impl Calls {
     }
 
     /// Waits for a call. `None` if all are answered and no more will come.
-    fn first(&self) -> Option<Id> {
-        let is_idle = |waiting: &mut Waiting| waiting.ids.is_empty() && !waiting.is_over;
-        let waiting = self.changed.wait_while(self.lock(), is_idle);
-        waiting.expect("no code panics while holding this lock").ids.front().cloned()
+    fn first(&self, agent: &mut Agent) -> Option<Arc<Call>> {
+        let is_idle = |waiting: &mut Waiting| waiting.queue.is_empty() && !waiting.is_over;
+        loop {
+            let waiting = self.changed.wait_timeout_while(self.lock(), RECHECK, is_idle);
+            let (mut waiting, _) = waiting.expect("no code panics while holding this lock");
+            if !is_idle(&mut waiting) {
+                return waiting.queue.front().cloned();
+            }
+            drop(waiting);
+            agent.idle();
+        }
     }
 
     /// Takes out the first call. Returns whether it is still this one, and was not cancelled.
-    fn finish(&self, id: &Id) -> bool {
-        self.lock().ids.pop_front_if(|first| first == id).is_some()
+    fn finish(&self, call: &Arc<Call>) -> bool {
+        self.lock().queue.pop_front_if(|first| Arc::ptr_eq(first, call)).is_some()
+    }
+
+    fn wanted(&self, call: &Arc<Call>) -> bool {
+        let waiting = self.lock();
+        !waiting.is_over && waiting.queue.front().is_some_and(|first| Arc::ptr_eq(first, call))
     }
 }
 
@@ -125,13 +143,16 @@ fn receive(message: Message, calls: &Calls) -> io::Result<()> {
         if method == "notifications/cancelled"
             && let Ok(id) = Id::deserialize(&params["requestId"])
         {
-            calls.change(|waiting| waiting.ids.retain(|waiting| *waiting != id));
+            calls.change(|waiting| waiting.queue.retain(|waiting| waiting.id != id));
         }
         return Ok(());
     };
-    if calls.lock().ids.contains(&id) {
+    if calls.lock().queue.iter().any(|call| call.id == id) {
         // With the id, this would look like the answer to the first call.
         return refuse(None, INVALID_REQUEST, "A call with the same id is still waiting");
+    }
+    if matches!(&id, Id::Text(text) if text.len() > 4096) {
+        return refuse(None, INVALID_REQUEST, "Use a shorter id");
     }
     match method.as_str() {
         "initialize" => {
@@ -140,15 +161,22 @@ fn receive(message: Message, calls: &Calls) -> io::Result<()> {
         }
         "ping" => answer(&id, json!({})),
         "tools/list" => answer(&id, json!({ "tools": tools() })),
-        "tools/call" if params["name"] != "folder" => refuse(Some(&id), INVALID_PARAMETERS, "There is no such tool"),
-        "tools/call" if ![Value::Null, json!({})].contains(&params["arguments"]) => {
-            refuse(Some(&id), INVALID_PARAMETERS, "This tool takes no arguments")
-        }
-        "tools/call" if calls.lock().ids.len() == MAX_WAITING => {
+        "tools/call" if calls.lock().queue.len() == MAX_WAITING => {
             refuse(Some(&id), BUSY, "Too many calls are waiting. Try again")
         }
         "tools/call" => {
-            calls.change(|waiting| waiting.ids.push_back(id));
+            let problems = match params["name"].as_str() {
+                Some("folder") if [Value::Null, json!({})].contains(&params["arguments"]) => None,
+                Some("folder") => return refuse(Some(&id), INVALID_PARAMETERS, "This tool takes no arguments"),
+                Some("problems") => match Problems::deserialize(&params["arguments"]) {
+                    Ok(arguments) => Some(arguments),
+                    Err(_) => {
+                        return refuse(Some(&id), INVALID_PARAMETERS, "Give a file and, for another page, its cursor");
+                    }
+                },
+                _ => return refuse(Some(&id), INVALID_PARAMETERS, "There is no such tool"),
+            };
+            calls.change(|waiting| waiting.queue.push_back(Arc::new(Call { id, problems })));
             Ok(())
         }
         _ => refuse(Some(&id), UNKNOWN_METHOD, "There is no such method"),
@@ -162,16 +190,32 @@ fn tools() -> Value {
             superedit must be started in your folder.",
         "inputSchema": { "type": "object", "additionalProperties": false },
         "annotations": { "readOnlyHint": true },
+    }, {
+        "name": "problems",
+        "description": "Reports language server problems in one saved source file relative to this folder. \
+            Excludes unsaved edits and reports without a version, including Zig with ZLS 0.17.1. \
+            For Rust compiler errors, run cargo check. For more, repeat with the returned cursor.",
+        "inputSchema": { "type": "object", "required": ["file"], "additionalProperties": false,
+            "properties": { "file": {"type": "string"}, "cursor": {"type": "string"} } },
+        "annotations": { "readOnlyHint": true },
     }])
 }
 
 fn answer_calls(calls: &Calls, folder: &Path, state_dir: &Path) -> io::Result<()> {
-    while let Some(id) = calls.first() {
-        // The user can take the trust back at any time.
-        let is_trusted = is_trusted(state_dir, folder);
-        let text = if is_trusted { folder.display().to_string() } else { NOT_TRUSTED.into() };
-        if calls.finish(&id) {
-            answer(&id, json!({ "content": [{ "type": "text", "text": text }], "isError": !is_trusted }))?;
+    let mut agent = Agent::new(folder, state_dir);
+    while let Some(call) = calls.first(&mut agent) {
+        let result = if !agent.check_trust() {
+            Err(NOT_TRUSTED.into())
+        } else if let Some(arguments) = &call.problems {
+            let answer = agent.problems(arguments, || calls.wanted(&call));
+            if agent.check_trust() { answer } else { Err(NOT_TRUSTED.into()) }
+        } else {
+            Ok(folder.display().to_string())
+        };
+        if calls.finish(&call) {
+            let failed = result.is_err();
+            let text = result.unwrap_or_else(|reason| reason);
+            answer(&call.id, json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))?;
         }
     }
     Ok(())

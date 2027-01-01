@@ -9,8 +9,11 @@
 
 use crate::editor::{clip, range_of};
 use crate::walk::Walk;
+use rustc_hash::FxHashSet;
 use std::ops::Range;
-use std::{cmp::Reverse, iter, path::Path, sync::OnceLock};
+use std::sync::OnceLock;
+use std::sync::mpsc::{self, Sender};
+use std::{cmp::Reverse, iter, path::Path, thread};
 use text::{Buffer, Change, CommentSigns};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -148,6 +151,30 @@ impl Language {
     }
 }
 
+/// The thread that reads one document for its colours, and takes its old trees apart. When no `Reader` is left, it ends.
+///
+/// A tree can take 100 MB. What a thread has freed is kept for the same thread, until that ends. So if the threads for all kinds of work
+/// took turns, each of them would soon keep that much.
+///
+/// Nothing that this thread has allocated may be freed by one that lives long, such as the window's. That one would keep it, and a few bytes
+/// behind a tree are enough that the system does not get the tree's memory back. So this is not a `DedicatedExecutor` of GPUI: whoever gives
+/// that one more work frees a note that it wrote while it waited.
+#[derive(Clone)]
+pub(crate) struct Reader(Sender<Box<dyn FnOnce() + Send>>);
+
+impl Reader {
+    fn new() -> Self {
+        let (sender, work) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        thread::spawn(move || work.into_iter().for_each(|work| work()));
+        Self(sender)
+    }
+
+    /// Does some work after all that came before.
+    pub fn run(&self, work: impl FnOnce() + Send + 'static) {
+        self.0.send(Box::new(work)).expect("the thread lives as long as this");
+    }
+}
+
 /// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
@@ -159,6 +186,21 @@ pub(crate) struct Highlighter {
     near: Vec<(Range<usize>, Tree)>,
     /// The changes since the other thread began to read. Its tree is moved along with them.
     pub newer: Vec<Change>,
+    /// Trees that the reader must take apart. This can take longer than a frame.
+    pub unneeded: Vec<Tree>,
+    /// `None` until the document is read for the first time.
+    pub reader: Option<Reader>,
+}
+
+/// When the document is closed or gets another language, its reader takes the last trees apart too.
+impl Drop for Highlighter {
+    fn drop(&mut self) {
+        if let Some(Reader(work)) = self.reader.take() {
+            let trees = (self.tree.take(), std::mem::take(&mut self.unneeded));
+            // This only fails if the reader has crashed. Then a second panic here would end the program at once.
+            let _ = work.send(Box::new(|| drop(trees)));
+        }
+    }
 }
 
 /// How many characters before and as many behind the carets are looked at for one key. Farther away, nobody would see a bracket.
@@ -175,7 +217,20 @@ const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
     pub fn new(language: Language) -> Self {
-        Self { language, tree: None, read_until: 0, near: Vec::new(), newer: Vec::new() }
+        Self {
+            language,
+            tree: None,
+            read_until: 0,
+            near: Vec::new(),
+            newer: Vec::new(),
+            unneeded: Vec::new(),
+            reader: None,
+        }
+    }
+
+    /// The reader, or a new one if there is none.
+    pub fn some_reader(&mut self) -> &Reader {
+        self.reader.get_or_insert_with(Reader::new)
     }
 
     /// Whether the tree belongs to the text as it is now.
@@ -250,19 +305,18 @@ impl Highlighter {
         near.map(|(_, tree)| tree).or(self.tree.as_ref())
     }
 
-    /// Takes a tree of the text as it is now, and returns the old one.
-    fn replace_tree(&mut self, tree: Tree) -> Option<Tree> {
+    /// Takes a tree of the text as it is now.
+    fn replace_tree(&mut self, tree: Tree) {
         (self.read_until, self.near) = (usize::MAX, Vec::new());
         self.newer.clear();
-        self.tree.replace(tree)
+        self.unneeded.extend(self.tree.replace(tree));
     }
 
-    /// Takes a tree of the text as it was before the changes in `newer`, and returns the old one.
-    pub fn catch_up(&mut self, tree: Tree) -> Option<Tree> {
+    /// Takes a tree of the text as it was before the changes in `newer`.
+    pub fn catch_up(&mut self, tree: Tree) {
         let newer = std::mem::take(&mut self.newer);
-        let old = self.replace_tree(tree);
+        self.replace_tree(tree);
         newer.iter().for_each(|change| self.follow(change));
-        old
     }
 
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
@@ -270,7 +324,7 @@ impl Highlighter {
         self.read_until = self.read_until.min(change.edits.first().map_or(usize::MAX, |edit| edit.range.start));
         self.near.clear();
         self.newer.push(change.clone());
-        self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
+        self.unneeded.extend(self.tree.take_if(|_| change.edits.len() >= MANY_EDITS));
         let Some(tree) = &mut self.tree else { return };
         // From the last to the first, so that the offsets of the edits still to do stay right.
         for edit in change.edits.iter().rev() {
@@ -364,12 +418,15 @@ impl Highlighter {
         let mut found = Vec::new();
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(part.clone());
-        let text_of = |node: Node| iter::once(start_of(buffer, node.byte_range()));
-        let mut captures = cursor.captures(&grammar.query, tree.root_node(), text_of);
-        while let Some((matched, index)) = captures.next() {
-            let capture = matched.captures()[*index];
-            if let Some(meaning) = grammar.meanings[capture.index as usize] {
-                found.push((capture.node.byte_range(), matched.pattern_index, meaning));
+        for (node, depth) in searched(tree, &part) {
+            cursor.set_max_start_depth(depth);
+            let text_of = |node: Node| iter::once(start_of(buffer, node.byte_range()));
+            let mut captures = cursor.captures(&grammar.query, node, text_of);
+            while let Some((matched, index)) = captures.next() {
+                let capture = matched.captures()[*index];
+                if let Some(meaning) = grammar.meanings[capture.index as usize] {
+                    found.push((capture.node.byte_range(), matched.pattern_index, meaning));
+                }
             }
         }
 
@@ -380,6 +437,54 @@ impl Highlighter {
         }
         syntax
     }
+}
+
+/// A rule about a word can start a few nodes further out. We search this many around it even in a long chain of identical calls.
+const AROUND: usize = 100;
+
+/// Finds the nodes in which a part of the document must be searched for colours, and how far down in each a rule may begin to match.
+///
+/// A plain search goes through all children of a node, and through all nodes around the part. After a mistake, one node can have 100,000s
+/// of children, or as many nodes can be inside of each other. So a node that is larger than the part is only looked at itself, and what is
+/// inside of it is searched one by one, where it is in the part.
+fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, Option<u32>)> {
+    let mut found = Vec::new();
+    // The larger nodes around the cursor, and whether they are near something in view.
+    let mut around: Vec<(Node, bool)> = Vec::new();
+    let mark =
+        |around: &mut Vec<(Node, bool)>| around.iter_mut().rev().take(AROUND).for_each(|(_, is_near)| *is_near = true);
+    // Farther out, a rule can still colour everything inside a node, as for a Rust attribute. Of nodes of the same kind covering
+    // the same bytes in view, only the innermost one's colour can win.
+    let mut seen = FxHashSet::default();
+    let mut search = |(node, is_near): (Node<'tree>, bool)| {
+        (is_near || seen.insert((node.kind_id(), clip(&node.byte_range(), part.clone())))).then_some((node, Some(0)))
+    };
+    let mut cursor = tree.walk();
+    'nodes: loop {
+        let node = cursor.node();
+        if part.start <= node.end_byte() && node.start_byte() <= part.end {
+            // The quick way to the first child can fail. Then there is a plain search.
+            if node.byte_range().len() > part.len() && cursor.goto_first_child_for_byte(part.start).is_some() {
+                around.push((node, false));
+                continue;
+            }
+            found.push((node, None));
+            mark(&mut around);
+        }
+        while !cursor.goto_next_sibling() || part.end <= cursor.node().start_byte() {
+            if !cursor.goto_parent() {
+                break 'nodes;
+            }
+            // A later sibling starts at or after this node's end. The way up to the root can be long.
+            if part.end <= cursor.node().end_byte() {
+                mark(&mut around);
+                break 'nodes;
+            }
+            found.extend(around.pop().and_then(&mut search));
+        }
+    }
+    found.extend(around.into_iter().rev().filter_map(search));
+    found
 }
 
 /// Finds the nodes of a kind that reach into a part of the document or up to it, without those inside of others, from top to bottom.
@@ -409,7 +514,7 @@ fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kind: &str) -> Vec<No
 /// Returns the text of a node, for the rules that look at it, such as "a name in capitals is a constant".
 ///
 /// A node can be as long as the document. A thousand bytes are enough for every rule, and copying more would slow down drawing.
-fn start_of(buffer: &Buffer, node: Range<usize>) -> String {
+pub(crate) fn start_of(buffer: &Buffer, node: Range<usize>) -> String {
     let end = node.end.min(node.start.saturating_add(1000));
     // If that is inside a character, the text is left out: the node is far too long for a rule, or about to be read again.
     buffer.slice(node.start..end).unwrap_or_default()

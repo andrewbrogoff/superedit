@@ -3,6 +3,29 @@
 use std::path::Path;
 
 #[test]
+fn an_agent_can_name_source_files_but_not_private_files_or_their_children() {
+    for name in ["a.js", "./src/main.rs", "a/.github/check", "a/.environment", ".gitignore", "日本語.py"] {
+        assert!(protocol::source_path(Path::new(name)), "{name}");
+    }
+    for name in [
+        "",
+        ".",
+        "/project/a",
+        "a/../b",
+        "NUL.py",
+        "a:b",
+        "src/.git/config",
+        ".GIT",
+        "a/.env",
+        ".Env.local",
+        "a/.ENV.prod/b",
+        ".env/b",
+    ] {
+        assert!(!protocol::source_path(Path::new(name)), "{name}");
+    }
+}
+
+#[test]
 fn a_name_stays_inside_the_folder_and_can_be_used_on_windows() {
     let root = Path::new("project");
     let check = |name: &str| protocol::tree_path(root, &root.join(name)).map(Path::to_owned);

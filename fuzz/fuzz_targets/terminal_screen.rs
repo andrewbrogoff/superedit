@@ -49,7 +49,7 @@ fn check(screen: &mut Screen) -> (Picture, Vec<u8>) {
     let answers = screen.take_answers();
     assert!(answers.len() <= 64 << 10);
     assert!(picture.title.len() <= 4 << 10);
-    assert!(picture.cursor.is_none_or(|cursor| cursor.row < rows && cursor.column < columns));
+    assert!(picture.cursor.row < rows && picture.cursor.column < columns);
     for row in &picture.rows {
         let mut column = 0;
         for run in row {

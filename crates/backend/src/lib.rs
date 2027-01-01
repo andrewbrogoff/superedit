@@ -16,6 +16,7 @@
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
 //! - one writes all answers and news to the interface.
 
+mod agent;
 pub mod cargo_tests;
 mod debug;
 mod environment;
@@ -33,13 +34,14 @@ mod tools;
 mod walk;
 mod watch;
 
+pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, tool_version, toolchain};
 pub use history::history_paths;
 pub use tools::find_tool;
 
 use history::Work;
 use language::Language;
-use protocol::{Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
+use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -125,6 +127,8 @@ struct Dispatcher {
     stop_search: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
     debug: Sender<debug::Work>,
+    /// Stop and a change of folder must reach a version check while the debugger thread is busy.
+    tests_wanted: Arc<()>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -132,6 +136,7 @@ struct Dispatcher {
     walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    agent: Option<Arc<agent::Copy>>,
     /// Names in the tree are confined to this folder even without trust.
     folder: Option<PathBuf>,
     /// Ends the recording of the open folder when dropped. `None` if it is not recorded.
@@ -156,11 +161,13 @@ impl Dispatcher {
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
+            tests_wanted: Arc::default(),
             language: Arc::new(Language::start(&send)),
             chosen,
             watch: None,
             walk: None,
             trusted_folder: None,
+            agent: None,
             folder: None,
             history: None,
             send: Arc::new(send),
@@ -183,10 +190,20 @@ impl Dispatcher {
                 let worker = self.questions.get_or_insert_with(|| Worker::start(SyncSender::clone(&self.send)));
                 worker.run(id, self.terminals.running(terminals));
             }
+            Request::OpenAgentFolder { path, chosen } => {
+                self.agent = Some(Arc::default());
+                self.open_folder(id, path, true, chosen, None);
+            }
+            Request::ReadSource { path } => {
+                let copy = self.agent.clone().zip(self.trusted_folder.clone());
+                self.files.run(id, move || {
+                    let (copy, folder) = copy.ok_or(Failure::Untrusted)?;
+                    copy.read(&folder, &path)
+                });
+            }
             Request::OpenFolder { path, trusted, chosen, history } => {
-                // A search or terminal still starting in the previous folder holds its own map.
-                self.chosen = Arc::new(Mutex::new(chosen.into_iter().collect()));
-                self.open_folder(id, path, trusted, history);
+                self.agent = None;
+                self.open_folder(id, path, trusted, chosen, history);
             }
             Request::Create { .. } | Request::Move { .. } | Request::CheckMove { .. } => {
                 let folder = self.folder.clone();
@@ -224,15 +241,25 @@ impl Dispatcher {
         }
     }
 
-    fn open_folder(&mut self, id: u64, path: String, trusted: bool, history: Option<String>) {
+    fn open_folder(
+        &mut self,
+        id: u64,
+        path: String,
+        trusted: bool,
+        chosen: Vec<(String, String)>,
+        history: Option<String>,
+    ) {
+        // A search or terminal still starting in the previous folder holds its own map.
+        self.chosen = Arc::new(Mutex::new(chosen.into_iter().collect()));
         let folder = PathBuf::from(path);
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
         mem::take(&mut self.stop_search).store(true, Relaxed);
+        self.tests_wanted = Arc::default();
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
-        self.language.open_folder(&folder, trusted, &self.chosen);
+        self.language.open_folder(&folder, trusted, self.agent.is_some(), &self.chosen);
         let state = history.filter(|_| trusted).map(PathBuf::from);
         let start = |state| history::start(state, folder.clone(), Arc::downgrade(&self.send));
         self.history = state.clone().map(start);
@@ -270,9 +297,13 @@ impl Dispatcher {
                 }
             }
             Request::Debug(request) => {
+                if matches!(request, DebugRequest::Stop) {
+                    self.tests_wanted = Arc::default();
+                }
                 // The next folder can be open by the time the debugger handles this request.
                 let python = environment::choice(&self.chosen, "Python");
-                self.debug.send(Some((id, folder, request, python))).expect(WORKER_CRASHED);
+                let work = (id, folder, request, python, Arc::downgrade(&self.tests_wanted));
+                self.debug.send(Some(work)).expect(WORKER_CRASHED);
             }
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {

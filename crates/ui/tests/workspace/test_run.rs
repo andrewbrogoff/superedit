@@ -3,7 +3,7 @@
 use crate::fake::{FOLDER, Fake, path, stamp};
 use crate::screen::{Screen, empty_folder};
 use gpui::{px, size};
-use protocol::{DebugRequest, Event, Failure, Response, TestRunner, ToolState};
+use protocol::{DebugRequest, Event, Failure, Response, TestRunner, TestScope, ToolState};
 
 const RUN: &str = "shift-f10";
 const STOP: &str = "ctrl-f2";
@@ -30,9 +30,9 @@ fn runs(fake: &Fake, screen: &mut Screen) {
     assert!(screen.sees("program is:Tests: Running") || screen.sees("program is:Tests, out of date: Running"));
 }
 
-const CARGO: DebugRequest = DebugRequest::RunTests(TestRunner::Cargo);
-const PYTEST: DebugRequest = DebugRequest::RunTests(TestRunner::Pytest);
-const NODE: DebugRequest = DebugRequest::RunTests(TestRunner::Node);
+const CARGO: DebugRequest = DebugRequest::RunTests(TestRunner::Cargo, TestScope::All);
+const PYTEST: DebugRequest = DebugRequest::RunTests(TestRunner::Pytest, TestScope::All);
+const NODE: DebugRequest = DebugRequest::RunTests(TestRunner::Node, TestScope::All);
 
 #[test]
 fn the_files_at_the_top_of_the_folder_say_which_tool_runs_the_tests() {
@@ -231,6 +231,12 @@ fn a_change_during_the_run_makes_the_result_out_of_date() {
         ("Cargo.toml", Some("two"), true),
         // Cargo makes its folder under another name first.
         ("targetAbC123", None, false),
+        // pytest does the same. Windows and macOS tell of the files in such a folder too, and they can still be there then.
+        ("targetAbC123/CACHEDIR.TAG", None, false),
+        ("targetAbC123/CACHEDIR.TAG", Some(""), false),
+        ("pytest-cache-files-abc/README.md", None, false),
+        ("pytest-cache-files-abc/README.md", Some(""), false),
+        ("src/gone/a.rs", None, true),
         ("Cargo.lock", Some(""), false),
         ("src/.lib.rs.superedit-0", None, false),
         ("src/.lib.rs.superedit-3", Some(""), false),

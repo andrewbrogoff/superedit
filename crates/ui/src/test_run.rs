@@ -1,5 +1,5 @@
-//! Running all tests of the project. `starting` saves, starts and stops them like a program, and they take the place of one in
-//! `debugger`. Here is what differs: which tool runs them, and what their result says. `test_panel` shows it.
+//! Running the tests of the project, all or a part of them. `starting` saves, starts and stops them like a program, and they take the place
+//! of one in `debugger`. Here is what differs: which tool runs them, and what their result says. `test_panel` shows it.
 //!
 //! Each of the tools has a case in which no test ran and the exit code is 0. So a run has passed only if the tool has told what became of
 //! each test. And the result says nothing any more about a project that has changed since.
@@ -13,8 +13,8 @@ use crate::test_results::TestResults;
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
-use protocol::{Stamp, TestRunner};
-use std::collections::BTreeSet;
+use protocol::{Stamp, TestOutcome, TestRunner, TestScope};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -27,8 +27,16 @@ const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Node, "JavaScript: node --test"),
 ];
 
-/// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last four.
-const NOT_OURS: [&str; 9] = [
+pub(crate) const NO_TEST: &str =
+    "There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
+
+pub(crate) const NOT_READ: &str = "This file is still being read. Try again.";
+
+pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
+
+/// What tests and other tools write for themselves. The first is in each folder of that kind, and pytest-cov writes the last four.
+const NOT_OURS: [&str; 10] = [
+    "CACHEDIR.TAG",
     "__pycache__",
     ".pytest_cache",
     ".hypothesis",
@@ -43,6 +51,9 @@ const NOT_OURS: [&str; 9] = [
 /// The tests that were started last, while they run and after that.
 pub(crate) struct TestRun {
     pub runner: TestRunner,
+    /// What was asked for, and its name for the user.
+    pub scope: TestScope,
+    pub what: String,
     pub started: Instant,
     /// The unsaved files that the user did not want to save for this run.
     pub left_out: Vec<String>,
@@ -60,6 +71,8 @@ pub(crate) struct TestRun {
     outdated: Option<String>,
     /// What was directly in the open folder at the start.
     names: BTreeSet<String>,
+    /// The files of the project whose text is another one than the tests have read, or may be.
+    pub changed: HashSet<String>,
 }
 
 impl TestRun {
@@ -93,6 +106,24 @@ impl TestRun {
         self.exit == Some(0) && results.is_whole() && !results.has_failures() && results.has_passed_one()
     }
 
+    /// What was asked for, to stand behind the result, so that nobody takes a part of the tests for all.
+    pub fn of_what(&self) -> String {
+        if self.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
+    }
+
+    /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in a line can be this
+    /// one. `None` if that is not known, or its file has changed.
+    pub fn became(&self, test: &TestScope, is_here: impl Fn(u32) -> bool) -> Option<(TestOutcome, String)> {
+        let TestScope::Named { path, name } = test else { return None };
+        let had_all_to_run = match &self.scope {
+            TestScope::All | TestScope::File(_) => true,
+            TestScope::Named { name: asked, .. } => {
+                name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+            }
+        };
+        self.results.became(path, name, is_here, had_all_to_run).filter(|_| !self.changed.contains(path))
+    }
+
     /// How far they are. `what` is what they do, such as "Running".
     pub fn progress(&self, what: &str) -> String {
         if !self.results.are_told() {
@@ -100,8 +131,8 @@ impl TestRun {
         }
         let sum = self.results.sum();
         let sum = if sum.is_empty() { sum } else { format!(": {sum}") };
-        // Cargo tells how many tests a program has only after they have run.
-        if self.runner == TestRunner::Cargo {
+        // Only pytest says in advance how many there are.
+        if self.runner != TestRunner::Pytest {
             return format!("{what}{sum}");
         }
         format!("{what}, {} of {}{sum}", self.results.count(), self.results.found())
@@ -121,7 +152,8 @@ impl TestRun {
         let left_out = (!self.left_out.is_empty())
             .then(|| format!("Tested without what is not saved in {}.", self.left_out.join(", ")));
         let uncounted = "Tests are not counted. Look in the output for how many ran.";
-        let uncounted = (self.exit == Some(0) && !self.results.are_told()).then(|| uncounted.into());
+        let show_uncounted = self.exit == Some(0) || self.runner == TestRunner::Node && self.exit.is_some();
+        let uncounted = (show_uncounted && !self.results.are_told()).then(|| uncounted.into());
         let cut_off = if self.results.lack_room {
             "There are too many results to show all of them. The output may have more."
         } else if self.results.count() > self.results.found() {
@@ -136,9 +168,9 @@ impl TestRun {
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
     /// its lock file, because that is ignored only once.
     fn may_ignore(&mut self, path: &Path, stamp: Option<Stamp>, is_over: bool) -> bool {
-        let name = path.to_string_lossy();
-        // Cargo and pytest give a new folder another name first, so that is gone when we hear of it.
-        let was_never_there = stamp.is_none() && path.components().count() == 1 && !self.names.contains(&*name);
+        // Cargo and pytest give a new folder another name first. It is mostly gone when we hear of it, or of a file in it.
+        let is_known = path.iter().next().and_then(OsStr::to_str).is_some_and(|top| self.names.contains(top));
+        let was_never_there = stamp.is_none() && !is_known;
         // Cargo makes this one if there is none. Whoever changes it after that is somebody else.
         let is_from_cargo = !is_over
             && self.runner == TestRunner::Cargo
@@ -147,7 +179,9 @@ impl TestRun {
         // A save of ours makes one of these for a moment.
         let is_temporary = protocol::is_temporary_save(path);
         // Tests in several processes write `.coverage.` and a number.
-        let is_written_by_tools = |name| NOT_OURS.contains(&name) || name.starts_with(".coverage.");
+        let is_written_by_tools = |name: &str| {
+            NOT_OURS.contains(&name) || name.starts_with(".coverage.") || name.starts_with("pytest-cache-files-")
+        };
         let file = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
         let cache = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools)
             && Language::of(file).is_none()
@@ -182,16 +216,13 @@ fn suits(runner: TestRunner, name: &str) -> bool {
 
 impl Workspace {
     pub(crate) fn run_all_tests(&mut self, _: &RunAllTests, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.is_none() {
+        if !self.may_run_tests(window, cx) {
             return;
-        }
-        if self.trusted != Some(true) {
-            return self.ask_for_trust(window, cx);
         }
         let mut runners = RUNNERS.to_vec();
         runners.retain(|(runner, _)| self.tree.names().any(|name| suits(*runner, name)));
         if let [(runner, _)] = runners[..] {
-            return self.ask_about_unsaved(runner, window, cx);
+            return self.ask_about_unsaved(runner, TestScope::All, window, cx);
         }
         if runners.is_empty() {
             runners = RUNNERS.to_vec();
@@ -205,41 +236,78 @@ impl Workspace {
         self.ask_user("Which tests do you want to run?", detail, &answers, window, cx, {
             move |workspace, answer, window, cx| {
                 if let Some((runner, _)) = runners.get(answer) {
-                    workspace.ask_about_unsaved(*runner, window, cx);
+                    workspace.ask_about_unsaved(*runner, TestScope::All, window, cx);
                 }
             }
         });
     }
 
+    /// Runs a part of the tests, or the same ones again.
+    pub(crate) fn run_tests(
+        &mut self,
+        runner: TestRunner,
+        scope: TestScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.may_run_tests(window, cx) {
+            self.ask_about_unsaved(runner, scope, window, cx);
+        }
+    }
+
+    /// Without trust, the user is asked for it.
+    fn may_run_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_trusted = self.trusted == Some(true);
+        if self.store.is_some() && !is_trusted {
+            self.ask_for_trust(window, cx);
+        }
+        self.store.is_some() && is_trusted
+    }
+
     /// The tests read the files on disk.
-    fn ask_about_unsaved(&mut self, runner: TestRunner, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_about_unsaved(&mut self, runner: TestRunner, scope: TestScope, window: &mut Window, cx: &mut Context<Self>) {
+        // The previous report still needs its old names if either question is cancelled.
+        let since = self.test_panel.moves.get_or_insert_default().len();
         let documents = self.editors.iter().map(|editor| &editor.read(cx).document);
         // A new document without a place is no part of the project. What is being saved already will be there.
         let unsaved = documents.filter(|document| document.is_unsaved() && !document.is_being_saved());
         let unsaved: Vec<_> =
             unsaved.filter_map(|document| document.path()).map(|path| self.path_inside(path)).collect();
         let question = match &unsaved[..] {
-            [] => return self.start_tests(runner, Vec::new(), window, cx),
+            [] => return self.start_tests(runner, scope, Vec::new(), since, window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
         let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
         let answers = ["Save all and run", "Run saved files", "Cancel"];
         self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
-            0 => workspace.start_tests(runner, Vec::new(), window, cx),
-            1 => workspace.start_tests(runner, unsaved, window, cx),
+            0 => workspace.start_tests(runner, scope, Vec::new(), since, window, cx),
+            1 => workspace.start_tests(runner, scope, unsaved, since, window, cx),
             _ => {}
         });
     }
 
     /// Saves everything first, unless some files are to be left out.
-    fn start_tests(&mut self, runner: TestRunner, left_out: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_tests(
+        &mut self,
+        runner: TestRunner,
+        scope: TestScope,
+        left_out: Vec<String>,
+        since: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = self.name_of_tests(&scope);
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
+            workspace.test_panel.moves.get_or_insert_default().drain(..since);
+            workspace.test_panel.at_launch = 0;
             let names = workspace.tree.names().map(String::from).collect();
             workspace.debugger.is_testing = true;
             workspace.debugger.tests = Some(TestRun {
                 runner,
+                scope,
+                what,
                 started,
                 left_out,
                 command: None,
@@ -250,10 +318,19 @@ impl Workspace {
                 files: Started::nothing(),
                 outdated: None,
                 names,
+                changed: HashSet::new(),
             });
             workspace.forget_chosen_test();
         };
         self.start_chosen(choose, window, cx);
+    }
+
+    pub(crate) fn name_of_tests(&self, scope: &TestScope) -> String {
+        match scope {
+            TestScope::All => "All tests".into(),
+            TestScope::File(path) => self.path_inside(path),
+            TestScope::Named { name, .. } => name.clone(),
+        }
     }
 
     /// Must be called when the backend was asked to start something. The result of tests can be out of date from the start.
@@ -273,9 +350,10 @@ impl Workspace {
     /// Must be called after each edit. The tests never saw the text of a file that was left out, so there only a save counts.
     pub(crate) fn look_at_edit(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let document = &editor.read(cx).document;
-        if let Some(path) = document.path().filter(|_| document.is_unsaved()).map(|path| self.path_inside(path))
-            && !self.debugger.tests.as_ref().is_some_and(|tests| tests.left_out.contains(&path))
-        {
+        let Some(path) = document.path().filter(|_| document.is_unsaved()) else { return };
+        self.debugger.tests.iter_mut().for_each(|tests| _ = tests.changed.insert(path.into()));
+        let path = self.path_inside(path);
+        if !self.debugger.tests.as_ref().is_some_and(|tests| tests.left_out.contains(&path)) {
             self.tests_are_outdated(&format!("{path} has changed since the start."), cx);
         }
     }
@@ -301,6 +379,7 @@ impl Workspace {
             && tests.files.is_same(path, stamp) != Some(true)
             && !tests.may_ignore(Path::new(&inside), stamp, is_over)
         {
+            tests.changed.insert(path.into());
             self.tests_are_outdated(&format!("{inside} has changed since the start."), cx);
         }
     }

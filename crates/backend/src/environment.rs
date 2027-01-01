@@ -249,6 +249,30 @@ impl Check<'_> {
     }
 }
 
+/// Keep Node's usual output next to ours only on versions with the needed result fields and counts.
+pub fn node_reporter(
+    folder: &Path,
+    node: &ToolCommand,
+    cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(Event),
+) -> Option<&'static str> {
+    // Node needs one destination per reporter, including any from a config file.
+    let custom = |options: &str| {
+        let flags = options.replace('_', "-");
+        flags.contains("--test-reporter") || flags.contains("-config-file") || flags.contains("--env-file")
+    };
+    if node.args.iter().any(|arg| custom(arg)) || custom(&env::var("NODE_OPTIONS").unwrap_or_default()) {
+        return None;
+    }
+    let check = Check { folder, cancelled, tell, toolchain: None };
+    let version = semver::Version::parse(&check.version(node, "--version", "v").ok()?).ok()?;
+    match (version.major, version.minor) {
+        (22, 15..) => Some("tap"),
+        (23, 9..) | (24.., _) => Some("spec"),
+        _ => None,
+    }
+}
+
 /// The first word after the exact prefix must start with an ASCII digit. Python can add a distribution name after it.
 pub fn tool_version<'a>(answer: &'a str, prefix: &str) -> Option<&'a str> {
     let word = answer.strip_prefix(prefix)?.split_whitespace().next()?;
@@ -256,7 +280,7 @@ pub fn tool_version<'a>(answer: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// The Python for those who may ask it. A file that the user chose has to say that it is a Python, or `activate` beside it would do
-/// as well. The debugger and the tests do not ask, because a slow answer would hold up Stop. There such a file fails when it starts.
+/// as well. Debugging and pytest use the chosen Python directly and report any error at startup.
 fn asked_python(check: &Check<'_>, chosen: &Chosen) -> Result<Environment, Failure> {
     let selected = choice(chosen, "Python");
     let environment = python(check.folder, selected.as_deref())?;

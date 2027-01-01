@@ -1,9 +1,11 @@
 //! The panel with the terminals, below the text: its tabs, and starting and ending the shell in each.
 //!
-//! What a terminal shows comes from [`Terminal`]. Here is what the user does with it, `drawing` paints it, and `typing` sends the keys. A shell
-//! starts only when the user asks for one, so after the end of the backend each tab waits for that.
+//! What a terminal shows comes from [`Terminal`]. Here is what the user does with it, `drawing` paints it, and `typing` and `pasting` send the
+//! input. A shell starts only when the user asks for one, so after the end of the backend each tab waits for that.
 
 mod drawing;
+mod ending;
+mod pasting;
 mod typing;
 
 use crate::backend::Asked;
@@ -17,11 +19,13 @@ use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
 use futures::StreamExt;
 use gpui::{
-    Action, App, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task, Window,
-    div, prelude::*, px, rgb,
+    Action, App, Bounds, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task,
+    Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
+
+pub(crate) use ending::Ending;
 
 const MOST_TABS: usize = 8;
 
@@ -51,8 +55,12 @@ pub(crate) struct TerminalPanel {
     size: TerminalSize,
     /// Those that the terminals know.
     colours: Option<Colours>,
-    /// How many UTF-16 units an input method has not committed yet.
-    composing: usize,
+    /// What an input method has not committed yet. It belongs to the keyboard, so it stays when another tab comes to the front.
+    composing: String,
+    /// The cell where that begins, or that of the cursor. An input method shows its list there.
+    input_place: Bounds<Pixels>,
+    /// The question to the backend what still runs, before something closes.
+    pub check: Option<(Ending, Task<()>)>,
 }
 
 struct Tab {
@@ -118,7 +126,9 @@ impl TerminalPanel {
             in_view: Default::default(),
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             colours: None,
-            composing: 0,
+            composing: String::new(),
+            input_place: Default::default(),
+            check: None,
         }
     }
 
@@ -199,6 +209,7 @@ impl Workspace {
     fn start_terminal(&mut self, name: String, cx: &mut Context<Self>) -> Option<Tab> {
         let (size, colours) = (self.terminals.size, terminal_colours(cx));
         let id = self.ask(Request::StartTerminal { size }, Asked::Terminal, cx)?;
+        self.keep_terminal(id);
         let (terminal, mut pictures) = Terminal::new(id, size, colours, self.backend.outbox.clone()?);
         let drawing = cx.spawn(async move |workspace, cx| {
             while pictures.next().await.is_some() {
@@ -220,16 +231,24 @@ impl Workspace {
         }
     }
 
-    fn close_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.terminals.tabs.iter().position(|tab| tab.id == id) else { return };
         self.tell_terminal(id, TerminalAction::Stop);
+        let has_keyboard = self.terminals.around.contains_focused(window, cx);
         self.terminals.tabs.remove(index);
-        let count = self.terminals.tabs.len();
-        if count == 0 {
-            return self.hide_terminals(window, cx);
+        let (count, active) = (self.terminals.tabs.len(), self.terminals.active);
+        let next = if index < active { active - 1 } else { active.min(count.saturating_sub(1)) };
+        match (count, has_keyboard) {
+            (0, true) => self.hide_terminals(window, cx),
+            (_, true) => self.show_terminal(next, window, cx),
+            // The user has gone on while the backend was asked. What they type now is for something else.
+            _ => {
+                self.terminals.active = next;
+                self.terminals.is_shown &= count > 0;
+                self.terminals.tabs.get(next).map(|tab| tab.terminal.picture()); // An old one, see `show_terminal`.
+                cx.notify();
+            }
         }
-        let active = self.terminals.active;
-        self.show_terminal(if index < active { active - 1 } else { active.min(count - 1) }, window, cx);
     }
 
     /// Goes some tabs to the right, and on from the first one after the last.
@@ -260,6 +279,7 @@ impl Workspace {
                         Some(shell.to_string()).into_iter().chain(numbered).filter(|name| !names.contains(name));
                     tab.name = free.next().expect("there are more numbers than tabs");
                 }
+                self.keep_terminal(id); // A check that began while this shell was starting does not know about it either.
                 if let Some(reason) = left_out {
                     self.tell(reason, cx);
                 }
@@ -287,7 +307,8 @@ impl Workspace {
 
     pub(crate) fn input_was_refused(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(Tab { name, .. }) = self.terminals.find(id) {
-            let message = format!("{name} did not get what you typed last. Its program has not read what came before.");
+            let message =
+                format!("{name} did not get what you typed or pasted last. Its program has not read what came before.");
             self.tell(message, cx);
         }
     }
@@ -311,7 +332,7 @@ impl Workspace {
         };
         let starting = is_starting.then(|| {
             let stop = button("stop starting", "Stop", cx)
-                .on_click(cx.listener(move |workspace, _, window, cx| workspace.close_terminal(id, window, cx)));
+                .on_click(cx.listener(move |workspace, _, window, cx| workspace.end(Ending::Tab(id), window, cx)));
             // It lies above the picture. If it took room from it, the shell would get another size as soon as it runs.
             note("The shell is starting…".into()).absolute().top_0().child(stop)
         });
@@ -351,10 +372,11 @@ impl Workspace {
             // Or a click beside the tabs would take the keyboard from the shell, and give it to nobody.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .key_context(keys::TERMINAL)
+            .on_action(cx.listener(Self::paste_from_clipboard))
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
             .on_action(cx.listener(move |workspace, _: &CloseTerminal, window, cx| {
-                workspace.close_terminal(id, window, cx);
+                workspace.end(Ending::Tab(id), window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &PreviousTab, window, cx| {
                 workspace.turn_terminals(workspace.terminals.tabs.len() - 1, window, cx);
@@ -410,7 +432,10 @@ impl Workspace {
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
-            .on_click(cx.listener(move |workspace, _, window, cx| workspace.close_terminal(id, window, cx)));
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                cx.stop_propagation(); // Or the click would show the tab first.
+                workspace.end(Ending::Tab(id), window, cx);
+            }));
         choosable(div().id(("terminal tab", id)), is_active, cx)
             .debug_selector(|| format!("terminal {}:{name}", if is_active { "front" } else { "behind" }))
             .role(Role::Tab)

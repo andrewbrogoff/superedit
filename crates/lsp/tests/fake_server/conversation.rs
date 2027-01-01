@@ -367,6 +367,169 @@ fn shown(tool: &str, path: &str, version: Option<u64>, messages: &[&str]) -> ToU
 }
 
 #[test]
+fn an_agent_reuses_a_report_only_for_the_same_text_and_unchanged_project() {
+    let folder = Folder::with(&[]);
+    let (path, uri) = (folder.path("a.c"), folder.address("a.c"));
+    let mut fake = Fake::initialized("clangd", &folder, json!({}), true);
+    assert_eq!(fake.next_news(), tool("clangd", ToolState::Ready));
+    fake.open(&path, 10, "x");
+    let unchecked =
+        |version| ToUi::Event(Event::Unchecked { tool: "clangd".into(), path: path.clone(), version, items: vec![] });
+    let publish = "textDocument/publishDiagnostics";
+    fake.notify(publish, json!({"uri": uri, "version": 0, "diagnostics": [problem(0, "old")]}));
+    fake.notify(publish, json!({"uri": uri, "diagnostics": []}));
+    assert_eq!(fake.next_news(), unchecked(10));
+    fake.sync(&path, 11, "x");
+    assert_eq!(fake.next_news(), unchecked(11));
+    fake.notify(publish, json!({"uri": uri, "version": 1, "diagnostics": [problem(0, "here")]}));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(11), &["here"]));
+    fake.sync(&path, 12, "x");
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(12), &["here"]));
+
+    fake.sync(&path, 13, "y");
+    fake.expect("textDocument/didClose");
+    let opened = fake.expect("textDocument/didOpen");
+    assert_eq!(opened["params"]["textDocument"]["text"], "y");
+    fake.client().changed_on_disk(&[folder.path("b.h")]);
+    fake.expect("workspace/didChangeWatchedFiles");
+    fake.sync(&path, 14, "y");
+    fake.expect("textDocument/didClose");
+    fake.expect("textDocument/didOpen");
+    fake.stop();
+}
+
+#[test]
+fn an_agent_waits_for_a_new_report_when_an_import_changes() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 1, "from lib import x");
+    let first = fake.expect("textDocument/diagnostic");
+    fake.reply(&first, json!({ "kind": "full", "items": [] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &[]));
+
+    fake.client().changed_on_disk(&[folder.path("lib.py")]);
+    fake.expect("workspace/didChangeWatchedFiles");
+    let again = fake.expect("textDocument/diagnostic");
+    let rechecking = Event::Rechecking { tool: "ty".into(), path: path.clone(), version: 1 };
+    assert_eq!(fake.news.try_recv(), Ok(ToUi::Event(rechecking)));
+    fake.reply(&again, json!({ "kind": "full", "items": [problem(0, "missing import")] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &["missing import"]));
+    fake.stop();
+}
+
+#[test]
+fn an_agent_retry_waits_for_the_last_refresh_even_on_unchanged_text() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 1, "x");
+    let first = fake.expect("textDocument/diagnostic");
+    fake.reply(&first, json!({ "kind": "full", "items": [problem(0, "old")] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &["old"]));
+
+    let refresh = json!({ "jsonrpc": "2.0", "id": "again", "method": "workspace/diagnostic/refresh" });
+    fake.write(refresh.clone());
+    let pending = fake.expect("textDocument/diagnostic");
+    assert_eq!(fake.read()["id"], "again");
+    fake.sync(&path, 2, "x");
+    // Another refresh overtakes the pending answer. Neither old report can complete this retry.
+    fake.write(refresh);
+    assert_eq!(fake.read()["id"], "again");
+    fake.reply(&pending, json!({ "kind": "full", "items": [problem(0, "early")] }));
+    let latest = fake.expect("textDocument/diagnostic");
+    fake.reply(&latest, json!({ "kind": "full", "items": [] }));
+    for version in [1, 2] {
+        let rechecking = Event::Rechecking { tool: "ty".into(), path: path.clone(), version };
+        assert_eq!(fake.next_news(), ToUi::Event(rechecking));
+    }
+    assert_eq!(fake.next_news(), shown("ty", &path, None, &["early"]));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(2), &[]));
+    fake.stop();
+}
+
+#[test]
+fn an_agent_retries_a_failed_diagnostic_request_and_ignores_unversioned_pushes() {
+    let folder = Folder::with(&[("a.py", "x")]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 7, "x");
+    let first = fake.expect("textDocument/diagnostic");
+    let old = json!({"uri": folder.address("a.py"), "diagnostics": [problem(0, "old")]});
+    fake.notify("textDocument/publishDiagnostics", old);
+    fake.reply_error(&first, -32603, "failed");
+    let unchecked = Event::Unchecked { tool: "ty".into(), path: path.clone(), version: 7, items: vec![] };
+    assert_eq!(fake.next_news(), ToUi::Event(unchecked));
+    fake.sync(&path, 8, "x");
+    let retry = fake.expect("textDocument/diagnostic");
+    // The same text needs only the request already in flight.
+    fake.sync(&path, 9, "x");
+    fake.reply(&retry, json!({ "kind": "full", "items": [] }));
+    assert!(fake.read_until_silence().is_empty());
+    assert_eq!(fake.news.try_recv(), Ok(shown("ty", &path, Some(9), &[])));
+    fake.stop();
+}
+
+#[test]
+fn a_versioned_report_for_an_agent_stays_on_the_line_the_server_named() {
+    let folder = Folder::with(&[("a.py", "new\nold\n")]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 7, "new\nold\n");
+    let question = fake.expect("textDocument/diagnostic");
+
+    // The first line on disk has moved to the second line in the text that the server checked.
+    folder.write("a.py", "old\n");
+    let sent = json!({ "uri": folder.address("a.py"), "version": 1, "diagnostics": [problem(0, "sent")] });
+    fake.notify("textDocument/publishDiagnostics", sent);
+    fake.reply(&question, json!({ "kind": "full", "items": [] }));
+    assert_eq!(fake.next_news(), shown("ty", &path, None, &["sent"]));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(7), &["sent"]));
+    fake.stop();
+}
+
+#[test]
+fn an_agent_waits_for_rust_analyzer_to_load_before_accepting_a_report() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.rs");
+    let mut fake = Fake::initialized("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Starting));
+    fake.open(&path, 1, "text");
+    let early = fake.expect("textDocument/diagnostic");
+    fake.reply_error(&early, -32603, "still loading");
+    fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Ready));
+    let current = fake.expect("textDocument/diagnostic");
+    fake.reply(&current, json!({ "kind": "full", "items": [problem(0, "checked")] }));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, Some(1), &["checked"]));
+    fake.stop();
+}
+
+#[test]
+fn a_crash_while_loading_keeps_the_versioned_push_but_not_the_early_answer() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.rs");
+    let server = "rust-analyzer";
+    let mut fake = Fake::initialized(server, &folder, json!({ "diagnosticProvider": {} }), true);
+    assert_eq!(fake.next_news(), tool(server, ToolState::Starting));
+    fake.open(&path, 7, "text");
+    let pull = fake.expect("textDocument/diagnostic");
+    let sent = json!({"uri": folder.address("a.rs"), "version": 1, "diagnostics": [problem(0, "known")]});
+    fake.notify("textDocument/publishDiagnostics", sent);
+    assert_eq!(fake.next_news(), shown(server, &path, None, &["known"]));
+    fake.reply(&pull, json!({"kind":"full","items":[problem(0, "too early")]}));
+    assert_eq!(fake.next_news(), shown(server, &path, None, &["known", "too early"]));
+    fake.hang_up();
+    assert!(matches!(fake.next_news(), ToUi::Event(Event::Unchecked { version: 7, items, .. })
+        if items.len() == 1 && items[0].message == "known"));
+    assert!(matches!(fake.next_news(), ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. })));
+}
+
+#[test]
 fn problems_that_were_sent_and_asked_for_are_shown_together() {
     let folder = Folder::with(&[("a.rs", "text")]);
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
@@ -439,6 +602,49 @@ fn problems_go_away_with_their_file() {
     assert_eq!(fake.next_news(), shown("zls", &folder.path("deleted.c"), None, &[]));
     fake.client().close(&folder.path("open.c"));
     assert_eq!(fake.next_news(), shown("zls", &folder.path("open.c"), None, &[]));
+}
+
+#[test]
+fn a_server_crash_does_not_withdraw_its_report_from_an_agent() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::initialized("ty", &folder, json!({"diagnosticProvider":{}}), true);
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+    fake.open(&path, 1, "text");
+    let question = fake.expect("textDocument/diagnostic");
+    fake.reply(&question, json!({"kind":"full","items":[problem(0, "before crash")]}));
+    assert_eq!(fake.next_news(), shown("ty", &path, Some(1), &["before crash"]));
+    fake.hang_up();
+    assert!(matches!(fake.next_news(), ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. })));
+    fake.client.take().unwrap().stop();
+    assert!(fake.news.try_recv().is_err());
+}
+
+#[test]
+fn a_crash_before_the_reply_marks_only_known_problems_incomplete() {
+    for (published, malformed) in [(false, false), (true, false), (true, true)] {
+        let folder = Folder::with(&[]);
+        let path = folder.path("a.py");
+        let mut fake = Fake::initialized("ty", &folder, json!({"diagnosticProvider":{}}), true);
+        assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+        fake.open(&path, 7, "text");
+        let pull = fake.expect("textDocument/diagnostic");
+        if published {
+            let sent = json!({"uri": folder.address("a.py"), "version": 1, "diagnostics": [problem(0, "known")]});
+            fake.notify("textDocument/publishDiagnostics", sent);
+            assert_eq!(fake.next_news(), shown("ty", &path, None, &["known"]));
+        }
+        if malformed {
+            fake.reply(&pull, json!({"kind":"full","items":"not a list"}));
+        } else {
+            fake.hang_up();
+        }
+        if published {
+            assert!(matches!(fake.next_news(), ToUi::Event(Event::Unchecked { tool, path: file, version: 7, items })
+                if tool == "ty" && file == path && items.len() == 1 && items[0].message == "known"));
+        }
+        assert!(matches!(fake.next_news(), ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. })));
+    }
 }
 
 /// The server that takes its place does not know what was on the screen.

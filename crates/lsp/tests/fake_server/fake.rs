@@ -36,16 +36,26 @@ impl Fake {
 
     /// The same, for a server with these abilities.
     pub fn start_with(name: &str, folder: &Folder, capabilities: Value) -> Self {
-        let mut fake = Self::silent(name, folder, "");
-        let hello = fake.expect("initialize");
-        fake.reply(&hello, json!({ "capabilities": capabilities }));
-        fake.expect("initialized");
+        let fake = Self::initialized(name, folder, capabilities, false);
         assert_eq!(fake.next_news(), tool(name, ToolState::Ready));
         fake
     }
 
     /// Starts a server that has not said anything yet.
     pub fn silent(name: &str, folder: &Folder, last_words: &str) -> Self {
+        Self::launch(name, folder, last_words, false)
+    }
+
+    /// An agent can still be waiting for the server to load its project after initialization.
+    pub fn initialized(name: &str, folder: &Folder, capabilities: Value, agent: bool) -> Self {
+        let mut fake = Self::launch(name, folder, "", agent);
+        let hello = fake.expect("initialize");
+        fake.reply(&hello, json!({ "capabilities": capabilities }));
+        fake.expect("initialized");
+        fake
+    }
+
+    pub fn launch(name: &str, folder: &Folder, last_words: &str, agent: bool) -> Self {
         // A link needs no copying, but works only on the same disk as the program itself.
         let program = Folder::inside(Path::new(env!("CARGO_TARGET_TMPDIR")));
         let file = program.path(&format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -55,7 +65,7 @@ impl Fake {
         let port = listener.local_addr().unwrap().port().to_string();
         let command = ToolCommand { program: file, args: vec![port, last_words.into()] };
         let (send, news) = sync_channel(10_000);
-        let client = Client::start(name, &command, folder.root(), &vec![], None, send).unwrap();
+        let client = Client::start(name, &command, folder.root(), &vec![], None, send, agent).unwrap();
         let output = listener.accept().unwrap().0;
         output.set_read_timeout(Some(LIMIT)).unwrap();
         output.set_nodelay(true).unwrap(); // Otherwise each small message can wait for 40 ms.

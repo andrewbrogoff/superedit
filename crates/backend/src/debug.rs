@@ -9,9 +9,10 @@ use crate::tools::find_or_explain;
 use dap::{Adapter, PYTHON_HINT, Python, Session};
 use protocol::{DebugRequest, Failure, Response, ToUi};
 use std::path::{Path, PathBuf};
+use std::sync::Weak;
 use std::sync::mpsc::{Receiver, SyncSender};
 
-pub type Work = Option<(u64, PathBuf, DebugRequest, Option<String>)>;
+pub type Work = Option<(u64, PathBuf, DebugRequest, Option<String>, Weak<()>)>;
 
 enum Running {
     Program(Session),
@@ -35,11 +36,11 @@ impl Running {
 pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
     let mut running: Option<Running> = None;
     for request in requests {
-        let Some((id, folder, request, python)) = request else {
+        let Some((id, folder, request, python, wanted)) = request else {
             running = None;
             continue;
         };
-        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(_));
+        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(..));
         if is_start && running.as_ref().is_some_and(Running::has_ended) {
             // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
             running = None;
@@ -55,11 +56,13 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
-            (DebugRequest::RunTests(runner), None) => {
-                TestRun::start(&folder, runner, python.as_deref(), &send).map(|(tests, command)| {
-                    running = Some(Running::Tests(tests));
-                    Response::TestsStarted { command }
-                })
+            (DebugRequest::RunTests(runner, scope), None) => {
+                TestRun::start(&folder, runner, &scope, python.as_deref(), &|| wanted.strong_count() == 0, &send).map(
+                    |(tests, command)| {
+                        running = Some(Running::Tests(tests));
+                        Response::TestsStarted { command }
+                    },
+                )
             }
             (DebugRequest::Launch(launch), None) => {
                 match find_adapter(&folder, Path::new(&launch.program), python.as_deref()) {

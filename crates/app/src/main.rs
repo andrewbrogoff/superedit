@@ -44,6 +44,8 @@ fn main() -> ExitCode {
         Ok(options) => {
             #[cfg(windows)]
             show_first_panic();
+            #[cfg(target_os = "linux")]
+            superedit::restart_with_memory_setting();
             ui::run(connect, options);
             finish_cleanup();
             ExitCode::SUCCESS

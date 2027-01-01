@@ -65,19 +65,23 @@ From top to bottom:
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
-  Beside them is how many tests failed, passed or were skipped, and the time. While they run, and after Stop, it also says how many there are.
-  With pytest and Cargo, a list shows each test with its state, and with pytest its time from 1 ms. Files with a failure come first, and in each
+  Beside them is how many tests failed, passed or were skipped, and the time. With pytest it also says how many there are while they run and after Stop.
+  A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
+  "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
+  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Cargo and Node, only the first line can be run again so far.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
-  number of tests to come, no time, and no way to the test in its file: Enter says that its place is not known. A program that does not report as Rust's own tests
+  number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
-  If the tests end without a word, such as when pytest is missing or a build has failed, there is only the output. For Node there is no list yet, only the output and the
-  exit code, and the panel says that nothing was counted.
-  A tick means that all is well: it was told exactly once what became of every test, at least one has passed, none has failed, everything
-  was counted, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  Node lists each test under its file, with the names of its parents. Suites do not count. If Node passes a file without reporting any tests,
+  the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
+  Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
+  A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
+  If a tool gives no report, such as when pytest is missing or a build has failed, there is only the output and exit code.
+  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
@@ -90,7 +94,17 @@ From top to bottom:
   not a restart of superedit, and not one of its second process. Each shell has a tab, `bash`, `bash 2` and so on, at most eight, and "+" opens another one.
   The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again",
   and its tab says `bash (ended)`.
-  Closing the last tab closes the panel. Known limit: closing a tab or superedit ends what still runs there without a question.
+  Closing the last tab closes the panel.
+  If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo and rustc in bash and node in bash 2?" Cancel is chosen.
+  "End" applies to everything running in the checked shells, including programs started since the question appeared.
+  If a new shell has started, superedit checks again before closing the window.
+  A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about last, once nothing else keeps the window open,
+  and once more if another one is unsaved by the time of "Discard".
+  Starting a shell or typing in a terminal while superedit checks what is running or waits for a save keeps that terminal and the window open.
+  If the window is waiting for a save, checking whether a terminal tab can close cancels the window close.
+  If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
+  named and goes on running.
+  A helper of the prompt is named like a program of the user if it starts after the first key, or if it keeps starting programs itself.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
@@ -110,9 +124,12 @@ Rules for all of it:
 - Every command on a key that a desktop may keep for itself also has a button.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
-- We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running all tests is a triangle in front of a list.
+- We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
-  Between the line number and that bar comes one narrow column. From phase 2, a test has a triangle there that runs it, and its last result.
+  Between the line number and that bar comes one narrow column. In a Python file with a name that pytest looks for, each test and each class
+  of tests has a triangle there, and a click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
+  cases, or a class, it is a cross as soon as one has failed, and it is a tick only when all have run that the project's own settings choose, for example with `addopts = -m "not slow"`.
+  If a file has several tests of one name, such as in the branches of an `if`, only the one that ran has a result. A click on one that a later one replaces runs nothing and says so. Out of date, it gets fainter. If the file itself has changed, the triangles are back.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
 - The line at which a program is paused has a colour of its own over the whole width, stronger than the line of the caret. No line has it while the program runs.
 - A breakpoint is a filled dot. If the debugger has no place for it, or none yet, it is only an outline. Undo brings back the breakpoints that an edit has taken away.
@@ -140,6 +157,7 @@ Rules for all of it:
 | Changes, Tests, Debug, Problems, Terminal | Alt+0, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
+| Paste into the terminal | Ctrl+Shift+V or Shift+Insert | Cmd+V | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -157,6 +175,7 @@ Rules for all of it:
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Run all tests | Shift+F10 | Shift+F10 | tests |
+| Run the test at the caret, or in the panel what is chosen there | Ctrl+Shift+F10 | Ctrl+Shift+R | tests |
 | Go to the chosen test in its file | Enter | Enter | tests |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
 | Step over, into, out | F8, F7, Shift+F8 | F8, F7, Shift+F8 | panels |
@@ -176,9 +195,18 @@ Rules for all of it:
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
-  Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
+  of pasting, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
   On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
-  Known limits: Alt with a key, paste, the mouse and scrolling back do nothing there yet, and text that an input method has not committed is not shown.
+  Keys send what xterm sends, with Shift, Ctrl and Alt too. On a Mac, Option types its usual characters, and Option+Left and Option+Right go by a word.
+  What an input method has not committed yet stands at the cursor, with a line below it. A click sends it as it is.
+- What is pasted into a terminal goes to the program as text: line breaks become Enter, and other control characters, such as Escape, are left out. If the program can tell a paste from typing,
+  as bash and zsh can, nothing runs before Enter. Otherwise a text with a line break is shown first, in "Paste 3 lines into bash?", with Cancel chosen.
+  The lines are in the font of the code there. While an input method composes, such a text is refused, because the question would take the keyboard from it.
+  More than a megabyte is refused as a whole, and so is any text if a busy terminal does not say within 0.2 seconds what the program has asked for. Then a question with only "Dismiss" says so, because Enter would run what stands there without the text.
+  While an input method composes, or without a running shell, a line says that nothing was pasted.
+- Known limits of the terminal: the mouse and scrolling back do nothing there yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
+  those while NumLock is off, but superedit does not know whether it is.
+  Ctrl with a sign that needs Option on a Mac sends nothing, and neither does Ctrl with a dead key, such as `^` on a German keyboard on Linux, or with the first letter after one: Ctrl+C then works the second time.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
   the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
@@ -188,11 +216,20 @@ Rules for all of it:
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
+  Only pytest can run a part of the tests so far. The key takes the smallest test around the caret, or else the class, or else the file, and a right click on a file with tests in Files runs that file.
+  Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,
+  and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. What a
+  project names in `addopts` runs too, also another file. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
+  tests of the folder `tests` instead of those in `tests[one]`. So superedit does not start pytest for a part with such a path, nor for all tests if the path of the open folder has one, and says why.
+  That is so even if the project names its `testpaths`. If a class is defined twice in a file and its first test comes from a class above it there, both definitions show the result.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
-  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, and from the output of `cargo test`. With pytest, there is room for more than
+  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
+  Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and Node options from a config or env file
+  keep their output without counts. Without process isolation, only the final summary confirms the counts.
+  With pytest and Node there is room for more than
   100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.
-  If there are more tests, the panel says that there are too many. We never change how the tests of pytest run: if something goes wrong while we listen, such as a full
-  disk, the panel says that these are not all results.
+  If there are more tests, the panel says that there are too many. If a full disk interrupts the report from Node or pytest, the tests still run and the panel
+  cannot give a tick.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.

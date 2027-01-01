@@ -1,16 +1,18 @@
-//! Hears from pytest what becomes of each test. Our plugin [`PLUGIN`] writes a line about each into a file, and this reads along.
+//! The pytest plugin and Node reporter write a line about each test into a file, and this reads along.
 //!
 //! The file and the plugin are in a private folder outside the project. The output of the tests goes elsewhere and can neither disturb
 //! nor imitate a result. A file works on every system, while Python on Windows gets no pipe besides the usual ones.
 
 mod reader;
 
+use lsp::address;
 use protocol::TestNews;
 use std::env;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::process::{self, Command};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::SystemTime;
 
 const PLUGIN: &str = include_str!("superedit_pytest.py");
@@ -46,18 +48,40 @@ impl Drop for PrivateFolder {
 }
 
 impl TestReport {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(command: &mut Command, node_reporter: Option<&str>) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let folder = env::temp_dir().join(format!("superedit-tests-{}-{now}", process::id()));
+        // Two of the same process can ask within one tick of the clock.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Relaxed);
+        let folder = env::temp_dir().join(format!("superedit-tests-{}-{now}-{number}", process::id()));
         #[cfg_attr(windows, expect(unused_mut, reason = "on Windows, the folder for such files is private already"))]
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&folder)?; // It fails if somebody else has made one with this name.
         let folder = PrivateFolder(folder);
-        fs::write(folder.0.join("superedit_pytest.py"), LOADER)?;
-        fs::write(folder.0.join("plugin"), PLUGIN)?;
-        let results = folder.0.join("results");
+        let mut files = folder.0.clone();
+        if let Some(usual) = node_reporter {
+            // Without process isolation Node would count the reporter in the project's coverage.
+            files.push("node_modules");
+            fs::create_dir(&files)?;
+            let reporter = files.join("node_tests.cjs");
+            let url = reporter
+                .to_str()
+                .and_then(|path| address::from_path(path, address::HERE))
+                .ok_or_else(|| io::Error::other("Node needs an absolute path"))?;
+            fs::write(&reporter, include_bytes!("node_tests.cjs"))?;
+            command
+                .arg(format!("--test-reporter={usual}"))
+                .arg("--test-reporter-destination=stdout")
+                .arg(format!("--test-reporter={url}"))
+                // Node requires a destination even though our reporter yields nothing.
+                .arg("--test-reporter-destination=stderr");
+        } else {
+            fs::write(files.join("superedit_pytest.py"), LOADER)?;
+            fs::write(files.join("plugin"), PLUGIN)?;
+        }
+        let results = files.join("results");
         File::create(&results)?;
         let results = BufReader::new(File::open(results)?);
         let reader = reader::Reader::new(results, LONGEST_LINE, MOST_NAMES, MOST_MESSAGES);

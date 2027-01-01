@@ -4,7 +4,9 @@
 use crate::debug::{PYTHON, accept, expect_end, failed, launch, stack, start_backend, stop};
 use crate::end;
 use crate::support::{Interface, empty_folder, saved, text_of};
-use protocol::{DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome, TestResult, TestRunner};
+use protocol::{
+    DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope,
+};
 use serde_json::json;
 use std::io::Write;
 use std::net::TcpListener;
@@ -12,10 +14,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 19] = [
+pub const TESTS: [(&str, fn()); 24] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
+    ("node_keeps_the_users_options_and_reporter", node_options),
+    ("node_keeps_the_usual_reporter_for_each_version", node_reporters),
+    ("node_checks_both_summaries_and_drains_even_if_it_cannot_write", node_summaries),
+    ("a_stopped_version_check_never_starts_the_tests", stop_node_check),
     ("pytest_tells_what_became_of_each_test", each_outcome),
+    ("pytest_runs_exactly_what_was_asked_for", parts_of_the_tests),
     ("tools_that_look_at_code_or_places_do_not_trip_over_the_plugin", other_plugins),
     ("more_tests_of_cargo_than_there_is_room_for_are_no_whole_report", too_many_of_cargo),
     ("a_test_that_runs_more_than_once_is_told_as_often_as_it_counts", more_than_once),
@@ -35,7 +42,7 @@ pub const TESTS: [(&str, fn()); 19] = [
 ];
 
 pub fn run_tests(runner: TestRunner) -> Request {
-    Request::Debug(DebugRequest::RunTests(runner))
+    Request::Debug(DebugRequest::RunTests(runner, TestScope::All))
 }
 
 /// Starts the tests, and returns the command.
@@ -119,6 +126,200 @@ fn with_node_and_pytest() {
         assert_eq!(exit, Some(1));
     }
     end(child, interface);
+}
+
+fn stop_node_check() {
+    let tools = json!({"node": ["node", "wait.cjs"]});
+    let (child, mut interface, project) = start_backend("node-check", &tools, None);
+    write(&project, &[("wait.cjs", "setInterval(() => {}, 1000)")]);
+    for untrust in [false, true] {
+        let id = interface.request(run_tests(TestRunner::Node));
+        interface.wait_for(|event| matches!(event, Event::GroupStarted { .. }));
+        let start = std::time::Instant::now();
+        if untrust {
+            interface.open(&project, false);
+        } else {
+            interface.ask(stop()).unwrap();
+        }
+        assert_eq!(interface.answer(id), Err(Failure::Stale));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+    end(child, interface);
+}
+
+/// The stand-in for Node sends inconsistent events to the reporter the backend actually requested.
+fn node_summaries() {
+    if !crate::support::node_reports() {
+        return;
+    }
+    let script = r#"
+if (process.argv.includes('--version')) { console.log(process.version); return; }
+const fs = require('node:fs');
+const flag = '--test-reporter=';
+const url = process.argv.find(arg => arg.startsWith(flag + 'file:')).slice(flag.length);
+const report = require(require('node:url').fileURLToPath(url));
+const {cases = 1, changes, success = true, blocked, starts = 1} = JSON.parse(fs.readFileSync('case.json'));
+let drained = false;
+async function* events() {
+    const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
+    for (let i = 0; i < starts; i++) yield {type:'test:dequeue', data};
+    yield {type:'test:start', data};
+    if (blocked) {
+        const append = fs.appendFileSync;
+        fs.appendFileSync = () => { fs.appendFileSync = append; throw Error('disk full'); };
+    }
+    yield {type:'test:pass', data};
+    if (blocked) yield {type:'test:pass', data};
+    yield {type:'test:summary', data: {file:'one.js', counts:{tests:cases}}};
+    const counts = {tests:1, passed:1, failed:0, cancelled:0, skipped:0, todo:0, ...changes};
+    yield {type:'test:summary', data: {success, counts}};
+    drained = true;
+}
+(async () => {
+    for await (const _ of report(events())) {}
+    require('node:assert/strict').ok(drained);
+})();
+"#;
+    let tools = json!({"node": ["node", "events.cjs"]});
+    let (child, mut interface, project) = start_backend("node-summaries", &tools, None);
+    write(&project, &[("events.cjs", script)]);
+    for case in [
+        json!({}),
+        json!({"cases":2, "changes":{"tests":2}}),
+        json!({"changes":{"tests":2}}),
+        json!({"changes":{"passed":0}}),
+        json!({"changes":{"failed":1}}),
+        json!({"changes":{"cancelled":1}}),
+        json!({"changes":{"skipped":1}}),
+        json!({"changes":{"todo":1}}),
+        json!({"starts":2}),
+        json!({"success":false}),
+        json!({"blocked":true}),
+    ] {
+        fs::write(project.join("case.json"), case.to_string()).unwrap();
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{case}: {output}");
+        assert_eq!(news.is_empty(), case["blocked"] == true, "{case}: {news:?}");
+        assert_eq!(news.last() == Some(&TestNews::End), case == json!({}), "{case}: {news:?}");
+    }
+    end(child, interface);
+}
+
+fn node_reporters() {
+    let home = crate::git::Home::new("node-reporters", "");
+    let project = home.0.join("project");
+    let script = r#"
+const reporter = process.argv.find(arg => arg.startsWith('--test-reporter='));
+console.log(process.argv.includes('--version') ? process.argv[2] : reporter || 'none');
+"#;
+    write(&project, &[("version.cjs", script)]);
+    for (version, reporter) in [
+        ("v22.14.0", "none"),
+        ("v22.15.0", "--test-reporter=tap"),
+        ("v23.8.0", "none"),
+        ("v23.9.0", "--test-reporter=spec"),
+        ("v24.0.0", "--test-reporter=spec"),
+    ] {
+        home.set_tools(&json!({"node": ["node", "version.cjs", version]}));
+        let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, exit) = result(&mut interface);
+        assert_eq!((output.trim(), exit), (reporter, Some(0)), "{version}");
+        end(child, interface);
+    }
+}
+
+fn node_options() {
+    let home = crate::git::Home::new("node-options", "");
+    let project = home.0.join("project");
+    write(
+        &project,
+        &[
+            ("a.test.cjs", "require('node:test')('one', () => { if (!global.ready) throw Error('no preload'); });"),
+            (
+                "prepare.cjs",
+                "global.ready = true; if (!process.env.NODE_TEST_CONTEXT) require('fs').appendFileSync('starts', 'x');",
+            ),
+        ],
+    );
+    for (settings, options) in [
+        (json!({}), "--require ./prepare.cjs --test-reporter=dot"),
+        (json!({}), "--require ./prepare.cjs --test_reporter=dot"),
+        (json!({"node":["node", "--test-reporter=dot"]}), "--require ./prepare.cjs"),
+        (json!({}), "--require ./prepare.cjs"),
+    ] {
+        home.set_tools(&settings);
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", options));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        if options.contains("reporter") || settings.get("node").is_some() {
+            assert!(news.is_empty() && output.trim() == ".", "{news:?} {output}");
+        } else {
+            assert!(output.contains("one"), "{output}");
+        }
+        assert_eq!(fs::read_to_string(project.join("starts")).unwrap(), "x");
+        fs::remove_file(project.join("starts")).unwrap();
+        end(child, interface);
+    }
+
+    #[cfg(unix)]
+    {
+        home.set_tools(&json!({"node": ["env", "TZ=UTC", "node", "--require", "./prepare.cjs"]}));
+        let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, exit) = result(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        assert!(output.contains("one"));
+        assert_eq!(fs::read_to_string(project.join("starts")).unwrap(), "x");
+        end(child, interface);
+    }
+
+    write(
+        &project,
+        &[
+            ("a.test.cjs", "require('node:test')('one', () => require('./sum.cjs'));"),
+            ("sum.cjs", "module.exports = 1;"),
+            (".env", "NODE_OPTIONS=--test-reporter=dot"),
+            ("node.config.json", r#"{"nodeOptions":{"test-reporter":["dot"]}}"#),
+        ],
+    );
+    let help = Command::new("node").arg("--help").output().unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for flag in [
+        "--experimental-default-config-file",
+        "--env-file=.env",
+        "--experimental-test-coverage",
+        "--test-isolation=none",
+    ] {
+        if !help.contains(flag.split('=').next().unwrap()) {
+            continue;
+        }
+        let mut command = vec!["node", flag];
+        if flag.contains("isolation") {
+            write(&project, &[("helper.test.cjs", "console.log('helper')")]);
+            command.extend(["--experimental-test-coverage", "--test-coverage-lines=90"]);
+        }
+        home.set_tools(&json!({"node": command}));
+        let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        if command.contains(&"--experimental-test-coverage") {
+            assert!(output.contains("sum.cjs") && !output.contains("node_tests.cjs"), "{output}");
+        }
+        if flag.contains("file") {
+            assert!(news.is_empty() && output.lines().any(|line| line.trim() == "."), "{news:?} {output}");
+        } else if flag.contains("isolation") {
+            assert!(output.contains("one") && news.contains(&TestNews::End), "{news:?} {output}");
+        }
+        end(child, interface);
+    }
 }
 
 /// Whether Python has this. Not everybody who runs these tests has pytest. The tests with a pretend one show what is asked of it.
@@ -271,6 +472,92 @@ fn each_outcome() {
         }
         assert_eq!(others.len(), 2);
     }
+    end(child, interface);
+}
+
+/// The settings of pytest are above the open folder, so its own names for the tests start there.
+fn parts_of_the_tests() {
+    if !has("pytest") {
+        return;
+    }
+    let (child, mut interface, around) = start_backend("tests-parts", &json!({}), None);
+    let project = around.join("open");
+    // The name of the last one has just the 1000 characters that are allowed.
+    let names =
+        "    @pytest.mark.parametrize('name', ['[a b]::\"\u{e9}\\'', '-k %PATH%', pytest.param('', id='x' * 978)])\n";
+    let first = format!(
+        "import pytest\ndef test_a(): pass\ndef test_a_too(): assert False\nclass TestMany:\n{names}    \
+         def test_names(self, name): pass\n    def test_b(self): pass\n@pytest.mark.parametrize('long', [1], ids=['y' * 5000])\n\
+         def test_long(long): pass\n"
+    );
+    let first_file = project.join("-parts of \u{e9}").join("test_first.py");
+    fs::create_dir_all(first_file.parent().unwrap()).unwrap();
+    fs::write(&first_file, first).unwrap();
+    write(&project, &[("test_second.py", "def test_a(): pass\n")]);
+    write(&around, &[("pytest.ini", "[pytest]\n"), ("test_above.py", "def test_a(): pass\n")]);
+    interface.open(&project, true);
+    start(&mut interface, TestRunner::Pytest);
+    let all: Vec<_> = results(&report(&mut interface).0).cloned().collect();
+    assert_eq!(all.len(), 8, "{all:?}");
+
+    let run = |interface: &mut Interface, scope| {
+        interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Pytest, scope)))
+    };
+    let mut check = |scope: TestScope, expected: Vec<&TestResult>| {
+        match run(&mut interface, scope.clone()) {
+            Ok(Response::TestsStarted { command }) => assert!(command.contains(" -m pytest ./") || cfg!(windows)),
+            other => panic!("{other:?}"),
+        }
+        let (told, exit) = report(&mut interface);
+        let ended = |result: &TestResult| (result.group.clone(), result.name.clone(), result.outcome);
+        let found: Vec<_> = results(&told).map(ended).collect();
+        assert_eq!(found, expected.iter().map(|result| ended(result)).collect::<Vec<_>>(), "{scope:?}");
+        let has_failed = expected.iter().any(|result| result.outcome == TestOutcome::Failed);
+        assert_eq!((told.last(), exit), (Some(&TestNews::End), Some(i32::from(has_failed))), "{scope:?}");
+    };
+    let path = text_of(&first_file);
+    let named = |name: &str| TestScope::Named { path: path.clone(), name: name.into() };
+    let told =
+        |start: &str| all.iter().filter(|one| one.group == path && one.name.starts_with(start)).collect::<Vec<_>>();
+    let cases = told("TestMany::test_names[");
+    cases.iter().for_each(|case| check(named(&case.name), vec![case]));
+    check(named("TestMany::test_names"), cases);
+    check(named("TestMany"), told("TestMany::"));
+    check(named("test_a"), vec![told("test_a")[0]]);
+    check(TestScope::File(path.clone()), told(""));
+    let long = told("test_long")[0];
+
+    // A test that is gone is no success, and nothing else runs in its place.
+    assert!(matches!(run(&mut interface, named("test_gone")), Ok(Response::TestsStarted { .. })));
+    assert_eq!(report(&mut interface), (vec![TestNews::Found(0), TestNews::End], Some(4)));
+
+    let outside = [text_of(&around.join("test_above.py")), format!("{}/../test_above.py", project.display())];
+    let refused = outside.map(|path| (TestScope::File(path), "is not in the open folder"));
+    let bracket = TestScope::File(text_of(&project.join("tests[one]").join("test_a.py")));
+    let colon = TestScope::File(text_of(&project.join("cases::old").join("test_prices.py")));
+    let others = [
+        (named(&long.name), "too long to run it alone"),
+        (bracket, "cannot read the [ in tests[one]"),
+        (colon, "cannot read the :: in cases::old"),
+    ];
+    for (scope, reason) in refused.into_iter().chain(others) {
+        let answer = run(&mut interface, scope);
+        assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains(reason)), "{answer:?}");
+    }
+    let of_cargo = Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, TestScope::File(path.clone())));
+    assert_eq!(interface.ask(of_cargo), failed("only pytest can run a part of the tests so far"));
+
+    // Here pytest would run all tests of the folder before instead. A part has a path that starts behind the bracket.
+    let project = around.join("open[one]");
+    write(&project, &[("test_right.py", "def test_right(): pass\n")]);
+    interface.open(&project, true);
+    let answer = run(&mut interface, TestScope::All);
+    assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("cannot read the [")), "{answer:?}");
+    let right = TestScope::File(text_of(&project.join("test_right.py")));
+    assert!(matches!(run(&mut interface, right), Ok(Response::TestsStarted { .. })));
+    let (told, exit) = report(&mut interface);
+    let names: Vec<_> = results(&told).map(|result| result.name.as_str()).collect();
+    assert_eq!((names, exit), (vec!["test_right"], Some(0)));
     end(child, interface);
 }
 
@@ -638,7 +925,11 @@ fn nothing_is_left() {
         // Those two get killed once they had their time. The end of the backend is too soon for that, so there `app` does it.
         let ignore = if name == "stop" { "signal.signal(signal.SIGINT, signal.SIG_IGN)\n" } else { "" };
         let family = format!("start({:?})", format!("{ignore}start({:?})\n{WAITS}", format!("{ignore}{WAITS}")));
-        pretend(&project, &listener, &format!("{family}\ntry:\n    meet().recv(1)\nfinally:\n    print('tidy')"));
+        // Like Node when an interrupted worker exits first, the reporter still writes during shutdown.
+        let script = format!(
+            "{REPORT}{family}\ntry:\n    meet().recv(1)\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
+        );
+        pretend(&project, &listener, &script);
         start(&mut interface, TestRunner::Pytest);
         let friends = [accept(&listener), accept(&listener), accept(&listener)];
         match name {
@@ -652,8 +943,9 @@ fn nothing_is_left() {
             assert!(child.wait().unwrap().success());
             continue;
         }
-        let (output, exit) = result(&mut interface);
+        let (output, news, exit) = everything(&mut interface);
         assert_eq!(exit, None, "{name}");
+        assert!(news.is_empty(), "{name}: {news:?}");
         // Windows cannot ask them to end.
         assert!(cfg!(windows) || output.contains("tidy"), "{name}: {output}");
         end(child, interface);

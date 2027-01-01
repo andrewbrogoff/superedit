@@ -6,7 +6,9 @@
 use crate::editor::{Editor, clip, range_of};
 use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
+use crate::long_line::{Measured, Part};
 use crate::problems::Mark;
+use crate::test_signs::SIGN_COLUMNS;
 use crate::theme::{Theme, theme};
 use crate::wrap::Wrap;
 use gpui::{
@@ -17,7 +19,7 @@ use gpui::{
 use std::ops::Range;
 use text::Buffer;
 
-/// A line is drawn up to this many characters.
+/// A line that is shown in several rows, or in the view of differences, is drawn up to this many characters.
 pub(crate) const DRAWN_CHARACTERS: usize = 10_000;
 
 /// Columns behind that many characters, which have one or two UTF-16 units each. If one of these is inside a character, the other is not.
@@ -48,12 +50,14 @@ pub(crate) struct Screen {
     pub area: Bounds<Pixels>,
     /// The part with the line numbers. A field has none, so there it is less than empty.
     numbers: Bounds<Pixels>,
+    /// How far the lines go in between, where the signs of tests are.
+    pub test_signs: Range<Pixels>,
     pub line_height: Pixels,
     /// The version of the text that was drawn.
     version: u64,
     pub rows: Vec<Row>,
-    /// How far the text is scrolled sideways.
-    left: Pixels,
+    /// How far the text is scrolled sideways, as in the [`Editor`].
+    left: f64,
     /// `None` if each line has one row.
     pub wrap: Option<Wrap>,
 }
@@ -62,16 +66,18 @@ pub(crate) struct Screen {
 pub(crate) struct Row {
     /// Of the line.
     pub number: u32,
-    is_first: bool,
+    pub is_first: bool,
     /// Whether the line has another row after this one.
     goes_on: bool,
     /// The offset of its first byte.
     pub start: usize,
-    /// The part that is drawn: all of it, unless the line is very long.
+    /// What is drawn: all of it, unless it is the last row of a very long line.
     pub line: Line,
     /// The offset after its last byte.
     end: usize,
     pub top: Pixels,
+    /// How far it is from the start of the line, if that has only one row.
+    left: f64,
 }
 
 impl Row {
@@ -109,15 +115,15 @@ impl Screen {
         self.rows.iter().find(|row| y < row.top + self.line_height).or(self.rows.last())
     }
 
-    /// The left end of the text. It can be out of view.
-    pub fn text_left(&self) -> Pixels {
-        self.area.left() - self.left
+    /// The left end of a row. It can be out of view.
+    pub fn left_of(&self, row: &Row) -> Pixels {
+        self.area.left() + Pixels::from(row.left - self.left)
     }
 
-    /// Returns the upper end of a caret at an offset, or `None` if its line is not in view.
+    /// Returns the upper end of a caret at an offset, or `None` if that is far out of view.
     pub fn place_of(&self, offset: usize) -> Option<Point<Pixels>> {
         let row = self.rows.iter().find(|row| row.has(offset))?;
-        Some(point(self.text_left() + row.line.x(offset - row.start), row.top))
+        Some(point(self.left_of(row) + row.line.x(offset - row.start), row.top))
     }
 }
 
@@ -167,7 +173,8 @@ impl Editor {
         let column = column_width(window);
         let line_count = self.document.line_count();
         let columns = if self.document.is_field() { 0 } else { line_count.to_string().len() + GUTTER_COLUMNS };
-        let gutter = column * columns as f32;
+        let signs = column * if self.has_test_signs() { SIGN_COLUMNS } else { 0 } as f32;
+        let gutter = column * columns as f32 + signs;
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
@@ -191,13 +198,22 @@ impl Editor {
 
         let first = self.top as usize;
         let last = ((self.top + lines_in_view).ceil() as usize).min(line_count);
+        let mut measured = Vec::new();
+        for line in if self.wraps { 0..0 } else { first..last } {
+            let (start, text) = (self.whole_line(line as u32).start, self.document.line(line).unwrap_or_default());
+            measured.push(self.widths.measure(&text, start, window));
+        }
+        self.scroll_sideways(&measured, reveal, area.size.width, window);
         let view_end = self.whole_line(last.saturating_sub(1) as u32).end;
         let mut code = Code::default();
         let mut rows = Vec::new();
         // The first line can start above the view.
         let mut above = (first as f64 - self.top) * (self.breaks(first).len() + 1) as f64;
         for number in first..last {
-            for mut row in self.lay_out_line(number as u32, view_end, &mut code, theme(cx), window) {
+            let part = measured
+                .get(number - first)
+                .map(|line| line.part(line.pieces_between(self.left..self.left + f64::from(area.size.width)), window));
+            for mut row in self.lay_out_line(number as u32, part, view_end, &mut code, theme(cx), window) {
                 row.top = area.top() + line_height * above as f32;
                 above += 1.0;
                 if above > 0.0 && row.top < area.bottom() {
@@ -206,32 +222,52 @@ impl Editor {
             }
         }
 
-        // One column more than the text, so that a caret at the end is in view too.
-        let width_of = |row: &Row| row.line.width() + column * (row.mark().chars().count() + 1) as f32;
-        let widest = rows.iter().map(width_of).max().unwrap_or_default();
-        let numbers = Bounds::from_corners(bounds.origin, point(area.left() - column, bounds.bottom()));
+        let test_signs = area.left() - column - signs..area.left() - column;
+        let numbers = Bounds::from_corners(bounds.origin, point(test_signs.start, bounds.bottom()));
         self.screen = Screen {
             area,
             numbers,
+            test_signs,
             line_height,
             version: self.document.version(),
             rows,
-            left: px(0.0),
+            left: self.left,
             wrap: self.screen.wrap.take(),
         };
-        if reveal && let Some(place) = self.screen.place_of(lead) {
-            let x = place.x - area.left();
-            self.left = self.left.max(x + column - area.size.width).min(x);
-        }
-        self.left = if self.wraps { px(0.0) } else { self.left.min(widest - area.size.width).max(px(0.0)) };
-        self.screen.left = self.left;
         window.insert_hitbox(numbers, HitboxBehavior::Normal)
     }
 
-    /// Returns the rows of a line, which have no place yet.
-    fn lay_out_line(&self, number: u32, view_end: usize, code: &mut Code, theme: &Theme, window: &Window) -> Vec<Row> {
-        let (start, text) = drawn_text(&self.document, number);
-        let end = self.document.offset(text::Point { line: number, utf16: u32::MAX }).unwrap_or(start);
+    /// Scrolls sideways to the caret if needed, but not past the end of the longest line in view.
+    fn scroll_sideways(&mut self, lines: &[Measured], reveal: bool, view: Pixels, window: &Window) {
+        let (view, column) = (f64::from(view), f64::from(column_width(window)));
+        // One column more than the text, so that a caret at the end is in view too.
+        let widest = lines.iter().map(|line| line.width).fold(0.0, f64::max) + column;
+        self.left = self.left.min(widest - view).max(0.0);
+        let caret = self.lead().head;
+        if reveal && let Some(line) = lines.iter().find(|line| line.has(caret)) {
+            let part = line.part(line.piece_at(caret), window);
+            let text = self.document.slice(part.bytes.clone()).unwrap_or_default();
+            let looks = vec![Look { colour: 0, underlined: false }; text.len()];
+            let line = Line::with_cuts(text, &looks, &part.cuts, window);
+            let x = part.left + f64::from(line.x(caret - part.bytes.start));
+            self.left = self.left.max(x + column - view).min(x);
+        }
+    }
+
+    /// Returns the rows of a line, which have no place yet: one with this part of it, or all of them if lines are wrapped.
+    fn lay_out_line(
+        &self,
+        number: u32,
+        part: Option<Part>,
+        view_end: usize,
+        code: &mut Code,
+        theme: &Theme,
+        window: &Window,
+    ) -> Vec<Row> {
+        let (start, text) = match &part {
+            Some(part) => (part.bytes.start, self.document.slice(part.bytes.clone()).unwrap_or_default()),
+            None => drawn_text(&self.document, number),
+        };
         let drawn = start..start + text.len();
         if code.of(&drawn).is_none() {
             let part = start..view_end.min(start.saturating_add(ASKED_AT_ONCE)).max(drawn.end);
@@ -245,6 +281,20 @@ impl Editor {
                 look.underlined = true;
             }
         }
+        if let Some(Part { bytes, left, cuts }) = part {
+            let line = Line::with_cuts(text, &looks, &cuts, window);
+            return vec![Row {
+                number,
+                is_first: true,
+                goes_on: false,
+                start,
+                line,
+                end: bytes.end,
+                top: px(0.0),
+                left,
+            }];
+        }
+        let end = self.document.offset(text::Point { line: number, utf16: u32::MAX }).unwrap_or(start);
         let mut rows = Vec::new();
         let mut row_start = start;
         let breaks = self.breaks(number as usize).into_iter().map(|at| (at, at, true));
@@ -252,7 +302,7 @@ impl Editor {
             let part = row_start - start..drawn_end - start;
             let line = Line::new(text[part.clone()].into(), &looks[part], window);
             let is_first = row_start == start;
-            rows.push(Row { number, is_first, goes_on, start: row_start, line, end: row_end, top: px(0.0) });
+            rows.push(Row { number, is_first, goes_on, start: row_start, line, end: row_end, top: px(0.0), left: 0.0 });
             row_start = row_end;
         }
         rows
@@ -278,7 +328,7 @@ impl Editor {
                 self.paint_behind(&range_of(selected), theme.selection, window);
             }
             for row in &self.screen.rows {
-                let origin = point(self.screen.text_left(), row.top);
+                let origin = point(self.screen.left_of(row), row.top);
                 row.line.paint(origin, window, cx);
                 let end = point(origin.x + row.line.width(), row.top);
                 plain_line(row.mark(), theme.line_number, window).paint(end, window, cx);
@@ -317,7 +367,7 @@ impl Editor {
                 window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(colour)));
             }
         }
-        let right = self.screen.area.left() - column_width(window) * 2.0;
+        let right = self.screen.test_signs.start - column_width(window);
         let (breakpoints, refused) = (self.breakpoints(), self.refused_breakpoints());
         for row in self.screen.rows.iter().filter(|row| row.is_first) {
             let has_breakpoint = breakpoints.contains(&row.number);
@@ -357,7 +407,7 @@ impl Editor {
             if left == right {
                 continue;
             }
-            let origin = point(self.screen.text_left() + left, row.top);
+            let origin = point(self.screen.left_of(row) + left, row.top);
             let bounds = Bounds::new(origin, size(right - left, self.screen.line_height));
             window.paint_quad(fill(bounds, rgb(colour)));
         }
@@ -370,7 +420,7 @@ impl Editor {
         for bracket in pair.into_iter().flatten() {
             let Some(row) = self.screen.rows.iter().find(|row| row.has(bracket)) else { continue };
             let [left, right] = [bracket, bracket + 1].map(|place| row.line.x(place - row.start));
-            let origin = point(self.screen.text_left() + left, row.top);
+            let origin = point(self.screen.left_of(row) + left, row.top);
             let bounds = Bounds::new(origin, size(right - left, self.screen.line_height));
             window.paint_quad(outline(bounds, rgb(theme.line_number), BorderStyle::Solid));
         }
@@ -390,7 +440,7 @@ impl Editor {
                 if mark.range.is_empty() {
                     width = column_width(window); // Such as where something is missing.
                 }
-                let origin = point(self.screen.text_left() + left, row.top);
+                let origin = point(self.screen.left_of(row) + left, row.top);
                 places.push((mark, Bounds::new(origin, size(width, self.screen.line_height))));
             }
         }

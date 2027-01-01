@@ -212,7 +212,7 @@ impl Window {
     }
 
     /// Clicks on the last place where a word can be read.
-    fn click(&mut self, word: &str) {
+    pub fn click(&mut self, word: &str) {
         let glyphs = self.picture().glyphs;
         let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(word.chars());
         let position = glyphs.windows(word.len()).rfind(is_here).unwrap()[0].place;
@@ -232,6 +232,15 @@ impl Window {
     /// Asks or changes something of the whole program.
     pub fn with_app<R>(&mut self, change: impl FnOnce(&mut App) -> R) -> R {
         self.studio.cx.update(change)
+    }
+
+    /// Does what only the system can do.
+    pub fn with_workspace(
+        &mut self,
+        change: impl FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>),
+    ) {
+        let workspace = self.handle.downcast::<Workspace>().unwrap();
+        workspace.update(&mut self.studio.cx, change).unwrap();
     }
 
     /// Draws the window as it is now.
@@ -773,6 +782,7 @@ fn a_line_number_looks_like_what_its_line_is() {
             glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y > px(BAR + 36.0));
             let text = glyphs.iter().find(|glyph| glyph.character == 'd').unwrap().place;
             glyphs.retain(|glyph| glyph.place.x < text.x && glyph.place.y >= text.y);
+            assert!(text.x - glyphs[0].place.x > px(20.0), "there is room for the marks of changed lines");
             glyphs
         };
         // The debugger has no code for the first one. The program is paused at the second, and the caret is in the first.

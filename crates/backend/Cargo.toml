@@ -34,6 +34,7 @@ flume = { version = "0.12", default-features = false, features = ["select"] }
 polling = "3"
 serde.workspace = true
 win32job = "2.1"
+winapi-util = "0.1"
 winsafe = { version = "0.0.29", features = ["kernel"] }
 
 [dev-dependencies]

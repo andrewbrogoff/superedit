@@ -7,12 +7,13 @@ use crate::document::{explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, LeavePanel, OpenSelected, shortcut};
 use crate::popup::list_row;
+use crate::test_signs::may_have_tests;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     ClipboardItem, Context, Div, Entity, Focusable, MouseButton, Stateful, Window, anchored, div, prelude::*, px, rgb,
 };
-use protocol::{Failure, Request, Response};
+use protocol::{Failure, Request, Response, TestRunner, TestScope};
 use std::path::{Component, Path};
 use text::Selection;
 
@@ -35,14 +36,17 @@ pub(crate) struct Moving {
 impl Workspace {
     pub(crate) fn file_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (position, target) = self.tree.menu.clone()?;
-        let choices = [
+        let mut choices = vec![
             ("New file", shortcut(&keys::NewFile, cx)),
             ("New folder", "End with /".into()),
             ("Rename", shortcut(&keys::Rename, cx)),
             ("Copy path", shortcut(&keys::CopyPath, cx)),
             ("Copy relative path", shortcut(&keys::CopyRelativePath, cx)),
         ];
-        let rows = choices.map(|(label, key)| {
+        if may_have_tests(&target) {
+            choices.push(("Run its tests", String::new()));
+        }
+        let rows = choices.into_iter().map(|(label, key)| {
             let target = target.clone();
             list_row(label.into(), label, &key, false, cx).debug_selector(|| format!("command:{label}")).on_click(
                 cx.listener(move |workspace, _, window, cx| {
@@ -55,6 +59,9 @@ impl Workspace {
                         "New file" => workspace.new_entry(window, cx),
                         "New folder" => workspace.ask_name(None, true, window, cx),
                         "Rename" => workspace.rename_entry(window, cx),
+                        "Run its tests" => {
+                            workspace.run_tests(TestRunner::Pytest, TestScope::File(target.clone()), window, cx);
+                        }
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }
                 }),
@@ -251,6 +258,7 @@ impl Workspace {
     }
 }
 
+/// Where a path leads once `from` has become `to`, if it is in there.
 pub(crate) fn destination(path: &str, from: &str, to: &str) -> Option<String> {
     let rest = Path::new(path).strip_prefix(from).ok()?;
     if rest.as_os_str().is_empty() {
@@ -317,15 +325,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self.tree.moving.take() else { return };
+        let destination = |path: &str| destination(path, &pending.from, &pending.to);
         let worked = if checking {
             matches!(result, Ok(Response::Identity(ref identity)) if pending.identity.as_ref() == Some(identity))
         } else {
             result == Ok(Response::Done)
         };
-        let new_path = |path: &str| destination(path, &pending.from, &pending.to);
         if worked {
             if self.debugger.has_debugger() {
                 self.debugger.started.moves.push((pending.from.clone(), pending.to.clone()));
+            }
+            if let Some(moves) = &mut self.test_panel.moves {
+                moves.push((pending.from.clone(), pending.to.clone()));
             }
             self.files.recent.retain(|path| !Path::new(path).starts_with(&pending.to));
             self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&pending.to));
@@ -341,16 +352,16 @@ impl Workspace {
                 .chain(programs)
                 .chain(self.paused.source_paths())
             {
-                if let Some(new) = new_path(path) {
+                if let Some(new) = destination(path) {
                     *path = new;
                 }
             }
             self.closed_breakpoints.retain(|path, _| !Path::new(path).starts_with(&pending.to));
             for (path, points) in std::mem::take(&mut self.closed_breakpoints) {
-                self.closed_breakpoints.insert(new_path(&path).unwrap_or(path), points);
+                self.closed_breakpoints.insert(destination(&path).unwrap_or(path), points);
             }
             for path in self.tree.open.keys().cloned().collect::<Vec<_>>() {
-                if let Some(new) = new_path(&path) {
+                if let Some(new) = destination(&path) {
                     self.tree.open.remove(&path);
                     self.tree.open.insert(new, None);
                 }
@@ -368,7 +379,7 @@ impl Workspace {
             self.tell(format!("The rename of {} did not finish. Look at {}.", pending.from, pending.to), cx);
         }
         for editor in self.editors.clone() {
-            let Some(path) = editor.read(cx).document.path().and_then(new_path) else {
+            let Some(path) = editor.read(cx).document.path().and_then(destination) else {
                 continue;
             };
             if worked {

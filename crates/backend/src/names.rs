@@ -55,6 +55,31 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
     Ok(Response::Done)
 }
 
+/// Open a source file without following links. A hard link could be another name for an ignored file.
+pub fn source(root: &Path, path: &Path) -> io::Result<std::fs::File> {
+    let place = Place::new(root, path, false)?;
+    #[cfg(unix)]
+    let (file, links, regular) = {
+        let flags = OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
+        let file = fs::openat(&place.parent, &place.name, flags, Mode::empty())?;
+        let info = fs::fstat(&file)?;
+        (file.into(), info.st_nlink, fs::FileType::from_raw_mode(info.st_mode).is_file())
+    };
+    #[cfg(windows)]
+    let (file, links, regular) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let flags = winsafe::co::FILE_FLAG::OPEN_REPARSE_POINT.raw();
+        let file = std::fs::File::options().read(true).custom_flags(flags).open(&place.path)?;
+        let links = winapi_util::file::information(&file)?.number_of_links();
+        let regular = file.metadata()?.is_file();
+        (file, links, regular)
+    };
+    if links != 1 || !regular {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 /// The system would only say that something was not found.
 fn no_folder(name: &OsStr) -> io::Error {
     io::Error::other(format!("there is no folder {}", name.to_string_lossy()))

@@ -1,6 +1,7 @@
 //! One line of text, ready to be painted, and the way between its bytes and places on the screen.
 //!
-//! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces.
+//! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces. A very long one is
+//! also cut where [`long_line`](crate::long_line) says.
 
 use crate::font::{SIGNS, after_keycap, is_blank};
 use crate::theme::theme;
@@ -24,7 +25,7 @@ pub(crate) struct Look {
 
 pub(crate) struct Line {
     text: String,
-    /// The text between the tabs. There is always at least one piece, and it may be empty.
+    /// The text between the tabs and cuts. There is always at least one piece, and it may be empty.
     pieces: Vec<Piece>,
 }
 
@@ -37,19 +38,28 @@ struct Piece {
 impl Line {
     /// Finds the place of each character. `looks` has one entry for each byte of `text`.
     pub fn new(text: String, looks: &[Look], window: &Window) -> Self {
+        Self::with_cuts(text, looks, &[], window)
+    }
+
+    /// The same for a text of which it is known already where some parts start: at which byte, and how far from the left.
+    pub fn with_cuts(text: String, looks: &[Look], cuts: &[(usize, Pixels)], window: &Window) -> Self {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let tab = column_width(window) * TAB_COLUMNS;
         let mut pieces = Vec::new();
-        let (mut start, mut x) = (0, px(0.0));
-        for piece in text.split('\t') {
-            let runs = runs(piece, &looks[start..], &style);
-            let shaped = window.text_system().shape_line(piece.to_owned().into(), font_size, &runs, None);
-            let end = x + shaped.width();
-            pieces.push(Piece { start, x, shaped });
-            start += piece.len() + 1;
-            // Half a column more, because the letters can end just before a tab stop. The tab would have no width there.
-            x = tab * (((end + tab / 8.0) / tab).floor() + 1.0);
+        let measured = !cuts.is_empty();
+        let cuts = if measured { cuts } else { &[(0, px(0.0))] };
+        let ends = cuts.iter().skip(1).map(|cut| cut.0).chain([text.len()]);
+        for (&(mut start, mut x), end) in cuts.iter().zip(ends) {
+            for piece in text[start..end].split('\t') {
+                // Keep the original byte offsets for hit testing, even when one sign stands for a whole piece.
+                let shown = if measured { crate::long_line::shown(piece) } else { piece };
+                let runs = runs(shown, &looks[start..], &style);
+                let shaped = window.text_system().shape_line(shown.to_owned().into(), font_size, &runs, None);
+                let width = shaped.width();
+                pieces.push(Piece { start, x, shaped });
+                start += piece.len() + 1;
+                x = px(tab_stop(f64::from(x + width), column_width(window)) as f32);
+            }
         }
         Self { text, pieces }
     }
@@ -102,6 +112,13 @@ impl Line {
             let _ = piece.shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
         }
     }
+}
+
+/// Where a tab ends that starts at a distance from the start of the line.
+pub(crate) fn tab_stop(x: f64, column: Pixels) -> f64 {
+    let tab = f64::from(column * TAB_COLUMNS);
+    // Half a column more, because the letters can end just before a tab stop. The tab would have no width there.
+    tab * (((x + f64::from(column) * 0.5) / tab).floor() + 1.0)
 }
 
 impl Piece {
