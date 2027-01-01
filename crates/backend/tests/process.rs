@@ -356,7 +356,10 @@ fn link_while_saving() {
             }
             let id = interface.request(save_request(&file, &ours, old.map(stamp)));
             let is_writing = || names_in(&folder).iter().any(|name| name.contains(".superedit-"));
-            while !is_writing() && !interface.is_answered(id) {}
+            let start = Instant::now();
+            while !is_writing() && !interface.is_answered(id) {
+                assert!(start.elapsed() < support::PATIENCE, "the save did not create a temporary file");
+            }
             let frozen = freeze(&child);
             let is_frozen = is_writing();
             if is_frozen {
@@ -397,7 +400,10 @@ fn folder_link_while_saving() {
         fs::create_dir(&real).unwrap();
         fs::write(real.join("file.txt"), &old).unwrap();
         let id = interface.request(save_request(&real.join("file.txt"), &ours, Some(stamp(&old))));
-        while !is_open() && !interface.is_answered(id) {}
+        let start = Instant::now();
+        while !is_open() && !interface.is_answered(id) {
+            assert!(start.elapsed() < support::PATIENCE, "the save did not open the original file");
+        }
         let frozen = freeze(&child);
         let is_frozen = is_open() && names_in(&real).len() == 1;
         if is_frozen {

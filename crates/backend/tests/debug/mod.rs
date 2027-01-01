@@ -21,7 +21,10 @@ use std::{env, fs, thread};
 
 /// Starts a backend whose user has these settings, and opens a trusted folder. Each tool in `path` is on `PATH`.
 pub fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
-    let home = Home::new(name, "");
+    start_in_home(&Home::new(name, ""), tools, path)
+}
+
+pub fn start_in_home(home: &Home, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
     home.set_tools(tools);
     let project = home.0.join("project");
     fs::create_dir(&project).unwrap();

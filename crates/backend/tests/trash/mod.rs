@@ -47,7 +47,7 @@ fn assert_refused(answer: &Result<Response, Failure>, reason: &str) {
 }
 
 fn whole() {
-    let home = Home::new("trash", "");
+    let home = Home::isolated("trash");
     let (data, folder, outside) = (home.0.join("data"), home.0.join("project"), home.0.join("outside"));
     for folder in [folder.join("src/parts"), folder.join("again"), outside.clone()] {
         fs::create_dir_all(folder).unwrap();
@@ -111,7 +111,7 @@ fn whole() {
 }
 
 fn all_or_nothing() {
-    let home = Home::new("trash-whole", "");
+    let home = Home::isolated("trash-whole");
     let (folder, files) = (home.0.join("project"), home.0.join("data/Trash/files"));
     let long = "ü".repeat(127);
     let set_mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
@@ -139,7 +139,7 @@ fn all_or_nothing() {
 }
 
 fn no_trash() {
-    let home = Home::new("no-trash", "");
+    let home = Home::isolated("no-trash");
     let file = home.0.join("project/file");
     fs::create_dir(file.parent().unwrap()).unwrap();
     fs::write(&file, "text").unwrap();
@@ -152,7 +152,7 @@ fn no_trash() {
 }
 
 fn replaced() {
-    let home = Home::new("trash-replaced", "");
+    let home = Home::isolated("trash-replaced");
     let (folder, data) = (home.0.join("project"), home.0.join("data"));
     fs::create_dir(&folder).unwrap();
     let (child, mut interface) = start(&mut at_home(&home));
@@ -178,7 +178,7 @@ fn replaced() {
 
 /// A save replaces the file. If the question came first, it would be about a file that is gone.
 fn after_saves() {
-    let home = Home::new("trash-saves", "");
+    let home = Home::isolated("trash-saves");
     let file = home.0.join("project/file");
     fs::create_dir(file.parent().unwrap()).unwrap();
     let (child, mut interface) = start(&mut at_home(&home));
@@ -239,7 +239,7 @@ fn own_trash() {
         // The same disk at two places. The system renames nothing from one to the other.
         ("mounted-twice", "mkdir data && mount --bind data data && export XDG_DATA_HOME=\"$1/data\"", ".Trash-0"),
     ] {
-        let home = Home::new(&format!("trash-{name}"), "");
+        let home = Home::isolated(&format!("trash-{name}"));
         let (child, mut interface, disk) = with_disk(&home, prepare);
         let number = fs::metadata(disk.join("project/a")).unwrap().ino();
         assert_eq!(trash(&mut interface, &home.0.join("disk/project/a")), Ok(Response::Done), "{name}");
@@ -261,7 +261,7 @@ fn own_trash() {
 
 fn private_trash() {
     for mode in [0o755, 0o710, 0o701] {
-        let home = Home::new(&format!("trash-public-home-{mode:o}"), "");
+        let home = Home::isolated(&format!("trash-public-home-{mode:o}"));
         let source = home.0.join("project/a");
         let trash_folder = home.0.join("data/Trash");
         fs::create_dir(source.parent().unwrap()).unwrap();
@@ -280,7 +280,7 @@ fn private_trash() {
         end(child, interface);
     }
     for mode in [0o755, 0o710, 0o701] {
-        let home = Home::new(&format!("trash-public-disk-{mode:o}"), "");
+        let home = Home::isolated(&format!("trash-public-disk-{mode:o}"));
         let prepare = format!("chmod 700 project && mkdir -m {mode:o} .Trash-0");
         let (child, mut interface, disk) = with_disk(&home, &prepare);
         let source = home.0.join("disk/project/a");
@@ -293,7 +293,7 @@ fn private_trash() {
 }
 
 fn ordinary_children() {
-    let home = Home::new("trash-ordinary-home", "");
+    let home = Home::isolated("trash-ordinary-home");
     let source = home.0.join("project/a");
     let trash_folder = home.0.join("data/Trash");
     fs::create_dir(source.parent().unwrap()).unwrap();
@@ -313,7 +313,7 @@ fn ordinary_children() {
     }
     end(child, interface);
 
-    let home = Home::new("trash-ordinary-disk", "");
+    let home = Home::isolated("trash-ordinary-disk");
     let prepare = "mkdir -m 700 .Trash-0 && mkdir -m 755 .Trash-0/files .Trash-0/info";
     let (child, mut interface, disk) = with_disk(&home, prepare);
     assert_eq!(trash(&mut interface, &home.0.join("disk/project/a")), Ok(Response::Done));
@@ -326,7 +326,7 @@ fn ordinary_children() {
 
 fn home_link() {
     for mode in [0o700, 0o755] {
-        let home = Home::new(&format!("trash-home-link-{mode:o}"), "");
+        let home = Home::isolated(&format!("trash-home-link-{mode:o}"));
         let source = home.0.join("project/a");
         let data = home.0.join("data");
         let target = home.0.join("linked-trash");
@@ -360,7 +360,7 @@ fn no_copy() {
         ("info-link", "mkdir -m 700 other .Trash-0 && ln -s ../other .Trash-0/info", "info there: Not a directory"),
         ("theirs", "mkdir .Trash-0 && mount --bind /usr .Trash-0", "belongs to someone else"),
     ] {
-        let home = Home::new(&format!("trash-{name}"), "");
+        let home = Home::isolated(&format!("trash-{name}"));
         let (child, mut interface, disk) = with_disk(&home, prepare);
         let answer = trash(&mut interface, &home.0.join("disk/project/a"));
         assert_refused(&answer, "its disk has no trash that you can write to");
@@ -374,7 +374,7 @@ fn no_copy() {
 
 /// Whoever empties the trash deletes all that is in there, also what belongs to another disk.
 fn mounted() {
-    let home = Home::new("trash-mounted", "");
+    let home = Home::isolated("trash-mounted");
     // The system writes some of these signs in another way in its list. The file `a` is only the beginning of it.
     let name = "a \\\t\n\u{e4}";
     let prepare = "f=\"project/$(printf 'a \\\\\\t\\n\\303\\244')\" && mkdir -p other \"$f/in/x\" && echo theirs > other/file && \
@@ -392,7 +392,7 @@ fn mounted() {
 fn mounted_twice() {
     // At the second path is the whole disk, or only a part of it. What is mounted at the same place of another disk does not count.
     for (name, part, path) in [("whole", ".", "second/project"), ("part", "project", "second")] {
-        let home = Home::new(&format!("trash-twice-{name}"), "");
+        let home = Home::isolated(&format!("trash-twice-{name}"));
         let prepare = format!(
             "mkdir -p project/part/dir project/free second && mount --bind {part} second && \
              mount -t tmpfs none {path}/part/dir && echo theirs > {path}/part/dir/file && \
@@ -410,7 +410,7 @@ fn mounted_twice() {
 
 /// Without its notes, nobody can bring back what is in the trash.
 fn itself() {
-    let home = Home::new("trash-itself", "");
+    let home = Home::isolated("trash-itself");
     let (child, mut interface, disk) = with_disk(&home, "true");
     let top = home.0.join("disk");
     assert_eq!(trash(&mut interface, &top.join("project/a")), Ok(Response::Done));
@@ -445,7 +445,7 @@ fn explained() {
             "the note about it cannot be written in the trash: No space left",
         ),
     ] {
-        let home = Home::new(&format!("trash-{name}"), "");
+        let home = Home::isolated(&format!("trash-{name}"));
         let (child, mut interface, disk) = with_disk(&home, prepare);
         assert_refused(&trash(&mut interface, &home.0.join("disk/project").join(folder)), reason);
         assert!(disk.join("project").join(folder).is_dir());
@@ -458,7 +458,7 @@ fn explained() {
 
 /// Btrfs has parts that look like other disks and are not mounted. Where the tests are on another file system, there is nothing to try.
 fn subvolume() {
-    let home = Home::new("trash-subvolume", "");
+    let home = Home::isolated("trash-subvolume");
     let folder = home.0.join("project");
     let made = Command::new("btrfs").args(["subvolume", "create"]).arg(&folder).output();
     if !made.is_ok_and(|made| made.status.success()) {

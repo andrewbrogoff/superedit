@@ -510,8 +510,9 @@ mod unix {
             let is_over = AtomicBool::new(false);
             let answer = thread::scope(|scope| {
                 scope.spawn(|| {
-                    // Not for ever, so that a save that fails ends the test.
+                    let start = Instant::now();
                     while fs::read(&seen).unwrap_or_default() != b"new" && !is_over.load(Ordering::Relaxed) {
+                        assert!(start.elapsed() < support::PATIENCE, "the save did not reach the file");
                         std::hint::spin_loop();
                     }
                     symlink(&other, name("turned")).unwrap();

@@ -193,6 +193,8 @@ fn a_path_that_is_there_is_meant_letter_for_letter() {
         "app/i/a",
         "app/x/a",
         "app/{x}/a",
+        "a}/a",
+        "b{/a",
         "packages/web/src/a",
         "src/a",
     ];
@@ -201,6 +203,8 @@ fn a_path_that_is_there_is_meant_letter_for_letter() {
     let but = |left_out: &str| names.iter().copied().filter(|name| *name != left_out).collect::<Vec<_>>();
     for (only, expected) in [
         ("/src/", vec!["src/a"]),
+        ("/a}/, /b{/", vec!["a}/a", "b{/a"]),
+        ("/b{/, /a}/", vec!["a}/a", "b{/a"]),
         ("/app/[id]/", vec!["app/[id]/a"]),
         (" /app/[id]", vec!["app/[id]/a"]),
         ("/app/[id]/a", vec!["app/[id]/a"]),

@@ -236,19 +236,30 @@ impl Only {
 /// named `[id]`, `{x}`, `!top` or `a, b`.
 pub fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
     let is_there = |typed: &str| typed.strip_prefix('/').is_some_and(|path| Path::new(folder).join(path).exists());
-    // A comma in `*.{ts,tsx}` is part of the pattern.
-    let mut depth = 0;
-    let is_between = |sign: char| {
-        match sign {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            _ => {}
-        }
-        sign == ',' && depth == 0
-    };
     let only = only.trim();
-    let path = only.strip_prefix('!').unwrap_or(only);
-    let typed = if is_there(path) { vec![only] } else { only.split(is_between).collect() };
+    let is_path = |field: &str| {
+        let field = field.trim();
+        is_there(field.strip_prefix('!').unwrap_or(field))
+    };
+    let mut typed = Vec::new();
+    let mut start = 0;
+    let mut depth = 0;
+    if !is_path(only) {
+        for (at, sign) in only.char_indices() {
+            match sign {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                // A comma in `*.{ts,tsx}` is part of the pattern, but braces in an existing path are literal.
+                ',' if depth == 0 || is_path(&only[start..at]) => {
+                    typed.push(&only[start..at]);
+                    start = at + 1;
+                    depth = 0;
+                }
+                _ => {}
+            }
+        }
+    }
+    typed.push(&only[start..]);
     let mut typed: Vec<_> =
         typed.iter().map(|typed| typed.trim()).map(|typed| (typed.starts_with('!'), typed)).collect();
     // The last pattern that fits a path decides, and what is left out stays out wherever it was typed.
