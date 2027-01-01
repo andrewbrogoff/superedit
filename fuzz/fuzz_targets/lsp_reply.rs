@@ -50,12 +50,17 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
     check(&text, caret, json!(locations));
     check(&text, caret, json!(edits));
     check(&text, caret, json!({ "changes": { &uri: edits } }));
+    check(&text, caret, json!({ "contents": [text, { "language": text, "value": text }] }));
 });
 
 fn check(text: &str, caret: Point, answer: Value) {
     let at = Place { path: FILE.into(), version: 1, point: caret };
     let find =
         |path: &str| Ok(Source { path: path.into(), text: text.into(), base: Base::Version(1), number: Some(1) });
+    // Any text will do, but not one without end.
+    if let Ok(Response::Documentation(found)) = read(&LanguageAsk::Hover, &at, answer.clone(), &find) {
+        assert!(found.len() < 70_000);
+    }
     let (rename, format) = (LanguageAsk::Rename { name: "new".into() }, LanguageAsk::Format { tab: 4, spaces: true });
     for ask in [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::RustTests, rename, format] {
         let edits = match read(&ask, &at, answer.clone(), &find) {

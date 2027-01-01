@@ -249,28 +249,34 @@ impl Check<'_> {
     }
 }
 
-/// Keep Node's usual output next to ours only on versions with the needed result fields and counts.
+/// Node 21 began expanding file patterns before the reporter had all the fields we need.
 pub fn node_reporter(
     folder: &Path,
     node: &ToolCommand,
+    selecting: bool,
     cancelled: &dyn Fn() -> bool,
     tell: &dyn Fn(Event),
-) -> Option<&'static str> {
+) -> (Option<&'static str>, bool) {
     // Node needs one destination per reporter, including any from a config file.
     let custom = |options: &str| {
         let flags = options.replace('_', "-");
         flags.contains("--test-reporter") || flags.contains("-config-file") || flags.contains("--env-file")
     };
-    if node.args.iter().any(|arg| custom(arg)) || custom(&env::var("NODE_OPTIONS").unwrap_or_default()) {
-        return None;
+    let custom = node.args.iter().any(|arg| custom(arg)) || custom(&env::var("NODE_OPTIONS").unwrap_or_default());
+    if custom && !selecting {
+        return (None, false);
     }
     let check = Check { folder, cancelled, tell, toolchain: None };
-    let version = semver::Version::parse(&check.version(node, "--version", "v").ok()?).ok()?;
-    match (version.major, version.minor) {
+    let Some(version) = check.version(node, "--version", "v").ok().and_then(|s| semver::Version::parse(&s).ok()) else {
+        return (None, true);
+    };
+    let reporter = match (version.major, version.minor) {
+        _ if custom => None,
         (22, 15..) => Some("tap"),
         (23, 9..) | (24.., _) => Some("spec"),
         _ => None,
-    }
+    };
+    (reporter, version.major >= 21)
 }
 
 /// The first word after the exact prefix must start with an ASCII digit. Python can add a distribution name after it.

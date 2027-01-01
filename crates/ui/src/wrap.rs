@@ -7,7 +7,7 @@
 //! A place in the document is a line and a part of it, such as 7.5 for the middle of the eighth line. That is so with and without rows. To
 //! count all rows, all lines would have to be measured, but this way it is enough to look at those near the view.
 
-use crate::drawing::drawn_text;
+use crate::drawing::{CARET_WIDTH, drawn_text};
 use crate::editor::Editor;
 use crate::line::{TAB_COLUMNS, column_width};
 use gpui::{App, Font, IndentAdjustment, LineFragment, Pixels, TextSystem, Window};
@@ -24,12 +24,12 @@ pub(crate) struct Wrap {
 }
 
 impl Wrap {
-    /// For the font that the window draws with now.
-    pub fn new(width: Pixels, window: &Window, cx: &App) -> Self {
+    /// For a text area of this width, and the font that the window draws with now.
+    pub fn new(area: Pixels, window: &Window, cx: &App) -> Self {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let tab = column_width(window) * TAB_COLUMNS;
-        Self { width, tab, font: style.font(), font_size, text_system: cx.text_system().clone() }
+        Self { width: area - CARET_WIDTH, tab, font: style.font(), font_size, text_system: cx.text_system().clone() }
     }
 
     /// Returns where the rows of a line start, except for the first one. What is not drawn of a very long line belongs to its last row.

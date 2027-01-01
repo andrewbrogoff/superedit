@@ -176,6 +176,7 @@ impl Workspace {
         }
         self.debugger.run += 1;
         self.debugger.state = State::Saving;
+        self.look_at_closed("", cx);
         if self.leaves_out_some() {
             return self.go_on_starting(window, cx);
         }
@@ -187,7 +188,6 @@ impl Workspace {
                 self.save(&editor, window, cx);
             }
         }
-        self.look_at_closed("", cx);
         self.go_on_starting(window, cx);
     }
 
@@ -223,6 +223,31 @@ impl Workspace {
             if let TestScope::File(path) | TestScope::Named { path, .. } = &mut tests.selected.scope {
                 self.test_panel.follow_moves(path);
                 tests.what = self.name_of_tests(&tests.selected.scope);
+            }
+            if tests.selected.replaced.take().is_some_and(|replaced| replaced.get()) {
+                tests.lose_line();
+            }
+            if let Some((path, line)) = &mut tests.selected.place {
+                if !self.test_panel.follow_moves(path) {
+                    *line = None;
+                    tests.origin = None;
+                } else if let Some((editor, state)) = tests.origin.take() {
+                    // A save may have closed its tab. A different tab under the same name has its own history.
+                    let same = match self.position(path, cx) {
+                        Some(index) => self.editors[index] == editor,
+                        None => !tests.missed_changes && self.find(editor.entity_id()).is_none(),
+                    };
+                    let text = &editor.read(cx).document;
+                    if same {
+                        tests.files.files.insert(path.clone(), text.disk_stamp());
+                    }
+                    *line = line
+                        .filter(|_| same && text.conflict().is_none())
+                        .and_then(|line| text.line_between(line, state, text.saved_state()));
+                } else if tests.missed_changes || tests.changed.contains(path) {
+                    // The rerun began with the file closed. No editor can trace this change for us.
+                    *line = None;
+                }
             }
             for name in &mut tests.left_out {
                 let mut path = Path::new(&self.tree.root).join(&*name).display().to_string();
@@ -294,12 +319,17 @@ impl Workspace {
                 editor.started_with = is_debugged.then(|| document.saved_state());
             });
         }
-        files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
-        let started = Started { files, at: SystemTime::now(), moves: Vec::new() };
+        let mut started = Started { files, at: SystemTime::now(), moves: Vec::new() };
         let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
+            for (path, stamp) in tests.files.files.drain() {
+                started.files.entry(path).or_insert(stamp);
+            }
             tests.files = started;
+            tests.first_reads.clear();
             tests.changed.clear();
-            let scope = selection.unwrap_or_else(|| tests.selected.scope.clone());
+            tests.missed_changes = false;
+            tests.node_states.clear();
+            let scope = selection.unwrap_or_else(|| tests.selected.for_runner());
             if let protocol::TestScope::Cargo { features, .. } | protocol::TestScope::CargoTarget { features, .. } =
                 &scope
             {
@@ -307,6 +337,7 @@ impl Workspace {
             }
             DebugRequest::RunTests(tests.runner, scope)
         } else {
+            started.files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
             self.debugger.started = started;
             DebugRequest::Launch(Launch {
                 program: self.debugger.last.clone().unwrap_or_default(),

@@ -284,6 +284,46 @@ fn a_server_is_starting_until_it_has_loaded_the_project() {
     }
 }
 
+/// Whoever asks for the documentation wants to know now why there is none.
+#[test]
+fn documentation_that_is_missing_while_the_project_loads_does_not_mean_that_there_is_none() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a");
+    let mut last_question = 0;
+    let mut ask = |fake: &mut Fake, contents: Value| {
+        last_question += 1;
+        fake.ask(last_question, &path, (0, 0), LanguageAsk::Hover);
+        let question = fake.expect("textDocument/hover");
+        fake.reply(&question, contents);
+        fake.answer_to(last_question)
+    };
+    let nothing = || Ok(Response::Documentation(String::new()));
+    for server in ["rust-analyzer", "clangd", "ty"] {
+        let mut fake = Fake::start(server, &folder);
+        fake.open(&path, 1, "old");
+        let reason = format!("{server} is still loading the project. Try again in a moment.");
+        let still_loading = Err(Failure::Failed(reason));
+        // Only rust-analyzer always loads something, even if it has not said so yet.
+        let is_rust = server == "rust-analyzer";
+        assert_eq!(ask(&mut fake, Value::Null), if is_rust { still_loading.clone() } else { nothing() });
+        if server == "ty" {
+            continue; // It never says anything about loading.
+        }
+        let load = |fake: &mut Fake, is_loading: bool| {
+            match is_rust {
+                true => fake.notify("experimental/serverStatus", json!({ "quiescent": !is_loading, "health": "ok" })),
+                false => progress(fake, if is_loading { "begin" } else { "end" }, Value::Null),
+            }
+            fake.read_until_silence(); // It has heard that before the next question.
+        };
+        load(&mut fake, true);
+        assert_eq!(ask(&mut fake, Value::Null), still_loading);
+        assert_eq!(ask(&mut fake, json!({ "contents": "known" })), Ok(Response::Documentation("known".into())));
+        load(&mut fake, false);
+        assert_eq!(ask(&mut fake, Value::Null), nothing());
+    }
+}
+
 /// rust-analyzer answers at once, also while it loads the project. It just finds nothing then.
 #[test]
 fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
