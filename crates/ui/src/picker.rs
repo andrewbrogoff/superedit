@@ -174,11 +174,12 @@ impl Render for Picker {
         let list = uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll);
         let list = div().id("list").role(Role::ListBox).min_h_0().h(ROW * count.min(MOST_ROWS) as f32).child(list);
         let about = || self.chosen.map(|chosen| self.rows[chosen].about.clone()).filter(|about| !about.is_empty());
-        let news = self.news.clone().or_else(about).map(|news| {
-            div().debug_selector(|| format!("news:{news}")).flex_none().px_2().py_1().text_color(faint).child(news)
-        });
         let above = title_bar::height(window) + px(8.0);
         let room = (window.viewport_size().height - above * 2.0).max(px(0.0));
+        let news = self.news.clone().or_else(about).map(|news| {
+            let line = div().debug_selector(|| format!("news:{news}")).flex_none().px_2().py_1().text_color(faint);
+            line.max_h(room / 2.0).overflow_hidden().child(news) // In a small window, a long one would leave no room for the list.
+        });
         let frame = floating(cx)
             .id("picker")
             .role(Role::Dialog)

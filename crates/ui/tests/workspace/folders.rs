@@ -1,15 +1,16 @@
 //! The list of the folders that were opened lately, and another folder in the same window.
 
-use crate::fake::Fake;
+use crate::fake::{Fake, path};
 use crate::place::drag;
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::{Entity, Modifiers, OperatingSystem, WeakEntity};
-use protocol::Response;
+use protocol::{Base, FileEdits, Response, TextEdit};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{fs, io, mem, thread};
+use text::Point;
 use ui::{NewWindow, Workspace, real_folder};
 
 const FOLDERS: &str = "folders.json";
@@ -172,10 +173,22 @@ fn a_long_branch_leaves_room_for_the_path_and_is_found_by_its_end() {
     fs::write(long.join(".git").join("HEAD"), format!("ref: refs/heads/{}-end\n", "é".repeat(90))).unwrap();
     let (_fake, mut screen, _) = open(&here, &[&long]);
     screen.press("alt-shift-o");
+    let delete = if cfg!(target_os = "macos") { "Cmd+Backspace" } else { "Delete" };
+    let about = format!(
+        "news:{} · {}-end\nEnter or a click opens it in this window, with Shift in a new one. {delete} in the empty field takes it \
+         off this list, and deletes nothing on the disk.",
+        long.display(),
+        "é".repeat(90)
+    );
     let row = format!("choice:long:{} · {}…", long.display(), "é".repeat(30));
     screen.wait_until_sees(&row, true);
     screen.type_text("É-END");
-    assert!(screen.sees(&row.replace("choice", "chosen")) && !screen.sees("choice:Open folder…:"));
+    let row = row.replace("choice", "chosen");
+    assert!(screen.sees(&row) && !screen.sees("choice:Open folder…:"));
+    // The smallest window also has room for the line itself, whatever is said about it.
+    screen.cx.simulate_resize(ui::LEAST_SIZE);
+    let [row, about] = [row, about].map(|name| screen.cx.debug_bounds(name.leak()).unwrap());
+    assert!(row.bottom() <= about.top() && about.bottom() <= ui::LEAST_SIZE.height, "{row:?} {about:?}");
 }
 
 /// A pipe that nobody writes to would never answer, so one in the place of a file of Git is not read.
@@ -358,24 +371,47 @@ fn a_question_about_the_old_folder_goes_with_it() {
 
 /// The answer of a language server and that of the last save can come together.
 #[test]
-fn a_rename_of_the_old_folder_asks_nothing_in_the_next_one() {
-    let [other] = copies(["other"]);
-    let fake = Fake::with_files(&[("a.py", "area\n")]);
-    let mut screen = fake.open(&empty_folder("folders"));
-    screen.double_click("tree:a.py");
-    fake.work(&mut screen);
-    screen.type_text("1").press("shift-f6").type_text("size").press("enter");
-    choose(&mut screen, "enter", &other);
-    screen.click("button:Save");
-    fake.take_messages();
-    assert!(fake.do_file_work());
-    fake.send_answer(Ok(Response::Rename { files: Vec::new(), warning: Some("Some files may be missing.".into()) }));
-    assert!(fake.tell(true));
-    screen.cx.run_until_parked();
-    screen.workspace = root(&mut screen);
-    eprintln!("DBG old={} opening={}", screen.sees("folder:project"), screen.sees("folder:other"));
-    assert!(!screen.sees("question:Rename 1area to size anyway?"));
-    follow(&mut screen, &other);
+fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
+    let warning = Some("Some files may be missing.".to_owned());
+    for (is_rename, warning) in [(true, None), (true, warning), (false, None)] {
+        let [other] = copies(["other"]);
+        let fake = Fake::with_files(&[("a.py", "area\n")]);
+        let state = empty_folder("folders");
+        // Otherwise the question about trust could take the place of the one that must not come.
+        fs::write(state.join(TRUSTED), serde_json::json!({ other.to_str().unwrap(): true }).to_string()).unwrap();
+        let mut screen = fake.open(&state);
+        fake.bring_back(&mut screen);
+        screen.double_click("tree:a.py");
+        fake.work(&mut screen);
+        screen.type_text("1");
+        if is_rename {
+            screen.press("shift-f6").type_text("size").press("enter");
+        } else {
+            screen.press("ctrl-alt-l");
+        }
+        let base = Base::Version(fake.questions().remove(0).0.version);
+        choose(&mut screen, "enter", &other);
+        screen.click("button:Save");
+        fake.take_messages();
+        assert!(fake.do_file_work());
+        let [start, end] = [0, 5].map(|utf16| Point { line: 0, utf16 });
+        let edits = vec![TextEdit { start, end, insert: "size".into() }];
+        fake.send_answer(Ok(if is_rename {
+            Response::Rename { files: vec![FileEdits { path: path("a.py"), base, edits }], warning }
+        } else {
+            Response::Edits(edits)
+        }));
+        assert!(fake.tell(true));
+        screen.cx.run_until_parked();
+        screen.workspace = root(&mut screen);
+        assert!(!screen.sees("question:Rename 1area to size anyway?"));
+        follow(&mut screen, &other);
+        screen.kill();
+        assert_eq!(fake.read("a.py").unwrap(), "1area\n");
+        let mut screen = fake.open(&state);
+        fake.work(&mut screen);
+        assert!(!screen.shows("1area\n").sees("●:a.py"), "nothing comes back that the user has not seen");
+    }
 }
 
 /// A window that waited there would take the keys pressed meanwhile for an answer to the first question of the next folder.

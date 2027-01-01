@@ -186,6 +186,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), Failure> {
+        if self.has_left() {
+            return Ok(());
+        }
         // Also if the document is not named, because its new text may use the name too.
         if self.is_any_text_new(before, cx) {
             return Err(Failure::Stale);

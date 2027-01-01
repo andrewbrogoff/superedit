@@ -1227,8 +1227,14 @@ fn what_is_lost(is_saving: bool) -> &'static str {
 
 /// Asking the user.
 impl Workspace {
-    /// Shows a question above everything else, and returns the position of the answer. A view that has left its folder for another one
-    /// lives until the next drawing, and shows none: it would stand above the next folder.
+    /// Whether the window goes on with another folder. This view still lives until the next drawing, and an answer can come until then.
+    /// It must change no text, because nobody would see that and the journal would bring it back.
+    pub(crate) fn has_left(&self) -> bool {
+        self.hears.is_empty()
+    }
+
+    /// Shows a question above everything else, and returns the position of the answer. A view that has left its folder shows none: it
+    /// would stand above the next one.
     pub(crate) fn show_question(
         &self,
         question: &str,
@@ -1237,8 +1243,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<oneshot::Receiver<usize>> {
-        let has_left = self.hears.is_empty();
-        (!has_left).then(|| window.prompt(PromptLevel::Info, question, Some(detail), answers, cx))
+        (!self.has_left()).then(|| window.prompt(PromptLevel::Info, question, Some(detail), answers, cx))
     }
 
     /// Shows a question above everything else. `then` gets the position of the chosen answer, or a position that no answer has if the
