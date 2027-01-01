@@ -283,7 +283,7 @@ fn without_markup(markdown: &str) -> String {
     let mut quote_depth = 0;
     let mut input = markdown.lines().peekable();
     while let Some(line) = input.next() {
-        let mut text = line.trim();
+        let mut text = line.trim_matches([' ', '\t']);
         let mut in_list = text;
         let mut indent = indentation(line, 0);
         let (mut quotes, mut margin) = (0, 0);
@@ -317,7 +317,7 @@ fn without_markup(markdown: &str) -> String {
                 let after = indent + 1;
                 indent = indentation(rest, after);
                 margin = indent.min(after + 1);
-                text = rest.trim_start();
+                text = rest.trim_start_matches([' ', '\t']);
                 in_list = text;
                 check_rule = true;
                 quotes += 1;
@@ -345,9 +345,9 @@ fn without_markup(markdown: &str) -> String {
             if rest.is_empty() {
                 // A blank line ends an item that has no text yet.
                 if input.peek().is_some_and(|next| {
-                    let mut rest = next.trim_start();
+                    let mut rest = next.trim_start_matches([' ', '\t']);
                     for _ in 0..quotes {
-                        rest = rest.strip_prefix('>').unwrap_or("").trim_start();
+                        rest = rest.strip_prefix('>').unwrap_or("").trim_start_matches([' ', '\t']);
                     }
                     !rest.is_empty()
                 }) {
@@ -360,7 +360,7 @@ fn without_markup(markdown: &str) -> String {
             // A fifth space after the marker starts indented code within the item.
             let column = if indent > end + 4 { end + 1 } else { indent };
             lists.push((quotes, column - margin));
-            in_list = rest.trim_start();
+            in_list = rest.trim_start_matches([' ', '\t']);
             // Removing another identical marker cannot turn the rest into a rule. Avoid scanning it all again.
             check_rule = !in_list.starts_with(marker);
         };

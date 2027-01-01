@@ -705,9 +705,10 @@ describe('{suite}', () => {{
 /// Node takes a path for a pattern too.
 #[test]
 fn a_path_with_signs_of_a_pattern_is_that_file_or_refused() {
-    let folder = empty_folder("node-paths");
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path();
     let (mut interface, end) = Interface::with_backend();
-    interface.open(&folder, true);
+    interface.open(folder, true);
     let paths = ["[id].test.cjs", "i.test.cjs", "(app)/[a-z]/+(x).test.cjs", "(app)/x/x.test.cjs", "a b.cjs"];
     for path in paths {
         let file = folder.join(path);
@@ -729,12 +730,25 @@ fn a_path_with_signs_of_a_pattern_is_that_file_or_refused() {
     }
     long += "!";
     for (scope, reason) in [
-        (TestScope::File(text_of(&folder.join("{a,b}.test.cjs"))), "cannot read the {"),
         (TestScope::File(text_of(&folder.with_file_name("b.test.cjs"))), "is not in the open folder"),
         (named(&folder.join("i.test.cjs"), &long), "too long to run it alone"),
     ] {
         let answer = ask(&mut interface, scope);
         assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains(reason)), "{answer:?}");
+    }
+    let brace = folder.join("{a,b}.test.cjs");
+    let scope = TestScope::File(text_of(&brace));
+    let version = Command::new("node").arg("--version").output().unwrap();
+    assert!(version.status.success());
+    let version = std::str::from_utf8(&version.stdout).unwrap().trim().trim_start_matches('v');
+    if semver::Version::parse(version).unwrap().major >= 21 {
+        let answer = ask(&mut interface, scope);
+        assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("cannot read the {")), "{answer:?}");
+    } else {
+        fs::write(brace, "require('node:test')('literal brace path', () => {});").unwrap();
+        assert!(matches!(ask(&mut interface, scope), Ok(Response::TestsStarted { .. })));
+        let (_, output, _) = follow(&mut interface, 0);
+        assert!(output.contains("literal brace path"), "{output}");
     }
     interface.end(end);
 }

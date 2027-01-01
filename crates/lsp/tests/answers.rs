@@ -295,6 +295,7 @@ fn plain_documentation_keeps_lines_of_dashes() {
 fn documentation_has_no_markup_that_only_a_program_needs() {
     for (markdown, expected) in [
         ("```python\nfloat\n```", "float"),
+        ("```\n```\u{a0}\n\\* &lt;\n```", "```\u{a0}\n\\* &lt;"),
         (
             "```python\n    def a(\n```\n---\nCounts &lt;b&gt; &amp;amp; a\\_b.  \n  \n&nbsp;&nbsp;c  ",
             "    def a(\n\nCounts <b> &amp; a_b.\n\n  c",
