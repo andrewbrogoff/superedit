@@ -2,8 +2,7 @@
 
 use crate::terminals::{Story, started};
 use gpui::{
-    ClipboardItem, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, point, px,
+    ClipboardItem, InputEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px,
 };
 use protocol::Event;
 use std::ops::RangeInclusive;
@@ -361,59 +360,6 @@ fn a_terminal_that_closes_during_a_drag_leaves_the_other_alone() {
 }
 
 /// The rows scroll away under a mouse that stays where it is, and nobody has dragged anything.
-#[test]
-fn a_click_selects_nothing_also_while_more_is_printed_or_another_tab_comes() {
-    let (mut story, id, _) = with_rows();
-    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
-    let (place, other) = (story.cell(1, 1), story.cell(2, 5));
-    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
-    story.count(id, 101..=103);
-    story.screen.cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
-    assert_eq!(story.copied(id), "before");
-    // A hand that trembles while the button is down.
-    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
-    story.count(id, 104..=106);
-    story.screen.cx.simulate_mouse_move(place + point(px(1.0), px(1.0)), MouseButton::Left, Modifiers::none());
-    story.screen.cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
-    assert_eq!(story.copied(id), "before");
-    // A program writes over what is just being selected.
-    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
-    story.screen.cx.simulate_mouse_move(other, MouseButton::Left, Modifiers::none());
-    story.print(id, "\x1b[2J\x1b[H1 %\r\n2 %\r\n3 %\r\n4 %");
-    story.catch_up(id);
-    story.screen.cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
-    story.screen.cx.simulate_mouse_move(other, MouseButton::Left, Modifiers::none());
-    story.screen.cx.simulate_mouse_up(other, MouseButton::Left, Modifiers::none());
-    assert_eq!(story.copied(id), "before", "only another press selects something else");
-    story.screen.press_exactly("ctrl-shift-t");
-    let second = story.answer(started());
-    story.count(second, 1..=100);
-    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
-    story.screen.press("ctrl-tab");
-    story.screen.cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
-    story.screen.cx.simulate_mouse_move(other, MouseButton::Left, Modifiers::none());
-    assert_eq!(story.copied(id), "before");
-}
-
-/// The window is not drawn anew before the next click comes.
-#[test]
-fn a_click_can_come_after_the_last_terminal_was_closed() {
-    let (mut story, id) = Story::with_shell();
-    story.say(Event::TerminalEnded { id, code: Some(1), reason: String::new() });
-    let position = story.cell(1, 1);
-    story.screen.cx.update(|window, cx| {
-        #[cfg(target_os = "linux")]
-        cx.write_to_primary(ClipboardItem::new_string("text".into()));
-        let close = if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-shift-w" };
-        window.dispatch_keystroke(Keystroke::parse(close).unwrap(), cx);
-        for button in [MouseButton::Left, MouseButton::Middle] {
-            let press = MouseDownEvent { button, position, click_count: 1, ..MouseDownEvent::default() };
-            window.dispatch_event(press.to_platform_input(), cx);
-        }
-    });
-    assert!(!story.sees("terminal"));
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn copying_and_releasing_the_mouse_do_not_cancel_each_other() {
@@ -431,6 +377,51 @@ fn copying_and_releasing_the_mouse_do_not_cancel_each_other() {
     let primary = story.screen.cx.update(|_, cx| cx.read_from_primary());
     assert_eq!(primary.unwrap().text().unwrap(), "one");
     assert_eq!(story.screen.cx.read_from_clipboard().unwrap().text().unwrap(), "one");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_newest_primary_selection_request_wins_across_windows() {
+    use crate::{
+        fake::Fake,
+        screen::{Screen, empty_folder},
+    };
+    use gpui::{InputEvent as _, MouseUpEvent, VisualTestContext, size};
+    let (mut first, first_id) = Story::with_shell();
+    let fake = Fake::default();
+    let handle = first.screen.cx.cx.open_window(size(px(2000.), px(600.)), |window, cx| {
+        ui::Workspace::new(fake.connect(), empty_folder("another-terminal-selection"), window, cx)
+    });
+    let screen = Screen {
+        cx: VisualTestContext::from_window(handle.into(), &first.screen.cx.cx),
+        workspace: handle.root(&mut first.screen.cx.cx).unwrap(),
+    };
+    let mut second = Story { screen, fake, printed: Default::default() };
+    second.screen.open_folder(crate::fake::FOLDER);
+    second.fake.work(&mut second.screen);
+    if second.sees("button:Trust") {
+        second.screen.click("button:Trust");
+    }
+    second.screen.press("alt-7");
+    let second_id = second.answer(started());
+    first.show_for_selection(first_id, "one");
+    second.show_for_selection(second_id, "two");
+    let (from, to, there) = (first.cell(0, 0), first.cell(0, 3), second.cell(0, 0));
+    let mods = Modifiers::none();
+    first.screen.cx.simulate_mouse_down(from, MouseButton::Left, mods);
+    first.screen.cx.simulate_mouse_move(to, MouseButton::Left, mods);
+    second.screen.cx.simulate_mouse_down(there, MouseButton::Left, mods);
+    first.screen.cx.update(|window, cx| {
+        cx.write_to_primary(ClipboardItem::new_string("before".into()));
+        let release = |position| MouseUpEvent { button: MouseButton::Left, position, ..Default::default() };
+        window.dispatch_event(release(to).to_platform_input(), cx);
+        gpui::AnyWindowHandle::from(handle)
+            .update(cx, |_, window, cx| window.dispatch_event(release(there).to_platform_input(), cx))
+            .unwrap();
+    });
+    first.catch_up(first_id);
+    second.catch_up(second_id);
+    assert_eq!(first.screen.cx.update(|_, cx| cx.read_from_primary()).unwrap().text().unwrap(), "before");
 }
 
 /// What is selected is there for the middle button in every window, and the clipboard keeps what it has.

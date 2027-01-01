@@ -14,6 +14,12 @@ use gpui::{
 use std::mem::replace;
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct PendingPrimary(Option<Task<()>>);
+#[cfg(target_os = "linux")]
+impl gpui::Global for PendingPrimary {}
+
 /// The left button is down.
 pub(crate) struct Drag {
     held: Held,
@@ -184,7 +190,7 @@ impl Workspace {
         if let Some(Drag { held: Held::Text, .. }) = self.terminals.drag.take() {
             #[cfg(target_os = "linux")]
             {
-                self.terminals.primary = self.take_selected_text(cx, App::write_to_primary);
+                cx.default_global::<PendingPrimary>().0 = self.take_selected_text(cx, App::write_to_primary);
             }
         }
     }
