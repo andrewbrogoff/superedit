@@ -496,6 +496,54 @@ impl Buffer {
         self.undo.last().map_or(self.oldest, |step| step.change.after)
     }
 
+    /// Follows a line between two states in this buffer's undo history.
+    /// The first and last nonblank characters must survive on the same line.
+    pub fn line_between(&self, line: u32, from: u64, to: u64) -> Option<u32> {
+        let steps: Vec<_> = self.undo.iter().chain(self.redo.iter().rev()).map(|step| &step.change).collect();
+        let index = |state| {
+            if state == self.oldest {
+                Some(0)
+            } else {
+                steps.iter().position(|step| step.after == state).map(|i| i + 1)
+            }
+        };
+        let (from, to) = (index(from)?, index(to)?);
+        // The copy shares its pieces with the open document. No visible edit or undo step is made.
+        let mut text = self.text.clone();
+        let walk = |start: usize, end: usize, visit: &mut dyn FnMut(&[Edit]) -> Option<()>| {
+            if let Some(forward) = steps.get(start..end) {
+                for step in forward {
+                    visit(&step.edits)?;
+                }
+            } else {
+                for step in steps[end..start].iter().rev() {
+                    visit(&invert(step).edits)?;
+                }
+            }
+            Some(())
+        };
+        walk(self.undo.len(), from, &mut |edits| {
+            apply(&mut text, edits);
+            Some(())
+        })?;
+        let row = text.get_line(line as usize)?;
+        let mut letters = row.chars().enumerate().filter(|(_, character)| !character.is_whitespace());
+        let (first, _) = letters.next()?;
+        let last = letters.last().map_or(first, |(at, _)| at);
+        let start = text.line_to_byte(line as usize);
+        let mut span = Selection { anchor: start + row.char_to_byte(first), head: start + row.char_to_byte(last) };
+        walk(from, to, &mut |edits| {
+            if edits.iter().any(|edit| edit.range.contains(&span.anchor) || edit.range.contains(&span.head)) {
+                return None;
+            }
+            span = follow(&[span], edits, true)[0];
+            apply(&mut text, edits);
+            Some(())
+        })?;
+        let line = text.byte_to_line(span.anchor);
+        (line == text.byte_to_line(span.head)).then_some(line as u32)
+    }
+
     /// The state to which [`Buffer::undo`] would lead.
     pub fn state_before(&self) -> u64 {
         self.undo.iter().nth_back(1).map_or(self.oldest, |step| step.change.after)

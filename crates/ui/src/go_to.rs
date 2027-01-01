@@ -56,6 +56,8 @@ pub(crate) enum Purpose {
     Folders,
     /// The same in a window without a folder, where the list does not go away. See `home.rs`.
     Home,
+    /// Tests that share a line, see `test_signs.rs`.
+    Tests,
 }
 
 /// The open box.
@@ -66,6 +68,7 @@ pub(crate) struct Picking {
     before: FocusHandle,
     /// The files or the folders in the list.
     pub found: Vec<String>,
+    pub tests: Vec<crate::test_run::TestSelection>,
     /// Finds what fits the text of the field. `None` if that is on the screen.
     pub search: Option<Task<()>>,
 }
@@ -174,10 +177,12 @@ impl Workspace {
                 workspace.search_files(window, cx);
                 workspace.show_offers(window, cx);
                 workspace.show_folders(cx);
+                workspace.show_tests(cx);
             }
             Picked::Taken | Picked::Aside => match purpose {
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
                 Purpose::Folders | Purpose::Home => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
+                Purpose::Tests => workspace.take_test(window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },
             Picked::Left if purpose == Purpose::Home => {}
@@ -186,7 +191,7 @@ impl Workspace {
         .detach();
         window.focus(&view.read(cx).field.read(cx).focus.clone(), cx);
         let found = Vec::new();
-        self.picking = Some(Picking { view, purpose, before, found, search: None });
+        self.picking = Some(Picking { view, purpose, before, found, tests: Vec::new(), search: None });
         cx.notify();
     }
 

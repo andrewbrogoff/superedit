@@ -54,7 +54,7 @@ actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
-actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
+actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, ShowDocumentation, CopyDocumentation]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
 actions!(find, [SearchFiles, SearchPanel]);
@@ -360,6 +360,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(context, "ctrl-tab", NextTab, cx);
         bind_in(context, "ctrl-shift-tab", PreviousTab, cx);
     }
+    bind_in(WORKSPACE, "secondary-c", Copy, cx); // For a selection in the small window.
     bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
     // This comes after Cmd+W for the document, so it wins inside the panel.
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-w" } else { "ctrl-shift-w" }, CloseTerminal, cx);
@@ -367,6 +368,8 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-v" } else { "ctrl-shift-v" }, Paste, cx);
     if !cx.platform_info().is_mac() {
         bind_in(TERMINAL, "shift-insert", Paste, cx);
+        // Not `Copy`, which the terminal would take. So without a selection in the small window, the key goes on to the program.
+        bind_in(TERMINAL, "ctrl-c", CopyDocumentation, cx);
     }
     bind_in(TERMINAL, "shift-escape", HidePanel, cx);
     bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
@@ -383,6 +386,7 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
+    bind_in(WORKSPACE, if cx.platform_info().is_mac() { "f1" } else { "ctrl-q" }, ShowDocumentation, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
     bind_in(WORKSPACE, "tab", NextButton, cx);
     bind_in(WORKSPACE, "shift-tab", PreviousButton, cx);

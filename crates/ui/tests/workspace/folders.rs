@@ -271,8 +271,11 @@ fn shift_enter_opens_a_new_window_and_delete_takes_a_folder_off_the_list() {
     assert!(screen.sees("folder:here") && fake.state().starts == 1);
 
     // With text in the field, the key is for the text: people press it to empty a field.
-    on_row(&mut screen, &other, REMOVE);
-    assert!(screen.sees(&row(&other)) || screen.sees(&row(&other).replace("choice", "chosen")));
+    on_row(&mut screen, &other, "home");
+    assert!(screen.type_text("z").sees("news:No folder fits."));
+    screen.press(if cfg!(target_os = "macos") { REMOVE } else { "home delete" });
+    let chosen = row(&other).replace("choice", "chosen");
+    assert!(screen.sees(&chosen), "the key takes the z away, and not the folder");
     screen.press("escape alt-shift-o");
     let gone = format!("choice:third:{} · not found", third.display());
     [&row(&open_one), &row(&other), &gone].iter().for_each(|row| screen.wait_until_sees(row, true));

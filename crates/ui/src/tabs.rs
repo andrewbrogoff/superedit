@@ -139,7 +139,8 @@ impl Render for Workspace {
                 workspace.presses = 0;
                 workspace.user_acted();
             }))
-            .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, _| {
+            .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, cx| {
+                workspace.scrolled(cx);
                 // One that still turns by itself is not used.
                 if event.modifiers.modified() {
                     workspace.presses = 0;
@@ -164,6 +165,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
             .on_action(cx.listener(Self::show_problem))
+            .on_action(cx.listener(Self::show_documentation))
+            .capture_action(cx.listener(|workspace, _: &keys::Copy, _, cx| workspace.copy_documentation(cx)))
+            .capture_action(
+                cx.listener(|workspace, _: &keys::CopyDocumentation, _, cx| workspace.copy_documentation(cx)),
+            )
+            .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))

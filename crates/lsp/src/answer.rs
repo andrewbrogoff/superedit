@@ -4,13 +4,17 @@
 //! This module does no work of its own on files: the caller hands it the text of each file the answer names.
 
 use crate::address::{HERE, to_path};
-use crate::message::{self, CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
+use crate::message::{self, CompletionItem, Completions, Content, Contents, DocumentChange, Edit, Hover};
+use crate::message::{Locations, TextDocument, WorkspaceEdit};
 use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use text::Point;
 use unicode_ident::is_xid_continue;
+
+/// More bytes of a documentation are not passed on. Nobody reads that much in a small window.
+const MOST_DOCUMENTATION: usize = 64 * 1024;
 
 /// The text of a file that an answer names.
 pub struct Source {
@@ -52,6 +56,7 @@ pub fn read(
         LanguageAsk::RustTests => rust_tests(answer, &find(&at.path)?),
         LanguageAsk::Rename { .. } => rename(answer, find),
         LanguageAsk::Format { .. } => format(answer, &find(&at.path)?),
+        LanguageAsk::Hover => documentation(answer),
     }
 }
 
@@ -243,6 +248,288 @@ fn format(answer: Value, source: &Source) -> Result<Response, Refusal> {
         }
     }
     Ok(Response::Edits(edits))
+}
+
+fn documentation(answer: Value) -> Result<Response, Refusal> {
+    let contents = match parse(answer)? {
+        None => vec![],
+        Some(Hover { contents: Contents::One(content) }) => vec![content],
+        Some(Hover { contents: Contents::Many(contents) }) => contents,
+    };
+    let text = |content| match content {
+        Content::Code { value, .. } => value,
+        Content::Text { kind, value } if kind.as_deref() == Some("plaintext") => value,
+        Content::Text { value, .. } | Content::Plain(value) => without_markup(&value),
+    };
+    let texts: Vec<_> = contents.into_iter().map(text).collect();
+    // The first line can be code that is indented.
+    let mut text = texts.join("\n\n").trim_end().trim_start_matches('\n').to_owned();
+    if text.len() > MOST_DOCUMENTATION {
+        text.truncate(text.floor_char_boundary(MOST_DOCUMENTATION));
+        text.push_str("\n… cut off");
+    }
+    Ok(Response::Documentation(text))
+}
+
+/// Takes out what only a program needs that draws Markdown. The lines around code and those of `---` become empty lines, and `&lt;` and
+/// `\*` the signs that they stand for. Code stays letter for letter. Marks such as `**` stay too, because they do not disturb.
+fn without_markup(markdown: &str) -> String {
+    let mut lines = vec![];
+    let mut fence = None; // The signs that began the code.
+    // A closing run of backticks may still come on the next line of this paragraph.
+    let mut paragraph = Vec::new();
+    // Each item's depth and indentation within its quote. The quote marker can move from line to line.
+    let mut lists: Vec<(usize, usize)> = Vec::new();
+    let mut quote_depth = 0;
+    let mut input = markdown.lines().peekable();
+    while let Some(line) = input.next() {
+        let mut text = line.trim_matches([' ', '\t']);
+        let mut in_list = text;
+        let mut indent = indentation(line, 0);
+        let (mut quotes, mut margin) = (0, 0);
+        let (mut depth, mut is_code);
+        let mut check_rule = true;
+        let separate = loop {
+            let keep = in_list.is_empty();
+            let offset = indent - margin;
+            let limit = (quotes, if keep { usize::MAX } else { offset });
+            depth = lists.partition_point(|&item| item <= limit);
+            let start = match lists[..depth].last() {
+                Some(&(level, column)) if level == quotes => column,
+                _ => 0,
+            };
+            is_code = offset >= start + 4;
+            let left_item = lists.get(depth).is_some_and(|&(level, _)| level == quotes);
+            if left_item {
+                fence = None;
+            }
+            // A quote takes its own > and at most one column after it. Inside fenced code any extra > is literal.
+            if !is_code
+                && let Some(rest) = in_list.strip_prefix('>')
+                && (fence.is_none() || quotes < quote_depth)
+            {
+                // A quote outside the previous list item starts a new block even at the same depth.
+                if quotes == quote_depth || left_item {
+                    finish_paragraph(&mut paragraph, &mut lines);
+                    fence = None;
+                    lists.truncate(depth);
+                }
+                let after = indent + 1;
+                indent = indentation(rest, after);
+                margin = indent.min(after + 1);
+                text = rest.trim_start_matches([' ', '\t']);
+                in_list = text;
+                check_rule = true;
+                quotes += 1;
+                continue;
+            }
+            // A paragraph can continue without repeating all the quote marks, but a fence cannot.
+            if quotes < quote_depth {
+                fence = None;
+            }
+            if fence.is_some() || is_code {
+                break false;
+            }
+            let interrupts = !paragraph.is_empty() && depth == lists.len() && quotes == quote_depth;
+            if check_rule && is_divider(in_list, interrupts) {
+                break true;
+            }
+            let width = in_list.find([' ', '\t']).unwrap_or(in_list.len());
+            let (marker, rest) = in_list.split_at(width);
+            if !is_list_marker(marker, interrupts) || interrupts && rest.is_empty() {
+                break false;
+            }
+            lists.truncate(depth);
+            finish_paragraph(&mut paragraph, &mut lines);
+            let end = indent + width;
+            if rest.is_empty() {
+                // A blank line ends an item that has no text yet.
+                if input.peek().is_some_and(|next| {
+                    let mut rest = next.trim_start_matches([' ', '\t']);
+                    for _ in 0..quotes {
+                        rest = rest.strip_prefix('>').unwrap_or("").trim_start_matches([' ', '\t']);
+                    }
+                    !rest.is_empty()
+                }) {
+                    lists.push((quotes, end + 1 - margin));
+                    depth = lists.len();
+                }
+                break true;
+            }
+            indent = indentation(rest, end);
+            // A fifth space after the marker starts indented code within the item.
+            let column = if indent > end + 4 { end + 1 } else { indent };
+            lists.push((quotes, column - margin));
+            in_list = rest.trim_start_matches([' ', '\t']);
+            // Removing another identical marker cannot turn the rest into a rule. Avoid scanning it all again.
+            check_rule = !in_list.starts_with(marker);
+        };
+        let sign = if in_list.starts_with('~') { '~' } else { '`' };
+        let signs = &in_list[..in_list.len() - in_list.trim_start_matches(sign).len()];
+        let is_empty = match fence {
+            Some(start) if !is_code && text.starts_with(start) && signs == text => {
+                fence = None;
+                true
+            }
+            // Indentation alone cannot interrupt an existing paragraph.
+            _ if is_code && !paragraph.is_empty() => text.is_empty(),
+            _ if fence.is_some() || is_code => {
+                quote_depth = quotes;
+                lists.truncate(depth);
+                lines.push(line.to_owned());
+                continue;
+            }
+            // Code within a line can stand between three signs too.
+            _ if signs.len() >= 3 && (sign == '~' || !in_list[signs.len()..].contains(sign)) => {
+                fence = Some(signs);
+                true
+            }
+            _ => text.is_empty() || text.len() >= 3 && text.trim_start_matches('-').is_empty(),
+        };
+        let standalone = !is_code && (separate || is_heading(in_list));
+        if paragraph.is_empty() || is_empty || standalone {
+            quote_depth = quotes;
+            lists.truncate(depth);
+        }
+        if is_empty {
+            finish_paragraph(&mut paragraph, &mut lines);
+            if lines.last().is_some_and(|last| !last.is_empty()) {
+                lines.push(String::new());
+            }
+        } else if standalone {
+            finish_paragraph(&mut paragraph, &mut lines);
+            paragraph.push(line);
+            finish_paragraph(&mut paragraph, &mut lines);
+        } else {
+            paragraph.push(line);
+        }
+    }
+    finish_paragraph(&mut paragraph, &mut lines);
+    lines.join("\n")
+}
+
+fn indentation(line: &str, mut column: usize) -> usize {
+    for byte in line.bytes() {
+        match byte {
+            b' ' => column += 1,
+            b'\t' => column += 4 - column % 4,
+            _ => break,
+        }
+    }
+    column
+}
+
+fn is_heading(text: &str) -> bool {
+    let rest = text.trim_start_matches('#');
+    (1..=6).contains(&(text.len() - rest.len())) && (rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// An underline ends a heading. A rule can also stand on its own and have spaces between its signs.
+fn is_divider(text: &str, paragraph: bool) -> bool {
+    if paragraph && (text.trim_start_matches('=').is_empty() || text.trim_start_matches('-').is_empty()) {
+        return true;
+    }
+    let Some(sign @ ('-' | '*' | '_')) = text.chars().next() else { return false };
+    let mut marks = text.chars().filter(|c| !matches!(c, ' ' | '\t'));
+    marks.clone().nth(2).is_some() && marks.all(|c| c == sign)
+}
+
+/// Only a list starting at one can interrupt a paragraph. A sibling of an existing item can have any number.
+fn is_list_marker(marker: &str, interrupts: bool) -> bool {
+    matches!(marker, "-" | "*" | "+")
+        || marker.strip_suffix(['.', ')']).is_some_and(|number| {
+            (1..=9).contains(&number.len())
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && (!interrupts || number.trim_start_matches('0') == "1")
+        })
+}
+
+/// Remember the last run of each width so unmatched backticks never require rescanning the paragraph.
+fn finish_paragraph(paragraph: &mut Vec<&str>, lines: &mut Vec<String>) {
+    use std::cmp::Reverse;
+    let mut last = BTreeMap::new();
+    for (number, &line) in paragraph.iter().enumerate() {
+        let mut rest = line;
+        while let Some(start) = rest.find('`') {
+            let run = &rest[start..];
+            rest = run.trim_start_matches('`');
+            last.insert(run.len() - rest.len(), (number, Reverse(rest.len())));
+        }
+    }
+    let mut code = "";
+    for (number, line) in paragraph.drain(..).enumerate() {
+        let closes = |width, remaining| last.get(&width) > Some(&(number, Reverse(remaining)));
+        lines.push(without_escapes(line, &mut code, closes));
+    }
+}
+
+/// Stop at the next label so unfinished links cannot make each other scan the same address repeatedly.
+fn destination(line: &str) -> Option<usize> {
+    let mut depth = 0;
+    let mut chars = line.char_indices();
+    while let Some((at, sign)) = chars.next() {
+        match sign {
+            '[' => return None,
+            '\\' => {
+                chars.next();
+            }
+            '(' => depth += 1,
+            ')' if depth == 1 => return Some(at),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Puts the signs that are meant into a line of Markdown, except in code. TypeScript also says in which file each name is, which is left out.
+fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str, closes: impl Fn(usize, usize) -> bool) -> String {
+    const NAMES: [(&str, &str); 6] =
+        [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("<code>", ""), ("</code>", "")];
+    let mut result = String::new();
+    let mut brackets = Vec::new(); // A label can itself contain brackets, as in string[].
+    while let Some(start) = line.find(['`', '\\', '&', '<', '[', ']']) {
+        result.push_str(&line[..start]);
+        line = &line[start..];
+        let signs = &line[..line.len() - line.trim_start_matches('`').len()];
+        let named = NAMES.iter().find(|(name, _)| line.starts_with(name));
+        let (length, meant) = if !signs.is_empty() {
+            if code.is_empty() && closes(signs.len(), line.len() - signs.len()) {
+                *code = signs;
+            } else if *code == signs {
+                *code = "";
+            }
+            (signs.len(), signs)
+        } else if let Some((name, sign)) = named.filter(|_| code.is_empty()) {
+            (name.len(), *sign)
+        } else if code.is_empty()
+            && line.starts_with(']')
+            && let Some(name) = brackets.pop()
+            && line.starts_with("](file:")
+        {
+            // Links cannot nest. Even an unfinished address is searched only once, up to the next opening bracket.
+            brackets.clear();
+            if let Some(end) = destination(line) {
+                result.remove(name);
+                (end + 1, "")
+            } else {
+                (1, "]")
+            }
+        } else if code.is_empty()
+            && line[1..].starts_with(|next: char| next.is_ascii_punctuation())
+            && line.starts_with('\\')
+        {
+            (2, &line[1..2])
+        } else {
+            if code.is_empty() && line.starts_with('[') {
+                brackets.push(result.len());
+            }
+            (1, &line[..1])
+        };
+        result.push_str(meant);
+        line = &line[length..];
+    }
+    result + if code.is_empty() { line.trim_end() } else { line }
 }
 
 fn failed(reason: String) -> Refusal {

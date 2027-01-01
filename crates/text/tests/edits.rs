@@ -286,3 +286,32 @@ fn a_document_can_be_exactly_the_largest_size_and_not_one_byte_more() {
     buffer.insert(&"\r\n".repeat(MAX_BYTES), Group::New).unwrap();
     assert_eq!(buffer.len(), MAX_BYTES);
 }
+
+#[test]
+fn a_line_follows_its_first_and_last_letters_between_states() {
+    let mut buffer = Buffer::new("first\r\n  second\nthird").unwrap();
+    let old = buffer.state();
+    buffer.edit(vec![insertion(0, "前\n"), insertion(9, "😀\r\n")], Group::New).unwrap();
+    let new = buffer.state();
+    assert_eq!(buffer.line_between(1, old, new), Some(3));
+    assert_eq!(buffer.line_between(3, new, old), Some(1));
+    assert_eq!(buffer.line_between(2, new, old), None);
+    assert_eq!(buffer.line_between(20, old, new), None);
+    buffer.undo().unwrap();
+    assert_eq!(buffer.line_between(1, old, new), Some(3));
+    assert_eq!(buffer.line_between(3, new, old), Some(1));
+    buffer.edit(vec![Edit { range: 7..16, insert: String::new() }], Group::New).unwrap();
+    assert_eq!(buffer.line_between(1, old, buffer.state()), None);
+    assert_eq!(buffer.line_between(3, new, buffer.state()), None);
+    assert_eq!(buffer.line_between(1, buffer.state(), new), None);
+}
+
+#[test]
+fn a_split_or_partly_replaced_line_is_not_a_whole_line() {
+    let mut buffer = Buffer::new("first last").unwrap();
+    buffer.edit(vec![insertion(5, "\n")], Group::New).unwrap();
+    assert_eq!(buffer.line_between(0, 0, buffer.state()), None);
+    buffer.undo().unwrap();
+    buffer.edit(vec![Edit { range: 9..10, insert: "!".into() }], Group::New).unwrap();
+    assert_eq!(buffer.line_between(0, 0, buffer.state()), None);
+}

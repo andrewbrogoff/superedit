@@ -15,6 +15,7 @@ mod completion;
 mod debugging;
 mod definition;
 mod differences;
+mod documentation;
 mod ending;
 mod environments;
 mod fake;
@@ -31,6 +32,7 @@ mod late;
 mod marks;
 #[cfg(target_os = "linux")]
 mod memory;
+mod node_signs;
 mod panel;
 mod paused;
 #[path = "../shared/picture.rs"]

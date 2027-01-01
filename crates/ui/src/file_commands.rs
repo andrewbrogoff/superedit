@@ -7,13 +7,13 @@ use crate::document::{explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, LeavePanel, OpenSelected, shortcut};
 use crate::popup::list_row;
-use crate::test_signs::may_have_tests;
+use crate::test_signs::tool_for;
 use crate::theme::theme;
 use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
     ClipboardItem, Context, Div, Entity, Focusable, MouseButton, Stateful, Window, anchored, div, prelude::*, px, rgb,
 };
-use protocol::{Failure, Request, Response, TestRunner, TestScope};
+use protocol::{Failure, Request, Response, TestScope};
 use std::path::{Component, Path};
 use std::time::Instant;
 use text::Selection;
@@ -48,7 +48,8 @@ impl Workspace {
             ("Copy path", shortcut(&keys::CopyPath, cx)),
             ("Copy relative path", shortcut(&keys::CopyRelativePath, cx)),
         ];
-        if may_have_tests(&target) {
+        let tool = tool_for(&self.path_inside(&target));
+        if tool.is_some() {
             choices.push(("Run its tests", String::new()));
         }
         let rows = choices.into_iter().map(|(label, key)| {
@@ -66,7 +67,7 @@ impl Workspace {
                         "New folder" => workspace.ask_name(None, true, window, cx),
                         "Rename" => workspace.rename_entry(window, cx),
                         "Run its tests" => {
-                            let runner = if target.ends_with(".rs") { TestRunner::Cargo } else { TestRunner::Pytest };
+                            let runner = tool.expect("only then this is offered");
                             workspace.run_tests(runner, TestScope::File(target.clone()).into(), window, cx);
                         }
                         "Move to trash" => workspace.ask_to_trash(window, cx),
@@ -501,6 +502,11 @@ impl Workspace {
         if worked {
             if self.debugger.has_debugger() {
                 self.debugger.started.moves.push((pending.from.clone(), to.clone()));
+            }
+            let inside = self.path_inside(&to);
+            if let Some(tests) = &mut self.debugger.tests {
+                tests.remember_name(&inside);
+                tests.follow_move(&pending.from, &to);
             }
             if let Some(moves) = &mut self.test_panel.moves {
                 moves.push((pending.from.clone(), to.clone()));

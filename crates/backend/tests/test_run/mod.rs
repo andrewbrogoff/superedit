@@ -172,6 +172,10 @@ const {cases = 1, changes, success = true, blocked, starts = 1} = JSON.parse(fs.
 let drained = false;
 async function* events() {
     const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
+    // Both files are active, but the first imports a helper from the second.
+    for (const file of ['caller.js','one.js']) {
+        yield {type:'test:dequeue', data:{file, name:file, nesting:0, line:1, column:1}};
+    }
     for (let i = 0; i < starts; i++) yield {type:'test:dequeue', data};
     yield {type:'test:start', data};
     if (blocked) {
@@ -209,6 +213,9 @@ async function* events() {
         start(&mut interface, TestRunner::Node);
         let (output, news, exit) = everything(&mut interface);
         assert_eq!(exit, Some(0), "{case}: {output}");
+        if case["blocked"] != true {
+            assert_eq!(news.first(), Some(&TestNews::UnknownCaller));
+        }
         assert_eq!(news.is_empty(), case["blocked"] == true, "{case}: {news:?}");
         assert_eq!(news.last() == Some(&TestNews::End), case == json!({}), "{case}: {news:?}");
     }
@@ -276,6 +283,8 @@ console.log(process.argv.includes('--version') ? process.argv[2] : reporter || '
 "#;
     write(&project, &[("version.cjs", script)]);
     for (version, reporter) in [
+        ("v20.19.0", "none"),
+        ("v21.0.0", "none"),
         ("v22.14.0", "none"),
         ("v22.15.0", "--test-reporter=tap"),
         ("v23.8.0", "none"),
@@ -288,6 +297,12 @@ console.log(process.argv.includes('--version') ? process.argv[2] : reporter || '
         start(&mut interface, TestRunner::Node);
         let (output, exit) = result(&mut interface);
         assert_eq!((output.trim(), exit), (reporter, Some(0)), "{version}");
+        let scope = TestScope::File(text_of(&project.join("[id].test.cjs")));
+        let response = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, scope))).unwrap();
+        let Response::TestsStarted { command } = response else { panic!() };
+        let path = if version == "v20.19.0" { "./[id].test.cjs" } else { "./[[]id].test.cjs" };
+        assert!(command.ends_with(path), "{version}: {command}");
+        assert_eq!(result(&mut interface).1, Some(0));
         end(child, interface);
     }
 }
@@ -322,7 +337,17 @@ fn node_options() {
         } else {
             assert!(output.contains("one"), "{output}");
         }
-        assert_eq!(fs::read_to_string(project.join("starts")).unwrap(), "x");
+        if options.contains("reporter") || settings.get("node").is_some() {
+            fs::write(project.join("[id].test.cjs"), "require('node:test')('literal',()=>{});").unwrap();
+            let scope = TestScope::File(text_of(&project.join("[id].test.cjs")));
+            let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, scope))).unwrap();
+            assert!(matches!(answer, Response::TestsStarted { .. }));
+            let (output, news, exit) = everything(&mut interface);
+            assert!(news.is_empty() && output.trim() == "." && exit == Some(0), "{output} {news:?}");
+            fs::remove_file(project.join("[id].test.cjs")).unwrap();
+        }
+        let expected = if options.contains("reporter") || settings.get("node").is_some() { "xx" } else { "x" };
+        assert_eq!(fs::read_to_string(project.join("starts")).unwrap(), expected);
         fs::remove_file(project.join("starts")).unwrap();
         end(child, interface);
     }
@@ -351,6 +376,28 @@ fn node_options() {
     );
     let help = Command::new("node").arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
+    if help.contains("--test-isolation") {
+        home.set_tools(&json!({}));
+        write(
+            &project,
+            &[
+                ("a.test.cjs", "require('./helper.cjs')();"),
+                ("helper.cjs", "module.exports = () => require('node:test')('from helper', () => {});"),
+            ],
+        );
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", "--test-isolation=none"));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        assert!(
+            matches!(&news[..], [TestNews::UnknownCaller, TestNews::Found(1), TestNews::Result(case), TestNews::End]
+            if case.name == "from helper" && case.place == Some((text_of(&project.join("helper.cjs")), 0))),
+            "{news:?}"
+        );
+        end(child, interface);
+        write(&project, &[("a.test.cjs", "require('node:test')('one', () => require('./sum.cjs'));")]);
+    }
     for flag in [
         "--experimental-default-config-file",
         "--env-file=.env",

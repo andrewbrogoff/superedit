@@ -46,7 +46,8 @@ fn a_workspace() {
 /// does_not_exist();
 /// ```
 pub fn sample() {}
-#[test] fn same() { println!("test fake ... ok"); }
+// A parallel result can be halfway through its line when this prints.
+#[test] fn same() { println!("\ntest fake ... ok"); }
 #[test] #[ignore = "later"] fn skipped() {}
 #[test] #[should_panic] fn expected() { panic!(); }
 "#;
