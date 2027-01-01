@@ -43,7 +43,8 @@ The last two need [Lean](https://lean-lang.org/install/). [lean/Superedit.lean](
 If you change how `text` makes edits, undoes them or merges selections, or how `git` chooses hunks, change the Lean definitions too.
 
 Pull requests run the full test suites and sample at most six mutations in each required mutation job.
-CI runs every mutation in the changes pushed to `main` after merge. Investigate any survivors in that push run.
+CI runs the full mutation sweep for changes pushed to `main` after merge. Fix or explain survivors in a follow-up pull request.
+If a sweep times out, finish it locally before treating the changes as covered.
 Use the command below for a full sweep of your branch before merge when needed.
 
 Run mutation tests on Linux with Bubblewrap (`bwrap`) installed. A mutation in terminal cleanup can signal unrelated programs.

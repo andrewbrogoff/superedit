@@ -97,7 +97,7 @@ One crate, a short spec and a passing test per task. Text and protocol tests fir
 - Not accepted: tests that restate the code, only check that something does not crash or is not null, assert on a mock's own answer,
   test derives or constructors, or exist to reach a line. A line that no honest test reaches is deleted, or its exclusion is explained in the PR.
 - Mutation testing checks the tests: a tool breaks the changed code on purpose, and the tests must notice. Each surviving
-  break is fixed with a better test or explained in the PR.
+  break is fixed with a better test or explained. Pull requests sample mutations. A full sweep runs after merge, and survivors it finds go into a follow-up PR.
 - Our own parsers and our own checks of outside data have a fuzzer: message frames, LSP and DAP replies, Git diffs, journals, file addresses and
   random editing sequences. Fuzzers run briefly on every PR and for longer each night. Every crash found becomes a permanent test.
   Plain JSON that serde turns into a type needs no fuzzer, because that would only test serde.

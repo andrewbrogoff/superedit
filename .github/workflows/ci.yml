@@ -122,7 +122,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 50 || 350 }}
+    # A sampled run normally finishes inside an hour. Allow extra time for a hanging mutation.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 70 || 350 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,7 +195,7 @@ jobs:
   # Feeds random input to everything that reads outside data.
   fuzz:
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ github.event_name == 'schedule' && 350 || 50 }} # Nightly fuzzing gives each target an hour.
+    timeout-minutes: 350 # At night, five workers finish up to 25 one-hour targets in five rounds.
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && 3600 || 120 }}
       # The fuzzer needs unfinished compiler features. This allows them in the pinned compiler, so we need no second one.
