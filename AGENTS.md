@@ -42,6 +42,11 @@ Coverage, mutants and fuzzing need `cargo install cargo-llvm-cov cargo-mutants c
 The last two need [Lean](https://lean-lang.org/install/). [lean/Superedit.lean](lean/Superedit.lean) says what is proved and how to read it.
 If you change how `text` makes edits, undoes them or merges selections, or how `git` chooses hunks, change the Lean definitions too.
 
+Pull requests run the full test suites and sample at most six mutations in each required mutation job.
+CI runs the full mutation sweep for changes pushed to `main` after merge. Fix or explain survivors in a follow-up pull request.
+If a sweep times out, check out the pushed commit and run the command below with `git diff BEFORE HEAD` in place of `git diff main...`. Use the commit that `main` pointed to before the push for `BEFORE`.
+Use the command below for a full sweep of your branch before merge when needed.
+
 Run mutation tests on Linux with Bubblewrap (`bwrap`) installed. A mutation in terminal cleanup can signal unrelated programs.
 The [test runner](ci/run-mutant-test.sh) gives terminal and process tests their own process lists.
 

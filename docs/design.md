@@ -620,7 +620,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | --- | --- | --- |
 | Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel). The Macs are paused until phase 1 is about to end | All pass |
 | Coverage | Every push, results of all systems merged | At least 95% of lines in each crate; each exclusion is explained in the PR |
-| Mutation testing | Every push to a PR, only on changed code, Linux | Every deliberate break is caught or explained |
+| Mutation testing | Sample on pull requests and a full sweep on pushes to main, only on changed code, Linux | Surviving mutations are caught by a new test or explained in the pull request that follows up |
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
 | Lean | Every push, Linux | Proofs build and 10,000 cases agree |
 | CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
