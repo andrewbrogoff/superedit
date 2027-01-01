@@ -366,7 +366,7 @@ impl Workspace {
             ToUi::Event(Event::TerminalEnded { id, code, reason }) => {
                 self.terminal_has_ended(id, End::Exited { code, reason }, cx);
             }
-            ToUi::Event(event) => self.debugger_said(event, cx),
+            ToUi::Event(event) => self.debugger_said(event, window, cx),
         }
     }
 

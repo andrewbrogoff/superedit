@@ -12,6 +12,7 @@ mod closing;
 mod commit;
 mod compare;
 mod completion;
+mod debugged_test;
 mod debugging;
 mod definition;
 mod differences;

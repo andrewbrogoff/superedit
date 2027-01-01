@@ -362,6 +362,7 @@ fn on_mac(key: &str) -> String {
         "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),
         "ctrl-shift-f10" => "ctrl-shift-r".into(),
+        "ctrl-shift-f9" => "ctrl-shift-d".into(),
         "ctrl-q" => "f1".into(),
         "f3" => "cmd-g".into(),
         "shift-f3" => "cmd-shift-g".into(),

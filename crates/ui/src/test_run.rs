@@ -10,7 +10,7 @@ use crate::editor::Editor;
 use crate::file_commands::destination;
 use crate::highlight::Language;
 use crate::keys::RunAllTests;
-use crate::test_results::{Lines, NODE, TestResults};
+use crate::test_results::{Lines, NODE, Row, TestResults};
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, EntityId, Window};
@@ -42,6 +42,13 @@ pub(crate) const NAMELESS: &str = "This test cannot run alone.";
 
 pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
 
+pub(crate) const ONLY_PYTHON: &str = "Only tests of Python can be debugged so far.";
+
+pub(crate) const ONLY_ONE: &str =
+    "Only one test can be debugged at a time. Put the caret into it, or choose it in the panel Tests.";
+
+pub(crate) const SEVERAL: &str = "These are several tests. Choose one of them in the panel Tests, and debug that.";
+
 /// What tests and other tools write for themselves. The first is in each folder of that kind, and pytest-cov writes the last four.
 const NOT_OURS: [&str; 10] = [
     "CACHEDIR.TAG",
@@ -68,11 +75,13 @@ pub(crate) struct TestSelection {
     pub place: Option<(String, Option<u32>)>,
     /// The watcher may report a replacement while the rerun is waiting for a reply.
     pub replaced: Option<Rc<Cell<bool>>>,
+    /// Whether this is one test that the user wants to debug.
+    pub is_debugged: bool,
 }
 
 impl From<TestScope> for TestSelection {
     fn from(scope: TestScope) -> Self {
-        Self { scope, is_module: false, around: Vec::new(), place: None, replaced: None }
+        Self { scope, is_module: false, around: Vec::new(), place: None, replaced: None, is_debugged: false }
     }
 }
 
@@ -137,6 +146,8 @@ pub(crate) struct TestRun {
     pub origin: Option<(Entity<Editor>, u64)>,
     pub rust: HashMap<String, RustTests>,
     pub what: String,
+    /// The first of these tests that failed in the runs before this one.
+    failed_before: Option<String>,
     pub started: Instant,
     /// The unsaved files that the user did not want to save for this run.
     pub left_out: Vec<String>,
@@ -209,6 +220,10 @@ impl TestRun {
         self.exit = exit;
         let results = &self.results;
         self.is_cut_off = results.are_told() && !results.is_whole();
+        let not_run = results.count_with(TestOutcome::NotRun);
+        if not_run > 0 {
+            return format!("Choose one of {not_run} to debug");
+        }
         let mut parts = Vec::new();
         if results.count() > 0 {
             parts.push(results.sum());
@@ -279,6 +294,24 @@ impl TestRun {
             }
         };
         self.results.became(path, name, is_here, had_all_to_run).filter(|_| !self.changed.contains(path))
+    }
+
+    /// The name of the first test that has failed here or before, among those that are to run next.
+    fn first_failed(&self, next: &TestScope) -> Option<String> {
+        let TestScope::Named { path, name } = next else { return None };
+        let failed = self.results.rows_of(path, name).find(|row| matches!(row, Row::Failed(..)));
+        let failed = failed.and_then(|row| self.results.test(row)).map(|test| test.name.clone());
+        failed.or_else(|| self.failed_before.clone())
+    }
+
+    /// Of several tests with this name, the one that the user is probably after: the first that has failed, here or before.
+    pub fn row_to_debug(&self, path: &str, name: &str) -> Option<Row> {
+        let rows: Vec<_> = self.results.rows_of(path, name).collect();
+        let &[first, _, ..] = &rows[..] else { return None };
+        let has_failed_before =
+            |row: &Row| self.results.test(*row).is_some_and(|test| self.failed_before.as_ref() == Some(&test.name));
+        let failed = matches!(first, Row::Failed(..)).then_some(first);
+        Some(failed.or_else(|| rows.into_iter().find(has_failed_before)).unwrap_or(first))
     }
 
     /// How far they are. `what` is what they do, such as "Running".
@@ -411,7 +444,7 @@ impl Workspace {
         });
     }
 
-    /// Runs a part of the tests, or the same ones again.
+    /// Runs a part of the tests, or the same ones again. Or one of them under the debugger.
     pub(crate) fn run_tests(
         &mut self,
         runner: TestRunner,
@@ -419,6 +452,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if selected.is_debugged && !matches!(selected.scope, TestScope::Named { .. }) {
+            return self.tell(ONLY_ONE.into(), cx);
+        }
         if self.may_run_tests(window, cx) {
             self.ask_about_unsaved(runner, selected, window, cx);
         }
@@ -452,17 +488,23 @@ impl Workspace {
             let editor = &self.editors[self.position(path, cx)?];
             Some((editor.clone(), editor.update(cx, |editor, _| editor.remember_state())))
         });
+        let is_debugged = selected.is_debugged;
         let choice = Choice { runner, selected, since, origin };
         let question = match &unsaved[..] {
             [] => return self.start_tests(choice, Vec::new(), window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
-        let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
-        let answers = ["Save all and run", "Run saved files", "Cancel"];
+        let mut detail =
+            format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
+        let mut answers = vec!["Save all and run", "Run saved files", "Cancel"];
+        if is_debugged {
+            detail += " So breakpoints could be at other lines there.";
+            answers = vec!["Save all and debug", "Cancel"];
+        }
         self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
             0 => workspace.start_tests(choice, Vec::new(), window, cx),
-            1 => workspace.start_tests(choice, unsaved, window, cx),
+            1 if !is_debugged => workspace.start_tests(choice, unsaved, window, cx),
             _ => {}
         });
     }
@@ -476,6 +518,8 @@ impl Workspace {
             workspace.test_panel.moves.get_or_insert_default().drain(..since);
             workspace.test_panel.at_launch = 0;
             let names = workspace.tree.names().map(String::from).collect();
+            let last = workspace.debugger.tests.as_ref();
+            let failed_before = last.and_then(|last| last.first_failed(&selected.scope));
             workspace.debugger.is_testing = true;
             // A closed file can be run again by name even after a whole-project run.
             let (changed, missed_changes, files, first_reads) = match workspace.debugger.tests.take() {
@@ -489,6 +533,7 @@ impl Workspace {
                 origin,
                 rust: HashMap::new(),
                 what,
+                failed_before,
                 started,
                 left_out,
                 command: None,

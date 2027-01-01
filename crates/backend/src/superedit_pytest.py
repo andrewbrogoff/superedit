@@ -8,6 +8,7 @@ mistaken for a result. It must work with Python 3.7 and pytest 7.
 import contextlib
 import json
 import os
+import sys
 
 import pytest
 
@@ -16,7 +17,30 @@ LONGEST_MESSAGE = 20000
 LONGEST_NAME = 1000
 
 
+def debugger():
+    """The package debugpy, if the user debugs this test. A project can also have loaded it for itself."""
+    return sys.modules.get("debugpy") if "SUPEREDIT_DEBUGS" in os.environ else None
+
+
+# It comes before pytest-cov, which would take the place of the debugger in Python. This is its own option for that.
+@pytest.hookimpl(hookwrapper=True)
+def pytest_load_initial_conftests(early_config):
+    if debugger():
+        early_config.known_args_namespace.no_cov = True
+    yield
+
+
 def pytest_configure(config):
+    # What the project names in `addopts` comes before the part that the user asked for. It would run too, or even alone.
+    if config.args and config.args[-1] in config.invocation_params.args:
+        del config.args[:-1]
+    if debugger():
+        config.option.dist = "no"  # The debugger does not see what the other processes of pytest-xdist do.
+        # These can end a test that takes too long, and time goes on while the user looks.
+        for name in ("timeout", "pytest_timeout", "faulthandler"):
+            plugin = config.pluginmanager.get_plugin(name)
+            if plugin:
+                config.pluginmanager.unregister(plugin)
     # With pytest-xdist, other processes run the tests. They load this too, but the first one hears of everything.
     if not hasattr(config, "workerinput"):
         config.pluginmanager.register(Reporter(config))
@@ -92,8 +116,15 @@ class Reporter:
         self.tell({"Result": result})
 
     def pytest_collection_finish(self, session):
+        found = len(session.items)
+        left_out = []
+        if debugger() and found > 1:
+            # Nobody wants to step through all cases, so the user is told which ones there are. That can fail, so they go first.
+            left_out, session.items[:] = session.items[:], []
         with self.unnoticed():
-            self.tell({"Found": len(session.items)})
+            self.tell({"Found": found})
+            for item in left_out:
+                self.tell_result(item.nodeid, "NotRun", location=item.location)
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_xdist_setupnodes(self, config, specs):
@@ -119,6 +150,14 @@ class Reporter:
                     self.tell_result(report.nodeid, "Unreadable", message=explain(report), location=place)
                 else:
                     self.tell_result(report.nodeid, "Skipped", message=reason(report), location=place)
+
+    def pytest_exception_interact(self, call):
+        """Lets the debugger pause at an error as in a program. By itself it passes over this one, because pytest has caught it."""
+        # Older versions of debugpy lack this. With those, the test only goes on to its end.
+        pause = getattr(debugger(), "trigger_exception_handler", None)
+        if pause and call.when != "collect":
+            with contextlib.suppress(Exception):
+                pause((call.excinfo.type, call.excinfo.value, call.excinfo.tb))
 
     def pytest_runtest_logreport(self, report):
         """Comes for the preparation, the test and the cleaning up, and also for parts of a test, which have its name."""

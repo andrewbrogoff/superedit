@@ -1,13 +1,14 @@
 //! Runs the user's program under a debugger, or the tests of the project, but only one of them at a time.
 //!
-//! The crate `dap` does the work for a program, and `test_run.rs` for tests. This file finds the right debugger for a program, and decides
-//! what happens to requests that come before, after and between them.
+//! The crate `dap` does the work for a program, `test_run.rs` for tests, and `debugged_test.rs` for a test under the debugger. This file
+//! finds the right debugger for a program, and decides what happens to requests that come before, after and between them.
 
+use crate::debugged_test::DebuggedTest;
 use crate::environment::{self, Environment};
 use crate::test_run::TestRun;
 use crate::tools::find_or_explain;
 use dap::{Adapter, PYTHON_HINT, Python, Session};
-use protocol::{DebugRequest, Failure, Response, ToUi};
+use protocol::{DebugRequest, Failure, Response, ToUi, ToolCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 use std::sync::mpsc::{Receiver, SyncSender};
@@ -17,12 +18,13 @@ pub type Work = Option<(u64, PathBuf, DebugRequest, Option<String>, Weak<()>)>;
 enum Running {
     Program(Session),
     Tests(TestRun),
+    DebuggedTest(DebuggedTest),
 }
 
 impl Running {
     fn has_ended(&self) -> bool {
         match self {
-            Self::Program(session) => session.has_ended(),
+            Self::Program(session) | Self::DebuggedTest(DebuggedTest { session, .. }) => session.has_ended(),
             Self::Tests(tests) => tests.has_ended(),
         }
     }
@@ -40,7 +42,8 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
             running = None;
             continue;
         };
-        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(..));
+        let is_start =
+            matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(..) | DebugRequest::DebugTest { .. });
         if is_start && running.as_ref().is_some_and(Running::has_ended) {
             // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
             running = None;
@@ -51,7 +54,7 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 Ok(Response::Done)
             }
             // The session answers, also after the end of its program.
-            (request, Some(Running::Program(session))) => {
+            (request, Some(Running::Program(session) | Running::DebuggedTest(DebuggedTest { session, .. }))) => {
                 session.request(id, request);
                 continue;
             }
@@ -63,6 +66,15 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                         Response::TestsStarted { command }
                     },
                 )
+            }
+            (DebugRequest::DebugTest { runner, scope, breakpoints }, None) => {
+                match DebuggedTest::start(id, &folder, (runner, &scope), breakpoints, python.as_deref(), &send) {
+                    Ok(test) => {
+                        running = Some(Running::DebuggedTest(test));
+                        continue;
+                    }
+                    Err(failure) => Err(failure),
+                }
             }
             (DebugRequest::Launch(launch), None) => {
                 match find_adapter(&folder, Path::new(&launch.program), python.as_deref()) {
@@ -83,13 +95,17 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
 fn find_adapter(folder: &Path, program: &Path, python: Option<&str>) -> Result<Adapter, Failure> {
     match program.extension().and_then(|ending| ending.to_str()) {
         Some("py") => {
-            let debugger = find_or_explain(environment::PYTHON, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)?;
+            let debugger = find_debugpy()?;
             let Environment { interpreter, variables, .. } = environment::python(folder, python)?;
             Ok(Adapter::Debugpy(debugger, interpreter.map(|interpreter| Python { interpreter, variables })))
         }
         Some("js" | "mjs" | "cjs") => find_or_explain("js-debug", &[], JS_DEBUG_HINT).map(Adapter::JsDebug),
         _ => find_or_explain("lldb-dap", &[], LLDB_HINT).map(Adapter::Lldb),
     }
+}
+
+pub fn find_debugpy() -> Result<ToolCommand, Failure> {
+    find_or_explain(environment::PYTHON, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)
 }
 
 const JS_DEBUG_HINT: &str = "Debugging JavaScript needs Node and js-debug. Get the file js-debug-dap from \

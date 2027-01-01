@@ -741,12 +741,13 @@ The tests take the place of a debugged program, in the window and in the backend
    only if its entire output fits in 8 KiB and is the single line reporting that pytest is missing.
 4. For pytest, `TestReport` in [`test_report`](../crates/backend/src/test_report.rs) first makes a private folder outside the project, with an empty file and our plugin
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
-   file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
+   file of the project. The command gets `-p superedit_pytest`, and the folder in `PYTHONPATH`. The plugin
    writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
    Stop keeps the results already sent. The reader ignores anything pytest or Node reports while shutting down.
    The [report reader](../crates/backend/src/test_report/reader.rs) keeps partial lines between reads and counts names and messages
    across batches. A malformed record stops the reader. If a message does not fit, a short notice takes its place.
-   All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
+   All that tells of tests in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
+   If only a part of the tests was asked for, `pytest_configure` drops the paths that the project names in `addopts`. pytest would run these too.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.
 5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
@@ -810,6 +811,12 @@ The tests take the place of a debugged program, in the window and in the backend
    If another call on that line could have registered the child, or a call or name is unknown,
    the panel offers to rerun the file.
    `TestRun::others` says if other tests ran too.
+10. One test can run under the debugger. `debug_test` and "Debug" in the panel take the same way with `TestSelection::is_debugged`, and `launch` sends `DebugRequest::DebugTest` with the breakpoints.
+    `Debugger::uses_debugger` says that everything about breakpoints and pauses counts, as for a program, while `is_testing` keeps the results.
+    In the backend, [`debugged_test`](../crates/backend/src/debugged_test.rs) takes the same command from `find_runner`, with the same `TestReport`, and gives it to `Session::launch`. So debugpy starts
+    pytest. The thread `pass_on` lets all news of the session through, and tells what became of the test right before `DebugEnded`.
+    `SUPEREDIT_DEBUGS` makes the plugin turn off what other plugins would do against the debugger, and show it the errors that pytest catches. If there are several tests, the plugin runs none and tells each as `NotRun`.
+    Then `offer_found_tests` shows them in the panel, with the one in `TestRun::failed_before` chosen. `offer_known_tests` does so before a start, if the last run has told of them.
 
 ## Inside the backend
 

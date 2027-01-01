@@ -22,6 +22,7 @@
 mod agent;
 pub mod cargo_tests;
 mod debug;
+mod debugged_test;
 mod environment;
 mod files;
 mod git;

@@ -6,7 +6,7 @@
 
 use crate::cargo_tests;
 use crate::environment::{self, Environment, PYTHON};
-use crate::test_report::TestReport;
+use crate::test_report::{LOAD_PLUGIN, TestReport};
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN};
 use protocol::{
@@ -15,12 +15,12 @@ use protocol::{
 use std::io::{BufReader, Cursor, Read};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
+use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::{env, slice};
 
 /// How long results are collected before they are passed on. The window is drawn again each time.
 const PAUSE: Duration = Duration::from_millis(60);
@@ -61,15 +61,12 @@ impl TestRun {
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
         let report = (runner == TestRunner::Pytest || reporter.is_some())
-            .then(|| TestReport::new(&mut command, reporter))
-            .transpose();
-        let report = report.map_err(|error| {
-            Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))
-        })?;
+            .then(|| TestReport::new(reporter.map(|usual| (&mut command, usual))))
+            .transpose()?;
         if let Some(report) = &report
             && runner == TestRunner::Pytest
         {
-            report.load_plugin(&mut command);
+            command.args(LOAD_PLUGIN).envs([report.python_path()]);
         }
         if runner == TestRunner::Cargo {
             // A project can still force its own environment or runner. Only complete libtest reports count.
@@ -175,14 +172,7 @@ impl TestRun {
                     tell_the_end(tests.finish(exit), &send);
                 }
             }
-            if let Some(python) = python
-                && lacks_pytest(&start)
-            {
-                let text = format!(
-                    "\npytest is missing in the Python that was used:\n{python}\n\
-                     Install pytest there, or choose a Python environment\n\
-                     that has it: click Python in the bar on top.\n"
-                );
+            if let Some(text) = python.and_then(|python| explain_missing_pytest(&python, &start)) {
                 tell(&send, Event::Output { text });
             }
             is_over.store(true, SeqCst);
@@ -206,7 +196,7 @@ impl Drop for TestRun {
 }
 
 /// The command before any options for Node, and what it gets besides the variables of superedit itself.
-fn find_runner(
+pub fn find_runner(
     folder: &Path,
     runner: TestRunner,
     scope: &TestScope,
@@ -591,7 +581,14 @@ pub(super) fn pieces(mut output: impl Read, mut take: impl FnMut(&[u8])) -> std:
     }
 }
 
-/// Whether this is what a Python without pytest says, a single line: `/usr/bin/python3: No module named pytest`.
-fn lacks_pytest(said: &str) -> bool {
-    said.lines().count() == 1 && said.trim_end().ends_with(": No module named pytest")
+/// What the user can do if this is what a Python without pytest says, a single line: `/usr/bin/python3: No module named pytest`.
+pub fn explain_missing_pytest(python: &str, said: &str) -> Option<String> {
+    let is_missing = said.lines().count() == 1 && said.trim_end().ends_with(": No module named pytest");
+    is_missing.then(|| {
+        format!(
+            "\npytest is missing in the Python that was used:\n{python}\n\
+             Install pytest there, or choose a Python environment\n\
+             that has it: click Python in the bar on top.\n"
+        )
+    })
 }

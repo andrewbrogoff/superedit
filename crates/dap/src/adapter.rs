@@ -49,6 +49,8 @@ pub enum Adapter {
     /// For Python: `python -P -m debugpy.adapter`, which must be 3.11 or later. The program runs in the Python named second, which
     /// needs no debugpy, or else in the same one.
     ///
+    /// What to debug is a file that ends in `.py`, or a module such as `pytest`, which runs as with `python -m pytest`.
+    ///
     /// Without `-P`, debugpy would run a `json.py` or `types.py` in our own working folder instead of Python's.
     Debugpy(ToolCommand, Option<Python>),
     /// For JavaScript: `node path/to/dapDebugServer.js`.
@@ -79,8 +81,9 @@ impl Adapter {
         let Launch { program, args, cwd, .. } = launch;
         match self {
             Self::Debugpy(tool, python) => {
+                let kind = if program.ends_with(".py") { "program" } else { "module" };
                 let mut configuration = json!({
-                    "program": program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
+                    kind: program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
                 });
                 // Without these, the program runs in debugpy's own Python.
                 let Some(python) = python else { return configuration };
