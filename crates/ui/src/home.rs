@@ -7,9 +7,10 @@ use crate::button::button;
 use crate::folders::Next;
 use crate::go_to::Purpose;
 use crate::keys;
+use crate::picker::LOW;
 use crate::theme::theme;
 use crate::workspace::Workspace;
-use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px, relative, rgb};
+use gpui::{Context, Div, FocusHandle, Pixels, Window, div, prelude::*, px, relative, rgb};
 
 impl Workspace {
     pub(crate) fn is_home(&self) -> bool {
@@ -35,6 +36,15 @@ impl Workspace {
         let open = self.picking.as_ref().filter(|open| open.purpose == Purpose::Home)?;
         let is_empty = self.recent.as_ref().is_some_and(Vec::is_empty);
         (!is_empty).then(|| open.view.read(cx).field.read(cx).focus.clone())
+    }
+
+    /// The height that notices leave to Home: for the button, the field, a folder, and what is said about it if the window is not low.
+    pub(crate) fn least_home(&self, window: &Window) -> Pixels {
+        match self.is_home() {
+            false => px(0.0),
+            true if window.viewport_size().height < LOW => px(140.0),
+            true => px(250.0),
+        }
     }
 
     /// Closes the open folder, after the questions that closing the window asks, and shows Home.

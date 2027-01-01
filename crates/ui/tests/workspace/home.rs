@@ -5,7 +5,7 @@ use crate::folders::{FOLDERS, REMOVE, TRUST, copies, name, open, root, row, wait
 use crate::place::{drag, open_last, two_folders};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::{leave, wait_for_file};
-use gpui::{Modifiers, TestAppContext, TestDispatcher, VisualTestContext, point, px, size};
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, point, px, size};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, thread};
@@ -168,21 +168,25 @@ fn home_works_with_the_keyboard_alone_and_a_click_beside_the_list_changes_nothin
     wait_for_file(&state.join(FOLDERS), "[]");
 }
 
-/// Where two things are ready, the scheduler of the tests draws lots. So in some of these windows the time for the last folder is over
-/// before it has answered, as with one in a network that is slow.
+/// A window whose tasks the test runs one at a time. Where two are ready, the scheduler draws lots with this seed.
+fn start_slowly(fake: &Fake, state: &Path, seed: u64) -> (TestDispatcher, Screen) {
+    let dispatcher = TestDispatcher::new(seed);
+    let mut cx = TestAppContext::build(dispatcher.clone(), None);
+    cx.update(ui::bind_keys);
+    let (connect, state_dir) = (fake.connect(), state.to_path_buf());
+    let window = cx.open_window(size(px(2000.0), px(600.0)), |window, cx| {
+        let mut workspace = Workspace::new(connect, state_dir, window, cx);
+        workspace.open_last_folder(window, cx);
+        workspace
+    });
+    let workspace = window.root(&mut cx).unwrap();
+    (dispatcher, Screen { cx: VisualTestContext::from_window(window.into(), &cx), workspace })
+}
+
+/// In some of these windows the time for the last folder is over before it has answered, as with one in a network that is slow.
 fn open_slow(fake: &Fake, state: &Path, last: &Path) -> Screen {
     for seed in 0..1000 {
-        let dispatcher = TestDispatcher::new(seed);
-        let mut cx = TestAppContext::build(dispatcher.clone(), None);
-        cx.update(ui::bind_keys);
-        let (connect, state_dir) = (fake.connect(), state.to_path_buf());
-        let window = cx.open_window(size(px(2000.0), px(600.0)), |window, cx| {
-            let mut workspace = Workspace::new(connect, state_dir, window, cx);
-            workspace.open_last_folder(window, cx);
-            workspace
-        });
-        let workspace = window.root(&mut cx).unwrap();
-        let mut screen = Screen { cx: VisualTestContext::from_window(window.into(), &cx), workspace };
+        let (dispatcher, mut screen) = start_slowly(fake, state, seed);
         let hint = format!("hint:Opening {}…", last.display());
         dispatcher.scheduler().clock().advance(Duration::from_millis(300));
         while dispatcher.tick(false) {
@@ -199,6 +203,38 @@ fn open_slow(fake: &Fake, state: &Path, last: &Path) -> Screen {
     panic!("the last folder was never late");
 }
 
+/// A folder behind a chain of links that the system takes long to follow. Until it has answered, its line has the name of the link.
+#[cfg(unix)]
+#[test]
+fn enter_on_home_waits_for_a_folder_that_has_not_answered_yet() {
+    let [first] = copies(["first"]);
+    let mut slow = first.clone();
+    for number in 0..30 {
+        let link = first.with_file_name(format!("link-{number}"));
+        std::os::unix::fs::symlink(format!("{}{}", "first/../".repeat(100), name(&slow)), &link).unwrap();
+        slow = link;
+    }
+    let (fake, screen, state) = start(&[&slow]);
+    screen.kill();
+    let [waiting, answered] = [("link-29", ""), ("first", " · main")]
+        .map(|(name, branch)| &*format!("chosen:{name}:{}{branch}", slow.display()).leak());
+    for seed in 0..1000 {
+        let (dispatcher, mut screen) = start_slowly(&fake, &state, seed);
+        while screen.cx.debug_bounds(answered).is_none() {
+            if screen.cx.debug_bounds(waiting).is_some() {
+                screen.press("enter");
+                return screen.wait_until_sees("folder:first", true);
+            }
+            if !dispatcher.tick(false) {
+                thread::sleep(Duration::from_millis(1)); // Other threads are at work.
+            }
+            screen.cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        screen.kill();
+    }
+    panic!("the folder always answered at once");
+}
+
 #[test]
 fn a_last_folder_that_answers_late_opens_only_if_nobody_has_begun_something_on_home() {
     let state = empty_folder("home");
@@ -208,13 +244,23 @@ fn a_last_folder_that_answers_late_opens_only_if_nobody_has_begun_something_on_h
     assert!(!screen.sees("picker"));
     leave(screen, &state);
 
-    let mut screen = open_slow(&fake, &state, &last);
-    let starts = fake.state().starts;
-    screen.type_text("f");
-    screen.wait_until_sees(&format!("hint:Opening {}…", last.display()), false);
-    screen.wait(1000).type_text("irst");
-    assert!(screen.sees(OPEN) && fake.state().starts == starts && !screen.sees("button:Dismiss"));
-    assert_eq!(typed(&mut screen).unwrap(), "first");
+    for act in ["key", "click", "wheel"] {
+        let mut screen = open_slow(&fake, &state, &last);
+        let starts = fake.state().starts;
+        let inside = screen.cx.debug_bounds("picker").unwrap();
+        match act {
+            "key" => drop(screen.type_text("f")),
+            "click" => screen.cx.simulate_click(inside.origin + point(px(20.0), px(15.0)), Modifiers::none()), // The field.
+            _ => {
+                let delta = ScrollDelta::Lines(point(0.0, -1.0));
+                screen.cx.simulate_event(ScrollEvent { position: inside.center(), delta, ..Default::default() });
+            }
+        }
+        screen.wait_until_sees(&format!("hint:Opening {}…", last.display()), false);
+        screen.wait(1000).type_text("irst");
+        assert!(screen.sees(OPEN) && fake.state().starts == starts && !screen.sees("button:Dismiss"), "{act}");
+        assert!(typed(&mut screen).unwrap().ends_with("irst"), "{act}");
+    }
 }
 
 /// Such as a second click on the icon. That window is not asked for anything, or it would come to the front, before this one.
@@ -229,6 +275,59 @@ fn a_last_folder_that_another_window_has_is_not_opened_twice() {
     assert!(screen.sees(OPEN) && fake.state().starts == starts && !screen.sees("button:Dismiss"));
     leave(other, &state);
     assert!(open_last(&fake, &state).sees("folder:last"));
+}
+
+/// A folder that was replaced by a link since it was opened. The list still has its old name.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_that_another_window_has_is_not_opened() {
+    let [first] = copies(["first"]);
+    let (fake, _other, state) = open(&first, &[]);
+    let link = first.with_file_name("link");
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    fs::write(state.join(FOLDERS), serde_json::json!([{ "path": link }]).to_string()).unwrap();
+    let starts = fake.state().starts;
+    let mut screen = open_last(&fake, &state);
+    screen.wait_until_sees(&format!("chosen:first:{} · main", link.display()), true);
+    assert!(screen.sees(OPEN) && fake.state().starts == starts);
+}
+
+/// The file is locked here as by another window that closes its project and has not written that yet.
+#[test]
+fn a_folder_that_opens_while_another_window_writes_that_its_own_was_closed_counts() {
+    let state = empty_folder("home");
+    let (fake, [first, _]) = two_folders(&state);
+    let lock = fs::File::create(state.join(format!("{WINDOW}.lock"))).unwrap();
+    lock.lock().unwrap();
+    let mut screen = Screen::open(fake.connect(), &state, first.to_str().unwrap());
+    fake.work(&mut screen);
+    wait_for_file(&state.join(FOLDERS), &format!(r#"[{{"path":{}"#, serde_json::json!(first))); // This comes just before.
+    thread::sleep(Duration::from_millis(50));
+    fs::write(state.join(WINDOW), r#"{"is_closed":true}"#).unwrap();
+    lock.unlock().unwrap();
+    wait_for_file(&state.join(WINDOW), r#""is_closed":false"#);
+}
+
+#[test]
+fn in_the_least_window_many_notices_leave_room_for_the_button_the_field_and_a_folder() {
+    let folders: Vec<_> = (0..6).map(|number| env::temp_dir().join("nowhere").join(number.to_string())).collect();
+    let (_fake, mut screen, _) = start(&folders.iter().collect::<Vec<_>>());
+    let line = |folder: &Path| format!("chosen:{}:{} · not found", name(folder), folder.display());
+    for (number, size) in [LEAST_SIZE, size(px(420.0), px(400.0))].repeat(3).into_iter().enumerate() {
+        let folder = &folders[number];
+        screen.cx.simulate_resize(size);
+        screen.wait_until_sees(&line(folder), true);
+        screen.press("enter");
+        assert!(screen.sees(&format!("notice:{} cannot be opened: it is not there any more", folder.display())));
+        let [button, list, row] = [OPEN.to_owned(), "picker".to_owned(), line(folder)]
+            .map(|name| screen.cx.debug_bounds(name.leak()).unwrap());
+        let notices = screen.cx.debug_bounds("notices").unwrap();
+        assert!(button.top() >= px(0.0) && button.bottom() <= list.top(), "{button:?} {list:?}");
+        assert!(row.top() >= list.top() + px(22.0) && row.bottom() <= list.bottom(), "{row:?} {list:?}");
+        assert!(list.bottom() <= notices.top(), "{list:?} {notices:?}");
+        assert!(notices.size.height >= px(30.0) && notices.bottom() <= size.height - px(28.0), "{notices:?}");
+        screen.press("down");
+    }
 }
 
 #[test]

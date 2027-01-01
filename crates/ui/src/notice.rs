@@ -132,7 +132,7 @@ impl Workspace {
             }));
             add(message.clone(), vec![dismiss]);
         }
-        div().id("notices").flex_none().max_h(px(200.0)).overflow_y_scroll().children(lines)
+        div().id("notices").debug_selector(|| "notices".into()).max_h(px(200.0)).overflow_y_scroll().children(lines)
     }
 }
 

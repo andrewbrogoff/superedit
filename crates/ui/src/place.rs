@@ -410,9 +410,6 @@ pub(crate) fn forget(state_dir: &Path, path: &str) -> io::Result<()> {
 
 /// Notes whether the user has closed the last folder, so that the next start shows Home and not that folder.
 pub(crate) fn note_closed(state_dir: &Path, is_closed: bool) -> io::Result<()> {
-    if Frame::read(state_dir).is_closed == is_closed {
-        return Ok(());
-    }
     state_file::change(state_dir, WINDOW, |frame: &mut Frame| frame.is_closed = is_closed)
 }
 

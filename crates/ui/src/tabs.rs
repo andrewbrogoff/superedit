@@ -141,6 +141,9 @@ impl Render for Workspace {
             }))
             .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, cx| {
                 workspace.scrolled(cx);
+                if workspace.is_home() {
+                    workspace.user_acted(); // Whoever looks through the list does not wait for the last folder.
+                }
                 // One that still turns by itself is not used.
                 if event.modifiers.modified() {
                     workspace.presses = 0;
@@ -210,7 +213,7 @@ impl Render for Workspace {
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(self.least_home(window))
                     .flex()
                     .when(self.store.is_some(), |row| row.child(self.render_stripe(window, cx)))
                     .child(

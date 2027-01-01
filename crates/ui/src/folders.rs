@@ -247,7 +247,10 @@ impl Workspace {
             self.choose_folder(aside, window, cx);
         } else if path == CLOSE {
             self.close_project(window, cx);
-        } else if self.recent.iter().flatten().any(|recent| recent.path == path && recent.looked.is_some()) {
+        } else if self.is_home()
+            || self.recent.iter().flatten().any(|recent| recent.path == path && recent.looked.is_some())
+        {
+            // Home waits for a slow folder, because there is nothing else to go on with.
             self.go_to_folder(path.into(), aside, window, cx);
         } else {
             self.tell(format!("{path} cannot be opened: it has not answered yet"), cx);

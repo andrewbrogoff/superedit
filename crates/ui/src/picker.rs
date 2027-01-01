@@ -68,7 +68,7 @@ pub(crate) struct Picker {
 }
 
 /// In a lower window, Home has no room for more about the chosen line. It would take that of the lines.
-const LOW: Pixels = px(320.0);
+pub(crate) const LOW: Pixels = px(400.0);
 
 const LINE_ENDINGS: [char; 2] = ['\n', '\r'];
 
@@ -197,7 +197,7 @@ impl Render for Picker {
             .role(if self.floats { Role::Dialog } else { Role::Group })
             .aria_label(self.name)
             .debug_selector(|| "picker".into())
-            .occlude() // What is behind it gets no clicks.
+            .when(self.floats, |frame| frame.occlude()) // What is behind it gets no clicks.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()) // The keyboard stays in the field.
             .key_context(keys::PICKER)
             .on_action(cx.listener(|picker, _: &SelectAbove, _, cx| picker.go(|chosen| chosen.saturating_sub(1), cx)))

@@ -138,7 +138,7 @@ pub fn bind_keys(cx: &mut App) {
     // The key that a Mac calls "delete" deletes backwards.
     let remove = if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" };
     bind_in(&format!("{PICKER} > {EDITOR}"), remove, RemoveSelected, cx);
-    // There, the list is not a box that goes away, and Tab must lead to the button above it.
+    // There, the list is not a box that goes away, and these keys must lead to the buttons around it.
     bind_in(&format!("{HOME} > {EDITOR}"), "tab", NextButton, cx);
     bind_in(&format!("{HOME} > {EDITOR}"), "shift-tab", PreviousButton, cx);
 
