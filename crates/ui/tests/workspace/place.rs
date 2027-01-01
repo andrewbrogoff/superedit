@@ -58,7 +58,7 @@ fn top_line(screen: &mut Screen) -> usize {
     screen.text()[..screen.caret()].matches('\n').count()
 }
 
-fn drag(screen: &mut Screen, edge: &str, x: f32, y: f32) {
+pub fn drag(screen: &mut Screen, edge: &str, x: f32, y: f32) {
     let Some(start) = screen.place(edge) else { return };
     screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     for by in [0.5, 1.0] {
@@ -759,6 +759,8 @@ fn what_could_not_be_written_is_written_when_there_is_room_again() {
         fs::remove_dir(&obstacle).unwrap();
         screen.wait(waits);
         leave(screen, &state_dir);
+        // The window waits only five seconds for a slow disk. Its mark has been gone since the write that failed, and says nothing.
+        wait_for_file(&state_dir.join(FOLDERS), &serde_json::to_string(&path(file)).unwrap());
         let mut screen = fake.open(&state_dir);
         names.push(file);
         assert!(tabs(&screen) == names && !screen.sees("button:Dismiss"));

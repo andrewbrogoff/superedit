@@ -7,7 +7,9 @@ use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use superedit::{connect, finish_cleanup, folder_to_open, run_backend, serve_agent, state_folder, window_to_open};
+use superedit::{
+    connect, finish_cleanup, folder_to_open, new_window, run_backend, serve_agent, state_folder, window_to_open,
+};
 use ui::tell_without_window;
 
 const USAGE: &str = "usage: superedit [--] [folder | file[:line[:column]]]
@@ -49,7 +51,7 @@ fn main() -> ExitCode {
     superedit::restart_with_memory_setting();
     let options = state_folder().and_then(|state_dir| match path {
         Some(path) => window_to_open(Path::new(path), state_dir),
-        None => Ok(Some(ui::Options { folder: None, file: None, state_dir, smoke })),
+        None => Ok(Some(ui::Options { folder: None, file: None, state_dir, smoke, new_window })),
     });
     match options {
         Ok(None) => {

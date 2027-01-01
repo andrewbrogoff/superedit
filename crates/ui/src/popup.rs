@@ -306,7 +306,7 @@ impl Workspace {
         let popup = self.popup.as_ref()?;
         let (label, detail) = popup.row(index)?;
         let id = popup.id(index)?;
-        let row = list_row(id.clone(), label, detail, index == popup.chosen, cx);
+        let row = list_row(id.clone(), label, detail, false, index == popup.chosen, cx);
         Some(row.on_click(cx.listener(move |workspace, _, window, cx| {
             // Another list can have come since the last drawing.
             let is_there = |popup: &&mut Popup| popup.id(index).as_ref() == Some(&id);
@@ -318,8 +318,16 @@ impl Workspace {
     }
 }
 
-/// A line of a list to choose from. If there is too little room, `detail` is cut first.
-pub(crate) fn list_row(id: ElementId, label: &str, detail: &str, is_chosen: bool, cx: &App) -> Stateful<Div> {
+/// A line of a list to choose from. If there is too little room, `detail` is cut first: at its start if `end_counts`, as for a path.
+pub(crate) fn list_row(
+    id: ElementId,
+    label: &str,
+    detail: &str,
+    end_counts: bool,
+    is_chosen: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let shown = div().min_w_0().truncate().text_color(rgb(theme(cx).faint_text)).child(detail.to_owned());
     choosable(div().id(id), is_chosen, cx)
         .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
         .role(Role::ListBoxOption)
@@ -335,7 +343,7 @@ pub(crate) fn list_row(id: ElementId, label: &str, detail: &str, is_chosen: bool
         .rounded_sm()
         .cursor_pointer()
         .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
-        .child(div().min_w_0().truncate().text_color(rgb(theme(cx).faint_text)).child(detail.to_owned()))
+        .child(shown.when(end_counts, Styled::text_ellipsis_start))
 }
 
 /// Shows the small window at its place in the text. That is known only once the text was laid out, so this must come after the text.

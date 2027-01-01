@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const TESTS: [(&str, fn()); 6] = [
+pub const TESTS: [(&str, fn()); 7] = [
+    ("what_is_left_out_gets_no_new_version_and_clearing_leaves_only_the_folder_as_it_is", left_out_and_cleared),
     ("a_deleted_file_comes_back_for_the_user_alone_and_never_over_something_or_through_a_link", put_back),
     ("a_trusted_folder_is_recorded_when_it_is_opened_saved_or_changed", every_occasion),
     ("changes_without_a_pause_are_recorded_once_a_minute", no_pause),
@@ -58,7 +59,7 @@ fn next_state(interface: &mut Interface) -> ToolState {
 
 fn versions_of(interface: &mut Interface, request: HistoryRequest) -> Vec<Version> {
     match interface.ask(Request::History(request)) {
-        Ok(Response::Versions { versions, .. }) => versions,
+        Ok(Response::Versions(versions)) => versions,
         other => panic!("{other:?}"),
     }
 }
@@ -116,10 +117,7 @@ fn every_occasion() {
         interface.ask(Request::History(HistoryRequest::Versions { path, text: text.map(String::from) }))
     };
     let answer = ask("file", Some("saved"));
-    assert!(
-        matches!(&answer, Ok(Response::Versions { versions, bytes }) if versions.len() == 1 && *bytes > 0),
-        "{answer:?}"
-    );
+    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 1), "{answer:?}");
     let beside = text_of(&project.with_file_name("beside"));
     for (name, reason) in [("ignored.log", "rule `*.log` in .gitignore, line 1"), (&*beside, "not in the open folder")]
     {
@@ -347,7 +345,7 @@ fn trust_taken_back() {
     let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
     open(&mut interface, &project, false, &state);
     fs::write(home.0.join("go"), "").unwrap();
-    assert!(matches!(interface.answer(question), Ok(Response::Versions { versions, .. }) if versions.is_empty()));
+    assert!(matches!(interface.answer(question), Ok(Response::Versions(versions)) if versions.is_empty()));
     assert!(home.0.join("failed").exists());
     end(child, interface);
 }
@@ -365,7 +363,7 @@ fn question_after_a_save() {
     let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
     fs::write(home.0.join("go"), "").unwrap();
     let answer = interface.answer(question);
-    assert!(matches!(&answer, Ok(Response::Versions { versions, .. }) if versions.len() == 2), "{answer:?}");
+    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 2), "{answer:?}");
     end(child, interface);
 }
 
@@ -395,7 +393,7 @@ fn other_folder() {
     interface.news.clear();
     fs::write(home.0.join("go"), "").unwrap();
     let answer = interface.answer(question);
-    assert!(matches!(&answer, Ok(Response::Versions { versions, .. }) if versions.len() == 1), "{answer:?}");
+    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 1), "{answer:?}");
     assert!(!interface.news.iter().any(is_about_history), "nobody wants to hear of that folder now");
     end(child, interface);
 }
@@ -455,6 +453,64 @@ fn put_back() {
         assert!(matches!(&answer, Ok(Response::File { text, .. }) if text == "#!/bin/sh\n"), "{answer:?}");
         assert_eq!(crate::support::names_in(&home.0).iter().filter(|name| name.contains("script")).count(), 0);
     }
+    end(child, interface);
+}
+
+fn left_out_and_cleared() {
+    let home = Home::new("history-left-out", "");
+    let project = home.repository("project");
+    let (file, secret) = (project.join("file"), project.join("secret"));
+    fs::write(&secret, "first secret").unwrap();
+    // Git says the size in whole KiB, and on Windows that is none for a few short files.
+    fs::write(project.join("large"), (0..20_000).map(|number| number.to_string()).collect::<String>()).unwrap();
+    let state = state(&home);
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    let leave = HistoryRequest::LeaveOut { path: text_of(&secret), leave: true };
+    assert_eq!(interface.ask(Request::History(leave.clone())), Ok(Response::Done));
+    assert_eq!(interface.save(&secret, "second secret", Some(stamp("first secret"))), saved("second secret"));
+    assert_eq!(interface.save(&file, "saved", Some(stamp("a\nb\nc\n"))), saved("saved"));
+    // The past still has the secret.
+    assert_eq!(texts(&mut interface, &file), ["saved", "a\nb\nc\n"]);
+    assert_eq!(texts(&mut interface, &secret), ["first secret"]);
+    let kept = |interface: &mut Interface| match interface.ask(Request::History(HistoryRequest::Kept)) {
+        Ok(Response::Kept { bytes, left_out }) => {
+            assert!(bytes > 0);
+            left_out
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(kept(&mut interface), [text_of(&secret)]);
+
+    // What cannot be left out would be recorded again, so then nothing is deleted.
+    let beside = text_of(&project.with_file_name("beside"));
+    let clear = |leaving_out| Request::History(HistoryRequest::Clear { leaving_out });
+    let refused = interface.ask(clear(Some(beside)));
+    assert!(matches!(refused, Err(Failure::Unsupported(_))), "{refused:?}");
+    assert_eq!(texts(&mut interface, &file), ["saved", "a\nb\nc\n"]);
+
+    // The next question finds the folder recorded as it is now, without what is left out.
+    let other = project.join("other");
+    fs::write(&other, "other secret").unwrap();
+    assert_eq!(interface.ask(clear(Some(text_of(&other)))), Ok(Response::Done));
+    assert_eq!(texts(&mut interface, &file), ["saved"]);
+    for file in [&other, &secret] {
+        let asked = HistoryRequest::Versions { path: text_of(file), text: None };
+        let answer = interface.ask(Request::History(asked));
+        assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("left out")), "{answer:?}");
+    }
+    assert_eq!(kept(&mut interface), [text_of(&other), text_of(&secret)]);
+
+    // Whoever has opened a folder without trust changes nothing of what is kept.
+    open(&mut interface, &project, false, &state);
+    let take_in = Request::History(HistoryRequest::LeaveOut { path: text_of(&secret), leave: false });
+    for change in [take_in, clear(None)] {
+        assert_eq!(interface.ask(change), Err(Failure::Untrusted));
+    }
+    open(&mut interface, &project, true, &state);
+    assert_eq!(texts(&mut interface, &file), ["saved"]);
+    assert_eq!(interface.ask(Request::History(leave)), Ok(Response::Done));
     end(child, interface);
 }
 
