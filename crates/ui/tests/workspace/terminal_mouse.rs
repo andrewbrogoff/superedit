@@ -1,9 +1,9 @@
 //! Scrolling back in a terminal, and selecting and copying its text, with the wheel, the mouse and the keys. The backend is not real.
 
 use crate::terminals::{Story, started};
-use gpui::{
-    ClipboardItem, InputEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px,
-};
+#[cfg(target_os = "linux")]
+use gpui::InputEvent;
+use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
 use protocol::Event;
 use std::ops::RangeInclusive;
 
@@ -386,7 +386,7 @@ fn the_newest_primary_selection_request_wins_across_windows() {
         fake::Fake,
         screen::{Screen, empty_folder},
     };
-    use gpui::{InputEvent as _, MouseUpEvent, VisualTestContext, size};
+    use gpui::{MouseUpEvent, VisualTestContext, size};
     let (mut first, first_id) = Story::with_shell();
     let fake = Fake::default();
     let handle = first.screen.cx.cx.open_window(size(px(2000.), px(600.)), |window, cx| {
