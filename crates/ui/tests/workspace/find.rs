@@ -347,7 +347,13 @@ fn replacing_very_many_matches_moves_nothing_else() {
         source: "ty".into(),
         code: None,
     };
-    let event = Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: None, items: vec![problem] };
+    let event = Event::Diagnostics {
+        unchecked_types: None,
+        tool: "ty".into(),
+        path: path("a.py"),
+        version: None,
+        items: vec![problem],
+    };
     fake.say(event, &mut screen);
     screen.press(&"down ".repeat(21)).press("ctrl-f8").press(&"down ".repeat(21)).press("right ctrl-b");
     let first = Point { line: 0, utf16: 0 };

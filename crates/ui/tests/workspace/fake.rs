@@ -290,6 +290,10 @@ impl Fake {
             return false;
         };
         let (path, result) = match request {
+            Request::CheckJavaScript { path, .. } if !state.disk.contains_key(&path) => {
+                state.change(path.clone(), Some(protocol::JSCONFIG.into()));
+                (path, Ok(Response::Done))
+            }
             Request::Create { path, .. } if !state.disk.contains_key(&path) => {
                 state.change(path.clone(), Some(String::new()));
                 (path, Ok(Response::Done))
@@ -320,7 +324,9 @@ impl Fake {
                 };
                 (to, identity)
             }
-            Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
+            Request::CheckJavaScript { path, .. } | Request::Create { path, .. } | Request::Move { to: path, .. } => {
+                (path, Err(Failure::Conflict))
+            }
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
             Request::ReadFile { path } => (path.clone(), state.read(&path)),
             Request::Save { snapshot, expected } => (snapshot.path.clone(), state.save(snapshot, expected)),

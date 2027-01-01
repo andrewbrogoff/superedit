@@ -138,6 +138,13 @@ pub enum Request {
         /// Make a folder instead of an empty file.
         folder: bool,
     },
+    /// Make a new jsconfig.json after the user confirmed its place in a trusted folder.
+    CheckJavaScript {
+        /// The JavaScript file in front.
+        file: String,
+        /// The exact destination the user agreed to.
+        path: String,
+    },
     /// Rename a file or folder. Never replace anything or repeat after a disconnect.
     Move {
         /// The old path.
@@ -451,6 +458,8 @@ pub enum Event {
         /// The newest version of the open document that the tool has reported on. `None` if it has reported on none, if it has ended since, or
         /// if the file is not open.
         version: Option<u64>,
+        /// Why this report does not cover JavaScript types.
+        unchecked_types: Option<UncheckedTypes>,
         /// The problems.
         items: Vec<Diagnostic>,
     },
@@ -721,6 +730,51 @@ pub enum Base {
     Version(u64),
     /// The content on disk with this stamp, for a file that is not open.
     Disk(Stamp),
+}
+
+/// What the user's new jsconfig.json says. The interface shows it in the question and the backend writes it.
+/// Without `strict: false` most problems are missing annotations, and without `jsx` each tag is a problem.
+/// Without the depth, a file of a package fills the list with other people's mistakes as soon as it is opened. So TypeScript knows
+/// packages only by their type declarations, as it does without this file. Build folders hold copies of the scripts, and then it
+/// says in the originals that their names exist twice.
+pub const JSCONFIG: &str = r#"{
+  "compilerOptions": {
+    "checkJs": true,
+    "strict": false,
+    "jsx": "preserve",
+    "maxNodeModuleJsDepth": 0
+  },
+  "exclude": ["**/dist", "**/build"]
+}
+"#;
+
+/// What stops TypeScript from checking types in a JavaScript file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UncheckedTypes {
+    /// No configuration covers this file. The backend looks for a place to offer one.
+    /// The revision changes when a package.json could have appeared or moved.
+    NoProject(u64),
+    /// Where to put a new jsconfig.json.
+    Create(String),
+    /// The project file there leaves this file out.
+    Excluded(String),
+    /// The project needs checkJs.
+    Configure(String),
+    /// The server named a configuration that needs TypeScript itself to read it.
+    Unresolved {
+        /// The configuration to ask about.
+        path: String,
+        /// Whether this file has its own @ts-check.
+        check: bool,
+        /// Changes to inherited settings matter even when the text and reports did not change.
+        revision: u64,
+    },
+    /// noCheck overrides even @ts-check.
+    Disabled(String),
+    /// The file opts out.
+    Directive,
+    /// The server could not identify the project.
+    Unknown,
 }
 
 /// A problem in a file.

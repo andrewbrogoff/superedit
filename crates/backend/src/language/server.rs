@@ -8,7 +8,7 @@ use super::{Inbox, NEVER_POISONED, News, Tool};
 use crate::environment::{self, Chosen, Environment};
 use crate::tools::find_tool;
 use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
-use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState};
+use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState, UncheckedTypes};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -326,6 +326,7 @@ impl Server {
     /// Stops the server and waits until it is gone and everything it said was passed on. So the next one cannot be overtaken by it.
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
+            running.health.has_ended.store(true, Relaxed);
             running.client.stop();
             let _ = running.messages.join();
             if running.health.has_answered.load(Relaxed) {
@@ -348,6 +349,8 @@ fn pass_on(
     shown: Option<&ShownNotes>,
     folder: &Path,
 ) {
+    let mut settings = HashMap::new();
+    let mut last_revision = 0;
     for mut message in messages {
         if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
             &message
@@ -366,6 +369,31 @@ fn pass_on(
             *result = Err(Failure::Stale);
         }
         match &mut message {
+            ToUi::Event(Event::Diagnostics { path, unchecked_types, .. }) => {
+                if let Some(UncheckedTypes::Unresolved { path: config, check, revision }) = unchecked_types {
+                    if *revision != last_revision {
+                        settings.clear();
+                        last_revision = *revision;
+                    }
+                    let options = settings.entry(config.clone()).or_insert_with(|| {
+                        environment::javascript_options(folder, config, &|| health.has_ended.load(Relaxed), &|event| {
+                            let _ = send.send(ToUi::Event(event));
+                        })
+                    });
+                    match options {
+                        Some((_, true)) => *unchecked_types = Some(UncheckedTypes::Disabled(config.clone())),
+                        Some((enabled, _)) => {
+                            *unchecked_types = (!*enabled && !*check).then(|| UncheckedTypes::Configure(config.clone()))
+                        }
+                        None => {}
+                    }
+                }
+                if matches!(unchecked_types, Some(UncheckedTypes::NoProject(_)))
+                    && let Some(project) = super::javascript_project(folder, path)
+                {
+                    *unchecked_types = Some(project);
+                }
+            }
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
                 health.has_ended.store(true, Relaxed);
             }

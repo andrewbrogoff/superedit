@@ -4,7 +4,8 @@
 //! document has a [`Mark`] for each of its problems, which moves along with every edit until the tool reports again. `drawing` draws
 //! the marks. What the tools said last is kept too, because a file without a tab has no marks.
 
-use crate::button::{choosable, line_id};
+use crate::backend::Asked;
+use crate::button::{button, choosable, line_id};
 use crate::documentation::Known;
 use crate::editor::Editor;
 use crate::font::with_keycaps;
@@ -19,7 +20,7 @@ use gpui::{
     App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment, ListState, Role, Stateful, Window,
     div, list, prelude::*, px, relative, rgb, transparent_black,
 };
-use protocol::{Diagnostic, Severity};
+use protocol::{Diagnostic, Request, Severity, UncheckedTypes};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 use text::{Buffer, Edit, Point};
 
@@ -122,6 +123,7 @@ impl Workspace {
         path: String,
         version: Option<u64>,
         items: Vec<Diagnostic>,
+        unchecked_types: Option<UncheckedTypes>,
         cx: &mut Context<Self>,
     ) {
         let file = self.problems.found.entry(path.clone()).or_default();
@@ -133,7 +135,12 @@ impl Workspace {
         if let Some(index) = self.position(&path, cx) {
             let editor = self.editors[index].clone();
             self.mark_problems(&editor, Some(&tool), cx);
-            editor.update(cx, |editor, _| editor.reported.insert(tool, version));
+            editor.update(cx, |editor, _| {
+                if tool == "tsc" {
+                    editor.unchecked_types = unchecked_types;
+                }
+                editor.reported.insert(tool, version);
+            });
         }
         cx.notify();
     }
@@ -250,6 +257,7 @@ impl Editor {
     pub(crate) fn forget_problems(&mut self) {
         self.marks.clear();
         self.reported.clear();
+        self.unchecked_types = None;
     }
 
     /// The problems that a caret is in or beside.
@@ -322,6 +330,60 @@ impl Workspace {
         }
     }
 
+    /// This is about the file in front, even when the list has problems in other files.
+    fn unchecked_types(&self, cx: &App) -> Option<(String, UncheckedTypes)> {
+        let editor = self.editor()?.read(cx);
+        Some((editor.document.path()?.to_owned(), editor.unchecked_types.clone()?))
+    }
+
+    fn type_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (file, reason) = self.unchecked_types(cx)?;
+        let unchecked = "JavaScript types were not checked.";
+        let text = match &reason {
+            UncheckedTypes::Create(_) | UncheckedTypes::NoProject(_) => unchecked.to_owned(),
+            UncheckedTypes::Configure(path) => {
+                format!("{unchecked} Set \"checkJs\" to true in compilerOptions in {}.", self.path_inside(path))
+            }
+            UncheckedTypes::Excluded(path) => format!(
+                "{unchecked} Include this file in {} and set \"allowJs\" and \"checkJs\" to true in compilerOptions.",
+                self.path_inside(path)
+            ),
+            UncheckedTypes::Directive => format!("{unchecked} Remove @ts-nocheck from this file to allow checks."),
+            UncheckedTypes::Disabled(path) => format!("{unchecked} Turn off noCheck in {}.", self.path_inside(path)),
+            UncheckedTypes::Unresolved { path, .. } => {
+                format!("Could not tell whether {} enables JavaScript type checks.", self.path_inside(path))
+            }
+            UncheckedTypes::Unknown => "Could not tell whether TypeScript checked JavaScript types.".into(),
+        };
+        let line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .pb_1()
+            .debug_selector(|| format!("types:{text}"))
+            .child(div().min_w_0().child(text));
+        let UncheckedTypes::Create(path) = reason else { return Some(line) };
+        let check = button("check types", "Check types…", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+            let Some(folder) = std::path::Path::new(&path).parent() else { return };
+            let question = format!("Add {}?", workspace.path_inside(&path));
+            let detail = format!(
+                "TypeScript then checks the types of the JavaScript files in {} and the folders in it. It also reports packages that \
+                 are not installed. To undo this, delete the file. This will be in it:\n\n{}",
+                folder.display(),
+                protocol::JSCONFIG.trim_end()
+            );
+            let (file, path) = (file.clone(), path.clone());
+            workspace.ask_user(&question, &detail, &["Add", "Cancel"], window, cx, move |workspace, answer, _, cx| {
+                if answer == 0 {
+                    let request = Request::CheckJavaScript { file, path: path.clone() };
+                    workspace.ask(request, Asked::CheckJavaScript { path }, cx);
+                }
+            });
+        }));
+        Some(line.child(check))
+    }
+
     pub(crate) fn render_problems(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let rows = self.problem_rows(cx);
         let (count, scroll) = (rows.len(), &self.problems.scroll);
@@ -338,7 +400,10 @@ impl Workspace {
         let line = cx.processor(move |workspace, index: usize, window, cx| {
             workspace.render_problem(index, &rows[index], window, cx).into_any_element()
         });
-        let (label, content) = if count == 0 {
+        let notice = self.type_notice(cx);
+        let (label, content) = if count == 0 && notice.is_some() {
+            ("Problems".into(), div().into_any_element())
+        } else if count == 0 {
             let answer = self.what_was_reported(cx);
             let text = div().debug_selector(|| format!("no problems:{answer}")).text_color(rgb(theme(cx).faint_text));
             (format!("Problems: {answer}"), text.px_2().child(answer).into_any_element())
@@ -362,7 +427,8 @@ impl Workspace {
             .pb_1()
             .child(content);
         let title = div().flex().gap_2().child(title).child(number.child(count.to_string()));
-        self.render_lower_panel(title, lines, window, cx)
+        let body = div().flex().flex_col().flex_1().min_h_0().children(notice).child(lines);
+        self.render_lower_panel(title, body, window, cx)
     }
 
     fn render_problem(&self, index: usize, row: &Row, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {

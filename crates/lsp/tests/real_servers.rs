@@ -884,3 +884,90 @@ fn a_rust_file_without_its_mod_line_is_a_problem() {
             .any(|item| item.code.as_deref() == Some("unlinked-file") && item.severity == protocol::Severity::Warning)
     });
 }
+
+#[test]
+fn javascript_reports_whether_types_were_checked_even_when_the_list_is_empty() {
+    use protocol::UncheckedTypes::*;
+    let file = "Math.flor(1);\n/** @type {string} */\nlet x = 1;\n";
+    let mut editor = Editor::start(JAVASCRIPT.command, &[("a.js", file)]);
+    let config = editor.folder.path("jsconfig.json");
+    let check = |editor: &mut Editor, expected, errors| {
+        let until = Instant::now() + LIMIT;
+        loop {
+            let event = editor.news.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap();
+            if let ToUi::Event(Event::Diagnostics { path, version: Some(version), items, unchecked_types, .. }) = event
+                && path == editor.folder.path("a.js")
+                && version == editor.open["a.js"].version
+            {
+                assert_eq!(unchecked_types, expected);
+                let mut codes = items.iter().filter_map(|problem| problem.code.as_deref()).collect::<Vec<_>>();
+                codes.sort();
+                assert_eq!(codes, errors);
+                return;
+            }
+        }
+    };
+    editor.open(&["a.js"]);
+    check(&mut editor, Some(NoProject(0)), vec![]);
+    editor.type_text("a.js", &format!("#!/usr/bin/env node\n/* header */\n// @ts-nocheck\n/// @ts-check\n{file}"));
+    check(&mut editor, None, vec!["2322", "2551"]);
+    editor.change_on_disk("jsconfig.json", Some(r#"{"compilerOptions":{"checkJs":false}}"#));
+    editor.type_text("a.js", file);
+    check(&mut editor, Some(Configure(config)), vec![]);
+    editor.change_on_disk("jsconfig.json", Some(r#"{"compilerOptions":{"checkJs":true}}"#));
+    editor.type_text("a.js", &format!("// @ts-nocheck\n{file}"));
+    check(&mut editor, Some(Directive), vec![]);
+    editor.type_text("a.js", file);
+    check(&mut editor, None, vec!["2322", "2551"]);
+}
+
+/// The file has a type error. So the list is empty exactly when it also says that types were not checked.
+#[test]
+fn leading_comments_count_as_typescript_reads_them() {
+    let heads = [
+        "//@ts-check\n",
+        "/// @ts-check\n",
+        "//// @ts-check\n",
+        "//\t@TS-Check why\n",
+        "// @ts-check.\n",
+        "// @ts-checked\n",
+        "// @ts-check2\n",
+        "// @@ts-check\n",
+        "// @ ts-check\n",
+        "// why @ts-check\n",
+        "/* @ts-check */\n",
+        "/*\n// @ts-check\n*/\n",
+        "/* why */ // @ts-check\n",
+        "#!/bin/node\n// @ts-check\n",
+        "#!/bin/node // @ts-check\n",
+        "#!/bin/node\r// @ts-check\r",
+        "\u{feff}\n\n  // why\u{2028}// @ts-check\n",
+        "'use strict';\n// @ts-check\n",
+        "// @ts-check\n// @ts-nocheck\n",
+        "// @ts-nocheck\n// @ts-check\n",
+        "// @ts-nocheck: why\n",
+        "",
+    ];
+    for options in [r#""checkJs":false"#, r#""checkJs":true"#, r#""checkJs":true,"noCheck":true"#] {
+        let config = format!(r#"{{"compilerOptions":{{{options}}}}}"#);
+        let mut editor = Editor::start(JAVASCRIPT.command, &[("a.js", ""), ("jsconfig.json", &config)]);
+        let path = editor.folder.path("a.js");
+        editor.open(&["a.js"]);
+        for head in heads {
+            editor.type_text("a.js", &format!("{head}Math.flor(1);\n"));
+            let newest = Some(editor.open["a.js"].version);
+            let until = Instant::now() + LIMIT;
+            let (found, unchecked) = loop {
+                match editor.news.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap() {
+                    ToUi::Event(Event::Diagnostics { path: about, version, items, unchecked_types, .. })
+                        if about == path && version == newest =>
+                    {
+                        break (items, unchecked_types);
+                    }
+                    _ => {}
+                }
+            };
+            assert_eq!(found.is_empty(), unchecked.is_some(), "{head:?} with {options}");
+        }
+    }
+}

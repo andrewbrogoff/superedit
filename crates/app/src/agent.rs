@@ -60,6 +60,7 @@ struct Backend {
 struct Report {
     items: Vec<Diagnostic>,
     incomplete: Option<String>,
+    unchecked_types: Option<protocol::UncheckedTypes>,
 }
 
 impl Drop for Backend {
@@ -301,8 +302,10 @@ impl Backend {
         let ToUi::Event(event) = message else { return };
         let here = |path: &str| self.open.as_ref().is_some_and(|(open, _)| open == path);
         match event {
-            Event::Diagnostics { tool, path, version, items } if here(&path) && version == Some(self.version) => {
-                self.reports.insert(tool, Report { items, incomplete: None });
+            Event::Diagnostics { tool, path, version, items, unchecked_types }
+                if here(&path) && version == Some(self.version) =>
+            {
+                self.reports.insert(tool, Report { items, incomplete: None, unchecked_types });
             }
             // A late push after an interrupted pull has no version. Only a recheck withdraws that partial report.
             Event::Rechecking { tool, path, version } if here(&path) && version == self.version => {
@@ -315,7 +318,7 @@ impl Backend {
                 } else {
                     "The server did not finish the check. Ask again."
                 };
-                self.reports.insert(tool, Report { items, incomplete: Some(reason.into()) });
+                self.reports.insert(tool, Report { items, incomplete: Some(reason.into()), unchecked_types: None });
             }
             Event::Tool { name, state } => {
                 let reason = match &state {
@@ -354,13 +357,21 @@ impl Backend {
             }
         }
         for &tool in language_servers(file) {
-            let Some(Report { items, incomplete }) = self.reports.get(tool) else {
+            let Some(Report { items, incomplete, unchecked_types }) = self.reports.get(tool) else {
                 writeln!(answer, "{tool} unchecked. Still loading, ask again.").unwrap();
                 continue;
             };
             if let Some(reason) = incomplete {
                 let state = if items.is_empty() { "unchecked" } else { "incomplete" };
                 writeln!(answer, "{tool} {state}. {reason}").unwrap();
+            } else if let Some(reason) = unchecked_types {
+                let note = match reason {
+                    protocol::UncheckedTypes::Unknown | protocol::UncheckedTypes::Unresolved { .. } => {
+                        "Could not confirm whether TypeScript checked JavaScript types."
+                    }
+                    _ => "JavaScript types were not checked.",
+                };
+                writeln!(answer, "{tool}: {note}").unwrap();
             } else if items.is_empty() {
                 match tool {
                     "rust-analyzer" => write!(answer, "{tool} returned an empty list. ").unwrap(),

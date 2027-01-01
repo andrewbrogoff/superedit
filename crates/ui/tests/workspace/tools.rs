@@ -114,7 +114,10 @@ fn the_status_bar_says_which_tools_are_starting() {
 
 /// A tool reports on a file that it has found nothing.
 fn finds_nothing(fake: &Fake, screen: &mut Screen, tool: &str, file: &str, version: Option<u64>) {
-    fake.say(Event::Diagnostics { tool: tool.into(), path: path(file), version, items: vec![] }, screen);
+    fake.say(
+        Event::Diagnostics { unchecked_types: None, tool: tool.into(), path: path(file), version, items: vec![] },
+        screen,
+    );
 }
 
 /// The version of the newest text that the backend knows of a file. The window counts the versions.
@@ -277,7 +280,13 @@ fn what_the_tools_said_goes_away_with_the_last_backend() {
         source: "ty".into(),
         code: None,
     };
-    let found = Event::Diagnostics { tool: "ty".into(), path: path("other.py"), version: None, items: vec![item] };
+    let found = Event::Diagnostics {
+        unchecked_types: None,
+        tool: "ty".into(),
+        path: path("other.py"),
+        version: None,
+        items: vec![item],
+    };
     fake.say(found, &mut screen);
     say(&fake, &mut screen, "ruff", ToolState::Starting);
     assert!(screen.sees("problems:1") && screen.sees("work:Loading ruff…"));
@@ -318,4 +327,94 @@ fn an_empty_list_does_not_blame_the_tools_for_a_text_that_they_never_get() {
     screen.double_click("tree:a.py");
     fake.work(&mut screen);
     says(&mut screen, "This folder is not trusted, so nothing has checked this.");
+}
+
+/// What TypeScript says about `a.js`, in which it has found nothing.
+fn say_unchecked(fake: &Fake, screen: &mut Screen, unchecked_types: Option<protocol::UncheckedTypes>) {
+    let version = newest(fake, "a.js");
+    let (tool, path) = ("tsc".into(), path("a.js"));
+    fake.say(Event::Diagnostics { tool, path, version, items: vec![], unchecked_types }, screen);
+}
+
+const CHECK: &str = "button:Check types…";
+
+#[test]
+fn checking_javascript_needs_permission_and_leaves_the_source_in_front() {
+    let (fake, mut screen) = open_file("a.js");
+    let create = || Some(protocol::UncheckedTypes::Create(path("sub/jsconfig.json")));
+    say_unchecked(&fake, &mut screen, create());
+    assert!(screen.sees("types:JavaScript types were not checked."));
+    assert!(!screen.sees("no problems:tsc reports no problems."));
+    screen.click(CHECK);
+    let (question, folder) = (path("sub/jsconfig.json"), path("sub"));
+    let question = std::path::Path::new(&question).strip_prefix(crate::fake::FOLDER).unwrap().display().to_string();
+    assert!(screen.sees(&format!("question:Add {question}?")));
+    let detail = format!(
+        "detail:TypeScript then checks the types of the JavaScript files in {folder} and the folders in it. It also reports packages \
+         that are not installed. To undo this, delete the file. This will be in it:\n\n{}",
+        protocol::JSCONFIG.trim_end()
+    );
+    assert!(screen.sees(&detail));
+    screen.click("button:Cancel");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("sub/jsconfig.json"), None);
+
+    // The same with the keyboard alone.
+    screen.press("alt-6 shift-tab").press_button().press_button();
+    fake.work(&mut screen);
+    assert_eq!(fake.read("sub/jsconfig.json").as_deref(), Some(protocol::JSCONFIG));
+    assert!(screen.sees("tab:jsconfig.json"));
+    screen.shows("one");
+    // Adding it again after it was deleted does not open it twice.
+    fake.write("sub/jsconfig.json", None);
+    fake.work(&mut screen);
+    say_unchecked(&fake, &mut screen, create());
+    screen.click(CHECK).click("button:Add");
+    fake.work(&mut screen);
+    screen.press("alt-right alt-right").shows("one");
+    // Another window can have been faster.
+    say_unchecked(&fake, &mut screen, create());
+    screen.click(CHECK).click("button:Add");
+    fake.work(&mut screen);
+    assert!(
+        screen
+            .sees(&format!("notice:{} was not created: this is not possible at the moment", path("sub/jsconfig.json")))
+    );
+}
+
+#[test]
+fn the_list_says_what_keeps_javascript_from_being_checked() {
+    use protocol::UncheckedTypes::*;
+    let (fake, mut screen) = open_file("a.js");
+    let config = || path("tsconfig.json");
+    let unresolved = Unresolved { path: config(), check: false, revision: 0 };
+    for (reason, advice) in [
+        (NoProject(0), ""),
+        (Configure(config()), " Set \"checkJs\" to true in compilerOptions in tsconfig.json."),
+        (
+            Excluded(config()),
+            " Include this file in tsconfig.json and set \"allowJs\" and \"checkJs\" to true in compilerOptions.",
+        ),
+        (Disabled(config()), " Turn off noCheck in tsconfig.json."),
+        (Directive, " Remove @ts-nocheck from this file to allow checks."),
+    ] {
+        say_unchecked(&fake, &mut screen, Some(reason));
+        assert!(screen.sees(&format!("types:JavaScript types were not checked.{advice}")), "{advice}");
+        assert!(!screen.sees(CHECK), "{advice}");
+    }
+    // The line stays while the user types, or the list would jump with each letter.
+    screen.press("escape").type_text("x");
+    assert!(screen.sees("types:JavaScript types were not checked. Remove @ts-nocheck from this file to allow checks."));
+    say_unchecked(&fake, &mut screen, Some(unresolved));
+    assert!(screen.sees("types:Could not tell whether tsconfig.json enables JavaScript type checks."));
+    say_unchecked(&fake, &mut screen, Some(Unknown));
+    assert!(screen.sees("types:Could not tell whether TypeScript checked JavaScript types."));
+    say_unchecked(&fake, &mut screen, None);
+    says(&mut screen, "tsc reports no problems.");
+    // Nobody knows any more what the last server knew.
+    say_unchecked(&fake, &mut screen, Some(Directive));
+    fake.end(&mut screen);
+    assert!(
+        !screen.sees("types:JavaScript types were not checked. Remove @ts-nocheck from this file to allow checks.")
+    );
 }

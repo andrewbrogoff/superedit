@@ -225,7 +225,7 @@ impl Editor {
     fn wait_for_problems(&mut self, name: &str, some: bool) {
         let (wanted, server, newest) = (self.path(name), self.server, self.texts[name].0);
         self.interface.wait_for(|event| {
-            matches!(event, Event::Diagnostics { tool, path, version, items }
+            matches!(event, Event::Diagnostics { tool, path, version, items, .. }
                 if tool == server && *version == Some(newest) && address(path) == address(&wanted) && !items.is_empty() == some)
         });
     }
@@ -253,4 +253,53 @@ impl Drop for Editor {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(self.folder.parent().unwrap());
     }
+}
+
+#[test]
+fn javascript_reports_type_errors_as_soon_as_the_user_adds_the_configuration() {
+    use protocol::UncheckedTypes::*;
+    let project = Project { files: &[("app/src/main.js", "Math.flor(1);")], ..project::JAVASCRIPT };
+    let mut editor = Editor::open_as("javascript configuration", &project, |_| {});
+    let file = editor.path("app/src/main.js");
+    let config = editor.path("app/jsconfig.json");
+    editor.sync("app/src/main.js", "Math.flor(1);");
+    let wait = |editor: &mut Editor, expected: Option<protocol::UncheckedTypes>| {
+        editor.interface.wait_for(|event| {
+            matches!(event, Event::Diagnostics { path, version: Some(1), items, unchecked_types, .. }
+                if address(path) == address(&file) && *unchecked_types == expected &&
+                items.iter().any(|item| item.code.as_deref() == Some("2551")) == expected.is_none())
+        });
+    };
+    let first = editor.path("jsconfig.json");
+    wait(&mut editor, Some(Create(first)));
+    fs::write(editor.path("app/package.json"), "{}").unwrap();
+    wait(&mut editor, Some(Create(config.clone())));
+    let add = Request::CheckJavaScript { file: file.clone(), path: config.clone() };
+    assert_eq!(editor.interface.ask(add), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(&config).unwrap(), protocol::JSCONFIG);
+    wait(&mut editor, None);
+    fs::write(&config, r#"{"compilerOptions":{"checkJs":false}}"#).unwrap();
+    wait(&mut editor, Some(Configure(config.clone())));
+    fs::write(&config, "{ // Use the shared settings\n \"extends\": \"../base.json\", }").unwrap();
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true}}"#).unwrap();
+    wait(&mut editor, None);
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true,"noCheck":true}}"#).unwrap();
+    wait(&mut editor, Some(Disabled(config.clone())));
+    fs::write(&config, r#"{"extends":"../base.json"}"#).unwrap();
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true}}"#).unwrap();
+    wait(&mut editor, None);
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":false}}"#).unwrap();
+    wait(&mut editor, Some(Configure(config.clone())));
+    // Deleting the file undoes it all.
+    fs::remove_file(&config).unwrap();
+    wait(&mut editor, Some(Create(config.clone())));
+    // A comment in the file itself counts too.
+    fs::write(&config, r#"{"extends":"../base.json"}"#).unwrap();
+    wait(&mut editor, Some(Configure(config)));
+    editor.sync("app/src/main.js", "// @ts-check\nMath.flor(1);");
+    editor.interface.wait_for(|event| {
+        matches!(event, Event::Diagnostics { version: Some(2), items, unchecked_types: None, .. }
+            if items.iter().any(|item| item.code.as_deref() == Some("2551")))
+    });
+    editor.end();
 }

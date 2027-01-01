@@ -320,7 +320,7 @@ mod unix {
             File::create_new(&temporary).unwrap().write_all(b"replacement").unwrap();
         };
         let content = OnFirstRead { before: Some(replace), content: b"restored" };
-        let error = backend::create_whole(&root, &target, content, false).unwrap_err();
+        let error = backend::create_whole(&root, &target, content, backend::Rights::Private).unwrap_err();
         assert!(error.to_string().contains("temporary file was replaced"), "{error}");
         assert!(!target.exists());
         assert_eq!(fs::read(&temporary).unwrap(), b"replacement");
@@ -1014,4 +1014,92 @@ fn a_relative_link_can_change_its_name_but_not_its_folder() {
     }
     assert!(is_failure_about(&backend.ask(move_folder("sub/gone")), "cannot be checked"));
     assert_eq!(backend.ask(move_folder("sub/target")), Ok(Response::Done));
+}
+
+#[test]
+fn javascript_settings_need_trust_and_a_new_file_in_the_confirmed_folder() {
+    let root = empty_folder("javascript-settings");
+    let (mut backend, end) = Interface::with_backend();
+    let file = root.join("sub/src/a.js");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "").unwrap();
+    let add = |path: &str| Request::CheckJavaScript { file: text_of(&file), path: text_of(&root.join(path)) };
+    let is_refused = |answer| is_failure_about(&answer, "the project files have changed");
+    backend.open(&root, false);
+    assert_eq!(backend.ask(add("jsconfig.json")), Err(Failure::Untrusted));
+    assert!(!root.join("jsconfig.json").exists());
+    backend.open(&root, true);
+    assert!(is_refused(backend.ask(add("sub/jsconfig.json"))));
+    assert_eq!(backend.ask(add("jsconfig.json")), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(root.join("jsconfig.json")).unwrap(), protocol::JSCONFIG);
+    #[cfg(unix)]
+    {
+        // Others who work in the project can read it like the rest.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode(&root.join("jsconfig.json")), mode(&file));
+    }
+    fs::write(root.join("jsconfig.json"), "mine").unwrap();
+    assert!(is_refused(backend.ask(add("jsconfig.json"))));
+    // It also covers this package, so a file of its own would take the package away from it.
+    fs::write(root.join("sub/package.json"), "{}").unwrap();
+    assert!(is_refused(backend.ask(add("sub/jsconfig.json"))));
+    assert_eq!(fs::read_to_string(root.join("jsconfig.json")).unwrap(), "mine");
+    fs::remove_file(root.join("jsconfig.json")).unwrap();
+    assert!(is_refused(backend.ask(add("jsconfig.json"))));
+    // The same goes for a tsconfig.json, but beside it there is room.
+    fs::write(root.join("tsconfig.json"), "{}").unwrap();
+    assert!(is_refused(backend.ask(add("sub/jsconfig.json"))));
+    assert_eq!(backend.ask(add("jsconfig.json")), Ok(Response::Done));
+    fs::remove_file(root.join("jsconfig.json")).unwrap();
+    fs::rename(root.join("tsconfig.json"), root.join("sub/tsconfig.json")).unwrap();
+    assert_eq!(backend.ask(add("sub/jsconfig.json")), Ok(Response::Done));
+    fs::remove_file(root.join("sub/jsconfig.json")).unwrap();
+    fs::remove_file(root.join("sub/tsconfig.json")).unwrap();
+    // Without them each package gets its own.
+    fs::write(root.join("package.json"), "{}").unwrap();
+    assert!(is_refused(backend.ask(add("jsconfig.json"))));
+    assert_eq!(backend.ask(add("sub/jsconfig.json")), Ok(Response::Done));
+    assert!(!root.join("jsconfig.json").exists());
+
+    // Nothing of ours goes into a package, outside the folder, or below a project file outside the folder.
+    fs::remove_file(root.join("sub/jsconfig.json")).unwrap();
+    let ask = |file: &Path, path: &Path| Request::CheckJavaScript { file: text_of(file), path: text_of(path) };
+    let package = root.join("node_modules/p");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("package.json"), "{}").unwrap();
+    assert!(is_refused(backend.ask(ask(&package.join("a.js"), &package.join("jsconfig.json")))));
+    fs::write(root.join("tsconfig.json"), "{}").unwrap();
+    backend.open(&root.join("sub"), true);
+    assert!(is_refused(backend.ask(ask(&root.join("b.js"), &root.join("jsconfig.json")))));
+    assert!(is_refused(backend.ask(add("sub/jsconfig.json"))));
+    assert!(is_refused(backend.ask(add("jsconfig.json"))));
+    // A package.json out there has no say.
+    fs::remove_file(root.join("tsconfig.json")).unwrap();
+    fs::remove_file(root.join("sub/package.json")).unwrap();
+    assert_eq!(backend.ask(add("sub/jsconfig.json")), Ok(Response::Done));
+    backend.end(end);
+}
+
+#[cfg(unix)]
+#[test]
+fn javascript_settings_are_not_written_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let root = empty_folder("javascript-settings-links");
+    let (inside, outside) = (root.join("open"), root.join("outside"));
+    fs::create_dir_all(&inside).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("package.json"), "{}").unwrap();
+    let (mut backend, end) = Interface::with_backend();
+    backend.open(&inside, true);
+    let add = |file: &str, path: &str| Request::CheckJavaScript {
+        file: text_of(&inside.join(file)),
+        path: text_of(&inside.join(path)),
+    };
+    symlink(&outside, inside.join("linked")).unwrap();
+    assert!(backend.ask(add("linked/a.js", "linked/jsconfig.json")).is_err());
+    symlink(outside.join("new.json"), inside.join("jsconfig.json")).unwrap();
+    assert!(backend.ask(add("a.js", "jsconfig.json")).is_err());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    backend.end(end);
 }
