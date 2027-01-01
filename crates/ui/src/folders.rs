@@ -245,15 +245,14 @@ impl Workspace {
                 false => Ok(folder),
             }
         });
-        cx.spawn_in(window, async move |workspace, cx| {
+        self.looking_at = cx.spawn_in(window, async move |workspace, cx| {
             let found = found.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| match found {
                 _ if acts.is_some_and(|acts| acts != workspace.acts) => {} // It took its time, and the user has gone on.
                 Ok(folder) => workspace.take_found(folder, aside, window, cx),
                 Err(problem) => workspace.tell(problem, cx),
             });
-        })
-        .detach();
+        });
     }
 
     /// The same, for a folder that is there. The open one stays as it is.

@@ -513,6 +513,22 @@ fn the_list_keeps_the_keyboard_while_the_folder_behind_it_opens() {
     assert!(!screen.sees(TRUST) && screen.sees("button:Trust…"));
 }
 
+/// A folder in the network can answer after one that was chosen later. Here it is left to chance which of two answers first.
+#[test]
+fn the_folder_that_was_chosen_last_opens_whichever_answers_first() {
+    let [first, second] = copies(["first", "second"]);
+    for _ in 0..30 {
+        let fake = Fake::with_files(&[]);
+        let mut screen = Screen::empty(fake.connect(), &empty_folder("folders"));
+        screen.click("button:Open folder").click("button:Open folder");
+        for folder in [&first, &second] {
+            screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+        }
+        screen.wait_until_sees("folder:second", true);
+        assert!(screen.wait(6000).sees("folder:second") && fake.state().starts == 1);
+    }
+}
+
 /// Two windows with one folder would not see each other's unsaved text.
 #[test]
 fn a_folder_that_another_window_has_comes_to_the_front_there() {

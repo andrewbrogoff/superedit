@@ -146,6 +146,8 @@ pub struct Workspace {
     pub(crate) next_folder: Option<String>,
     /// The folders in the list of those that were opened lately.
     pub(crate) recent: Vec<Recent>,
+    /// Looks at the folder that the user chose last. A new choice takes its place, so an older one that answers late changes nothing.
+    pub(crate) looking_at: Task<()>,
     /// Hears of every key, and of the end of this view. One that has left its folder for another one hears no more: see `folders.rs`.
     pub(crate) hears: Vec<Subscription>,
 }
@@ -271,6 +273,7 @@ impl Workspace {
             accepting: std::sync::Arc::new(()),
             next_folder: None,
             recent: Vec::new(),
+            looking_at: Task::ready(()),
             hears: vec![keys, end],
         }
     }
