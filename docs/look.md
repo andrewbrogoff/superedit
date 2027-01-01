@@ -74,7 +74,7 @@ From top to bottom:
   oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
   the mouse rests on it.
   Below that, the foot names each file and folder that the user has left out, with "Take in again" beside it, and has "Leave out…" for the file in
-  front and "Clear history…". "Leave out…" asks first, for the file or for its folder, each alone or together with clearing, because what was
+  front and "Clear history…". "Leave out…" asks first, and offers clearing with it, because what was
   recorded before stays, also a secret in it. From then on nothing new of it is recorded, as long as it and its folders keep their names.
   A link is refused, and a line names the file to leave out instead.
   "Clear history…" asks too, with "Cancel" first because it cannot be taken back: all earlier versions and deleted files of the folder go, in every

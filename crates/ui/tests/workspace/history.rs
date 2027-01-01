@@ -875,8 +875,6 @@ fn a_file_is_left_out_after_a_question_that_offers_to_clear_and_taken_in_again()
     screen.click("button:Leave out…");
     let (only, both) = ("button:Leave out", "button:Leave out and clear history");
     sees(&mut screen, &["question:Leave a.rs out of the local history?", LEAVING_OUT, only, both]);
-    // Its folder is the open one. Without that, nothing would be recorded.
-    sees_none(&mut screen, &["button:Leave out its folder"]);
     screen.click("button:Cancel");
     settle(&fake, &mut screen);
     assert_eq!(changes(&fake), []);
@@ -926,7 +924,6 @@ fn a_row_of_the_tree_is_left_out_with_the_mouse_or_a_key_and_lines_say_how_it_we
     screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
     screen.click("command:Leave out of the history…");
     sees(&mut screen, &[&format!("question:Leave {er} out of the local history?"), LEAVING_OUT]);
-    sees_none(&mut screen, &["button:Leave out its folder"]);
     screen.press_button();
     // The panel is not there to say it.
     let work = format!("work:Leaving out {er}…");
@@ -971,8 +968,16 @@ fn a_row_of_the_tree_is_left_out_with_the_mouse_or_a_key_and_lines_say_how_it_we
     settle(&fake, &mut screen);
     sees_none(&mut screen, &[&done]);
 
-    // The line also goes if another window has taken it in again, but not before.
+    // The line also goes if another window has taken it in again, but not before, and without the panel too.
     screen.press("alt-1").click("tree:er").press("ctrl-shift-h").press_button();
+    settle(&fake, &mut screen);
+    record(&fake, &mut screen);
+    sees(&mut screen, &[&done, "tree"]);
+    fake.state().left_out.clear();
+    record(&fake, &mut screen);
+    sees(&mut screen, &["tree"]);
+    sees_none(&mut screen, &[&done]);
+    screen.click("tree:er").press("ctrl-shift-h").press_button();
     settle(&fake, &mut screen);
     screen.press("alt-9");
     settle(&fake, &mut screen);
@@ -1007,7 +1012,7 @@ fn the_line_about_no_room_leads_to_the_panel_where_room_is_made() {
 }
 
 #[test]
-fn the_folder_of_a_file_can_be_left_out() {
+fn a_file_is_left_out_once_by_itself_or_with_its_folder() {
     let fake = Fake::with_files(&[("deep/a.rs", "a")]);
     let mut screen = fake.open(&empty_folder("history"));
     screen.double_click("tree:deep");
@@ -1016,14 +1021,20 @@ fn the_folder_of_a_file_can_be_left_out() {
     fake.work(&mut screen);
     screen.press("alt-9");
     let clear = |name| HistoryRequest::Clear { leaving_out: Some(path(name)) };
+    let (only, both) = ("Leave out", "Leave out and clear history");
     let answers = [
-        ("Leave out", leave("deep/a.rs", true)),
-        ("Leave out and clear history", clear("deep/a.rs")),
-        ("Leave out its folder", leave("deep", true)),
-        ("Leave out its folder and clear history", clear("deep")),
+        ("deep/a.rs", only, leave("deep/a.rs", true)),
+        ("deep/a.rs", both, clear("deep/a.rs")),
+        ("deep", only, leave("deep", true)),
+        ("deep", both, clear("deep")),
     ];
-    for (answer, request) in answers {
-        screen.click("button:Leave out…").click(&format!("button:{answer}"));
+    for (name, answer, request) in answers {
+        if name == "deep" {
+            screen.press("alt-1").click("tree:deep").press("ctrl-shift-h").click(&format!("button:{answer}"));
+            screen.press("alt-9");
+        } else {
+            screen.click("button:Leave out…").click(&format!("button:{answer}"));
+        }
         settle(&fake, &mut screen);
         assert_eq!(changes(&fake).last(), Some(&request));
         // Once is enough.

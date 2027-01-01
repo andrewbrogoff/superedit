@@ -23,7 +23,7 @@ use gpui::{
 };
 use protocol::{Failure, HistoryRequest, Request, Response, Version};
 use std::time::{Duration, SystemTime};
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{mem, ops::Range, path::Path, sync::Arc};
 use text::{Edit, Group};
 
 /// After this long without an answer, the panel says that it waits. The first recording of a large folder can take a minute.
@@ -257,6 +257,11 @@ impl Workspace {
     /// recorded. This is called before each drawing, and it waits for the answer to the question before.
     pub(crate) fn keep_history_fresh(&mut self, cx: &mut Context<Self>) {
         if !self.history.is_shown {
+            // Only the line about what is left out is on the screen then. A list that is on its way goes first.
+            let is_told = self.history.told.as_ref().is_some_and(|(told, _)| self.messages.contains(told));
+            if is_told && !self.history.is_asking && mem::take(&mut self.history.is_outdated) {
+                self.history.asking = cx.spawn(async |workspace, cx| ask_what_is_kept(&workspace, cx).await);
+            }
             return;
         }
         let front = if self.history.of_deleted {
@@ -292,17 +297,22 @@ impl Workspace {
                     list(&workspace, path, is_same_file, cx).await;
                 }
                 // The foot says it also if there is no list, such as of a folder that is too large to be recorded.
-                let answer = ask(&workspace, HistoryRequest::Kept, cx).await;
-                let _ = workspace.update(cx, |workspace, cx| {
-                    if let Ok(Response::Kept { bytes, left_out }) = answer {
-                        (workspace.history.bytes, workspace.history.left_out) = (Some(bytes), left_out);
-                        workspace.withdraw_if_untrue();
-                        cx.notify();
-                    }
-                });
+                ask_what_is_kept(&workspace, cx).await;
             })
         };
     }
+}
+
+/// Asks how much room the history takes and what is left out.
+async fn ask_what_is_kept(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) {
+    let answer = ask(workspace, HistoryRequest::Kept, cx).await;
+    let _ = workspace.update(cx, |workspace, cx| {
+        if let Ok(Response::Kept { bytes, left_out }) = answer {
+            (workspace.history.bytes, workspace.history.left_out) = (Some(bytes), left_out);
+            workspace.withdraw_if_untrue();
+            cx.notify();
+        }
+    });
 }
 
 /// Asks for the versions of a file that differ from the text of its document, or without a file for those that are gone, and has
@@ -564,36 +574,24 @@ impl Workspace {
         let path = path.to_owned();
         match self.why_history_is_off() {
             Some(reason) => self.tell(reason, cx),
-            None => self.ask_to_leave_out(path, None, window, cx),
+            None => self.ask_to_leave_out(path, window, cx),
         }
     }
 
-    /// Asks whether a file or folder is left out from now on, or all of its `folder`. The past still holds its text, so each
-    /// answer also comes with clearing.
-    fn ask_to_leave_out(&mut self, path: String, folder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks whether a file or folder is left out from now on. The past still holds its text, so this is also offered with clearing.
+    fn ask_to_leave_out(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let question = format!("Leave {} out of the local history?", self.path_inside(&path));
         let detail = "What was recorded before stays, also a secret in it. Only clearing the history removes that: it \
             deletes all earlier versions and deleted files of the open folder, and cannot be taken back.\nNothing new of \
             it is recorded from now on, as long as it and its folders keep their names.";
-        let mut answers = vec!["Leave out", "Leave out and clear history"];
-        if folder.is_some() {
-            answers.extend(["Leave out its folder", "Leave out its folder and clear history"]);
-        }
-        answers.push("Cancel");
-        let count = answers.len() - 1;
-        self.ask_user(&question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
-            if answer < count {
-                let path = folder.filter(|_| answer >= 2).unwrap_or(path);
-                workspace.change_history(
-                    if answer % 2 == 0 {
-                        HistoryRequest::LeaveOut { path, leave: true }
-                    } else {
-                        HistoryRequest::Clear { leaving_out: Some(path) }
-                    },
-                    window,
-                    cx,
-                );
-            }
+        let answers = ["Leave out", "Leave out and clear history", "Cancel"];
+        self.ask_user(&question, detail, &answers, window, cx, |workspace, answer, window, cx| {
+            let request = match answer {
+                0 => HistoryRequest::LeaveOut { path, leave: true },
+                1 => HistoryRequest::Clear { leaving_out: Some(path) },
+                _ => return,
+            };
+            workspace.change_history(request, window, cx);
         });
     }
 
@@ -645,7 +643,7 @@ impl Workspace {
                     Err(failure) => workspace.tell(format!("{refusal}{}", explain(failure)), cx),
                     Ok(_) => {
                         // One line says it, however much is left out, and none once it can be untrue.
-                        let before = std::mem::replace(&mut history.told, told.clone());
+                        let before = mem::replace(&mut history.told, told.clone());
                         workspace.messages.retain(|message| before.as_ref().is_none_or(|(told, _)| told != message));
                         told.into_iter().for_each(|(told, _)| workspace.tell(told, cx));
                         // It shows a text that is deleted now, and could put it back.
@@ -788,11 +786,7 @@ impl Workspace {
             };
             let leave_out = file.filter(can_go).map(|path| {
                 button("leave out", "Leave out…", cx).on_click(cx.listener(move |workspace, _, window, cx| {
-                    // The open folder itself cannot be left out: then nothing would be recorded.
-                    let root = Path::new(&workspace.tree.root);
-                    let folder = Path::new(&path).parent().filter(|folder| *folder != root);
-                    let folder = folder.map(|folder| folder.display().to_string());
-                    workspace.ask_to_leave_out(path.clone(), folder, window, cx);
+                    workspace.ask_to_leave_out(path.clone(), window, cx);
                 }))
             });
             let clear = button("clear history", "Clear history…", cx)

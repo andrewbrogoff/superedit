@@ -326,11 +326,11 @@ impl History {
         let file = self.store.with_extension("left-out");
         let list = match fs::read(&file) {
             Err(error) if is_gone(&error) => return Ok(Vec::new()),
-            list => list.map_err(failed)?,
+            list => list.and_then(|list| Ok(serde_json::from_slice(&list)?)),
         };
-        serde_json::from_slice(&list).map_err(|error| {
+        list.map_err(|error| {
             let file = file.display();
-            failed(format!("the list of what you have left out is damaged. Repair or delete {file} ({error})"))
+            failed(format!("the list of what you have left out cannot be read. Repair or delete {file} ({error})"))
         })
     }
 
@@ -339,9 +339,9 @@ impl History {
     /// another name it is recorded again. A link is refused, because what it leads to would still be recorded.
     pub fn leave_out(&self, path: &str, leave: bool) -> Result<(), Failure> {
         self.check_place()?;
-        let Ok(inside) = protocol::tree_path(&self.opened.root, Path::new(path)) else {
+        if protocol::tree_path(&self.opened.root, Path::new(path)).is_err() {
             return Err(Failure::Unsupported("it is not in the open folder".into()));
-        };
+        }
         if leave && self.is_behind_a_link(path) {
             let reason = match real_path(Path::new(path)) {
                 Ok(target) => match target.strip_prefix(&self.real.root) {
@@ -356,8 +356,7 @@ impl History {
         }
         // Two windows of one folder take turns, so that neither loses what the other has left out.
         let _lock = self.take_turns()?;
-        // One name for each file: a language server can send `keys/./secret`.
-        let name = inside.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let name = self.name(path);
         let mut left_out = self.names_left_out()?;
         left_out.retain(|known| folded(known) != folded(&name));
         if leave {
@@ -384,11 +383,10 @@ impl History {
         // Out of the way in one step: half a store would fail in every later recording. If this is interrupted, the next lock
         // deletes the rest.
         let cleared = self.store.with_extension("cleared");
-        match fs::rename(&self.store, &cleared) {
-            Err(error) if is_gone(&error) => return Ok(()),
-            renamed => renamed.map_err(failed)?,
+        // Without a store, the rest of an interrupted clearing can still be there.
+        for done in [fs::rename(&self.store, &cleared), fs::remove_dir_all(&cleared)] {
+            done.or_else(|error| if is_gone(&error) { Ok(()) } else { Err(failed(error)) })?;
         }
-        fs::remove_dir_all(cleared).map_err(failed)?;
         // The old text is gone, which is what was asked for. If the new store cannot be made now, the next lock makes it.
         let _ = self.start();
         Ok(())
@@ -658,9 +656,10 @@ impl History {
         Version { at: change.at.into(), time: change.time, path: self.opened.full_path(change.name) }
     }
 
-    /// The name of a file in Git, from its full path.
+    /// The name of a file in Git, from its full path. Each file has one: a language server can send `keys/./secret`.
     fn name(&self, path: &str) -> String {
-        self.opened.inside(path).to_string().replace(MAIN_SEPARATOR, "/")
+        let path: PathBuf = Path::new(path).components().collect();
+        self.opened.inside(&path.to_string_lossy()).to_string().replace(MAIN_SEPARATOR, "/")
     }
 
     /// Runs Git on our repository.

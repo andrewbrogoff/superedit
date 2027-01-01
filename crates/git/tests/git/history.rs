@@ -1566,6 +1566,30 @@ fn a_clearing_that_was_interrupted_is_finished_and_two_windows_agree() {
     });
 }
 
+/// The user must not take a secret for gone while it is still there.
+#[cfg(unix)]
+#[test]
+fn clearing_fails_as_long_as_the_rest_of_an_interrupted_one_cannot_be_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "secret\n");
+        sandbox.record();
+        let history = sandbox.history();
+        let (store, cleared) = (sandbox.store(), sandbox.store().with_extension("cleared"));
+        fs::rename(&store, &cleared).unwrap();
+        let allow = |rights| fs::set_permissions(&cleared, fs::Permissions::from_mode(rights)).unwrap();
+        allow(0o500);
+        // Root may delete it all the same.
+        if fs::write(cleared.join("new"), "").is_err() {
+            let refused = history.clear();
+            allow(0o700); // First, or a failure here would leave a folder that no later run can delete.
+            assert!(matches!(refused, Err(Failure::Failed(_))));
+        }
+        history.clear().unwrap();
+        assert!(!cleared.exists());
+    });
+}
+
 /// If nobody can tell what is left out, a secret could be in any file.
 #[test]
 fn nothing_is_recorded_while_the_list_of_what_is_left_out_cannot_be_read() {
@@ -1574,7 +1598,9 @@ fn nothing_is_recorded_while_the_list_of_what_is_left_out_cannot_be_read() {
         let history = sandbox.history();
         let list = sandbox.store().with_extension("left-out");
         let is_refused = || {
-            assert!(matches!(history.record(), Err(Failure::Failed(_))));
+            // The user hears which file to repair.
+            let names_it = |failure| matches!(failure, Failure::Failed(why) if why.contains(list.to_str().unwrap()));
+            assert!(names_it(history.record().unwrap_err()));
             assert!(history.leave_out(&sandbox.path("b"), true).is_err() && history.left_out().is_err());
         };
         fs::create_dir(&list).unwrap();
@@ -1636,6 +1662,8 @@ fn every_spelling_of_a_path_leaves_out_the_same_file() {
         history.leave_out(&sandbox.path(two), true).unwrap();
         history.record().unwrap();
         assert_eq!(sandbox.recorded(), ["a"]);
+        let why = history.why_not(&format!("{}/keys/./secret", sandbox.root.display()));
+        assert_eq!(why.as_deref(), Some("This file is left out, so nothing new of it is recorded."));
         history.leave_out(&format!("{}/keys//secret", sandbox.root.display()), false).unwrap();
         history.leave_out(&sandbox.path(one), false).unwrap();
         assert_eq!(history.left_out().unwrap(), [""; 0]);
