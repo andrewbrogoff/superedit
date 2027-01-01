@@ -24,6 +24,7 @@ semver = "1"
 protocol.workspace = true
 serde_json.workspace = true
 text.workspace = true
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true

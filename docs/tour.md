@@ -334,7 +334,7 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 2. Both call `ask_about`. It shows the problems at once and asks the language server about the name, with the question `Hover`. `Asking` holds what is still to come.
 3. [`answer::read`](../crates/lsp/src/answer.rs) makes one text of the several forms that the answer can have. Two of the servers send Markdown, which `needs_markdown` names, and
    the others plain text. Plain text keeps even long lines of dashes, since the server does not say who wrote them.
-   `without_markup` keeps escapes and entities literal inside code, even across lines of a paragraph. It counts indentation
+   `without_markup` pairs runs of backticks within each paragraph and keeps escapes and entities literal inside code. It counts indentation
    after quote and list markers. Only a file link immediately after the label's closing bracket loses its address.
    While the server still loads the project, no answer means that it does not know yet.
 4. `show_known` takes the problems anew and puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
@@ -753,11 +753,11 @@ The tests take the place of a debugged program, in the window and in the backend
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
    summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
-   For a selection, [`cargo_selection`](../crates/backend/src/test_run.rs) checks target and test names and builds the exact filters. The window keeps the chosen tests’ Cargo features from rust-analyzer for the run and any reruns. Only then may libtest report filtered tests. `selected` checks the whole
+   For a selection, [`cargo_selection`](../crates/backend/src/test_run.rs) checks target and test names and builds the exact filters. The window keeps the chosen tests’ Cargo features from rust-analyzer for the run and any reruns. With features, Cargo selects that package alone. The root manifest tells which features need a package prefix with resolver 1. Only then may libtest report filtered tests. `selected` checks the whole
    exit status before keeping the chosen target's results and `test_run` tells how many of the requested names went missing.
    “All of it” for a harness that gave no names reruns the target. For a partial group with names, the window sends just those names.
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
-   checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
+   checks the configured command’s version. Node 21 and later expand patterns, so only those versions get escaped file names. When two active files could have registered a test, rerunning it repeats the original selection. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
    the parents' names before each test. When the name needs shortening, the reporter keeps every parent whose full name fits in
    1000 UTF-16 units. `around` gives their ends in bytes, because a name can contain ` > ` itself. If the reporter replaces an

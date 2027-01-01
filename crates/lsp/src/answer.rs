@@ -276,8 +276,8 @@ fn documentation(answer: Value) -> Result<Response, Refusal> {
 fn without_markup(markdown: &str) -> String {
     let mut lines = vec![];
     let mut fence = None; // The signs that began the code.
-    // Within a paragraph this holds the open backticks, or an empty string for ordinary prose.
-    let mut paragraph = None;
+    // A closing run of backticks may still come on the next line of this paragraph.
+    let mut paragraph = Vec::new();
     // Each item's depth and indentation within its quote. The quote marker can move from line to line.
     let mut lists: Vec<(usize, usize)> = Vec::new();
     let mut quote_depth = 0;
@@ -290,7 +290,7 @@ fn without_markup(markdown: &str) -> String {
         let (mut depth, mut is_code);
         let mut check_rule = true;
         let separate = loop {
-            let keep = in_list.is_empty() || fence.is_some() && quotes == quote_depth;
+            let keep = in_list.is_empty();
             let offset = indent - margin;
             let limit = (quotes, if keep { usize::MAX } else { offset });
             depth = lists.partition_point(|&item| item <= limit);
@@ -299,14 +299,18 @@ fn without_markup(markdown: &str) -> String {
                 _ => 0,
             };
             is_code = offset >= start + 4;
+            let left_item = lists.get(depth).is_some_and(|&(level, _)| level == quotes);
+            if left_item {
+                fence = None;
+            }
             // A quote takes its own > and at most one column after it. Inside fenced code any extra > is literal.
             if !is_code
                 && let Some(rest) = in_list.strip_prefix('>')
                 && (fence.is_none() || quotes < quote_depth)
             {
                 // A quote outside the previous list item starts a new block even at the same depth.
-                if quotes == quote_depth || lists.get(depth).is_some_and(|&(level, _)| level == quotes) {
-                    paragraph = None;
+                if quotes == quote_depth || left_item {
+                    finish_paragraph(&mut paragraph, &mut lines);
                     fence = None;
                     lists.truncate(depth);
                 }
@@ -326,7 +330,7 @@ fn without_markup(markdown: &str) -> String {
             if fence.is_some() || is_code {
                 break false;
             }
-            let interrupts = paragraph.is_some() && depth == lists.len() && quotes == quote_depth;
+            let interrupts = !paragraph.is_empty() && depth == lists.len() && quotes == quote_depth;
             if check_rule && is_divider(in_list, interrupts) {
                 break true;
             }
@@ -336,7 +340,7 @@ fn without_markup(markdown: &str) -> String {
                 break false;
             }
             lists.truncate(depth);
-            paragraph = None;
+            finish_paragraph(&mut paragraph, &mut lines);
             let end = indent + width;
             if rest.is_empty() {
                 // A blank line ends an item that has no text yet.
@@ -368,7 +372,7 @@ fn without_markup(markdown: &str) -> String {
                 true
             }
             // Indentation alone cannot interrupt an existing paragraph.
-            _ if is_code && paragraph.is_some() => text.is_empty(),
+            _ if is_code && !paragraph.is_empty() => text.is_empty(),
             _ if fence.is_some() || is_code => {
                 quote_depth = quotes;
                 lists.truncate(depth);
@@ -383,22 +387,24 @@ fn without_markup(markdown: &str) -> String {
             _ => text.is_empty() || text.len() >= 3 && text.trim_start_matches('-').is_empty(),
         };
         let standalone = !is_code && (separate || is_heading(in_list));
-        if paragraph.is_none() || is_empty || standalone {
+        if paragraph.is_empty() || is_empty || standalone {
             quote_depth = quotes;
             lists.truncate(depth);
         }
         if is_empty {
-            paragraph = None;
+            finish_paragraph(&mut paragraph, &mut lines);
             if lines.last().is_some_and(|last| !last.is_empty()) {
                 lines.push(String::new());
             }
         } else if standalone {
-            paragraph = None;
-            lines.push(without_escapes(line, &mut ""));
+            finish_paragraph(&mut paragraph, &mut lines);
+            paragraph.push(line);
+            finish_paragraph(&mut paragraph, &mut lines);
         } else {
-            lines.push(without_escapes(line, paragraph.get_or_insert("")));
+            paragraph.push(line);
         }
     }
+    finish_paragraph(&mut paragraph, &mut lines);
     lines.join("\n")
 }
 
@@ -438,8 +444,46 @@ fn is_list_marker(marker: &str, interrupts: bool) -> bool {
         })
 }
 
+/// Remember the last run of each width so unmatched backticks never require rescanning the paragraph.
+fn finish_paragraph(paragraph: &mut Vec<&str>, lines: &mut Vec<String>) {
+    use std::cmp::Reverse;
+    let mut last = BTreeMap::new();
+    for (number, &line) in paragraph.iter().enumerate() {
+        let mut rest = line;
+        while let Some(start) = rest.find('`') {
+            let run = &rest[start..];
+            rest = run.trim_start_matches('`');
+            last.insert(run.len() - rest.len(), (number, Reverse(rest.len())));
+        }
+    }
+    let mut code = "";
+    for (number, line) in paragraph.drain(..).enumerate() {
+        let closes = |width, remaining| last.get(&width) > Some(&(number, Reverse(remaining)));
+        lines.push(without_escapes(line, &mut code, closes));
+    }
+}
+
+/// Stop at the next label so unfinished links cannot make each other scan the same address repeatedly.
+fn destination(line: &str) -> Option<usize> {
+    let mut depth = 0;
+    let mut chars = line.char_indices();
+    while let Some((at, sign)) = chars.next() {
+        match sign {
+            '[' => return None,
+            '\\' => {
+                chars.next();
+            }
+            '(' => depth += 1,
+            ')' if depth == 1 => return Some(at),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Puts the signs that are meant into a line of Markdown, except in code. TypeScript also says in which file each name is, which is left out.
-fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str) -> String {
+fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str, closes: impl Fn(usize, usize) -> bool) -> String {
     const NAMES: [(&str, &str); 6] =
         [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("<code>", ""), ("</code>", "")];
     let mut result = String::new();
@@ -450,7 +494,7 @@ fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str) -> String {
         let signs = &line[..line.len() - line.trim_start_matches('`').len()];
         let named = NAMES.iter().find(|(name, _)| line.starts_with(name));
         let (length, meant) = if !signs.is_empty() {
-            if code.is_empty() {
+            if code.is_empty() && closes(signs.len(), line.len() - signs.len()) {
                 *code = signs;
             } else if *code == signs {
                 *code = "";
@@ -465,7 +509,7 @@ fn without_escapes<'a>(mut line: &'a str, code: &mut &'a str) -> String {
         {
             // Links cannot nest. Even an unfinished address is searched only once, up to the next opening bracket.
             brackets.clear();
-            if let Some(end) = line.find([')', '[']).filter(|end| line[*end..].starts_with(')')) {
+            if let Some(end) = destination(line) {
                 result.remove(name);
                 (end + 1, "")
             } else {

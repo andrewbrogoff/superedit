@@ -58,7 +58,7 @@ fn follow(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String, boo
                 for item in items {
                     assert!(!complete);
                     match item {
-                        TestNews::UnknownCaller => panic!("isolated Node tests have a calling file"),
+                        TestNews::UnknownCaller => assert_ne!(exit, 0, "unexpected ambiguity in a successful run"),
                         TestNews::Found(count) => found += count,
                         TestNews::Result(result) => results.push(result),
                         TestNews::End => complete = true,

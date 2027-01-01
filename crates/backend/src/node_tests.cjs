@@ -150,14 +150,15 @@ module.exports = async function* report(source) {
         // A helper can make a test or a suite. Whoever asks for the file or the suite must hear of them too.
         // Such a helper can be a file that Node starts too. A file that is over makes no tests any more.
         const [current] = running;
-        // Without file isolation a registration site may be a helper that runs no tests on its own.
-        if (!file && !current && !unknownCaller) {
+        // A later active file can also be this file's registration helper. Conversely an earlier
+        // worker may have exited without a summary. Neither path alone is then a reliable rerun.
+        const own = [group, data.nesting && outermost].map(path => files.get(path));
+        const site = running.values().find(path => own.includes(path));
+        if (!file && (!current || site && site !== current) && !unknownCaller) {
             fs.appendFileSync(results, '"UnknownCaller"\n');
             unknownCaller = true;
         }
-        const own = [group, data.nesting && outermost].map(path => files.get(path));
-        const caller = file ? group
-            : running.values().find(path => own.includes(path)) || current || data.nesting && outermost || group;
+        const caller = file ? group : site || current || data.nesting && outermost || group;
         // Keep every parent that can run alone. The window uses byte offsets into this same prefix.
         const parents = names.slice(0, data.nesting);
         const around = [];

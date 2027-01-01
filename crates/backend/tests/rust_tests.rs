@@ -36,15 +36,16 @@ fn run(interface: &mut Interface, group: &str, names: &[&str], exit: i32) -> Vec
 }
 
 fn run_with(interface: &mut Interface, group: &str, names: &[&str], exit: i32, features: Vec<String>) -> Vec<TestNews> {
+    let workspace = features.is_empty();
     let scope = if names.is_empty() {
-        TestScope::CargoTarget { group: group.into(), features: vec![] }
+        TestScope::CargoTarget { group: group.into(), features }
     } else {
         TestScope::Cargo { features, group: group.into(), names: names.iter().map(|s| s.to_string()).collect() }
     };
     let response = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, scope))).unwrap();
     let Response::TestsStarted { command } = response else { panic!() };
     let suffix = if names.is_empty() { " --lib".into() } else { format!("-- --exact {}", names.join(" ")) };
-    assert!(command.contains("--workspace") && command.ends_with(&suffix), "{command}");
+    assert!(command.contains("--workspace") == workspace && command.ends_with(&suffix), "{command}");
     let mut news = vec![];
     let mut output = String::new();
     loop {
@@ -65,24 +66,67 @@ fn run_with(interface: &mut Interface, group: &str, names: &[&str], exit: i32, f
 fn windows_counts_utf16_units_and_a_separator_for_each_test() {
     let group = "shop · lib";
     let mut names = ["🦀".repeat(15_998), "ab".into()];
-    assert!(backend::cargo_selection(group, Some(&names), &[], true).is_ok());
-    assert!(backend::cargo_selection(group, Some(&names), &["prices".into()], true).is_err());
+    assert!(backend::cargo_selection(group, Some(&names), &[], None, true).is_ok());
+    assert!(backend::cargo_selection(group, Some(&names), &["prices".into()], None, true).is_err());
     names[1].push('c');
-    let error = backend::cargo_selection(group, Some(&names), &[], true).unwrap_err();
+    let error = backend::cargo_selection(group, Some(&names), &[], None, true).unwrap_err();
     assert!(matches!(error, protocol::Failure::Failed(why) if why.contains("too long for one command")));
-    assert!(backend::cargo_selection(group, Some(&names), &[], false).is_ok());
+    assert!(backend::cargo_selection(group, Some(&names), &[], None, false).is_ok());
 }
 
 #[test]
 fn features_belong_to_cargo_and_never_to_the_test_binary() {
-    let select = |value: &str| backend::cargo_selection("shop · lib", Some(&["total".into()]), &[value.into()], false);
+    for group in [" · lib", "* · lib", "a/b · lib"] {
+        assert!(backend::cargo_selection(group, None, &["a".into()], None, false).is_err());
+    }
+    assert!(backend::cargo_selection("a-b_2 · lib", None, &["a".into()], None, false).is_ok());
+    let select =
+        |value: &str| backend::cargo_selection("shop · lib", Some(&["total".into()]), &[value.into()], None, false);
     for value in [" ", "price\n", "a\0b"] {
         assert!(select(value).is_err());
     }
     assert_eq!(
         select("prices,tax shop/extra").unwrap(),
-        ["--lib", "--features=shop/prices", "--features=shop/tax", "--features=shop/extra", "--", "--exact", "total"]
+        [
+            "--lib",
+            "--package=shop",
+            "--features=shop/prices",
+            "--features=shop/tax",
+            "--features=shop/extra",
+            "--",
+            "--exact",
+            "total"
+        ]
     );
+}
+
+#[test]
+fn resolver_one_uses_the_root_for_bare_features() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path();
+    for (prefix, package) in [("", "shop"), ("member", "member")] {
+        let root = folder.join(prefix);
+        fs::create_dir_all(root.join("src")).unwrap();
+        let workspace = if prefix.is_empty() { "[workspace]\nmembers=['member']\n" } else { "" };
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("{workspace}[package]\nname='{package}'\nedition='2018'\n[features]\nprices=[]"),
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "#[cfg(feature=\"prices\")] #[test] fn sale() {}").unwrap();
+    }
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(folder, true);
+    for group in ["shop · lib", "member · lib"] {
+        let news = run_with(&mut interface, group, &["sale"], 0, vec!["prices".into()]);
+        assert!(
+            news.iter().any(
+                |event| matches!(event,TestNews::Result(test) if test.name=="sale" && test.outcome==TestOutcome::Passed)
+            ),
+            "{news:?}"
+        );
+    }
+    interface.end(end);
 }
 
 #[test]
@@ -91,11 +135,15 @@ fn only_the_chosen_target_counts() {
     let folder = directory.path();
     for (path, contents) in [
         ("Cargo.toml", "[workspace]\nmembers=['shop','other']\nresolver='3'"),
-        ("other/Cargo.toml", "[package]\nname='other'\nedition='2024'\n[features]\nprices=[]"),
+        (
+            "other/Cargo.toml",
+            "[package]\nname='other'\nedition='2024'\n[features]\nprices=[]\n[[test]]\nname='gated'\nrequired-features=['prices']",
+        ),
         (
             "other/src/lib.rs",
             "#[cfg(feature=\"prices\")] compile_error!(\"wrong member\"); #[test] fn same() { panic!() }",
         ),
+        ("other/tests/gated.rs", "#[test] fn sale(){panic!()}"),
         ("other/tests/own.rs", "#[test] fn one() {}"),
         (
             "shop/Cargo.toml",

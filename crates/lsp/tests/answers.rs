@@ -338,7 +338,7 @@ fn documentation_has_no_markup_that_only_a_program_needs() {
         ("[string[]](file:///a.ts)", "string[]"),
         ("[a [b](file:y)](file:x)", "[a b](file:x)"),
         ("[a](file:[b](file:c)", "[a](file:b"),
-        ("- ```rust\n  a\\*\n  ```\n- \\*\n1. ~~~\n&lt;\n~~~", "  a\\*\n\n- *\n\n&lt;"),
+        ("- ```rust\n  a\\*\n  ```\n- \\*\n1. ~~~\n   &lt;\n   ~~~", "  a\\*\n\n- *\n\n   &lt;"),
         ("1) ```js\n   /\\./g\n   ```", "   /\\./g"),
         // These stand for nothing.
         ("C:\\new \\é &a \\", "C:\\new \\é &a \\"),
@@ -437,6 +437,15 @@ fn indented_code_in_documentation_can_follow_headings_rules_and_empty_list_items
 #[test]
 fn inline_code_in_documentation_can_continue_in_the_same_paragraph() {
     for (markdown, expected) in [
+        ("- ~~~\n> ~~~\n> &lt;\n> ~~~", "> &lt;"),
+        ("[a](file:bad [b](file:c))", "[a](file:bad b)"),
+        (r"Use `a \* &lt;", "Use `a * <"),
+        ("x `a\n\\* &lt;\n\ny`", "x `a\n* <\n\ny`"),
+        (r"Use `a ``\*`` &lt;", r"Use `a ``\*`` <"),
+        ("- ~~~\n  x\n~~~\n\\* &lt;\n~~~", "  x\n\n\\* &lt;"),
+        ("[f](file:///tmp/a(b).ts)", "f"),
+        (r"[f](file:///tmp/a\)b.ts)", "f"),
+        ("[f](file:a(b)", "[f](file:a(b)"),
         ("Use `a\n\\* &lt;` and &gt;", "Use `a\n\\* &lt;` and >"),
         ("Use `a\n    \\* &lt;` and &gt;", "Use `a\n    \\* &lt;` and >"),
         ("`a\n    \n&lt;", "`a\n\n<"),
