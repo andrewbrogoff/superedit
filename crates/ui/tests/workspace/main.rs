@@ -23,6 +23,7 @@ mod folders;
 mod format;
 mod go_to;
 mod history;
+mod home;
 mod keyboard;
 mod keys;
 mod languages;

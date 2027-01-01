@@ -75,24 +75,34 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Opening another folder
 
 1. A click on the folder's name in the [`bar`](../crates/ui/src/bar.rs), or its key, calls `recent_folders` in [`folders`](../crates/ui/src/folders.rs).
-   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…" at once. `recent` in `place` reads `folders.json` on another thread.
+   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
    Then `look_at` starts a thread for each folder, where [`working_copy`](../crates/ui/src/working_copy.rs) reads the start of `.git`, `HEAD` and `commondir`, if they are files.
    Each answer goes into its line as it comes, so a folder that never answers only stays without a branch. While it has not answered, a list that is opened again
    waits for the same thread. `show_folders` puts the working copies of a repository together.
 2. Enter or a click calls `take_folder`, and that `go_to_folder`: another thread looks whether the chosen folder can be read and where it really is. If another window has it,
-   `running::send` brings that one to the front, as for the command line. In a window with a folder, the answer counts only if the user has not gone on meanwhile. The dialog of the
+   `running::send` brings that one to the front, as for the command line. If a folder is open when the answer comes, it counts only if the user has not gone on meanwhile. The dialog of the
    system leads there too, through `choose_folder`.
    Then `take_found` does nothing for the open folder. A window without a folder goes on with `open_after_writes`. With Shift, `take_found` calls what the program gave as `NewWindow`:
    `new_window` in [`connection`](../crates/app/src/connection.rs) starts the program once more. The key that takes a folder off the list calls `forget_folder`,
    and `forget` in `place` takes only that folder out of the file.
-3. Otherwise `take_found` notes the folder in `next_folder` and asks with `may_leave`, which is all of `may_close` but its first line. Wherever the questions end with a yes,
-   `leave` is called. Without a next folder, it removes the window. Otherwise it takes an open question away, closes the way to the backend, hands the place of the folder
+3. Otherwise `take_found` calls `end_for`, which notes the folder in `next` and asks with `may_leave`, which is all of `may_close` but its first line. Wherever the questions end with a yes,
+   `leave` is called. With nothing in `next`, it removes the window. Otherwise it takes an open question away, closes the way to the backend, hands the place of the folder
    to the thread that writes, and puts a new `Workspace` in the window with `replace_root`. It does not wait for the disk, and `finish` does not run for this view.
    The new one gets the thread that writes, so that its own `finish` waits for the last writes of the old folder, and the sizes of the window and its panels,
    which may not be on the disk yet.
    The new one says "Opening…" in `open_after_writes` until that thread has done all of it, or for five seconds at most, and then opens the folder. So a folder that comes back
    at once has its tabs and its answer about trust.
    The task of the old view that hears the backend can still be at work, and must not start the backend again at its end, so it looks whether the outbox is still there.
+
+## Home, a window without a folder
+
+1. `open_last_folder` in [`place`](../crates/ui/src/place.rs) reads the newest folder from `folders.json`, and `is_closed` from `window.json`. On another thread it looks whether the folder can be read, and
+   `has_window` in [`running`](../crates/ui/src/running.rs) whether another window has it, without asking that one for anything. If all is well, the folder opens. In every other case `go_home` in
+   [`home`](../crates/ui/src/home.rs) shows Home. It does so too while the folder has not answered after `HOME_COMES`. From then on `user_acted` clears `looking_for`, and a late answer does nothing.
+2. Home is the same box as in "Opening another folder", opened by `open_folders` for `Purpose::Home`. So `show_folders`, `take_folder` and `forget_folder` do their work for both. The `Picker` is then a part of the
+   window and does not float. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
+3. "Close project" in the list calls `close_project`. It goes the way of another folder, through `end_for`, `may_leave` and `leave`, with `Next::Home` in place of a folder. The new `Workspace` has `is_closed` written by
+   `note_closed`, and its list waits for what the old folder still had to write. The first write of a folder that opens takes the flag back. `write_frame` keeps it as it is on the disk, because other windows write the same file.
 
 ## Opening a file
 

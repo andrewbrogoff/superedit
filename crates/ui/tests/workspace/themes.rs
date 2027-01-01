@@ -883,6 +883,7 @@ fn icons_are_painted_on_their_buttons() {
         "button:Terminal",
         "arrow:src",
         "button:New file",
+        "arrow beside the folder",
         "button:Debug",
         "button:Stop",
     ];

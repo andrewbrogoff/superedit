@@ -352,6 +352,12 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
     Ok(false)
 }
 
+/// Whether a window has this folder open, which is named as in the list of recent folders. Nothing is asked of that window.
+pub(crate) fn has_window(state: &Path, folder: &Path) -> bool {
+    let windows = fs::read_dir(state.join("windows")).into_iter().flatten().flatten();
+    windows.filter_map(|entry| Inbox::find(entry, false)).any(|window| window.folder == folder)
+}
+
 impl Workspace {
     pub(crate) fn listen(&self, first: Option<OpenFile>, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let folder = PathBuf::from(&self.tree.root);

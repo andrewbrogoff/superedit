@@ -54,6 +54,8 @@ pub(crate) enum Purpose {
     Tools(&'static str),
     /// The folders that were opened lately, see `folders.rs`.
     Folders,
+    /// The same in a window without a folder, where the list does not go away. See `home.rs`.
+    Home,
 }
 
 /// The open box.
@@ -165,18 +167,20 @@ impl Workspace {
     ) {
         let before = self.picking.take().map(|open| open.before).or_else(|| window.focused(cx));
         let before = before.unwrap_or(self.focus.clone());
-        let view = cx.new(|cx| Picker::new(name, hint, cx));
+        let view = cx.new(|cx| Picker::new(name, hint, purpose != Purpose::Home, cx));
         cx.subscribe_in(&view, window, move |workspace, _, picked, window, cx| match picked {
             Picked::Typed => {
+                workspace.user_acted(); // Input methods write without a key.
                 workspace.search_files(window, cx);
                 workspace.show_offers(window, cx);
                 workspace.show_folders(cx);
             }
             Picked::Taken | Picked::Aside => match purpose {
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
-                Purpose::Folders => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
+                Purpose::Folders | Purpose::Home => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },
+            Picked::Left if purpose == Purpose::Home => {}
             Picked::Left => workspace.close_picker(window, cx),
         })
         .detach();
@@ -188,7 +192,8 @@ impl Workspace {
 
     /// Closes the box if the keyboard has gone elsewhere, such as after a click. This is called before each drawing.
     pub(crate) fn close_old_picker(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.picking.take_if(|open| !open.view.read(cx).field.read(cx).focus.is_focused(window));
+        let is_home = self.is_home();
+        self.picking.take_if(|open| !is_home && !open.view.read(cx).field.read(cx).focus.is_focused(window));
     }
 
     pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {

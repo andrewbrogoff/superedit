@@ -135,7 +135,11 @@ From top to bottom:
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
-- `superedit` with no argument opens the last folder. If it is gone, a line says so, and the window asks for one.
+- `superedit` with no argument opens the last folder. Home appears instead at the very first start, after "Close project", if that folder is gone, which a line says, and if another window has it.
+  If the last folder has not answered after 0.3 s, Home says that it is still opening and can be used already. Any key or click there ends the wait, so the folder never takes the place of what the user has begun.
+- Home is what a window without a folder shows: the button "Open…" for any folder of the computer, and below it the list of the last folders that Alt+Shift+O opens, with the same lines and keys
+  and with the keyboard in its field. It has no lines for "Open folder…" and "Close project". Escape leaves it as it is, and Tab goes to the button and not into a folder. A folder that
+  cannot be opened leaves Home as it was. Without such folders there is one sentence. In a very low window, the line about the keys gives its room to the folders.
 - `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
   A final colon as in `src/main.rs:12:5:` is optional. The longest existing name wins. Use `superedit -- -notes` for a name starting with a dash.
   A new file gets an empty tab and stays off disk until you save it. When a new window opens, the shell waits until it closes.
@@ -152,9 +156,9 @@ What the next start finds again:
 - This is written when the folder opens, every two seconds if it has changed, and when the window closes. If that fails, one line says so, and everything else works.
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
-- A click on the name of the folder in the bar, or Alt+Shift+O, opens a box as for going to a file: "Open folder…" first, then those folders, the newest first.
+- A click on the name of the folder in the bar, or Alt+Shift+O, opens a box as for going to a file: "Open folder…" first, "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
-  Typing leaves what has the text in its name, branch or path, names first and "Open folder…" last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
+  Typing leaves what has the text in its name, branch or path, names first and the two commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
   which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. Of a long branch the line has the first 30 characters, and the line below the list has everything. One in the network that does not answer holds up nothing else.
   The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
 - Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
@@ -162,6 +166,7 @@ What the next start finds again:
   "Opening…" until the last folder has written where it was, so that no key can answer a question that is not on the screen yet. A window that is closed then still waits
   for what the last folder had to write. The panels stay as wide as they were. While the list is open again, no question about trust comes: the button "Trust…" is there for it. Choosing a folder in the dialog of the system does the same.
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
+- "Close project" asks the same and ends the folder in the same way, and then the window shows Home. The next start without a folder shows Home too, until a folder is opened in any window.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:
@@ -243,7 +248,7 @@ Rules for all of it:
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
-| Recent folders, to open one here or in a new window | Alt+Shift+O | Ctrl+Shift+O | recent folders |
+| Recent folders, to open one here or in a new window, or to close the open one | Alt+Shift+O | Ctrl+Shift+O | recent folders |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
   of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.

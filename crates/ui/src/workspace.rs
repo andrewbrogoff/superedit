@@ -19,7 +19,7 @@ use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::environments::Environments;
 use crate::find::Find;
-use crate::folders::Recent;
+use crate::folders::{Next, Recent};
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
@@ -141,11 +141,10 @@ pub struct Workspace {
     quit_question: std::rc::Weak<()>,
     /// Starting to close the window revokes even a poll that already started checking a slow path.
     pub(crate) accepting: std::sync::Arc<()>,
-    /// The folder that takes the place of the open one as soon as the user lets go of that, see `folders.rs`. Without one, the window
-    /// closes then.
-    pub(crate) next_folder: Option<String>,
-    /// The folders in the list of those that were opened lately.
-    pub(crate) recent: Vec<Recent>,
+    /// What takes the place of the open folder as soon as the user lets go of that, see `folders.rs`. Without it, the window closes then.
+    pub(crate) next: Option<Next>,
+    /// The folders in the list of those that were opened lately, or `None` until they were read.
+    pub(crate) recent: Option<Vec<Recent>>,
     /// Looks at the folder that the user chose last. A new choice takes its place, so an older one that answers late changes nothing.
     pub(crate) looking_at: Task<()>,
     /// Hears of every key, and of the end of this view. One that has left its folder for another one hears no more: see `folders.rs`.
@@ -271,8 +270,8 @@ impl Workspace {
             quitting: false,
             quit_question: std::rc::Weak::new(),
             accepting: std::sync::Arc::new(()),
-            next_folder: None,
-            recent: Vec::new(),
+            next: None,
+            recent: None,
             looking_at: Task::ready(()),
             hears: vec![keys, end],
         }
@@ -310,7 +309,7 @@ impl Workspace {
     ) {
         self.show_folder(folder, window, cx);
         if self.store.is_none() {
-            return;
+            return self.go_home(window, cx);
         }
         self.bring_back(window, cx);
         if let Some(open) = &self.picking {
@@ -328,6 +327,7 @@ impl Workspace {
     pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
+        self.leave_home(window, cx);
         self.tree.root = folder.clone();
         self.place.looking_for = None;
         self.commit = Commit::new(&kept_message(&self.state_dir, &folder), cx);
@@ -404,6 +404,9 @@ impl Workspace {
     pub(crate) fn user_acted(&mut self) {
         self.acts += 1;
         self.wanted = None;
+        if self.is_home() {
+            self.place.looking_for = None; // The last folder comes too late now.
+        }
     }
 
     /// Shows the document of a file, and opens it if needed. The caret goes to `place`, or stays where it is.
@@ -1102,7 +1105,7 @@ impl Workspace {
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.next_folder = None; // An earlier wish for another folder, which the user gave up at one of the questions.
+        self.next = None; // An earlier wish for another folder, which the user gave up at one of the questions.
         self.may_leave(window, cx)
     }
 
@@ -1115,7 +1118,7 @@ impl Workspace {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }
         self.stop_closing();
-        let what = if self.next_folder.is_some() { "folder" } else { "window" };
+        let what = if self.next.is_some() { "folder" } else { "window" };
         let question = "A commit is still running";
         let detail = format!("If the {what} closes now, Git and its hooks are stopped, and there may be no commit.");
         let keep = format!("Keep the {what} open");

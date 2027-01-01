@@ -1,6 +1,7 @@
 //! The file tree and the tabs, with keys and clicks.
 
 use crate::fake::{FOLDER, Fake, path};
+use crate::place::open_last;
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::leave;
 use crate::trash::TRASH;
@@ -367,7 +368,9 @@ fn closing_a_tab_shows_its_neighbour() {
 #[test]
 fn without_a_folder_the_user_is_asked_for_one() {
     let fake = Fake::with_files(FILES);
-    let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
+    let mut screen = open_last(&fake, &empty_folder("folder"));
+    screen.wait_until_sees("hint:The folders that you open will be listed here.", true);
+    assert!(!screen.sees("picker") && !screen.sees("button:Dismiss") && !screen.cx.did_prompt_for_paths());
     assert_eq!(fake.state().starts, 0, "there is nothing to do for a backend yet");
     screen.press("alt-insert"); // There is no folder that its journal could belong to.
     screen.press("alt-1");
@@ -378,20 +381,20 @@ fn without_a_folder_the_user_is_asked_for_one() {
         None
     });
     screen.cx.run_until_parked();
-    screen.click("button:Open folder");
+    screen.click("button:Open…");
     // A slash at the end makes no other folder of it.
     let folder = empty_folder("folder");
     screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.join("")]));
     screen.wait_until_sees(&format!("folder:{}", folder.file_name().unwrap().display()), true);
-    assert!(!screen.sees("button:Open folder"));
+    assert!(!screen.sees("button:Open…"));
 }
 
 /// The dialog of the system can be slow to appear. The second answer is a wish for another folder.
 #[test]
 fn of_two_dialogs_for_a_folder_each_answer_counts() {
     let fake = Fake::with_files(FILES);
-    let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
-    screen.click("button:Open folder").click("button:Open folder");
+    let mut screen = open_last(&fake, &empty_folder("folder"));
+    screen.click("button:Open…").click("button:Open…");
     let [first, second] = ["first", "second"].map(empty_folder);
     for folder in [&first, &second] {
         screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));

@@ -9,8 +9,8 @@ use crate::popup::{MOST_ROWS, ROW, list_row};
 use crate::theme::theme;
 use crate::title_bar;
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, MouseButton, Render, Role, ScrollStrategy, UniformListScrollHandle,
-    Window, div, prelude::*, px, rgb, uniform_list,
+    App, ClickEvent, Context, Entity, EventEmitter, MouseButton, Pixels, Render, Role, ScrollStrategy,
+    UniformListScrollHandle, Window, div, prelude::*, px, rgb, uniform_list,
 };
 use std::ops::Range;
 use text::{Edit, Group};
@@ -54,6 +54,8 @@ enum Next {
 
 pub(crate) struct Picker {
     name: &'static str,
+    /// Whether it is above the rest of the window, and not a part of it.
+    floats: bool,
     pub field: Entity<Editor>,
     /// Stands in the field while it is empty.
     hint: String,
@@ -65,17 +67,24 @@ pub(crate) struct Picker {
     scroll: UniformListScrollHandle,
 }
 
+/// In a lower window, Home has no room for more about the chosen line. It would take that of the lines.
+const LOW: Pixels = px(320.0);
+
 const LINE_ENDINGS: [char; 2] = ['\n', '\r'];
 
 impl EventEmitter<Picked> for Picker {}
 
 impl Picker {
     /// `name` is for screen readers.
-    pub fn new(name: &'static str, hint: String, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| Editor::field(name, "", cx));
+    pub fn new(name: &'static str, hint: String, floats: bool, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            let mut field = Editor::field(name, "", cx);
+            field.focus = field.focus.tab_stop(!floats);
+            field
+        });
         cx.subscribe(&field, |picker, _, _: &Edited, cx| picker.field_changed(cx)).detach();
         let scroll = UniformListScrollHandle::new();
-        Self { name, field, hint, rows: Vec::new(), chosen: None, next: Next::Begins, news: None, scroll }
+        Self { name, floats, field, hint, rows: Vec::new(), chosen: None, next: Next::Begins, news: None, scroll }
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -172,8 +181,11 @@ impl Render for Picker {
         });
         let count = self.rows.len();
         let list = uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll);
-        let list = div().id("list").role(Role::ListBox).min_h_0().h(ROW * count.min(MOST_ROWS) as f32).child(list);
-        let about = || self.chosen.map(|chosen| self.rows[chosen].about.clone()).filter(|about| !about.is_empty());
+        let most = if self.floats { count.min(MOST_ROWS) } else { count };
+        let list = div().id("list").role(Role::ListBox).min_h_0().h(ROW * most as f32).child(list);
+        let has_room = self.floats || window.viewport_size().height >= LOW;
+        let chosen = self.chosen.filter(|_| has_room);
+        let about = || chosen.map(|chosen| self.rows[chosen].about.clone()).filter(|about| !about.is_empty());
         let above = title_bar::height(window) + px(8.0);
         let room = (window.viewport_size().height - above * 2.0).max(px(0.0));
         let news = self.news.clone().or_else(about).map(|news| {
@@ -182,7 +194,7 @@ impl Render for Picker {
         });
         let frame = floating(cx)
             .id("picker")
-            .role(Role::Dialog)
+            .role(if self.floats { Role::Dialog } else { Role::Group })
             .aria_label(self.name)
             .debug_selector(|| "picker".into())
             .occlude() // What is behind it gets no clicks.
@@ -195,14 +207,16 @@ impl Render for Picker {
             .on_action(cx.listener(|_, _: &LeavePanel, _, cx| cx.emit(Picked::Left)))
             .w(px(560.0))
             .max_w_full()
-            .max_h(room)
             .flex()
             .flex_col()
             .gap_1()
-            .shadow_md()
             .child(field.flex_none().when(is_empty, |field| field.child(hint)))
             .when(!self.rows.is_empty(), |frame| frame.child(list))
             .children(news);
-        div().absolute().top(above).left_0().w_full().flex().justify_center().child(frame)
+        if !self.floats {
+            return frame.min_h_0().into_any_element();
+        }
+        let frame = frame.max_h(room).shadow_md();
+        div().absolute().top(above).left_0().w_full().flex().justify_center().child(frame).into_any_element()
     }
 }
