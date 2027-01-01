@@ -1643,15 +1643,15 @@ fn nothing_is_recorded_while_the_list_of_what_is_left_out_cannot_be_read() {
 #[test]
 fn a_name_in_other_letters_counts_as_the_system_counts_it() {
     isolated("", &[], |sandbox| {
-        sandbox.write("Keys/Ärger", "");
+        sandbox.write("Keys ΟΣ/Ärger", "");
         sandbox.write("a", "");
-        sandbox.history().leave_out(&sandbox.path("Keys"), true).unwrap();
-        fs::rename(sandbox.root.join("Keys"), sandbox.root.join("other")).unwrap();
-        fs::rename(sandbox.root.join("other"), sandbox.root.join("KEYS")).unwrap();
+        sandbox.history().leave_out(&sandbox.path("Keys ΟΣ"), true).unwrap();
+        fs::rename(sandbox.root.join("Keys ΟΣ"), sandbox.root.join("other")).unwrap();
+        fs::rename(sandbox.root.join("other"), sandbox.root.join("KEYS οσ")).unwrap();
         sandbox.record();
         let is_one_file = cfg!(any(windows, target_os = "macos"));
-        assert_eq!(sandbox.recorded(), if is_one_file { vec!["a"] } else { vec!["KEYS/Ärger", "a"] });
-        sandbox.history().leave_out(&sandbox.path("KEYS"), false).unwrap();
+        assert_eq!(sandbox.recorded(), if is_one_file { vec!["a"] } else { vec!["KEYS οσ/Ärger", "a"] });
+        sandbox.history().leave_out(&sandbox.path("KEYS οσ"), false).unwrap();
         assert_eq!(sandbox.history().left_out().unwrap().is_empty(), is_one_file);
     });
 }
