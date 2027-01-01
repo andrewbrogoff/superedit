@@ -953,7 +953,7 @@ pub enum TestRunner {
 pub const LONGEST_PYTEST_NAME: usize = 1000;
 
 /// Most bytes in a test name that the Cargo report reader can match.
-pub const LONGEST_CARGO_NAME: usize = 4 << 10;
+pub const LONGEST_CARGO_NAME: usize = 4_096;
 
 /// A test that rust-analyzer can place in a file and name exactly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
