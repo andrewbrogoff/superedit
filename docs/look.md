@@ -165,7 +165,7 @@ What the next start finds again:
   The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
 - Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
   Then the open folder ends as it does with its window, and a question about it that is still open goes away. The window does not wait for the disk meanwhile: it says
-  "Opening…" until the last folder has written where it was, so that no key can answer a question that is not on the screen yet. A window that is closed then still waits
+  "Opening…" until the last folder has written where it was, but not longer than five seconds, so that no key can answer a question that is not on the screen yet. A window that is closed then still waits
   for what the last folder had to write. The panels stay as wide as they were. While the list is open again, no question about trust comes: the button "Trust…" is there for it. Choosing a folder in the dialog of the system does the same.
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
