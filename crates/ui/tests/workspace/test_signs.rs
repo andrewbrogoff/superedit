@@ -831,6 +831,9 @@ fn rust_uses_exact_names_only_after_saving_and_asking_the_server() {
             )
         };
         assert_eq!(fake.debugging(), [run(names.clone())]);
+        assert!(
+            !screen.sees("note:Tests with the same names in other packages run too. Only the chosen target counts.")
+        );
         fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
         fake.answer_debugging(
             Ok(Response::TestsStarted { command: "cargo test --workspace --lib".into() }),

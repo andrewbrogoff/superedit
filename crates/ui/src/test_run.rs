@@ -174,15 +174,17 @@ impl TestRun {
 
     /// What the user has to know about the result. There is little room, so the most important one comes first.
     pub fn notes(&self) -> Vec<String> {
-        let cargo = (self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All).then(|| {
-            if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
-                "A test in another package failed. See the output of all the tests.".into()
-            } else if matches!(self.selected.scope, TestScope::CargoTarget { .. }) {
-                "Matching targets in other packages run too. Only the chosen target counts.".into()
-            } else {
-                "Tests with the same names in other packages run too. Only the chosen target counts.".into()
-            }
-        });
+        let cargo =
+            (self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All && self.features.is_empty())
+                .then(|| {
+                    if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
+                        "A test in another package failed. See the output of all the tests.".into()
+                    } else if matches!(self.selected.scope, TestScope::CargoTarget { .. }) {
+                        "Matching targets in other packages run too. Only the chosen target counts.".into()
+                    } else {
+                        "Tests with the same names in other packages run too. Only the chosen target counts.".into()
+                    }
+                });
         if self.command.is_none() {
             return cargo.into_iter().collect();
         }

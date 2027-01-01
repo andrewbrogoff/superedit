@@ -82,7 +82,16 @@ impl TestRun {
             _ => None,
         };
         if let Some((group, names, features)) = &cargo {
-            let selection = cargo_selection(group, names.as_deref(), features, cfg!(windows))?;
+            let root = if features.is_empty() {
+                None
+            } else {
+                let bytes = crate::files::read_start(&folder.join("Cargo.toml"))
+                    .map_err(|error| Failure::Failed(error.to_string()))?;
+                let manifest: toml::Table =
+                    toml::from_slice(&bytes).map_err(|error| Failure::Failed(error.to_string()))?;
+                manifest.get("package").and_then(|p| p.get("name")).and_then(toml::Value::as_str).map(str::to_owned)
+            };
+            let selection = cargo_selection(group, names.as_deref(), features, root.as_deref(), cfg!(windows))?;
             shown += &format!(" {}", selection.join(" "));
             command.args(selection);
         }
@@ -211,7 +220,13 @@ fn find_runner(
                 let reason = "the open folder has no Cargo.toml. Open the folder of the Rust project, which has one";
                 return Err(Failure::Failed(reason.into()));
             }
-            (cargo, &["test", "--workspace", "--no-fail-fast"], Variables::default())
+            let args: &[&str] = match scope {
+                TestScope::Cargo { features, .. } | TestScope::CargoTarget { features, .. } if !features.is_empty() => {
+                    &["test", "--no-fail-fast"]
+                }
+                _ => &["test", "--workspace", "--no-fail-fast"],
+            };
+            (cargo, args, Variables::default())
         }
         TestRunner::Node => {
             let hint = "It is part of Node.js, see https://nodejs.org";
@@ -234,6 +249,7 @@ pub fn cargo_selection(
     group: &str,
     names: Option<&[String]>,
     features: &[String],
+    root: Option<&str>,
     windows: bool,
 ) -> Result<Vec<String>, Failure> {
     let invalid = || Failure::Failed("Cargo needs a target and exact test names. Run all tests instead.".into());
@@ -250,17 +266,24 @@ pub fn cargo_selection(
         _ => return Err(invalid()),
     };
     let target_len = args.len();
+    if !features.is_empty() {
+        if package.is_empty() || !package.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-')) {
+            return Err(invalid());
+        }
+        args.push(format!("--package={package}"));
+    }
     for value in features {
         if value.contains(char::is_control) {
             return Err(invalid());
         }
-        // rust-analyzer uses --package. With --workspace a bare feature would enable it in other packages too.
+        // Cargo resolver 1 reads bare features against the root package, even with --package.
         let mut values = value.split([',', ' ']).filter(|name| !name.is_empty()).peekable();
         if values.peek().is_none() {
             return Err(invalid());
         }
         for name in values {
-            let feature = if name.contains('/') { name.to_owned() } else { format!("{package}/{name}") };
+            let feature =
+                if root == Some(package) || name.contains('/') { name.to_owned() } else { format!("{package}/{name}") };
             args.push(format!("--features={feature}"));
         }
     }
