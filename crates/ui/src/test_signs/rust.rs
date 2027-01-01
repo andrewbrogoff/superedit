@@ -63,7 +63,11 @@ impl Highlighter {
                         Some(Kind::Elsewhere(name.clone()))
                     };
                     if let Some(kind) = kind {
-                        let name = modules.last().map_or(name.clone(), |&i| format!("{}::{name}", found[i].name));
+                        let name = match modules.last().map(|&i| &found[i].name) {
+                            None => name,
+                            Some(parent) if parent.is_empty() || name.is_empty() => String::new(),
+                            Some(parent) => format!("{parent}::{name}"),
+                        };
                         if kind == Kind::Module {
                             modules.push(found.len());
                         }

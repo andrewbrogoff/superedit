@@ -382,3 +382,12 @@ fn a_read_from_before_a_save_does_not_make_text_safe() {
     screen.kill();
     fake.open(&state_dir).shows("old");
 }
+
+#[test]
+fn a_line_added_below_the_caret_leaves_it_on_its_line() {
+    let (fake, mut screen) = open_file("one\ntest('old');\n");
+    screen.press("end");
+    fake.write("src/a.txt", Some("one\ntest('new');\ntest('old');\n"));
+    fake.work(&mut screen);
+    assert_eq!(screen.caret(), 3);
+}

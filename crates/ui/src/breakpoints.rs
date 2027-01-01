@@ -212,14 +212,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // If it cannot be read, it may come back, as when another program writes it anew.
-        if let (Some(closed), Ok(Response::File { text, stamp, .. })) = (self.closed_breakpoints.get_mut(path), result)
-        {
+        let Some(closed) = self.closed_breakpoints.get_mut(path) else { return };
+        if let Ok(Response::File { text, stamp, .. }) = result {
             closed.follow(&text, Some(stamp));
             let lines = lines_of(&closed.breakpoints, &closed.text);
             // Changes that were not saved went away with the tab.
             if self.debugger.started.is_same(path, Some(stamp)) == Some(true) {
                 self.send_lines(path.into(), lines, cx);
             }
+        } else {
+            closed.stamp = None;
         }
     }
 

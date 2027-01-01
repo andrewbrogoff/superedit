@@ -486,7 +486,15 @@ fn follow_file(buffer: &mut Buffer, text: &str) -> Change {
 pub(crate) fn difference(old: &str, new: &str) -> Edit {
     let same = |(one, other): &(char, char)| one == other;
     let length = |pair: (char, char)| pair.0.len_utf8();
-    let start = old.chars().zip(new.chars()).take_while(same).map(length).sum();
+    let mut start: usize = old.chars().zip(new.chars()).take_while(same).map(length).sum();
+    // If two adjacent lines start alike, prefer inserting or removing a whole line. A shared ending alone
+    // must not split the last line when the file has no final newline.
+    let whole = old[..start].rfind(['\r', '\n']).map_or(0, |at| at + 1);
+    let (before, after) = (&old[whole..], &new[whole..]);
+    let extra = before.strip_suffix(after).or_else(|| after.strip_suffix(before));
+    if extra.is_some_and(|lines| lines.ends_with(['\r', '\n'])) {
+        start = whole;
+    }
     let end: usize = old[start..].chars().rev().zip(new[start..].chars().rev()).take_while(same).map(length).sum();
     Edit { range: start..old.len() - end, insert: new[start..new.len() - end].into() }
 }

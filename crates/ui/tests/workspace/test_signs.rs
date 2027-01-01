@@ -8,8 +8,8 @@ use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, point, px, size};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
-const HERE: &str = "ctrl-shift-f10";
-const NO_TEST: &str = "notice:There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
+pub const HERE: &str = "ctrl-shift-f10";
+const NO_TEST: &str = "notice:There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. Shift+F10 runs all tests.";
 
 const TESTS: &str = "\
 import pytest
@@ -54,7 +54,7 @@ const SIGNS: [&str; 8] = [
     "test_last",
 ];
 
-fn open(name: &str, text: &str) -> (Fake, Screen) {
+pub fn open(name: &str, text: &str) -> (Fake, Screen) {
     let fake = Fake::with_files(&[(name, text), ("other.py", "one\n")]);
     let mut screen = fake.open(&empty_folder("test-signs"));
     screen.cx.simulate_resize(size(px(1200.0), px(1200.0))); // All signs are in view, also above the panel.
@@ -86,17 +86,21 @@ fn named(name: &str) -> TestScope {
 /// The part of the tests that was asked for last. The request is answered, so they run.
 #[track_caller]
 fn asked(fake: &Fake, screen: &mut Screen) -> TestScope {
+    asked_of(TestRunner::Pytest, fake, screen)
+}
+
+#[track_caller]
+pub fn asked_of(runner: TestRunner, fake: &Fake, screen: &mut Screen) -> TestScope {
     fake.work(screen);
-    let [DebugRequest::RunTests(TestRunner::Pytest, scope)] = &fake.debugging()[..] else {
-        panic!("{:?}", fake.debugging())
-    };
+    let [DebugRequest::RunTests(asked, scope)] = &fake.debugging()[..] else { panic!("{:?}", fake.debugging()) };
+    assert_eq!(*asked, runner);
     fake.say(Event::DebugStarted { pid: Some(7) }, screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), screen);
     scope.clone()
 }
 
 /// Tells how the tests ended that run now.
-fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
+pub fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
     let mut news = vec![TestNews::Found(results.len() as u32)];
     news.extend(results);
     news.push(TestNews::End);
@@ -105,7 +109,7 @@ fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
 }
 
 /// The names of the signs, as screen readers say them, from top to bottom.
-fn signs(screen: &mut Screen) -> Vec<String> {
+pub fn signs(screen: &mut Screen) -> Vec<String> {
     let panel = screen.cx.debug_bounds("lower panel");
     let mut signs: Vec<_> = hears(screen, "Button")
         .iter()
@@ -497,6 +501,8 @@ fn one_test_that_has_passed_is_not_taken_for_all() {
         );
         ends(&fake, &mut screen, results.iter().map(|name| passed(name)).collect());
         assert!(screen.sees(&format!("chosen test:{what}")) && screen.sees("tick before all"));
+        // pytest runs only what was asked for.
+        assert!(!screen.sees("note:This test did not run, only others in this file with the same name."));
         assert!(screen.sees(&format!("why:{} passed after 0.0 s · {what}", results.len())));
         let has_tick = |name: &&str| screen.sees(&format!("tick before {name}"));
         assert_eq!(SIGNS.into_iter().filter(has_tick).collect::<Vec<_>>(), ticks_in_order(&ticks), "{what}");
@@ -611,21 +617,6 @@ fn the_panel_runs_again_what_is_chosen() {
     // The first line stands for what ran, and not for all.
     screen.click(&format!("button:Run again: {}", "test_total[a b]"));
     assert_eq!(asked(&fake, &mut screen), named("test_total[a b]"));
-
-    // Node cannot narrow a run yet.
-    let fake = Fake::with_files(&[("package.json", "")]);
-    let mut screen = fake.open(&empty_folder("test-signs"));
-    let start = |screen: &mut Screen| {
-        fake.say(Event::DebugStarted { pid: Some(7) }, screen);
-        fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), screen);
-        ends(&fake, screen, vec![result("a", "right", TestOutcome::Passed, "")]);
-    };
-    screen.press("shift-f10");
-    start(&mut screen);
-    screen.click("button:Run again: All tests");
-    start(&mut screen);
-    screen.click("test:right: passed, 12 ms").press(HERE);
-    assert!(fake.debugging().is_empty() && screen.sees("notice:For Node, superedit can only run all tests so far."));
 }
 
 #[test]
@@ -845,6 +836,9 @@ fn rust_uses_exact_names_only_after_saving_and_asking_the_server() {
                 TestNews::Result(TestResult {
                     group: "shop · lib prices".into(),
                     name: name.clone(),
+                    name_repaired: false,
+                    is_suite: false,
+                    around: Vec::new(),
                     outcome: TestOutcome::Passed,
                     microseconds: 0,
                     message: String::new(),
@@ -940,6 +934,22 @@ fn the_file_menu_can_ask_for_exact_tests_before_the_tab_is_open() {
 }
 
 #[test]
+fn rust_tests_that_share_a_line_share_a_sign_and_can_be_chosen() {
+    let (fake, mut screen) = open("tax.rs", "#[test] fn one() {} #[test] fn two() {}\n");
+    screen.click("button:Run one of one, two");
+    assert!(fake.questions().is_empty());
+    screen.click("choice:two:");
+    let cases = [("one".into(), 0), ("two".into(), 0)];
+    fake.work(&mut screen);
+    let Response::RustTests(mut found) = rust_answer(&cases) else { unreachable!() };
+    found[1].at.utf16 = 31;
+    fake.answer(Ok(Response::RustTests(found)), &mut screen);
+    assert!(
+        matches!(&fake.debugging()[..], [DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { names, .. })] if names == &["root::two"])
+    );
+}
+
+#[test]
 fn rust_does_not_use_unsaved_or_stale_locations() {
     for save in [false, true] {
         let (fake, mut screen) = open("tax.rs", RUST);
@@ -971,6 +981,9 @@ fn a_rust_test_does_not_take_the_result_of_another_package() {
     let other = TestNews::Result(TestResult {
         group: "other · lib other".into(),
         name: "tax::tests::one".into(),
+        name_repaired: false,
+        is_suite: false,
+        around: Vec::new(),
         outcome: TestOutcome::Passed,
         microseconds: 0,
         message: String::new(),
@@ -1019,6 +1032,9 @@ fn rust_result(name: &str, outcome: TestOutcome) -> TestNews {
     TestNews::Result(TestResult {
         group: "shop · lib shop".into(),
         name: format!("root::{name}"),
+        name_repaired: false,
+        is_suite: false,
+        around: Vec::new(),
         outcome,
         place: None,
         microseconds: 0,
@@ -1175,17 +1191,6 @@ fn check_split_module(child: &str) {
 }
 
 #[test]
-fn an_external_module_and_a_test_can_share_a_name() {
-    let (fake, mut screen) = open("tax.rs", "mod parse;\n#[test] fn parse() {}");
-    screen.click("button:Run parse");
-    fake.work(&mut screen);
-    fake.answer(Ok(rust_answer(&[("parse".into(), 1)])), &mut screen);
-    assert!(
-        matches!(&fake.debugging()[..], [DebugRequest::RunTests(_, TestScope::Cargo { names, .. })] if names == &["root::parse"])
-    );
-}
-
-#[test]
 fn an_inline_module_and_a_sibling_test_each_run_from_their_own_sign() {
     let (fake, mut screen) = open("lib.rs", "mod parse {\n#[test] fn inside() {}\n}\n#[test] fn parse() {}\n");
     let cases = [("parse::inside".into(), 1), ("parse".into(), 3)];
@@ -1209,6 +1214,56 @@ fn an_inline_module_and_a_sibling_test_each_run_from_their_own_sign() {
         fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
         fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
         ends(&fake, &mut screen, vec![rust_result(name, TestOutcome::Passed)]);
+    }
+}
+
+#[test]
+fn two_unknown_rust_names_still_give_one_file_sign() {
+    let name = "x".repeat(protocol::LONGEST_CARGO_NAME + 1);
+    let source = format!("#[test] fn {name}() {{}} mod {name} {{\n#[test] fn inside() {{}}\n}}");
+    let (fake, mut screen) = open("lib.rs", &source);
+    assert!(!screen.sees("button:Run ::inside"));
+    let before = signs(&mut screen);
+    screen.click("button:Run lib.rs").click("button:Run the whole file");
+    fake.work(&mut screen);
+    assert!(screen.sees("why:Waiting for rust-analyzer… · lib.rs"));
+    let child = format!("{name}::inside");
+    // Cargo can report an outcome for a child even when the editor cannot name its module.
+    let failed = rust_result(&child, TestOutcome::Failed);
+    pass_rust_tests(&fake, &mut screen, &[(child, 1)], vec![failed]);
+    assert!(screen.sees("button:Run lib.rs"));
+    assert_eq!(signs(&mut screen), before);
+}
+
+#[test]
+fn the_sign_says_there_is_a_choice_even_when_the_function_comes_first() {
+    let (fake, mut screen) = open("lib.rs", "#[test] fn parse() {} mod parse {\n#[test] fn inside() {}\n}");
+    screen.click("button:Run one of parse, parse (module)").click("choice:parse:module");
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_answer(&[("parse".into(), 0), ("parse::inside".into(), 1)])), &mut screen);
+    let scope =
+        TestScope::Cargo { features: vec![], group: "shop · lib".into(), names: vec!["root::parse::inside".into()] };
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
+}
+
+#[test]
+fn a_rust_module_and_a_function_on_one_line_are_two_choices() {
+    let source = "mod parse { #[test] fn inside() {} } #[test] fn parse() {}";
+    for (choice, expected) in [("chosen:parse:module", "parse::inside"), ("choice:parse:", "parse")] {
+        let (fake, mut screen) = open("lib.rs", source);
+        screen.click("button:Run one of parse (module), parse::inside, parse").click(choice);
+        fake.work(&mut screen);
+        let Response::RustTests(mut cases) = rust_answer(&[("parse::inside".into(), 0), ("parse".into(), 0)]) else {
+            unreachable!()
+        };
+        cases[0].at.utf16 = source.find("inside").unwrap() as u32;
+        cases[1].at.utf16 = source.rfind("parse").unwrap() as u32;
+        fake.answer(Ok(Response::RustTests(cases)), &mut screen);
+        let scope =
+            TestScope::Cargo {
+                features: vec![], group: "shop · lib".into(), names: vec![format!("root::{expected}")]
+            };
+        assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo, scope)]);
     }
 }
 
@@ -1301,6 +1356,17 @@ fn a_module_does_not_take_the_result_of_a_sibling_function() {
     fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
     ends(&fake, &mut screen, vec![rust_result("parse", TestOutcome::Passed)]);
     assert!(screen.place("button:Run parse").unwrap().y < screen.place("tick before parse").unwrap().y);
+}
+
+#[test]
+fn an_external_module_and_a_test_can_share_a_name() {
+    let (fake, mut screen) = open("tax.rs", "mod parse;\n#[test] fn parse() {}");
+    screen.click("button:Run parse");
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_answer(&[("parse".into(), 1)])), &mut screen);
+    assert!(
+        matches!(&fake.debugging()[..], [DebugRequest::RunTests(_, TestScope::Cargo { names, .. })] if names == &["root::parse"])
+    );
 }
 
 #[test]

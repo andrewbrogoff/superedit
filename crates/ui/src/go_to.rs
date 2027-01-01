@@ -52,6 +52,8 @@ pub(crate) enum Purpose {
     Line,
     /// The tools of this language, see `environments.rs`.
     Tools(&'static str),
+    /// Tests that share a line, see `test_signs.rs`.
+    Tests,
 }
 
 /// The open box.
@@ -61,7 +63,8 @@ pub(crate) struct Picking {
     /// What had the keyboard before.
     before: FocusHandle,
     /// The files in the list.
-    found: Vec<String>,
+    pub found: Vec<String>,
+    pub tests: Vec<crate::test_run::TestSelection>,
     /// Finds what fits the text of the field. `None` if that is on the screen.
     search: Option<Task<()>>,
 }
@@ -168,9 +171,11 @@ impl Workspace {
             Picked::Typed => {
                 workspace.search_files(window, cx);
                 workspace.show_offers(window, cx);
+                workspace.show_tests(cx);
             }
             Picked::Taken => match purpose {
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
+                Purpose::Tests => workspace.take_test(window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },
             Picked::Left => workspace.close_picker(window, cx),
@@ -178,7 +183,7 @@ impl Workspace {
         .detach();
         window.focus(&view.read(cx).field.read(cx).focus.clone(), cx);
         let found = Vec::new();
-        self.picking = Some(Picking { view, purpose, before, found, search: None });
+        self.picking = Some(Picking { view, purpose, before, found, tests: Vec::new(), search: None });
         cx.notify();
     }
 
