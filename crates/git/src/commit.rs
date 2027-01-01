@@ -8,7 +8,7 @@ use crate::{Head, Repo, failed, git, not_started};
 use protocol::{Event, Failure, Response, Stamp};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -41,8 +41,8 @@ impl Repo {
         let mut command = git(&self.root);
         // Without `--cleanup`, a user setting could remove lines that start with `#`.
         command.args(["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "--file=-"]);
-        let End { has_worked, was_stopped, said } = run(command, message, stop, tell)?;
-        match (was_stopped, has_worked) {
+        let End { status, was_stopped, said } = run(command, message, stop, tell)?;
+        match (was_stopped, status.success()) {
             (false, true) => Ok(Response::Done),
             (false, false) => Err(failed(said)),
             // Git was done, and something that a hook has left running was stopped.
@@ -78,7 +78,7 @@ impl Repo {
 
 /// How Git and its hooks came to their end.
 pub(crate) struct End {
-    pub has_worked: bool,
+    pub status: ExitStatus,
     /// Whether something still ran and had to be ended. That can also be a program that a hook has left behind, after the end of Git.
     pub was_stopped: bool,
     /// The end of what all of them have printed.
@@ -113,7 +113,7 @@ pub(crate) fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &d
     tell(Event::GroupEnded { group: number });
     let said = said.lock().expect(NEVER_POISONED).make_contiguous().to_vec();
     let said = String::from_utf8_lossy(&said).trim().into();
-    Ok(End { has_worked: status.map_err(failed)?.success(), was_stopped, said })
+    Ok(End { status: status.map_err(failed)?, was_stopped, said })
 }
 
 const NEVER_POISONED: &str = "no code panics while holding this lock";

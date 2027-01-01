@@ -1149,10 +1149,7 @@ impl Workspace {
         // As for a single tab.
         if unsaved.iter().all(|editor| self.is_being_saved(editor, cx)) && !self.quitting {
             self.quitting = true;
-            // The saves wait for it, and it may hang. The user has just said that it can be stopped.
-            if self.git.work.as_ref().is_some_and(|work| work.branch.is_some()) {
-                self.stop_git(cx);
-            }
+            self.stop_switch(cx);
             return false;
         }
         self.stop_closing();
@@ -1195,9 +1192,17 @@ impl Workspace {
     /// Saves one document after the other, because each may have a question for the user. Then it closes the window.
     fn save_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.unsaved(cx).first() {
+            self.stop_switch(cx);
             self.save(editor, window, cx);
         } else if self.terminals.check.is_none() {
             window.remove_window();
+        }
+    }
+
+    /// What is saved before the window closes waits for it, and it may hang. The user has just said that it can be stopped.
+    fn stop_switch(&mut self, cx: &mut Context<Self>) {
+        if self.git.work.as_ref().is_some_and(|work| work.branch.is_some() && !work.is_stopping) {
+            self.stop_git(cx);
         }
     }
 

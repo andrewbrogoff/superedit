@@ -53,11 +53,11 @@ fn switches(fake: &Fake, expected: &[SwitchTo]) {
 }
 
 fn answer(switched: bool, said: &str) -> Result<Response, Failure> {
-    Ok(Response::Switched { switched, left_files: false, said: said.into() })
+    Ok(Response::Switched { switched, has_begun: false, said: said.into() })
 }
 
-fn left_files(said: &str) -> Result<Response, Failure> {
-    Ok(Response::Switched { switched: false, left_files: true, said: said.into() })
+fn on_the_way(said: &str) -> Result<Response, Failure> {
+    Ok(Response::Switched { switched: false, has_begun: true, said: said.into() })
 }
 
 /// Opens this file, chooses `fix-login`, and Git takes its time.
@@ -307,10 +307,10 @@ fn a_text_that_is_being_saved_is_not_asked_about() {
 
 /// A filter of the user fails on the way.
 #[test]
-fn it_is_said_if_files_of_the_other_branch_were_left() {
+fn it_is_said_if_files_of_the_other_branch_can_be_left() {
     let (fake, mut screen) = begin_switch();
-    fake.end_switch(left_files("the filter failed"), &mut screen);
-    assert!(screen.sees("output:The branch was not switched, but some files are those of the other branch already"));
+    fake.end_switch(on_the_way("the filter failed"), &mut screen);
+    assert!(screen.sees("output:The branch was not switched. Some files may be those of the other branch already"));
     assert!(screen.sees("output says:the filter failed"));
 
     fake.state().git_waits = true;
@@ -320,8 +320,8 @@ fn it_is_said_if_files_of_the_other_branch_were_left() {
     fake.state().git_waits = true;
     screen.press("down down enter").wait(2000);
     screen.click("button:Stop the switch");
-    fake.end_switch(left_files(""), &mut screen);
-    assert!(screen.sees("output:The switch was stopped. Some files are those of the other branch already"));
+    fake.end_switch(on_the_way(""), &mut screen);
+    assert!(screen.sees("output:The switch was stopped. Some files may be those of the other branch already"));
 }
 
 #[test]
@@ -446,6 +446,20 @@ fn closing_during_a_switch_stops_it_and_keeps_what_is_being_saved() {
     assert!(!screen.cx.simulate_close());
     assert!(!fake.is_told_to_stop());
     screen.click("button:Close");
+    assert!(screen.is_open() && fake.is_told_to_stop());
+    fake.end_switch(answer(false, ""), &mut screen);
+    assert!(!screen.is_open() && fake.read("a").unwrap() == "mine a");
+}
+
+/// The same for text that is only saved because the user says so while closing.
+#[test]
+fn closing_during_a_switch_stops_it_before_the_last_text_is_saved() {
+    let (fake, mut screen) = begin_switch_with("a");
+    screen.type_text("mine ");
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Close");
+    assert!(!fake.is_told_to_stop(), "the user can still keep the window open");
+    screen.click("button:Save");
     assert!(screen.is_open() && fake.is_told_to_stop());
     fake.end_switch(answer(false, ""), &mut screen);
     assert!(!screen.is_open() && fake.read("a").unwrap() == "mine a");

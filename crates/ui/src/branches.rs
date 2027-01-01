@@ -194,8 +194,8 @@ impl Workspace {
     ) {
         let Some(work) = self.git.work.take() else { return };
         let asks_for_name = self.picking.as_ref().is_some_and(|open| open.purpose == Purpose::NewBranch);
-        let (switched, left_files, said) = match answer {
-            Some(Ok(Response::Switched { switched, left_files, said })) => (switched, left_files, said),
+        let (switched, has_begun, said) = match answer {
+            Some(Ok(Response::Switched { switched, has_begun, said })) => (switched, has_begun, said),
             Some(answer) => (false, false, answer.err().map(explain).unwrap_or_default()),
             None => {
                 let text = "Nobody knows whether the branch was switched, because the backend ended meanwhile. \
@@ -214,11 +214,11 @@ impl Workspace {
         } else if asks_for_name && !work.is_stopping {
             self.show_branches(Some(said.trim_start_matches("fatal: ").into()), window, cx);
         } else {
-            let title = match (work.is_stopping, left_files) {
+            let title = match (work.is_stopping, has_begun) {
                 (true, false) => "The switch was stopped",
-                (true, true) => "The switch was stopped. Some files are those of the other branch already",
+                (true, true) => "The switch was stopped. Some files may be those of the other branch already",
                 (false, false) => NOT_SWITCHED,
-                (false, true) => "The branch was not switched, but some files are those of the other branch already",
+                (false, true) => "The branch was not switched. Some files may be those of the other branch already",
             };
             self.show_output(title, if said.is_empty() { "Nothing was printed." } else { &said }, cx);
         }

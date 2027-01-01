@@ -348,8 +348,8 @@ pub enum Response {
     Switched {
         /// Whether the branch is checked out now. That can also be so after a stop, because a hook runs after the switch.
         switched: bool,
-        /// Whether files have changed although it is not. That is so if it was stopped or a filter has failed on the way.
-        left_files: bool,
+        /// Whether some files can be those of the other branch, also if it is not. Git writes them first.
+        has_begun: bool,
         /// What Git and the hooks have printed. Git says nothing if all went well.
         said: String,
     },

@@ -78,9 +78,8 @@ impl Repo {
         }
         // It can have waited for a long time behind other work.
         if stop.load(Relaxed) {
-            return Ok(Response::Switched { switched: false, left_files: false, said: String::new() });
+            return Ok(Response::Switched { switched: false, has_begun: false, said: String::new() });
         }
-        let files = self.status()?.1;
         let mut command = git(&self.root);
         // Git would explain in a terminal how its advice is turned off.
         command.args(["-c", "advice.refSyntax=false", "switch", "--quiet", "--no-overwrite-ignore"]);
@@ -94,15 +93,17 @@ impl Repo {
         };
         let end = run(command, "", stop, tell)?;
         // The hook after a switch can fail or hang too.
-        let switched = end.has_worked || self.head().is_ok_and(|(now, _)| now != before);
-        let left_files = !switched && self.status().is_ok_and(|(_, now)| now != files);
-        Ok(Response::Switched { switched, left_files, said: end.said })
+        let switched = end.status.success() || self.head().is_ok_and(|(now, _)| now != before);
+        // With 1, Git has refused before it touched a file. With any other number it can have been on the way.
+        let has_begun = end.was_stopped || end.status.code() != Some(1);
+        Ok(Response::Switched { switched, has_begun, said: end.said })
     }
 
     /// Whether a rebase or the like is not finished. Git then refuses every switch, also to a new branch, and says what helps.
     fn is_busy(&self) -> Result<bool, Failure> {
         let folder = self.git_folder()?;
-        let marks = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+        // `sequencer` is there between the commits if several are picked or taken back.
+        let marks = ["rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
         Ok(marks.iter().any(|mark| folder.join(mark).exists()))
     }
 

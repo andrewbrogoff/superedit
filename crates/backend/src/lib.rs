@@ -295,9 +295,6 @@ impl Dispatcher {
         // Answering the trust question opens the same folder again.
         if self.folder.as_ref() != Some(&folder) {
             self.search = None;
-            // A switch that hangs in the last folder holds up nothing in this one.
-            self.saves = Worker::start(SyncSender::clone(&self.send));
-            self.turns = turns::Turns::default();
         }
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());

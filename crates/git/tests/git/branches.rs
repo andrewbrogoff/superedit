@@ -24,7 +24,7 @@ fn switch(sandbox: &Sandbox, to: SwitchTo) -> (bool, String) {
 
 fn told(answer: Result<Response, Failure>) -> (bool, String) {
     match answer {
-        Ok(Response::Switched { switched, left_files: false, said }) => (switched, said),
+        Ok(Response::Switched { switched, said, .. }) => (switched, said),
         other => panic!("{other:?}"),
     }
 }
@@ -274,7 +274,7 @@ fn a_filter_that_hangs_can_be_stopped_and_the_branch_stays() {
         sandbox.write(".git/info/attributes", "more filter=slow\n");
         sandbox.script("slow", &format!("{HANGS} >&2"));
         let answer = stopped(&sandbox, GitRequest::Switch(local("other")));
-        assert!(matches!(answer, Ok(Response::Switched { switched: false, .. })), "{answer:?}");
+        assert!(matches!(answer, Ok(Response::Switched { switched: false, has_begun: true, .. })), "{answer:?}");
         assert_eq!(sandbox.branch(), "main");
     });
 }
@@ -286,7 +286,7 @@ fn a_filter_that_fails_on_the_way_leaves_files_behind_and_that_is_told() {
         sandbox.write(".git/info/attributes", "more filter=broken\n");
         sandbox.write("mine", "was there before\n");
         let answer = sandbox.run(GitRequest::Switch(local("other")));
-        let Ok(Response::Switched { switched: false, left_files: true, said }) = &answer else { panic!("{answer:?}") };
+        let Ok(Response::Switched { switched: false, has_begun: true, said }) = &answer else { panic!("{answer:?}") };
         assert!(said.contains("more"), "{said}");
         assert_eq!((sandbox.branch().as_str(), fs::read(sandbox.path("file")).unwrap()), ("main", b"other\n".to_vec()));
     });
@@ -335,6 +335,24 @@ fn during_a_rebase_git_says_what_helps() {
         for to in [local("main"), new("fourth")] {
             let (switched, said) = switch(&sandbox, to);
             assert!(!switched && said.contains("git rebase --quit"), "{said}");
+        }
+    });
+}
+
+/// Once the conflict of the first one has its commit, only the list of the others says that Git is not done.
+#[test]
+fn while_several_commits_are_picked_git_says_what_helps() {
+    isolated("", &[], |sandbox| {
+        two_branches(&sandbox);
+        sandbox.git(&["switch", "--quiet", "--create", "third"]);
+        sandbox.commit("file", "in conflict\n");
+        sandbox.commit("new", "the second\n");
+        sandbox.git(&["switch", "--quiet", "--detach", "other"]);
+        sandbox.git(&["-c", "alias.try=!git cherry-pick third~2..third || true", "try"]);
+        sandbox.commit("file", "solved\n");
+        for to in [local("main"), new("fourth")] {
+            let (switched, said) = switch(&sandbox, to);
+            assert!(!switched && said.contains("git cherry-pick --quit"), "{said}");
         }
     });
 }

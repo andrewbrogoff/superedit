@@ -573,11 +573,9 @@ fn turns() {
         assert!(!interface.is_answered(*id), "this did not wait: {right:?}");
     }
     assert_eq!(names_in(&folder), [".git", "file", "moved", "started", "trashed"]);
-    // Reading goes on, and so does work in another folder.
+    // Reading goes on.
     let read = interface.ask(Request::ReadFile { path: place("file") });
     assert!(matches!(&read, Ok(Response::File { text, .. }) if text == "theirs\n"), "{read:?}");
-    interface.open(&home.repository("second"), true);
-    assert_eq!(interface.ask(save_request(&home.0.join("second/note"), "text", None)), saved("text"));
 
     fs::write(folder.join("go"), "").unwrap();
     assert!(matches!(interface.answer(switch), Ok(Response::Switched { switched: true, .. })));
@@ -587,7 +585,6 @@ fn turns() {
     assert_eq!(fs::read_to_string(folder.join("file")).unwrap(), "theirs\n");
 
     // The other way round: a long text is not on the disk yet when the switch is asked for.
-    interface.open(&folder, true);
     home.git(&folder, &["switch", "--quiet", "main"]);
     let long = "x".repeat(text::MAX_BYTES);
     let save = interface.request(save_request(&folder.join("file"), &long, Some(stamp("a\nb\nc\n"))));
@@ -595,7 +592,7 @@ fn turns() {
     assert!(interface.answer(save) == saved(&long));
     let answer = interface.answer(switch);
     assert!(
-        matches!(&answer, Ok(Response::Switched { switched: false, left_files: false, said }) if said.contains("file")),
+        matches!(&answer, Ok(Response::Switched { switched: false, has_begun: false, said }) if said.contains("file")),
         "{answer:?}"
     );
     assert!(fs::read_to_string(folder.join("file")).unwrap() == long);
