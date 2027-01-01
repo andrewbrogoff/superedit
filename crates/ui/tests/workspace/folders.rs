@@ -8,7 +8,7 @@ use gpui::{Entity, Modifiers, OperatingSystem, WeakEntity};
 use protocol::{Base, FileEdits, Response, TextEdit};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io, mem, thread};
 use text::Point;
 use ui::{NewWindow, Workspace, real_folder};
@@ -521,6 +521,21 @@ fn an_answer_about_trust_that_is_on_its_way_to_the_disk_counts_when_the_folder_c
     lock.unlock().unwrap();
     wait_at_once(&mut screen, "folder:second");
     assert!(!screen.sees(TRUST) && screen.sees("button:Trust…"));
+}
+
+/// Only the next start reads the size that another window has left.
+#[test]
+fn the_letters_keep_their_size_in_the_next_folder() {
+    let [here, there] = copies(["here", "there"]);
+    let (_fake, mut screen, state) = open(&here, &[&there]);
+    screen.press("alt->");
+    assert!(screen.sees("size:Text size 14"));
+    let now = serde_json::to_string(&SystemTime::now()).unwrap();
+    fs::write(state.join("window.json"), format!("{{\"text_size\": 20, \"text_size_changed\": {now}}}")).unwrap();
+    on_row(&mut screen, &there, "enter");
+    follow(&mut screen, &there);
+    screen.press("alt->");
+    assert!(screen.sees("size:Text size 15"));
 }
 
 /// The list can be opened while the window still says "Opening…". Its text must not go into a tab that comes back meanwhile, and its

@@ -5,6 +5,7 @@
 //!
 //! An element inside another one comes first. So Tab indents in the editor, and moves to the next button everywhere else.
 
+use crate::text_size::listen_for_keys;
 use gpui::{Action, App, Global, KeyBinding, Modifiers, ModifiersChangedEvent, OperatingSystem, Window, actions};
 use text::Motion;
 
@@ -57,6 +58,7 @@ actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, Sh
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
 actions!(find, [SearchFiles, SearchPanel]);
+actions!(text_size, [LargerText, SmallerText, NormalText]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -113,6 +115,7 @@ pub(crate) fn shortcut(action: &dyn Action, cx: &App) -> String {
 
 /// Sets all keys. Call this once, when the program starts.
 pub fn bind_keys(cx: &mut App) {
+    listen_for_keys(cx);
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
@@ -376,6 +379,18 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-2", StopDebugging, cx);
     }
     bind_in(WORKSPACE, "shift shift", ShiftTwice, cx);
+    // Every system sends the sign that Shift makes of a key. Of `.` and `,` that is `>` and `<`, or `:` and `;` in much of Europe. Every
+    // keyboard has the plain signs. In a terminal, they are for its program: emacs uses most of them.
+    let held = if cx.platform_info().is_mac() { "ctrl" } else { "alt" };
+    for sign in [".", ">", ":"] {
+        bind_in(WORKSPACE, &format!("{held}-{sign}"), LargerText, cx);
+    }
+    for sign in [",", "<", ";"] {
+        bind_in(WORKSPACE, &format!("{held}-{sign}"), SmallerText, cx);
+    }
+    for sign in ["/", "?"] {
+        bind_in(WORKSPACE, &format!("{held}-{sign}"), NormalText, cx);
+    }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);

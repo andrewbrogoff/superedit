@@ -109,6 +109,13 @@ fn the_end_stays_in_view_unless_the_user_scrolls_up() {
     print(&fake, &mut screen, &numbers(2100..2200));
     assert_eq!(top(&mut screen), at_end + 1200);
 
+    // Larger letters leave room for fewer lines.
+    (0..9).for_each(|_| _ = screen.press("alt->"));
+    let first = top(&mut screen);
+    assert!((at_end + 1201..2200).contains(&first), "{first}");
+    screen.press("alt-?");
+    assert_eq!(top(&mut screen), at_end + 1200);
+
     // While the panel is hidden, nobody scrolls.
     screen.press("alt-5");
     print(&fake, &mut screen, &numbers(2200..2500));

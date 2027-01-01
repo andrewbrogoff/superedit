@@ -64,6 +64,7 @@ mod test_panel;
 mod test_results;
 mod test_run;
 mod test_signs;
+mod text_size;
 mod theme;
 mod title_bar;
 mod tools;

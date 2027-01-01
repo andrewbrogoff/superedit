@@ -17,6 +17,7 @@ use crate::keys::{self, Delete, Move};
 use crate::long_line::Widths;
 use crate::mouse::Drag;
 use crate::problems::Mark;
+use crate::text_size::{size_wheel, sized};
 use crate::theme::theme;
 use crate::workspace::Goal;
 use futures::channel::oneshot;
@@ -682,6 +683,9 @@ impl Render for Editor {
         if self.adding_carets.is_some() {
             context.add(keys::ADDING_CARETS);
         }
+        // A field belongs to a panel. What a program prints is none.
+        let is_field = self.name.is_some();
+        let sized = |length, cx: &App| if is_field { length } else { sized(length, cx) };
         let role = if self.wraps { Role::MultilineTextInput } else { Role::TextInput };
         div()
             .id("text")
@@ -694,8 +698,8 @@ impl Render for Editor {
             .overflow_hidden() // The first line can be partly scrolled out, and would then cover the tabs.
             .bg(rgb(theme(cx).background))
             .font(code_font())
-            .text_size(px(13.0))
-            .line_height(px(22.0))
+            .text_size(sized(px(13.0), cx))
+            .line_height(sized(px(22.0), cx))
             .cursor(CursorStyle::IBeam)
             .key_context(context)
             .track_focus(&self.focus)
@@ -729,5 +733,6 @@ impl Render for Editor {
             .on_scroll(cx.listener(Self::scroll))
             .relative()
             .child(drawing::text_area(cx.entity()))
+            .when(!is_field, |text| text.child(size_wheel(self.focus.clone())))
     }
 }
