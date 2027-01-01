@@ -53,7 +53,7 @@ impl Sandbox {
     }
 
     fn contents_in(&self, history: &History, name: &str) -> Vec<Vec<u8>> {
-        let versions = history.versions(&self.path(name)).unwrap();
+        let versions = history.versions(&self.path(name), None).unwrap();
         versions.iter().map(|version| history.read(&version.at, &version.path).unwrap()).collect()
     }
 
@@ -66,7 +66,7 @@ impl Sandbox {
 fn earlier_versions_and_deleted_files_come_back() {
     isolated("", &[], |sandbox| {
         let history = sandbox.history();
-        assert_eq!((history.versions(&sandbox.path("a")), history.deleted()), (Ok(vec![]), Ok(vec![])));
+        assert_eq!((history.versions(&sandbox.path("a"), None), history.deleted()), (Ok(vec![]), Ok(vec![])));
         sandbox.commit("a", "first\n");
         sandbox.commit("folder/b", "b\n");
         sandbox.record();
@@ -109,6 +109,261 @@ fn earlier_versions_and_deleted_files_come_back() {
     });
 }
 
+#[test]
+fn a_name_after_a_rename_is_read_as_part_of_its_own_change() {
+    isolated("", &[], |sandbox| {
+        let name = if cfg!(windows) { "z old file" } else { "z\told\n:100644 100755 a a R100" };
+        sandbox.write("a source", "moves");
+        sandbox.write(name, "gone");
+        sandbox.record();
+        let history = sandbox.history();
+        let path = sandbox.path(name);
+        let before = history.versions(&path, None).unwrap();
+        fs::rename(sandbox.root.join("a source"), sandbox.root.join("b destination")).unwrap();
+        fs::remove_file(&path).unwrap();
+        sandbox.record();
+        let deleted = history.deleted().unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].at, before[0].at);
+        assert_eq!(deleted[0].path, path);
+        assert_eq!(history.read(&deleted[0].at, &path).unwrap(), b"gone");
+    });
+}
+
+#[test]
+fn a_file_that_got_another_name_and_a_link_are_not_listed_as_deleted() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("old", "text\n");
+        sandbox.write("changed", "one\n");
+        sandbox.write("package/__init__.py", "");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("old", sandbox.root.join("link")).unwrap();
+        sandbox.record();
+        fs::rename(sandbox.root.join("old"), sandbox.root.join("new")).unwrap();
+        // With another text, nobody knows that it is the same file.
+        fs::remove_file(sandbox.root.join("changed")).unwrap();
+        sandbox.write("renamed and changed", "two\n");
+        // Empty files are all the same, so one that comes says nothing about one that goes.
+        fs::remove_dir_all(sandbox.root.join("package")).unwrap();
+        sandbox.write("other/__init__.py", "");
+        let _ = fs::remove_file(sandbox.root.join("link"));
+        sandbox.record();
+        let gone = [sandbox.path("changed"), sandbox.path("package/__init__.py")];
+        assert_eq!(sandbox.deleted(), gone);
+        // Under its new name it can go.
+        fs::remove_file(sandbox.root.join("new")).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.deleted(), [&[sandbox.path("new")], &gone[..]].concat());
+        // The last time that a name went counts. Then it only got another name, so the time before says nothing any more.
+        sandbox.write("new", "again\n");
+        sandbox.record();
+        fs::rename(sandbox.root.join("new"), sandbox.root.join("newer")).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.deleted(), gone);
+    });
+}
+
+/// At the top of a disk the user's private trash counts, but a shared one needs the sticky bit.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_trash_is_left_out_of_the_recording() {
+    isolated("", &[], |sandbox| {
+        if sandbox.root.join(".Trash").is_dir() {
+            return sandbox.record();
+        }
+        sandbox.write(".Trash-0/files/gone", "deleted");
+        sandbox.write(".Trash/0/files/example", "kept");
+        // Run this same test in a private mount namespace where the project is a disk and our user is 0.
+        let mount = r#"mount --bind "$0" "$0" && exec setpriv --bounding-set=-all --inh-caps=-all "$@""#;
+        let status = std::process::Command::new("unshare")
+            .args(["--user", "--map-root-user", "--mount", "sh", "-c", mount])
+            .arg(&sandbox.root)
+            .args(std::env::args_os())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(sandbox.recorded(), [".Trash/0/files/example"]);
+    });
+}
+
+/// The backend writes it. A link is not made again as a file.
+#[test]
+fn a_file_that_is_gone_is_known_with_its_place_its_content_and_its_right_to_run() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("deep/in/script", "#!/bin/sh\n");
+        sandbox.write("picture", [0, 159, 146, 150]);
+        #[cfg(unix)]
+        {
+            let script = sandbox.root.join("deep/in/script");
+            fs::set_permissions(script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink("picture", sandbox.root.join("link")).unwrap();
+        }
+        sandbox.record();
+        let history = sandbox.history();
+        #[cfg(unix)]
+        let link = history.versions(&sandbox.path("link"), None).unwrap().remove(0);
+        for name in ["deep", "picture", "link"] {
+            let path = sandbox.root.join(name);
+            let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        }
+        sandbox.record();
+        let deleted = history.deleted().unwrap();
+        let gone = |name: &str| {
+            let Version { at, path, .. } = deleted.iter().find(|file| file.path.ends_with(name)).unwrap();
+            history.gone(at, path).unwrap()
+        };
+        let root = fs::canonicalize(&sandbox.root).unwrap();
+        assert_eq!(fs::canonicalize(history.root()).unwrap(), root);
+        assert_eq!(gone("script"), (history.root().join("deep/in/script"), b"#!/bin/sh\n".to_vec(), cfg!(unix)));
+        assert_eq!(gone("picture"), (history.root().join("picture"), vec![0, 159, 146, 150], false));
+        #[cfg(unix)]
+        assert_eq!(history.gone(&link.at, &link.path), Err(Failure::Unsupported("it was a link".into())));
+    });
+}
+
+/// A recording can run while a save is on its way, and that can take a while on a slow disk.
+#[test]
+fn what_a_save_of_ours_writes_on_its_way_is_not_recorded() {
+    isolated("", &[], |sandbox| {
+        let mine = [".area.py.superedit-", ".area.py.superedit-01", ".area.py.superedit-x", "area.py.superedit-0"];
+        for name in [".area.py.superedit-0", "deep/.area.py.superedit-12"].into_iter().chain(mine) {
+            sandbox.write(name, "text\n");
+        }
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), mine, "names that only look similar are the user's own");
+    });
+}
+
+/// Then the first entry of the list always shows something.
+#[test]
+fn versions_that_hold_the_text_in_the_window_are_left_out() {
+    isolated("", &[], |sandbox| {
+        for text in ["one\n", "two\n", "one\n", "three\r\n"] {
+            sandbox.write("a", text);
+            sandbox.record();
+        }
+        let history = sandbox.history();
+        let texts = |text| {
+            let versions = history.versions(&sandbox.path("a"), text).unwrap();
+            let read =
+                |version: &Version| String::from_utf8(history.read(&version.at, &version.path).unwrap()).unwrap();
+            versions.iter().map(read).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(None), ["three\r\n", "one\n", "two\n", "one\n"]);
+        assert_eq!(texts(Some("one\n")), ["three\r\n", "two\n"]);
+        assert_eq!(texts(Some("three\r\n")), ["one\n", "two\n", "one\n"]);
+        assert_eq!(texts(Some("three\n")).len(), 4, "another line ending is another text");
+        assert_eq!(texts(Some("")).len(), 4);
+    });
+}
+
+/// It is recorded, so that the right comes back with the file. But the list would show the same text twice.
+#[cfg(unix)]
+#[test]
+fn a_change_of_only_the_right_to_run_a_file_is_no_version() {
+    use std::os::unix::fs::PermissionsExt;
+    isolated("", &[], |sandbox| {
+        sandbox.write("script", "echo\n");
+        sandbox.record();
+        fs::set_permissions(sandbox.root.join("script"), fs::Permissions::from_mode(0o755)).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.store_git(&["rev-list", "--count", "HEAD"]), "2\n");
+        assert_eq!(sandbox.contents("script"), [b"echo\n"]);
+        sandbox.write("script", "echo more\n");
+        sandbox.record();
+        assert_eq!(sandbox.contents("script"), [&b"echo more\n"[..], b"echo\n"]);
+    });
+}
+
+/// The window shows the text behind a link. With all of such a version put back and saved, that file would hold the name of itself.
+#[cfg(unix)]
+#[test]
+fn where_a_link_led_is_no_version_to_compare_with_a_text() {
+    isolated("", &[], |sandbox| {
+        let shortcut = sandbox.path("shortcut.txt");
+        let link = || {
+            fs::remove_file(&shortcut).unwrap();
+            std::os::unix::fs::symlink("actual.txt", &shortcut).unwrap();
+            sandbox.record();
+        };
+        sandbox.write("actual.txt", "the text\n");
+        // A file that becomes a link is another version, even if it held the very bytes that say where the link leads.
+        sandbox.write("shortcut.txt", "actual.txt");
+        sandbox.record();
+        link();
+        let history = sandbox.history();
+        let count = |text| history.versions(&shortcut, text).unwrap().len();
+        assert_eq!((count(None), count(Some("the text\n"))), (2, 0), "all is recorded, but not for comparing");
+        let why = "This is a link to actual.txt. Open that file to see its earlier versions.";
+        assert_eq!(history.why_not(&shortcut).unwrap(), why);
+
+        // Later it is a file of its own again.
+        fs::remove_file(&shortcut).unwrap();
+        for text in ["own text\n", "newer\n"] {
+            sandbox.write("shortcut.txt", text);
+            sandbox.record();
+        }
+        let versions = history.versions(&shortcut, Some("newer\n")).unwrap();
+        let texts: Vec<_> = versions.iter().map(|version| history.read(&version.at, &shortcut).unwrap()).collect();
+        assert_eq!(texts, [&b"own text\n"[..], b"actual.txt"]);
+
+        // And then a link once more. Its own earlier texts are not those of the file behind it either.
+        link();
+        assert_eq!((count(None), count(Some("the text\n"))), (5, 0));
+
+        // A folder that gives way to a link: the file of that name behind the link is another one.
+        sandbox.write("folder/a", "in the folder\n");
+        sandbox.write("elsewhere/a", "unrelated\n");
+        sandbox.record();
+        fs::rename(sandbox.root.join("folder"), sandbox.root.join("moved")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", sandbox.root.join("folder")).unwrap();
+        let inside = sandbox.path("folder/a");
+        assert_eq!(history.versions(&inside, Some("unrelated\n")), Ok(vec![]));
+        assert!(history.why_not(&inside).unwrap().contains("or a link, so nothing in it is recorded here"));
+    });
+}
+
+#[test]
+fn it_says_why_nothing_of_a_file_is_recorded() {
+    isolated("[core]\n    excludesFile = ~/ignored-everywhere\n", &[], |sandbox| {
+        fs::write(sandbox.home.join("ignored-everywhere"), "*.log\n").unwrap();
+        sandbox.write("web/.gitignore", "*.key\n!public.key\n");
+        sandbox.write("web/page", "page\n");
+        sandbox.write("web/large", vec![b'a'; text::MAX_BYTES + 1]);
+        sandbox.git(&["init", "--quiet", "web/inner"]);
+        let web = Sandbox { opened: sandbox.root.join("web"), ..sandbox };
+        web.record();
+        let history = web.history();
+        let why = |name: &str| history.why_not(&web.path(name)).unwrap_or_default();
+        // A rule that takes a file back in is no reason.
+        assert_eq!([why("web/page"), why("web/not there"), why("web/public.key")], [const { String::new() }; 3]);
+        let ignored = "Git ignores this file, so nothing of it is recorded";
+        assert_eq!(why("web/my.key"), format!("{ignored} (rule `*.key` in .gitignore, line 1)."));
+        let outside =
+            "This file is not in the open folder, so nothing of it is recorded. Open its folder to see its history.";
+        assert_eq!(why("beside"), outside);
+        let everywhere = "ignored-everywhere, line 1).";
+        assert!(why("web/my.log").starts_with(&format!("{ignored} (rule `*.log` in ")), "{}", why("web/my.log"));
+        assert!(why("web/my.log").ends_with(everywhere), "{}", why("web/my.log"));
+        assert!(why("web/large").contains("larger than 8 MiB"), "{}", why("web/large"));
+        let inner = format!("{} is a repository of its own", web.path("web/inner"));
+        assert!(why("web/inner/deep/file").starts_with(&inner), "{}", why("web/inner/deep/file"));
+
+        // A folder below a repository that ignores everything has no history at all.
+        web.write(".gitignore", "*\n");
+        // That rule is above the opened folder, so the whole path leads to it.
+        let above = format!("work{}.gitignore, line 1).", std::path::MAIN_SEPARATOR);
+        assert!(why("web/page").contains("(rule `*` in ") && why("web/page").ends_with(&above), "{}", why("web/page"));
+        // Without a repository of the project, the user's own rules still count.
+        let plain = web.home.join("plain-folder");
+        fs::create_dir(&plain).unwrap();
+        let history = History::open(&web.state(), &plain).unwrap();
+        let why = |name: &str| history.why_not(plain.join(name).to_str().unwrap()).unwrap_or_default();
+        assert_eq!(why("page"), "");
+        assert!(why("my.log").ends_with(everywhere), "{}", why("my.log"));
+    });
+}
+
 /// The settings, the variables and the project's own attributes all ask Git to change what is in the files.
 #[test]
 fn no_byte_is_changed_whatever_the_settings_say() {
@@ -145,7 +400,7 @@ fn no_byte_is_changed_whatever_the_settings_say() {
             assert_eq!(sandbox.contents(name), [content], "{name}");
         }
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-        let time = sandbox.history().versions(&sandbox.path("text.loud")).unwrap()[0].time;
+        let time = sandbox.history().versions(&sandbox.path("text.loud"), None).unwrap()[0].time;
         assert!(now.abs_diff(time) < 600, "{time}");
     });
 }
@@ -243,6 +498,7 @@ fn one_file_that_cannot_be_recorded_does_not_stop_the_others() {
         sandbox.commit("shut/file", "content\n");
         sandbox.record();
         assert_eq!(sandbox.recorded(), ["closed", "just-fits", "shut/file"]);
+        assert_eq!(sandbox.history().why_not(&sandbox.path("just-fits")), None);
 
         sandbox.write("closed", "after\n");
         sandbox.write("closed-from-the-start", "content\n");
@@ -344,7 +600,7 @@ fn nothing_is_recorded_while_an_ignore_file_cannot_be_read() {
             history.record().unwrap();
             assert_eq!(sandbox.contents_in(&history, "opened/page"), [&b"changed\n"[..], b"page\n"]);
             for name in ["opened/deep/my.secret0", "opened/deep/my.secret1", "opened/deep/my.secret2"] {
-                assert_eq!(history.versions(&sandbox.path(name)), Ok(vec![]));
+                assert_eq!(history.versions(&sandbox.path(name), None), Ok(vec![]));
             }
             // Git never follows a link there, so this is no reason to stop.
             #[cfg(unix)]
@@ -378,7 +634,7 @@ fn nothing_is_recorded_while_a_link_to_an_ignore_file_goes_in_circles() {
             std::os::unix::fs::symlink(place.file_name().unwrap(), &place).unwrap();
             assert!(matches!(history.record(), Err(Failure::Failed(_))), "{setting}");
             fs::remove_file(&place).unwrap();
-            assert_eq!(history.versions(&sandbox.path("local.txt")), Ok(vec![]), "{setting}");
+            assert_eq!(history.versions(&sandbox.path("local.txt"), None), Ok(vec![]), "{setting}");
         }
     });
 }
@@ -451,11 +707,44 @@ fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
         assert!(!sandbox.everything().contains("second"));
         // The paths of these answers would lead into the second project.
         let is_refused = |failure| matches!(failure, Failure::Failed(reason) if reason.contains("another folder"));
-        assert!(is_refused(history.versions(&sandbox.path("a")).unwrap_err()));
+        assert!(is_refused(history.versions(&sandbox.path("a"), None).unwrap_err()));
         assert!(is_refused(history.deleted().unwrap_err()));
         assert!(is_refused(history.read("HEAD", &sandbox.path("a")).unwrap_err()));
         sandbox.record();
         assert_eq!((sandbox.contents("a").len(), sandbox.contents("b").len()), (0, 1));
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_opened_inside_the_trash_keeps_its_own_history() {
+    isolated("", &[("XDG_DATA_HOME", "")], |sandbox| {
+        let data = sandbox.home.join(".local/share");
+        let root = data.join("Trash/files/project");
+        let project = Sandbox { opened: root.clone(), root, home: sandbox.home.clone() };
+        project.write("src/files/example", "kept");
+        project.write("src/info/example", "also kept");
+        project.record();
+        assert_eq!(project.recorded(), ["src/files/example", "src/info/example"]);
+
+        // Opening the bin itself must not change which files count according to their depth.
+        let root = data.join("Trash");
+        let bin = Sandbox { opened: root.clone(), root, home: sandbox.home.clone() };
+        bin.write("files/project/note", "top");
+        bin.record();
+        let history = bin.history();
+        assert_eq!(bin.contents_in(&history, "files/project/note"), [b"top"]);
+        assert_eq!(bin.contents_in(&history, "files/project/src/files/example"), [b"kept"]);
+
+        // Seen from outside, the same files belong to the trash.
+        let outside = Sandbox { opened: data.clone(), root: data, ..sandbox };
+        outside.write("note", "kept");
+        outside.write("Trash/info/project.trashinfo", "ignored");
+        outside.record();
+        let history = outside.history();
+        assert_eq!(outside.contents_in(&history, "note"), [b"kept"]);
+        assert!(outside.contents_in(&history, "Trash/files/project/src/files/example").is_empty());
+        assert!(outside.contents_in(&history, "Trash/info/project.trashinfo").is_empty());
     });
 }
 
@@ -513,7 +802,7 @@ fn our_own_state_folder_is_never_recorded() {
         }
         let inside = History::open(&sandbox.state(), &sandbox.root.join("state/journals")).unwrap();
         inside.record().unwrap();
-        assert_eq!(inside.versions(&sandbox.path("state/journals/0")), Ok(vec![]));
+        assert_eq!(inside.versions(&sandbox.path("state/journals/0"), None), Ok(vec![]));
     });
 }
 
@@ -709,6 +998,23 @@ fn versions_that_were_replaced_more_than_thirty_days_ago_are_deleted() {
     });
 }
 
+/// A window can still list a version that another one has deleted since.
+#[test]
+fn a_version_that_went_since_it_was_listed_is_said_to_be_gone() {
+    isolated("", &[], |sandbox| {
+        sandbox.record_versions(&[40, 32, 0].map(|days| days * 24));
+        let history = sandbox.history();
+        let listed = history.versions(&sandbox.path("a"), None).unwrap();
+        sandbox.begin_a_day();
+        sandbox.record();
+        let read = |version: &Version| history.read(&version.at, &version.path);
+        assert!(matches!(read(&listed[2]), Err(Failure::Unsupported(reason)) if reason.contains("no longer kept")));
+        assert!(read(&listed[0]).is_ok() && read(&listed[1]).is_ok());
+        let missing = Version { path: sandbox.path("missing"), ..listed[0].clone() };
+        assert!(matches!(read(&missing), Err(Failure::Failed(_))), "the recording is there, and never had this file");
+    });
+}
+
 #[test]
 fn what_is_kept_for_thirty_days_does_not_depend_on_the_order_of_the_dates() {
     isolated("", &[], |sandbox| {
@@ -868,9 +1174,11 @@ fn packing_makes_room_before_any_version_is_deleted() {
             sandbox.write("a", [noise(0), vec![number]].concat());
             sandbox.record();
         }
+        let before = sandbox.history().size().unwrap();
         sandbox.write_holes(LIMIT - (3 << 20));
         sandbox.record();
         assert_eq!(sandbox.contents("a").len(), 5);
+        assert!(sandbox.history().size().unwrap() < before);
     });
 }
 
@@ -1119,21 +1427,30 @@ fn every_recorded_state_comes_back() {
                     states.push(state);
                 }
             }
-            let mut deleted = BTreeMap::new();
+            let found = history.deleted().unwrap().into_iter();
+            let found: BTreeMap<_, _> =
+                found.map(|file| (file.path.clone(), history.read(&file.at, &file.path).unwrap())).collect();
             for name in states.iter().flat_map(BTreeMap::keys).collect::<std::collections::BTreeSet<_>>() {
                 // A file that becomes a link is a change, even if it holds the same bytes.
                 let changes = states.windows(2).filter(|pair| pair[0].get(name) != pair[1].get(name));
                 let mut versions: Vec<_> = changes.filter_map(|pair| Some(pair[1].get(name)?.1.clone())).collect();
                 versions.reverse();
                 prop_assert_eq!(&sandbox.contents_in(&history, name), &versions, "{:?}", name);
-                if !states[states.len() - 1].contains_key(name) {
-                    deleted.insert(sandbox.path(name), versions[0].clone());
+                // What is gone is listed with its last content, unless it was a link. If the same content came under a new name in
+                // the recording in which it went, Git may take that for the file.
+                let is_gone = !states[states.len() - 1].contains_key(name);
+                let went = states.windows(2).rev().find(|pair| is_gone && pair[0].contains_key(name));
+                let last = went.map(|pair| (&pair[0][name], pair));
+                let listed = found.get(&sandbox.path(name));
+                match last {
+                    Some(((false, content), pair)) => {
+                        let has_new_name =
+                            pair[1].iter().any(|(new, file)| !pair[0].contains_key(new) && file.1 == *content);
+                        prop_assert!(listed == Some(content) || has_new_name && listed.is_none(), "{:?}", name);
+                    }
+                    _ => prop_assert_eq!(listed, None, "{:?}", name),
                 }
             }
-            let found = history.deleted().unwrap().into_iter();
-            let found: BTreeMap<_, _> =
-                found.map(|file| (file.path.clone(), history.read(&file.at, &file.path).unwrap())).collect();
-            prop_assert_eq!(found, deleted);
             Ok(())
         });
         result.unwrap();

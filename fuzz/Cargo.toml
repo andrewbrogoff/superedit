@@ -17,6 +17,7 @@ libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 lsp = { path = "../crates/lsp" }
 protocol = { path = "../crates/protocol" }
 serde_json = "1"
+tempfile = "3"
 text = { path = "../crates/text" }
 unicode-segmentation = "1"
 unicode-width = "0.2"
@@ -52,6 +53,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "git_history"
+path = "fuzz_targets/git_history.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "journal"
 path = "fuzz_targets/journal.rs"
 test = false
@@ -72,6 +79,12 @@ doc = false
 [[bin]]
 name = "window_bounds"
 path = "fuzz_targets/window_bounds.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "file_handoff"
+path = "fuzz_targets/file_handoff.rs"
 test = false
 doc = false
 
@@ -136,6 +149,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "cargo_selection"
+path = "fuzz_targets/cargo_selection.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "toolchains"
 path = "fuzz_targets/toolchains.rs"
 test = false
@@ -144,6 +163,18 @@ doc = false
 [[bin]]
 name = "cargo_tests"
 path = "fuzz_targets/cargo_tests.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mountinfo"
+path = "fuzz_targets/mountinfo.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "only_in"
+path = "fuzz_targets/only_in.rs"
 test = false
 doc = false
 

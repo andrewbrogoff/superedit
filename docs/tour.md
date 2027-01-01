@@ -13,9 +13,10 @@ They talk through two pipes, one for each direction. The interface does everythi
 
 ## Starting the program
 
-1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
-   finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
-   On Linux, `restart_with_memory_setting` comes before that: the same process begins once more, with a setting for how memory is shared out.
+1. [`main`](../crates/app/src/main.rs) reads the arguments. On Linux, `restart_with_memory_setting` starts the same process again with a
+   setting for how memory is shared out. This happens before it can ask another window to open anything.
+   [`startup`](../crates/app/src/startup.rs) finds the state folder and checks the file or folder. If another window takes the request,
+   the command ends. Otherwise `main` calls `ui::run`. A bad argument gives the reason in the terminal.
    On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
    or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` in
@@ -41,6 +42,36 @@ They talk through two pipes, one for each direction. The interface does everythi
    seconds. `OnDisk`, on the thread that writes, compares it with what it has written last.
    Last, `finish_cleanup` waits until each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
+## Handing a file to an open window
+
+1. For `superedit src/main.rs:12:5`, `window_to_open` first looks for the whole name. Only if it is absent does
+   [`file_place`](../crates/protocol/src/lib.rs) take numbers off the end. The caller follows links to find the window.
+   Both a first launch and a later request use `OpenFile::in_window` to keep the spelling in the tree, so a link has the same tab either way.
+   A link that leads outside the folder opens with its target.
+   Windows and macOS can accept several spellings. `disk_spelling` uses the names in the directory listings.
+2. [`running::send`](../crates/ui/src/running.rs) looks in the state folder under `windows`. Each window has a directory with
+   a random name. Starts take turns on `windows.lock` and clear unfinished starts. A window locks `lock`, writes its path
+   to `folder.new`, closes it and renames it to `folder`. Only then can a caller find the window. It chooses the deepest open folder containing the
+   file, or an exact match for a folder argument. The caller holds a shared lock on `folder` so that cleaning up a dead
+   window cannot remove the request while the caller waits.
+3. The caller writes a small file and renames it into place. One thread looks every 500 ms and wakes the window only for requests.
+   The window [checks each path](../crates/ui/src/running/check.rs) against its own folder, including where links lead.
+   For a new file, it checks the parent directory. It takes a request only if it can lock the file and delete it by name.
+   It leaves invalid requests alone while a caller waits. After 1.5 seconds the caller tries the same lock and deletion.
+   If the lock is busy or access is denied, the caller retries for up to 465 ms before reporting the error.
+   If the caller wins it checks the path again before opening its own window. If the window dies after
+   taking a request and before showing the tab, ask again.
+4. During a quit question, a check of running programs for quit or a save before quit, requests stay with their senders.
+   Starting to quit also revokes a poll already in progress. The worker checks that permission under the request lock.
+   Other questions keep the keyboard. The window checks the waiting paths again when the question closes.
+   While the user types, `open_requested` puts the caret in the background tab without moving the keyboard.
+   For a file still being read, `show_file` takes the requested place from `requested_carets`, even if the debugger asked for the same file.
+   A missing file in an existing folder gets an unsaved tab.
+   No request can answer a question, give trust or save a document.
+5. With no window to take a file, [`folder_for_file`](../crates/ui/src/place.rs) chooses its deepest recent folder,
+   then the nearest ancestor with a `.git` file or directory, then its own parent. On Windows, the name used for a junction
+   or mapped drive keeps its trust and journals. A file link or a path outside that folder uses the target to choose the folder.
+
 ## Opening a file
 
 1. A double click on a file in the [`tree`](../crates/ui/src/tree.rs) calls `open_file`, and so does Enter. A single click only selects it.
@@ -58,6 +89,17 @@ They talk through two pipes, one for each direction. The interface does everythi
    this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
    When the file is small enough again, its text can be changed again. Undo does not go back past that, see `Buffer::forget_history`.
 
+## Finding a file in the tree
+
+1. `follow_front` in [`tree`](../crates/ui/src/tree.rs) runs before each drawing, as `note_front` does. If another file has come to the front,
+   `reveal` chooses it and lists the closed folders around it. Nothing else calls for that, so a folder that the user closes stays closed.
+   While the tree or its field for a name has the keyboard, it waits until the user leaves.
+2. `type_letter` goes to the next row whose name begins with the letters that came quickly one after another.
+3. With each list of a folder, `folder_changed` also asks which names Git ignores. `ignored` in [`walk`](../crates/backend/src/walk.rs) says so. It is
+   the walk of "go to file" from the open folder on, but only as far as this folder, so both always agree. It has a thread of its own, so
+   neither the list nor a save waits for it. `add_rows` passes the colour on to what is inside such a folder. A change of a `.gitignore` asks again for the folders below it. Changes of Git's other files with rules show when
+   the window gets the keyboard back. Git itself is not asked, so a file that it tracks against the rules is faint too.
+
 ## Creating and renaming files
 
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
@@ -73,7 +115,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
    The debugger updates the last program, the last built program and the paths behind any open prompts. A rename during the
-   check of a built program's timestamp makes the debugger repeat the check after the move.
+   check of a built program's timestamp or a Rust test makes the window repeat the check with the new paths.
+   A pending move to the trash also delays startup until the backend answers, even if it refuses the move.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
    backend to check both names. Only if the old spelling is gone, the new one is listed and the numbers match do the tabs and journals follow.
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
@@ -82,6 +125,23 @@ They talk through two pipes, one for each direction. The interface does everythi
    The file worker holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
    If Windows denies access or reports a sharing violation, the file worker retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
    On Unix, a move needs an exclusive rename from the disk. If the disk does not support one, the backend refuses the move without creating a destination entry.
+5. The trash is a move without a new name: it waits, and others wait for it, as for a rename. `ask_to_trash` first asks the backend what is at
+   the path, and only then the user, unless they have gone on. If something else is there after the answer, it stays. A save changes what is
+   there, so the backend looks on the thread that saves. `trashed` closes the tabs without unsaved text. The others notice that
+   their file is gone, as when another program deletes it. After a disconnect, `check_move` only asks what is at the path now. Tabs close
+   if there is nothing, and stay if that cannot be told.
+6. [`trash`](../crates/backend/src/trash.rs) never copies or deletes. On Linux it renames into the trash of the same disk: the user's own, or
+   else one at the top of that disk. The top is where the disk is mounted, because desktops look for a trash only there. So a project that is
+   mounted itself can have a `.Trash-1000`, with the number of the user. The user's trash folder must belong to that user and grant no
+   permissions to the group or others. Moving a file out of a private project could otherwise let other users read it. If no private,
+   writable trash is available, the file stays in place and a line says why. The backend leaves existing permissions alone.
+   A folder with a mount inside stays, because emptying the trash would delete the contents of the mount too.
+   [`mounts`](../crates/backend/src/trash/mounts.rs) reads the records from `/proc/self/mountinfo` and compares paths within each
+   file system. That catches a mount visible only under another name for the same folder. Before the rename, the backend writes
+   the note that says where the file was and reserves its name.
+   If the rename fails, the note goes away again. Windows and macOS do it themselves, and refuse too.
+7. A name that is not Unicode is shown with replacement marks, and another file can really have that name. So `exact` in
+   [`files`](../crates/backend/src/files.rs) refuses to open, rename or move anything by such a name.
 
 ## Starting the backend
 
@@ -226,8 +286,7 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
-   up the widths of all letters and words, which says where each piece starts. Each editor keeps up to 4,096 word widths and
-   uses the next word's hash to choose which one to forget at that limit. If one grapheme is longer than a piece, the editor
+   up the widths of all letters and words, which says where each piece starts. If one grapheme is longer than a piece, the editor
    measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_line`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
@@ -292,9 +351,11 @@ small window lists them. Each edit moves the places on the way back along with t
 1. When a folder is opened, and each time the box opens, `list_files` in [`go_to`](../crates/ui/src/go_to.rs) asks the backend for all files.
    [`walk`](../crates/backend/src/walk.rs) finds them on a thread of its own, so a save never waits for it. It sends them in `Paths` events of at most 256 KiB,
    because all of them can be too large for one message, and other answers get their turn in between. A new request ends the walk before.
+   `walker` does not read a folder of another user, or one whose rules never end or are longer than 256 KiB. It names them, and the answer says how many there are.
 2. `files_came` collects the parts. The old list serves until `files_are_complete` puts the new one in its place.
    If the box was opened while the first list was still coming, that asks once more, because a file made meanwhile can be missing.
 3. The box is a [`Picker`](../crates/ui/src/picker.rs): a field, a list and a line of news. It knows nothing about files, and reports what the user does as `Picked`.
+   The news give the number of unread folders even beside the file limit or "No file fits".
    Going to a line uses the same box without a list.
 4. With each letter, `search_files` has [`best`](../crates/ui/src/fit.rs) find the files that fit, on another thread. A newer search ends the one before.
    Without a letter, the list has the files that were in front lately, which `note_front` collects before each drawing.
@@ -302,6 +363,29 @@ small window lists them. Each edit moves the places on the way back along with t
 5. Enter calls `take_picked`, which notes the way back and calls `open_file`. If the search is still running or the first list is not there yet, the
    `Picker` remembers the Enter, and `show` says when the file is known. A line that the user chose meanwhile stays chosen, or none is if it is gone.
    After a click elsewhere, `close_old_picker` closes the box before the next drawing.
+
+## Searching in all files
+
+1. Ctrl+Shift+F calls `search_in_files` in [`search`](../crates/ui/src/search.rs), which shows the panel with the selection or the word at the caret in its field.
+   Alt+3 and the icon call `search_panel`, which shows it as it was. The button "In all files" of the bar that finds text calls `show_search` with its `Query`.
+2. An edit of a field reaches `search_all` through `field_was_edited` of `find`. It tells the backend to end the search before, and waits a quarter of a second
+   for more letters. Enter and the switches search at once.
+3. `ask_to_search` takes the texts of the documents with unsaved text as they are, and sends `Search` with the folder, the `Query`, what "Only in" says
+   and the paths of these documents.
+4. In the backend, [`search`](../crates/backend/src/search.rs) goes through the files of [`walk`](../crates/backend/src/walk.rs), which gives the names of each folder in order.
+   One thread deals the files out to four that read and search them, and `run` takes their answers in the same turn. So the lines come in the order of the paths.
+   `only_in` reads "Only in" with the `ignore` crate, and takes a path that starts with `/` and is there letter for letter. `look_in` says why a file is left out.
+   A file with unsaved text is not read: it comes without lines. A folder that `walker` does not read is counted if `Only::may_take_below` says that
+   files in it were wanted.
+5. `next` and `add` send the lines in `Found` events of at most 256 KiB: the first at once, and then one when it is full or 100 ms have passed.
+   At 10,000 lines or 4 MiB the search ends.
+   A new `Search` or opening another folder drops the old `Handle`. The search ends at the next file, line or match and answers `Stale`.
+   A `Search` for nothing only ends it. Answering the trust question opens the same folder again and leaves the search running.
+6. `lines_were_found` drops lines of an older request, and the others wait their turn. For a file without lines, `search_unsaved` searches the text that was taken,
+   on another thread, with `Pattern::lines` of [`text`](../crates/text/src/search.rs) and for as many lines as the list still takes, once the rows of the search before are gone. `add_found` counts them against
+   the same limits and adds the rows at the end of the list. `files_were_searched` takes the answer: which files were left out, how many folders were not read, and whether there were more lines.
+7. Enter on a row calls `open_found`, which calls `open_file` with the place of the match. `search_saw_edit` and `search_saw_change` note each file and folder that changes
+   from the moment when the search took its texts. If such a file has rows, or a file below such a folder, the head offers "Search again".
 
 ## Renaming something
 
@@ -340,7 +424,8 @@ small window lists them. Each edit moves the places on the way back along with t
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 5. Five seconds after the last change, a new `Reader` reads the document afresh. The old one takes the old trees apart and ends. Only then does the
-   system get their memory back, which can be more than 100 MB.
+   system get their memory back, which can be more than 100 MB. Broken code also gets its final colours then: tree-sitter can come to another tree
+   for it if it reads only what changed. In code without a mistake, the colours are the final ones at once.
 
 ## Choosing a theme, dark or light
 
@@ -444,7 +529,7 @@ still where they were, and only those are tried again. The answer names what is 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
 
 The marks beside changed lines come from `Repo::changed_lines`, which compares the file on disk with the last commit. It asks the repository that the file is in,
-which can be a submodule.
+which can be a submodule. Before sending the marks, it checks both the target of any links and the bytes again.
 
 When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
 and the interface hears `GitChanged` and asks again.
@@ -477,7 +562,7 @@ and the interface hears `GitChanged` and asks again.
 ## Keeping earlier versions
 
 [`History`](../crates/git/src/history.rs) keeps copies of the files in the opened folder, in a Git repository of its own in the state folder.
-The project's own repository is only asked which files there are. The window cannot show the copies yet. It only says when a recording has failed.
+The project's own repository is only asked which files there are. The panel "History" lists the copies of the file in front, see below.
 
 [`history.rs`](../crates/backend/src/history.rs) in the backend decides when to record. `OpenFolder` starts a thread for it if the user trusts the folder and the
 request names the state folder. The thread handles three kinds of requests.
@@ -488,6 +573,7 @@ request names the state folder. The thread handles three kinds of requests.
 
 [`history_paths`](../crates/backend/src/history.rs) keeps up to 128 paths across batches. Missing changes or a longer list mean the next recording checks all files.
 After each recording, the event `Tool` for the "local history" says whether it worked, and `tool_changed` shows a line if not.
+A recording can run while a save is on its way. The file that the save writes first, such as `.main.rs.superedit-0`, is not recorded.
 If one fails, it is tried once more at once, unless the folder was closed or the user took back their trust meanwhile.
 Another folder gets another thread, and the old one records nothing new. When the backend ends, it does not wait for this thread, and `run_backend` kills its Git.
 
@@ -514,6 +600,43 @@ What a recording does:
    Once a history has reached 1 GB, this needs Git 2.31 or newer.
 4. `commit` makes a commit of that, unless everything is as it was.
 5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version. They refuse like `record` if a link has moved.
+   [`changes`](../crates/git/src/records.rs) reads the modes, object names and status separately from the file names.
+   A rename takes two names. The old one still counts when deciding which deletion came last.
+   `versions` leaves out what holds the text that the window sent along, a version in which only the right to run the file has changed, and
+   where a link led, because the window shows the text of the file behind it. A file behind a link, also one to a folder, has no list.
+   If nothing is left, `why_not` says whether the file is outside the folder or a link, whether Git ignores it and by which rule, or whether it is
+   too large or in a repository of its own.
+
+The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
+
+1. `history_panel` shows it in the place of the files. Before each drawing, `keep_history_fresh` looks whether another file is in front, its text has
+   changed, or the "local history" has recorded something. Then `list` asks for the versions again, with the text of the document. For the same file it
+   first waits until nothing was typed for a moment, and the old list stays. It says that it waits only after a moment, and a question that fails is asked once more.
+   Only one question is under way, because each holds the whole text. What changes meanwhile is asked after the answer.
+2. Enter or two clicks call `open_version`. It puts a `Source::History` into the tab that also shows what Git says, and reads the version.
+   `compare_with_earlier` compares that with the text of the document, with the same `content` as the comparison with the file on disk, and again after each edit.
+3. "Put back" and "Put back all" reach `wished_of_earlier`, which makes the edits that came with the comparison. The document is edited as by typing.
+   Ctrl+S in the tab saves the document. If the version is no longer kept when it is read, the tab says so, and the list is asked for again.
+   When the file of the document was read again, `file_of_earlier_was_read` closes the tab if the text can only be read by now. It also
+   closes it if the backend has read the file through a link, as `File` says: the file, or a folder between the open folder and it, is
+   a link by now, so the text is that of another file. The list of that file goes with it, and until the next answer is there the old
+   rows may still be clicked: so the backend refuses `Read` for a file behind a link, which is the one way to a version.
+   A file that is gone has no file behind the link that a save could write into, so its last text is still shown.
+4. "Deleted files" at the top of the panel has `list` ask for `Deleted`. `History::deleted` lists the files that are gone from the disk, with
+   the last one first. It leaves out links, and a file that only got another name: Git sees that if nothing else about the file changed
+   in the same recording, and not if its text changed too. A file whose content came under a new name in the recording in which it went
+   counts as moved there too, unless it was empty. The tab shows the last text of the chosen file as lines that are gone.
+   `wait_for_deleted_file` hides “Open file” while the tab waits for the text or for the file to be put back.
+   On Linux, history leaves the user’s trash out of the recording, including a trash folder on the mounted project itself.
+   "Put back file" reaches `put_back_file`, which sends `PutBack`. `History::gone` gives its content and
+   whether it may be run, which is all that Git keeps of its rights, and `create_whole` in `names.rs` writes it: beside its place, under the
+   name of a save on its way, and for the user alone, because nobody knows any more whether it was private. Once the disk has all of it,
+   it gets its name, with the folders that are missing, but only if nothing has that name, and never through a link.
+   On Unix this takes an exclusive rename or a hard link. Before reporting success, it checks that the new name still belongs to the file it wrote.
+   Another program can change the name after that check. If neither publication method works, the restore fails without reserving an empty file. A backend that is
+   killed in the middle leaves the file to be put back again. Then the window opens the file if it is text, unless the user did something
+   else meanwhile. A line in the window says that it is back, and on Unix that only the user can read it, or what was refused, also if the
+   user looks at another file by then: that view stays.
 
 ## Debugging a program
 
@@ -533,6 +656,7 @@ What a recording does:
    error is called, and passes it on as `Event::Stopped`. The interface then asks for the stack, the scopes of a frame,
    and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
+   The two seconds allowed for the adapter to answer include time already spent stopping the program. On Windows that can include a call to `taskkill`.
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
    js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
 
@@ -575,11 +699,18 @@ The tests take the place of a debugged program, in the window and in the backend
    Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
-   A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   A part of the tests begins at `run_tests`, with a `TestSelection` from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   It keeps a Rust module distinct from a function with the same name, also for a rerun. Indentation belongs to the declaration on its right.
    For Python, `tests_around` refuses a test if a later definition with the same name in the same block or an enclosing one replaces it.
    Definitions in separate branches of an `if` can still be chosen.
    Before launch, `go_on_starting` follows renames confirmed during a question or a save. The report keeps the names the tool used.
-   To open a result or run it again, `follow_moves` applies the renames confirmed since launch.
+   To open a result or run it again, `follow_moves` applies the renames confirmed since launch. Cargo targets keep their reported names.
+   For Rust, [`check_rust_tests`](../crates/ui/src/test_signs/rust.rs) asks rust-analyzer for `experimental/runnables` after the save.
+   The language server's [`answer`](../crates/lsp/src/answer.rs) keeps only exact tests in this file. The window selects the ones inside the syntax
+   node and sends their names and target. A module sign uses the exact cases inside the module, including tests made by macros.
+   A function beside the module can have the same name and its own result. An external module or `include!` prevents a pass
+   based on only one file. Stop cancels a pending launch. For a whole workspace, rust-analyzer only matches signs to results.
+   A late answer can still fill a stopped report. `RustTests::Waiting` records which run asked, so a newer report never gets the old answer.
    For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
@@ -605,6 +736,9 @@ The tests take the place of a debugged program, in the window and in the backend
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
    summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
+   For a selection, [`cargo_selection`](../crates/backend/src/test_run.rs) checks target and test names and builds the exact filters. The window keeps the chosen tests’ Cargo features from rust-analyzer for the run and any reruns. With features, Cargo selects that package alone. The root manifest tells which features need a package prefix with resolver 1. Only then may libtest report filtered tests. `selected` checks the whole
+   exit status before keeping the chosen target's results and `test_run` tells how many of the requested names went missing.
+   “All of it” for a harness that gave no names reruns the target. For a partial group with names, the window sends just those names.
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
    checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
@@ -621,9 +755,11 @@ The tests take the place of a debugged program, in the window and in the backend
    puts what the user has to know in order, with that reason first.
    A directory named `htmlcov` can hold source files too. A change to `src/htmlcov/mod.rs` counts, while the generated
    pages, styles and scripts of a coverage.py 7 report do not make the result out of date.
-8. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
-   `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. A name longer than 1000 characters
-   including the classes has no sign, because a shortened name could run a different test. `became` knows nothing about a file in `changed`. It calls
+9. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
+   `rust_result` looks up each function by the exact names rust-analyzer gave it. A module also shows failures that only Cargo found
+   below its path. When Cargo reports failures, a pass needs a known function in each target to identify the module's path.
+   A function with the exact name of the module is a sibling and does not count.
+   A Python name longer than 1000 characters including the classes has no sign. For Python, `TestRun::became` looks each up by its file and name. `became` knows nothing about a file in `changed`. It calls
    a single test good at once, and a class or a test with several cases only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
 
 ## Inside the backend
@@ -733,7 +869,15 @@ Text comes from the system through `replace_text_in_range`, as in the editor. Un
 The program may have asked in output that is not read yet, so `Terminal::newest_mode` waits until it is. Nothing else on the window's thread waits for that of a terminal. It usually takes
 about a millisecond, because the backend sends only 256 KiB ahead, and never more than `LONGEST_WAIT`. After that nothing is pasted, and a question says so, which also catches an Enter that was meant for the text. A key that comes meanwhile waits in the queue of the system.
 All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
-`type_in_terminal` scrolls to the end. [Mouse input](../crates/ui/src/terminal_panel/mouse.rs) sends the cell and its painted snapshot to the terminal thread. That thread owns selection, scrolling and the copied text.
+`type_in_terminal` also scrolls to the end. On a press or drag, [`mouse`](../crates/ui/src/terminal_panel/mouse.rs) sends the cell
+and the picture the user saw to the terminal thread. `painted_point` follows the row into history, even when the history is full,
+and checks for a row that stayed put. A press on replaced or ambiguous text selects nothing. If the program printed more
+before a drag reached the thread, `check_span` checks the visible rows between the two ends too. A word or line may have
+grown below the old picture. Only text already selected there can stay, because `watch_selection` has checked it.
+The thread supplies the selected text.
+A new copy or cut cancels the pending clipboard task, even across views.
+The Linux primary selection has its own task. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
+Switching or closing the active terminal ends the drag. A scrollbar thumb that fills its track stays still.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
@@ -784,7 +928,7 @@ This part is in the window's process.
    the history have at most a million cells together. How many rows of history that leaves is worked out again for each size.
 4. If a program asks something, such as where the cursor is or which colour the background has, the thread sends an `Answer` before it confirms the output.
    A selection moves with its rows. `Screen::watch_selection` compares its text before and after each piece, and drops it if that is another one.
-5. After each piece, `Worker::show` makes a `Picture` of the visible rows, but only if something has changed and the window has taken the last one with
+5. After each piece, `Worker::show` makes a `Picture` of the rows that the user looks at, but only if something has changed and the window has taken the last one with
    `Terminal::picture`. So there is at most one for each time that the window draws, and none while the terminal is hidden. After that, the window first gets
    an old picture, and a signal once the new one is there. If a program says that it is in the middle of an update, the rows stay as they were, for at most 150 ms.
 6. `Terminal::resize` only notes the size. The thread takes the newest one before it goes on, changes the rows and sends it to the backend.
@@ -804,10 +948,20 @@ This part is in the window's process.
    chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
    same document, and it is not saved. If the backend has not answered after a second, a line in the window says that saving takes long.
 2. The backend saves on a thread of its own, so a save waits only for other saves, and not until a large folder was read.
-   [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
-   when the interface repeats a save because the backend died before it answered.
+   [`save`](../crates/backend/src/save.rs) follows links to the real file, once: `RealPlace::of` finds it, and all that follows works there.
+   If that file already holds the text, there is nothing to do. This happens when the interface repeats a save because the backend
+   died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
-   A file that has grown too large is an error, because its stamp covers only the start.
+   A file that has grown too large is an error, because its stamp covers only the start. `Stamp::of_file` in
+   [`stamp`](../crates/protocol/src/stamp.rs) makes the stamp, here and wherever else a file is read: from its content, and from its real
+   place too if the file is a link or a folder on the way to it is one. So a file that became a link to another file with the same
+   text has changed. The window hears of it, and a save that did not know it is a conflict and not a change to that other file.
+   Every reader finds the real place first, reads there and makes the stamp of that place, and the save does the same with what it
+   writes. Nobody looks up the path a second time, so a link that turns in that moment cannot give a file the stamp of another one:
+   the next save finds another place than its stamp names, and is a conflict.
+   The real place can itself get a link while the save runs: where the file was, or where a folder above it was. So each look ends
+   by finding the place of the real file again, and a place that is another one by now is a `Conflict` too. Otherwise the swap
+   would take the link away, or go through it to another file.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
    [`temporary_save_name`](../crates/protocol/src/lib.rs) gives it a name such as `.main.rs.superedit-0`. The tree, file picker,
    local history and test results use `is_temporary_save` to recognise that name, looking only at the last part of the path.

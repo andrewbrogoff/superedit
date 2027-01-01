@@ -25,14 +25,13 @@ pub(super) fn zig(
         ));
     }
     let program = Path::new(&compiler.program);
-    if let Some(directory) = program.parent()
-        && let Some(path) = path_with(vec![directory.to_owned()])
-    {
-        environment.variables.push(("PATH", path));
-    }
-    // A name such as zig-0.16 or zig.sh would never be found by searching PATH for zig. ZLS can also have a setting of its own, and
-    // what the user chose here comes before that.
-    if choice.is_some() || program.file_name().is_none_or(|name| name != format!("zig{EXE_SUFFIX}").as_str()) {
+    let path = program.parent().and_then(|directory| path_with(vec![directory.to_owned()]));
+    let is_on_path =
+        path.is_some() && program.file_name().is_some_and(|name| name == format!("zig{EXE_SUFFIX}").as_str());
+    environment.variables.extend(path.map(|path| ("PATH", path)));
+    // A name such as zig-0.16 or zig.sh would never be found by searching PATH for zig, and a folder with a `:` cannot be on it. ZLS
+    // can also have a setting of its own, and what the user chose here comes before that.
+    if choice.is_some() || !is_on_path {
         environment.options = Some(serde_json::json!({ "zig_exe_path": compiler.program }));
     }
     let warning = match versions(&compiler, server, check) {

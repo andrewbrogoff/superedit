@@ -125,7 +125,7 @@ pub(crate) struct Refused;
 
 impl EventEmitter<Refused> for Editor {}
 
-/// Where and when the user has edited a text last, whether that is a document or a field.
+/// Where and when the user has edited a text last, in a document, field or terminal.
 #[derive(Default)]
 pub(crate) struct LastEdit(pub Option<(WeakFocusHandle, Instant)>);
 
@@ -248,7 +248,7 @@ impl Editor {
         }
         let is_whole = matches!(result, Ok(Response::File { .. }));
         match result {
-            Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
+            Ok(Response::File { text, stamp, .. } | Response::Start { text, stamp }) => {
                 if let Some(change) = self.document.file_was_read(&text, stamp, is_whole)
                     && !change.edits.is_empty()
                 {
@@ -289,7 +289,8 @@ impl Editor {
     /// Reads the document for its colours on another thread, unless that is done or already going on.
     ///
     /// The new tree shares pieces with the old one, which saves time. But they lie all over the old one's memory, and the system does not
-    /// get that back. So a while after the last change, the document is read `afresh`: by a new thread, and without the old tree.
+    /// get that back. And in broken code, it can be another tree than without the old one, with other colours. So a while after the last change,
+    /// the document is read `afresh`: by a new thread, and without the old tree.
     fn parse(&mut self, afresh: bool, cx: &mut Context<Self>) {
         let Some(highlighter) = &mut self.highlighter else { return };
         if self.parsing || (highlighter.is_read() && !afresh) {
@@ -593,8 +594,10 @@ impl Editor {
             pieces.push(piece);
         }
         let text = pieces.join(if whole_lines { "" } else { &ending });
-        let item = ClipboardItem::new_string_with_json_metadata(text, Copied { pieces, whole_lines });
-        crate::write_to_clipboard(cx, item);
+        crate::write_to_clipboard(
+            cx,
+            ClipboardItem::new_string_with_json_metadata(text, Copied { pieces, whole_lines }),
+        );
         places
     }
 

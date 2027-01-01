@@ -32,6 +32,7 @@ mod format;
 mod git;
 mod go_to;
 mod highlight;
+mod history;
 mod icon;
 mod input;
 mod keys;
@@ -48,6 +49,8 @@ mod popup;
 mod printout;
 mod problems;
 mod rename;
+pub mod running;
+mod search;
 mod staging;
 mod starting;
 mod state_file;
@@ -76,7 +79,7 @@ pub use environments::chosen_environments;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
-pub use place::{LEAST_SIZE, Monitor, was_moved, window_options};
+pub use place::{LEAST_SIZE, Monitor, disk_spelling, folder_for_file, was_moved, window_options};
 pub use terminal_panel::NoTerminals;
 pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance, terminal_colours};
 pub use trust::{is_trusted, real_folder};
@@ -110,6 +113,8 @@ pub struct Link {
 pub struct Options {
     /// The folder to open, as an absolute path. Without one, it is the last one.
     pub folder: Option<PathBuf>,
+    /// Open this file after bringing back the other tabs.
+    pub file: Option<running::OpenFile>,
     /// Where to keep what must survive a crash, above all the journals of unsaved text.
     pub state_dir: PathBuf,
     /// Show some code, print `in colour` when it can be seen, and close the window when the standard input ends.
@@ -144,7 +149,7 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
                 let mut workspace = Workspace::new(connect, options.state_dir, window, cx);
                 match options.folder {
                     _ if options.smoke => show_code(&mut workspace, window, cx),
-                    Some(folder) => workspace.open_folder(&folder, window, cx),
+                    Some(folder) => workspace.open_at(&folder, options.file, window, cx),
                     None => workspace.open_last_folder(window, cx),
                 }
                 workspace

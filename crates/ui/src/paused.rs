@@ -344,7 +344,7 @@ impl Workspace {
             return self.go_to_paused_line(window, cx);
         }
         if self.is_moving(&path) || self.reserved(&path) {
-            self.paused.notes.push("Wait for the rename to finish.".into());
+            self.paused.notes.push(self.wait_for_move());
             return self.choose_frame(index, cx);
         }
         self.paused.next_number();
@@ -375,7 +375,8 @@ impl Workspace {
             }
             return self.look_for_source(frame, window, cx);
         }
-        let go_to_line = result.is_ok() && self.acts == acts;
+        // An explicit command-line position can arrive while this same read is still pending.
+        let go_to_line = result.is_ok() && self.acts == acts && !self.backend.requested_carets.contains_key(&path);
         self.show_file(path, result, window, cx);
         self.choose_frame(frame, cx);
         if go_to_line {
@@ -515,10 +516,12 @@ impl Workspace {
 
     /// Whether a text that the user is just writing would suffer if another document came to the front. This is so for whatever they
     /// type in, and also if they have stopped to think in the box for a new name or for a file, or before a word that an input method has not finished.
-    fn is_typing(&self, window: &Window, cx: &App) -> bool {
-        let has_box =
-            self.picking.is_some() || matches!(&self.popup, Some(Popup { content: Content::NewName { .. }, .. }));
-        let is_composing = self.editor().is_some_and(|editor| !editor.read(cx).composing.is_empty());
+    pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let has_box = self.tree.input.is_some()
+            || self.picking.is_some()
+            || matches!(&self.popup, Some(Popup { content: Content::NewName { .. }, .. }));
+        let is_composing = !self.terminals.composing.is_empty()
+            || self.editor().is_some_and(|editor| !editor.read(cx).composing.is_empty());
         let has_edited = cx.try_global::<LastEdit>().and_then(|last| last.0.as_ref()).is_some_and(|(focus, time)| {
             let is_recent = cx.background_executor().now().duration_since(*time) < TYPING;
             is_recent && window.focused(cx).is_some_and(|focused| *focus == focused)

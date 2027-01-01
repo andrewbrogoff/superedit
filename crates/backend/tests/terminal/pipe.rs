@@ -743,7 +743,7 @@ fn environment() {
     fs::create_dir(window.home(".config")).unwrap();
     fs::create_dir(window.home(".config/superedit")).unwrap();
     let tools = window.home(".config/superedit/tools.json");
-    fs::write(&tools, format!("{{\"zig\": [\"{}\"]}}", zig.display())).unwrap();
+    fs::write(&tools, serde_json::json!({ "zig": [zig] }).to_string()).unwrap();
     let rest = format!("{}:/usr/bin:/bin", window.home("bin").display());
     let show = |window: &mut Window| {
         let id = window.start(
@@ -765,7 +765,7 @@ fn environment() {
     assert_eq!(show(&mut window), (format!("<none><{venv}><>\n{bin}/python\n{own}/zig\n{bin}:{own}:{rest}\n"), None));
     // The user's Zig can lie in the folder of the project's Python. That folder stands first once.
     install(&place.join("bin/zig"), "");
-    fs::write(&tools, format!("{{\"zig\": [\"{bin}/zig\"]}}")).unwrap();
+    fs::write(&tools, serde_json::json!({ "zig": [place.join("bin/zig")] }).to_string()).unwrap();
     assert_eq!(show(&mut window), (format!("<none><{venv}><>\n{bin}/python\n{bin}/zig\n{bin}:{rest}\n"), None));
 
     // What the user chose for the folder comes before both.
@@ -836,7 +836,7 @@ fn own_settings() {
         // A project with a Zig alone. Our lines leave no failure behind, which many prompts would show.
         let (zig, tools) = (window.home("zig/zig"), window.home(".config/superedit/tools.json"));
         install(&zig, "");
-        install(&tools, &format!("{{\"zig\": [\"{}\"]}}", zig.display()));
+        install(&tools, &serde_json::json!({ "zig": [zig] }).to_string());
         let status = if shell == "fish" { "$status" } else { "$?" };
         assert_eq!(window.type_line(&format!("echo {status} > out; command -v zig >> out; exit 7")), ended(7));
         assert_eq!(

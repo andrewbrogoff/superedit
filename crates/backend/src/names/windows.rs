@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use winsafe::{HFILE, co, guard::CloseHandleGuard};
 
-pub(super) struct Place {
+pub struct Place {
     pub(super) path: String,
     // Without sharing deletion, another program cannot swap in a junction after the check.
     _parents: Vec<CloseHandleGuard<HFILE>>,
@@ -67,50 +67,72 @@ impl Place {
         Ok(path.symlink_metadata()?.is_symlink() && path.read_link()?.is_relative())
     }
 
-    pub(super) fn identity(&self) -> io::Result<String> {
+    pub fn identity(&self) -> io::Result<String> {
+        Path::new(&self.path).symlink_metadata()?; // Its error says whether there is nothing. The one below does not.
         let info =
             Self::open(&self.path, Default::default())?.GetFileInformationByHandle().map_err(io::Error::other)?;
         Ok(format!("{}:{}", info.dwVolumeSerialNumber, info.nFileIndex()))
     }
 
-    fn stored_path(&self) -> io::Result<Option<PathBuf>> {
+    fn stored_path(&self) -> Result<Option<PathBuf>, co::ERROR> {
         let mut entry = winsafe::WIN32_FIND_DATA::default();
-        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&self.path, &mut entry).map_err(io::Error::other)?;
+        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&self.path, &mut entry)?;
         Ok(exists.then(|| Path::new(&self.path).with_file_name(entry.cFileName())))
     }
 
     pub(super) fn listed(&self) -> io::Result<bool> {
-        Ok(self.stored_path()?.as_deref() == Some(Path::new(&self.path)))
+        Ok(self.stored_path().map_err(io::Error::other)?.as_deref() == Some(Path::new(&self.path)))
     }
 
-    pub(super) fn rename(&self, new: &Self) -> io::Result<()> {
+    fn checked_identity(&self, file: &std::fs::File) -> io::Result<String> {
+        let info = winapi_util::file::information(file)?;
+        let expected = format!("{}:{}", info.volume_serial_number(), info.file_index());
+        if self.identity()? != expected {
+            return Err(io::Error::other("the temporary file was replaced"));
+        }
+        Ok(expected)
+    }
+
+    pub(super) fn remove_if_same(&self, file: &std::fs::File) {
+        if self.checked_identity(file).is_ok() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    pub(super) fn publish(&self, new: &Self, file: &std::fs::File) -> io::Result<()> {
+        // Restoring a deleted file moves a temporary file with no tabs or other open paths.
+        self.move_entry(new, &self.checked_identity(file)?, &[]).map_err(|failure| match failure {
+            Failure::Failed(reason) | Failure::Unsupported(reason) => io::Error::other(reason),
+            _ => io::Error::other("could not move the restored file"),
+        })
+    }
+
+    fn try_rename(&self, new: &Self) -> Result<(), co::ERROR> {
         // MoveFileEx can remove the old name when the destination is another hard link to the same file.
         if let Some(stored) = new.stored_path()? {
             let from = Path::new(&self.path);
             let to = Path::new(&new.path);
             if from == to || self.path.to_lowercase() != new.path.to_lowercase() || from != stored {
-                return Err(io::Error::other(co::ERROR::ALREADY_EXISTS));
+                return Err(co::ERROR::ALREADY_EXISTS);
             }
         }
-        winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default()).map_err(io::Error::other)
+        winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default())
     }
 
     pub(super) fn move_entry(&self, new: &Self, expected: &str, open: &[String]) -> Result<(), Failure> {
         // A reader inside the folder can block the move briefly. Either name may change while we wait.
         let start = Instant::now();
-        while let Err(error) = self.rename(new) {
-            let code = error.get_ref().and_then(|cause| cause.downcast_ref::<co::ERROR>()).copied();
-            if !matches!(code, Some(co::ERROR::ACCESS_DENIED | co::ERROR::SHARING_VIOLATION))
-                || start.elapsed().as_secs() > 0
-            {
-                return Err(failed(&new.path, error));
+        loop {
+            match self.try_rename(new) {
+                Err(co::ERROR::ACCESS_DENIED | co::ERROR::SHARING_VIOLATION) if start.elapsed().as_secs() == 0 => {
+                    thread::sleep(Duration::from_millis(50));
+                    if self.identity().map_err(|error| failed(&self.path, error))? != expected {
+                        return Err(Failure::Failed(format!("{} changed while waiting to move it", self.path)));
+                    }
+                    check_open(&self.path, open)?;
+                }
+                result => return result.map_err(|error| failed(&new.path, io::Error::other(error))),
             }
-            thread::sleep(Duration::from_millis(50));
-            if self.identity().map_err(|error| failed(&self.path, error))? != expected {
-                return Err(Failure::Failed(format!("{} changed while waiting to move it", self.path)));
-            }
-            check_open(&self.path, open)?;
         }
-        Ok(())
     }
 }

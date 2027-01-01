@@ -24,10 +24,17 @@ semver = "1"
 protocol.workspace = true
 serde_json.workspace = true
 text.workspace = true
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+trash = "=5.4.2"
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+jiff = { version = "0.2", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
 
 [target.'cfg(windows)'.dependencies]
 flume = { version = "0.12", default-features = false, features = ["select"] }
@@ -39,6 +46,7 @@ winsafe = { version = "0.0.29", features = ["kernel"] }
 
 [dev-dependencies]
 proptest = "1"
+tempfile.workspace = true
 
 # A plain program instead of a list of tests, because it also plays the backend process that it kills.
 [[test]]

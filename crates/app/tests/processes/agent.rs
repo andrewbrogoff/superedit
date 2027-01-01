@@ -39,7 +39,9 @@ pub fn backend(input: Stdin, mut output: superedit::Output) -> io::Result<()> {
             ToBackend::Request { id, body } => {
                 let answer = match body {
                     Request::OpenAgentFolder { .. } => Response::Done,
-                    Request::ReadSource { .. } => Response::File { text: String::new(), stamp: Stamp::of(b"") },
+                    Request::ReadSource { .. } => {
+                        Response::File { text: String::new(), stamp: Stamp::of(b""), through_link: false }
+                    }
                     _ => panic!("{body:?}"),
                 };
                 output(&ToUi::Response { id, result: Ok(answer) })?;

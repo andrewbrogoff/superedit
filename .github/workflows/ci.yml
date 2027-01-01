@@ -47,6 +47,10 @@ jobs:
       - name: Install Linux packages
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - name: Let the tests of the trash mount a disk that only they see
+        if: runner.os == 'Linux'
+        # For the whole machine, because it lives for only one run. A profile for the one test program would be more to look after.
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Rust
         run: rustup toolchain install
       - name: Install debuggers
@@ -117,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -130,6 +134,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES bubblewrap
+      - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 # As for the tests above.
       - run: rustup toolchain install
       - run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
@@ -195,7 +200,7 @@ jobs:
   # Feeds random input to everything that reads outside data.
   fuzz:
     runs-on: ubuntu-26.04
-    timeout-minutes: 350 # At night, five workers finish up to 25 one-hour targets in five rounds.
+    timeout-minutes: 350 # At night, six workers finish up to 30 one-hour targets in five rounds.
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && 3600 || 120 }}
       # The fuzzer needs unfinished compiler features. This allows them in the pinned compiler, so we need no second one.
@@ -213,7 +218,7 @@ jobs:
           tool: cargo-fuzz@0.13.2
       # Without --target, the ready-made cargo-fuzz builds for the system it was made on, which is not this one.
       - run: >-
-          cargo fuzz list | xargs -P ${{ github.event_name == 'schedule' && 5 || 4 }} -I NAME
+          cargo fuzz list | xargs -P ${{ github.event_name == 'schedule' && 6 || 4 }} -I NAME
           cargo fuzz run NAME --target x86_64-unknown-linux-gnu -- -max_total_time=$SECONDS_PER_TARGET -timeout=10
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

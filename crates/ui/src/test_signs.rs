@@ -1,8 +1,9 @@
-//! The signs beside the tests of a Python file: a click runs one, and after a run the sign shows by its shape what became of it.
+//! The signs beside the tests of a Rust or Python file: a click runs one, and after a run the sign shows by its shape what became of it.
 //!
-//! Which functions are tests is only known once pytest has looked at them. Until then the names decide, by the rules that pytest has without
-//! any settings. They are looked up in the tree that gives the text its colours, only for the lines in view, and anew for each frame. So a
-//! sign is always at the line of its own test, and there is nothing to move along with an edit. `test_run` knows what became of each.
+//! The syntax tree already used to colour the text gives Python names and Rust attributes. Only pytest or rust-analyzer
+//! can confirm them. `test_run` knows what became of each.
+
+mod rust;
 
 use crate::button::{line_id, sign_button};
 use crate::document::name_of;
@@ -12,7 +13,7 @@ use crate::highlight::{Highlighter, Language, start_of};
 use crate::icon::RUN;
 use crate::keys::RunTest;
 use crate::test_panel::{FADED, render_sign, sign_of};
-use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun};
+use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun, TestSelection};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -26,20 +27,41 @@ use text::Buffer;
 pub(crate) const SIGN_COLUMNS: usize = 2;
 
 /// What looks like a test or a class of tests.
-struct LikelyTest {
-    /// As pytest calls it, such as `TestPrices::test_total`, or absent if too long to run alone.
-    name: Option<String>,
+#[derive(Clone)]
+pub(crate) struct LikelyTest {
+    /// As pytest calls it, such as `TestPrices::test_total`.
+    name: String,
     /// All of it, with its decorators.
     place: Range<usize>,
     /// Where its own name is.
     sign_at: usize,
-    /// The module or block in which it stands, such as the body of a class or one branch of an `if`.
-    parent: Range<usize>,
+    kind: Kind,
 }
 
-/// Whether pytest looks for tests in a file with this name. `tests.py` and names that end in `_tests` are for Django, whose projects have
+impl LikelyTest {
+    fn selection(&self, path: &str) -> TestSelection {
+        let scope = TestScope::Named { path: path.into(), name: self.name.clone() };
+        TestSelection { scope, is_module: self.kind == Kind::Module }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Kind {
+    /// The module or block that binds this Python name.
+    Python(Range<usize>),
+    TooLong,
+    Function,
+    Module,
+    SplitModule,
+    Elsewhere(String),
+}
+
+/// Rust tests can be in any source file. Python goes by name. `tests.py` and names that end in `_tests` are for Django, whose projects have
 /// them in their settings.
 pub(crate) fn may_have_tests(path: &str) -> bool {
+    if path.ends_with(".rs") {
+        return true;
+    }
     let stem = name_of(Some(path)).strip_suffix(".py");
     stem.is_some_and(|stem| {
         stem.starts_with("test_") || stem == "tests" || stem.ends_with("_test") || stem.ends_with("_tests")
@@ -50,7 +72,7 @@ pub(crate) fn may_have_tests(path: &str) -> bool {
 struct Signed {
     /// The line of its name.
     line: u32,
-    test: TestScope,
+    test: TestSelection,
     became: Option<(TestOutcome, String)>,
     place: Bounds<Pixels>,
 }
@@ -59,7 +81,10 @@ struct Signed {
 fn test_name(text: &Buffer, place: Range<usize>, class: Option<&LikelyTest>) -> Option<String> {
     let mut name = text.short_slice(place, LONGEST_PYTEST_NAME)?;
     if let Some(class) = class {
-        name = format!("{}::{name}", class.name.as_ref()?);
+        if class.kind == Kind::TooLong {
+            return None;
+        }
+        name = format!("{}::{name}", class.name);
         return (name.chars().count() <= LONGEST_PYTEST_NAME).then_some(name);
     }
     Some(name)
@@ -68,6 +93,15 @@ fn test_name(text: &Buffer, place: Range<usize>, class: Option<&LikelyTest>) -> 
 impl Highlighter {
     /// The tests that reach into a part of the text, from top to bottom. A class comes before what is in it.
     fn likely_tests(&self, text: &Buffer, part: Range<usize>) -> Vec<LikelyTest> {
+        if self.language == Language::Rust {
+            let tests = self.rust_tests(text);
+            return tests
+                .iter()
+                .take_while(|test| test.place.start < part.end)
+                .filter(|test| test.place.end > part.start)
+                .cloned()
+                .collect();
+        }
         let mut found: Vec<LikelyTest> = Vec::new();
         let Some(tree) = self.tree.as_ref().filter(|_| self.language == Language::Python) else { return found };
         // The classes around the current place, by their number in `found`.
@@ -99,7 +133,13 @@ impl Highlighter {
                         }
                         let whole = decorated.unwrap_or(node);
                         let parent = whole.parent().unwrap_or(whole).byte_range();
-                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, parent });
+                        let kind = if name.is_some() { Kind::Python(parent) } else { Kind::TooLong };
+                        found.push(LikelyTest {
+                            name: name.unwrap_or_default(),
+                            place: whole.byte_range(),
+                            sign_at,
+                            kind,
+                        });
                     }
                     is_test_class
                 }
@@ -151,36 +191,75 @@ impl Editor {
         };
         let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
         let in_view = tests.into_iter().filter_map(|test| {
+            if matches!(test.kind, Kind::Elsewhere(_) | Kind::SplitModule | Kind::TooLong) {
+                return None;
+            }
             let line = self.document.point(test.sign_at)?.line;
             let row = rows.iter().find(|row| row.is_first && row.number == line)?;
             let end = point(test_signs.end, row.top + *line_height);
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
-            let scope = TestScope::Named { path: path.into(), name: test.name.clone()? };
-            let became = run.and_then(|run| run.became(&scope, |line| self.can_be(&test, line)));
-            Some(Signed { line, test: scope, became, place })
+            let selected = test.selection(path);
+            let became = run.and_then(|run| match run.runner {
+                TestRunner::Cargo => self.rust_result(&test, run),
+                _ => run.became(&selected.scope, |line| self.can_be(&test, line)),
+            });
+            Some(Signed { line, test: selected, became, place })
         });
         in_view.collect()
     }
 
     /// The smallest test around a line, or else the class, or else the whole file. If nothing can be run, this says why.
-    fn tests_around(&self, line: u32) -> Result<TestScope, &'static str> {
-        let path = self.document.path().filter(|path| may_have_tests(path)).ok_or(NO_TEST)?.to_owned();
+    fn tests_around(&self, line: u32) -> Result<TestSelection, String> {
+        let path = self.document.path().filter(|path| may_have_tests(path)).ok_or(NO_TEST)?;
         if !self.highlighter.as_ref().is_some_and(Highlighter::is_read) {
-            return Err(NOT_READ);
+            return Err(NOT_READ.into());
         }
         // pytest would run the later one. This looks through the rest of the file, so it is not done for each sign that is drawn.
         let is_replaced = |test: &LikelyTest| {
             let later = self.likely_tests(test.place.end..self.document.len());
             // A definition after an `if` replaces one in either branch, but the branches do not replace each other.
-            later.iter().any(|other| other.name == test.name && other.parent.contains(&test.sign_at))
+            later.iter().any(|other| {
+                other.name == test.name && matches!(&other.kind, Kind::Python(parent) if parent.contains(&test.sign_at))
+            })
         };
-        let around = self.likely_tests(self.whole_line(line));
-        let Some(test) = around.last() else { return Ok(TestScope::File(path)) };
-        let name = test.name.as_ref().ok_or("The name of this test is too long to run it alone. Run its file.")?;
-        if around.iter().any(is_replaced) {
-            return Err(REPLACED);
+        let whole = self.whole_line(line);
+        let mut around = self.likely_tests(whole.clone());
+        if path.ends_with(".rs") {
+            let caret = self.rust_caret(whole.start);
+            if let Some(doc) = self.rust_doc_at(caret) {
+                // Only a test's own documentation may start it, never the surrounding module or file.
+                around.retain(|item| item.kind == Kind::Function && (item.place.start..item.sign_at).contains(&doc));
+                if around.is_empty() {
+                    return Err(crate::test_panel::DOCS.into());
+                }
+            }
+            // Several declarations can share one line. Indentation still belongs to the item on its right.
+            if let Some(index) = around.iter().rposition(|test| test.place.contains(&caret))
+                && (around[index].place.start >= whole.start || around[index].place.end <= whole.end)
+            {
+                around.truncate(index + 1);
+            }
+            match around.last() {
+                Some(LikelyTest { kind: Kind::Elsewhere(name), .. }) => {
+                    return Err(format!("Open the file of module {name} to run its tests."));
+                }
+                Some(LikelyTest { kind: Kind::SplitModule, .. }) => {
+                    return Err(
+                        "This module spans several files. In Files, right-click each file and choose “Run its tests”."
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
+        } else if around.last().is_some_and(|test| test.kind == Kind::TooLong) {
+            return Err("The name of this test is too long to run it alone. Run its file.".into());
+        } else if around.iter().any(is_replaced) {
+            return Err(REPLACED.into());
         }
-        Ok(TestScope::Named { path, name: name.clone() })
+        Ok(match around.pop() {
+            Some(test) => test.selection(path),
+            None => TestScope::File(path.into()).into(),
+        })
     }
 }
 
@@ -214,9 +293,12 @@ impl Workspace {
     }
 
     fn run_tests_around(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
-        match self.editor().map_or(Err(NO_TEST), |editor| editor.read(cx).tests_around(line)) {
-            Ok(scope) => self.run_tests(TestRunner::Pytest, scope, window, cx),
-            Err(why) => self.tell(why.into(), cx),
+        match self.editor().map_or(Err(NO_TEST.into()), |editor| editor.read(cx).tests_around(line)) {
+            Ok(selected) => {
+                let rust = self.front_path(cx).is_some_and(|path| path.ends_with(".rs"));
+                self.run_tests(if rust { TestRunner::Cargo } else { TestRunner::Pytest }, selected, window, cx);
+            }
+            Err(why) => self.tell(why, cx),
         }
     }
 
@@ -224,7 +306,7 @@ impl Workspace {
         let Signed { line, test, became, place } = test;
         let run = self.debugger.tests.as_ref();
         let is_faded = became.is_some() && run.is_some_and(TestRun::is_outdated);
-        let name = self.name_of_tests(&test);
+        let name = self.name_of_tests(&test.scope);
         let id = line_id(line as usize, &name);
         let (label, sign) = match became {
             Some((outcome, words)) => {
@@ -244,7 +326,15 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.run_tests_around(line, window, cx);
+                if matches!(&test.scope, TestScope::Named { path, .. } if path.ends_with(".rs"))
+                    && workspace
+                        .editor()
+                        .is_some_and(|e| e.read(cx).highlighter.as_ref().is_some_and(Highlighter::is_read))
+                {
+                    workspace.run_tests(TestRunner::Cargo, test.clone(), window, cx);
+                } else {
+                    workspace.run_tests_around(line, window, cx);
+                }
             }))
     }
 }

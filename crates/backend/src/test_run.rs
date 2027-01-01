@@ -1,4 +1,4 @@
-//! Runs the tests of the project, with the tool that its language has for that: all of them, or with pytest also a part. What the tests
+//! Runs the tests of the project, with the tool that its language has for that: all of them, or a part. What the tests
 //! print is passed on as it comes.
 //!
 //! Pytest and Node give their results to `test_report`. For Cargo `cargo_tests` reads them from the output.
@@ -24,6 +24,8 @@ use std::{env, slice};
 
 /// How long results are collected before they are passed on. The window is drawn again each time.
 const PAUSE: Duration = Duration::from_millis(60);
+
+const TOO_LONG: &str = "The names are too long for one command. Run a smaller selection or all tests.";
 
 /// The tests and all that they have started. Dropping it ends that, and waits until it is told.
 pub struct TestRun {
@@ -52,7 +54,7 @@ impl TestRun {
             None
         };
         let ToolCommand { program, args } = tool;
-        let shown = [slice::from_ref(&program), &args].concat().join(" ");
+        let mut shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
         let report = (runner == TestRunner::Pytest || reporter.is_some())
@@ -74,11 +76,36 @@ impl TestRun {
                 .env("CARGO_TERM_VERBOSE", "false")
                 .env("CARGO_TERM_QUIET", "false");
         }
+        let cargo = match scope {
+            TestScope::CargoTarget { group, features } => Some((group.clone(), None, features)),
+            TestScope::Cargo { group, names, features } => Some((group.clone(), Some(names.clone()), features)),
+            _ => None,
+        };
+        if let Some((group, names, features)) = &cargo {
+            let root = if features.is_empty() {
+                None
+            } else {
+                let bytes = crate::files::read_start(&folder.join("Cargo.toml"))
+                    .map_err(|error| Failure::Failed(error.to_string()))?;
+                let manifest: toml::Table =
+                    toml::from_slice(&bytes).map_err(|error| Failure::Failed(error.to_string()))?;
+                manifest.get("package").and_then(|p| p.get("name")).and_then(toml::Value::as_str).map(str::to_owned)
+            };
+            let selection = cargo_selection(group, names.as_deref(), features, root.as_deref(), cfg!(windows))?;
+            shown += &format!(" {}", selection.join(" "));
+            command.args(selection);
+        }
+        let cargo = cargo.map(|(group, names, _)| (group, names));
         if cancelled() {
             return Err(Failure::Stale);
         }
-        let (group, output) = Group::start(command)
-            .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
+        let (group, output) = Group::start(command).map_err(|error| {
+            if cargo.is_some() && error.kind() == std::io::ErrorKind::ArgumentListTooLong {
+                Failure::Failed(TOO_LONG.into())
+            } else {
+                Failure::Failed(format!("{program} could not be started: {error}"))
+            }
+        })?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
         // This part is empty. It is there as long as the output is being read, and not while a long report is sorted after that.
         let open: Arc<[u8]> = Arc::new([]);
@@ -91,6 +118,7 @@ impl TestRun {
         let python = (runner == TestRunner::Pytest).then_some(program);
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
+            let all = cargo.is_none();
             let forwarding = Arc::new(Mutex::new(Forwarding {
                 send: Some(send.clone()),
                 ended: None,
@@ -101,7 +129,7 @@ impl TestRun {
             let reader = thread::spawn(move || {
                 let forward = |event| to_window.lock().expect(NEVER_POISONED).forward(event);
                 if runner == TestRunner::Cargo {
-                    let tests = read_cargo(&folder, output, forward);
+                    let tests = read_cargo(&folder, output, forward, all);
                     (String::new(), Some(tests))
                 } else {
                     (pass_on(output, forward), None)
@@ -123,7 +151,20 @@ impl TestRun {
                 .unwrap_or_default();
             // The window also ignores late news, but Stop must not report unfinished targets as uncounted.
             if let Some(tests) = tests.filter(|_| exit.is_some()) {
-                tell_the_end(tests.finish(exit), &send);
+                if let Some((group, names)) = cargo {
+                    let report = tests.selected(exit, &group, names.as_deref());
+                    send_results(&report.results, |event| tell(&send, event));
+                    if let Some(names) = names
+                        && report.complete
+                        && !report.results.is_empty()
+                        && names.len() > report.results.len()
+                    {
+                        tell(&send, Event::Tests(vec![TestNews::Found((names.len() - report.results.len()) as u32)]));
+                    }
+                    tell_the_end(report, &send);
+                } else {
+                    tell_the_end(tests.finish(exit), &send);
+                }
             }
             if let Some(python) = python
                 && lacks_pytest(&start)
@@ -162,8 +203,13 @@ fn find_runner(
     scope: &TestScope,
     python: Option<&str>,
 ) -> Result<(ToolCommand, Variables), Failure> {
-    if runner != TestRunner::Pytest && *scope != TestScope::All {
-        return Err(Failure::Failed("only pytest can run a part of the tests so far".into()));
+    if !matches!(
+        (runner, scope),
+        (_, TestScope::All)
+            | (TestRunner::Pytest, TestScope::Named { .. } | TestScope::File(_))
+            | (TestRunner::Cargo, TestScope::Cargo { .. } | TestScope::CargoTarget { .. })
+    ) {
+        return Err(Failure::Failed("the selection does not belong to this test runner".into()));
     }
     let (mut tool, args, variables): (_, &[&str], _) = match runner {
         TestRunner::Cargo => {
@@ -174,7 +220,13 @@ fn find_runner(
                 let reason = "the open folder has no Cargo.toml. Open the folder of the Rust project, which has one";
                 return Err(Failure::Failed(reason.into()));
             }
-            (cargo, &["test", "--workspace", "--no-fail-fast"], Variables::default())
+            let args: &[&str] = match scope {
+                TestScope::Cargo { features, .. } | TestScope::CargoTarget { features, .. } if !features.is_empty() => {
+                    &["test", "--no-fail-fast"]
+                }
+                _ => &["test", "--workspace", "--no-fail-fast"],
+            };
+            (cargo, args, Variables::default())
         }
         TestRunner::Node => {
             let hint = "It is part of Node.js, see https://nodejs.org";
@@ -192,11 +244,79 @@ fn find_runner(
     Ok((tool, variables))
 }
 
+/// Cargo accepts globs for targets, and libtest reads options even after a name. Accept only literal names.
+pub fn cargo_selection(
+    group: &str,
+    names: Option<&[String]>,
+    features: &[String],
+    root: Option<&str>,
+    windows: bool,
+) -> Result<Vec<String>, Failure> {
+    let invalid = || Failure::Failed("Cargo needs a target and exact test names. Run all tests instead.".into());
+    let (package, target) = group.split_once(" · ").ok_or_else(invalid)?;
+    let mut args = match target.split_once(' ') {
+        None if target == "lib" => vec!["--lib".into()],
+        Some((kind @ ("test" | "bin" | "example"), name))
+            if !matches!(name, "" | "." | "..")
+                && !name.starts_with('-')
+                && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) =>
+        {
+            vec![format!("--{kind}"), name.into()]
+        }
+        _ => return Err(invalid()),
+    };
+    let target_len = args.len();
+    if !features.is_empty() {
+        if package.is_empty() || !package.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-')) {
+            return Err(invalid());
+        }
+        args.push(format!("--package={package}"));
+    }
+    for value in features {
+        if value.contains(char::is_control) {
+            return Err(invalid());
+        }
+        // Cargo resolver 1 reads bare features against the root package, even with --package.
+        let mut values = value.split([',', ' ']).filter(|name| !name.is_empty()).peekable();
+        if values.peek().is_none() {
+            return Err(invalid());
+        }
+        for name in values {
+            let feature =
+                if root == Some(package) || name.contains('/') { name.to_owned() } else { format!("{package}/{name}") };
+            args.push(format!("--features={feature}"));
+        }
+    }
+    if windows
+        && names
+            .unwrap_or_default()
+            .iter()
+            .chain(&args[target_len..])
+            .map(|name| name.encode_utf16().count() + 1)
+            .sum::<usize>()
+            > 32_000
+    {
+        return Err(Failure::Failed(TOO_LONG.into()));
+    }
+    let Some(names) = names else { return Ok(args) };
+    if names.is_empty()
+        || names
+            .iter()
+            .any(|name| name.is_empty() || name.starts_with(['-', '@']) || name.chars().any(char::is_control))
+    {
+        return Err(invalid());
+    }
+    args.extend(["--".into(), "--exact".into()]);
+    args.extend_from_slice(names);
+    Ok(args)
+}
+
 /// How pytest is told to run only a part of the tests, such as `./tests/test_prices.py::test_total`. `None` stands for all of them.
 fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure> {
     let (path, name) = match scope {
         TestScope::All => return is_read_well(folder).map(|()| None),
         TestScope::File(path) => (path, None),
+        TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => unreachable!("checked by find_runner"),
         TestScope::Named { path, name } => (path, Some(name)),
     };
     let is_below = |inside: &&Path| inside.components().all(|part| matches!(part, Component::Normal(_)));
@@ -320,19 +440,26 @@ fn wait_for_output(forwarding: &Mutex<Forwarding>, stopped: &AtomicBool, finishe
 
 /// Passes on what Cargo prints, and what became of the tests of each program as soon as it has ended. How many there are to come is not
 /// known before.
-fn read_cargo(folder: &Path, output: impl Read, forward: impl Fn(Event)) -> cargo_tests::CargoTests {
-    cargo_tests::read(
+fn read_cargo(folder: &Path, output: impl Read, forward: impl Fn(Event), all: bool) -> cargo_tests::CargoTests {
+    cargo_tests::read_with_filter(
         Some(folder),
+        !all,
         BufReader::new(output),
         |line| forward(Event::Output { text: line.into() }),
         |results| {
-            for cases in results.chunks(cargo_tests::BATCH) {
-                let mut news = vec![TestNews::Found(cases.len() as u32)];
-                news.extend(cases.iter().cloned().map(TestNews::Result));
-                forward(Event::Tests(news));
+            if all {
+                send_results(results, &forward);
             }
         },
     )
+}
+
+fn send_results(results: &[TestResult], forward: impl Fn(Event)) {
+    for cases in results.chunks(cargo_tests::BATCH) {
+        let mut news = vec![TestNews::Found(cases.len() as u32)];
+        news.extend(cases.iter().cloned().map(TestNews::Result));
+        forward(Event::Tests(news));
+    }
 }
 
 /// Tells what is only known when Cargo has ended.

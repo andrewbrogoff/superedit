@@ -211,9 +211,9 @@ fn an_unknown_argument_shows_how_to_use_the_program() {
 /// The reason must come before the window does, so it does not matter that there is no screen here.
 #[test]
 fn a_folder_that_cannot_be_opened_is_explained_in_the_terminal() {
-    let output = run(superedit().env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY").arg("Cargo.toml"));
+    let output = run(superedit().env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY").arg("missing-parent/file.rs"));
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr).unwrap().contains("Cargo.toml is not a folder"));
+    assert!(String::from_utf8(output.stderr).unwrap().contains("missing-parent/file.rs cannot be opened"));
 }
 
 /// Without this check the program would wait forever, with nothing on screen or in the terminal.
@@ -271,4 +271,67 @@ fn the_terminal_starter_refuses_a_missing_request_without_opening_a_window() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
+}
+
+/// A second invocation can run without any display. Only the first process can have moved the caret.
+#[test]
+fn a_real_window_opens_a_file_at_a_place_and_takes_the_next_one() {
+    let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = directory.path();
+    let project = home.join("project");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join(".git"), "not a real repository").unwrap();
+    let project = ui::real_folder(&project);
+    let first = project.join("src").join("first.txt");
+    let second = project.join("-second.txt");
+    fs::write(&first, "one\ntwo\nthree").unwrap();
+    fs::write(&second, "abc\nend").unwrap();
+    let below = if cfg!(target_os = "macos") { "Library/Application Support" } else { "" };
+    let state = home.join(below).join("superedit");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("trusted-folders.json"), serde_json::json!({project.to_str().unwrap():false}).to_string())
+        .unwrap();
+    let command = || {
+        let mut command = superedit();
+        for name in ["HOME", "USERPROFILE", "XDG_STATE_HOME", "LOCALAPPDATA"] {
+            command.env(name, home);
+        }
+        command.current_dir(&project);
+        command
+    };
+    let mut window = command().arg("src/first.txt:2:3").spawn().unwrap();
+    let wait = |child: &mut Child, file: &Path, line: u32, column: u32| {
+        let start = Instant::now();
+        loop {
+            let saved = fs::read(state.join("folders.json")).unwrap_or_default();
+            if let Ok(folders) = serde_json::from_slice::<serde_json::Value>(&saved)
+                && folders[0]["front"] == file.to_str().unwrap()
+                && folders[0]["tabs"].as_array().unwrap().iter().any(|tab| {
+                    tab["path"] == file.to_str().unwrap()
+                        && tab["caret"] == serde_json::json!({"line":line,"utf16":column})
+                })
+            {
+                break;
+            }
+            assert!(child.try_wait().unwrap().is_none() && start.elapsed() < LIMIT, "did not show {}", file.display());
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait(&mut window, &first, 1, 2);
+        for argument in [".", "-second.txt:99", "src/first.txt:3"] {
+            let result = run(command().arg("--").arg(argument).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY"));
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), "opened in the running window");
+            if argument == "-second.txt:99" {
+                wait(&mut window, &second, 1, 3);
+            }
+        }
+        wait(&mut window, &first, 2, 0);
+    }));
+    let _ = window.kill();
+    window.wait().unwrap();
+    if let Err(error) = check {
+        std::panic::resume_unwind(error);
+    }
 }

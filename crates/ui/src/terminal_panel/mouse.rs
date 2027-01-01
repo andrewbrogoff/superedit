@@ -146,7 +146,7 @@ impl Workspace {
         if whole != 0 {
             let start = if mode.contains(TermMode::APP_CURSOR) { 'O' } else { '[' };
             let letter = if whole.is_positive() { 'A' } else { 'B' };
-            self.type_in_terminal(id, format!("\x1b{start}{letter}").repeat(whole.unsigned_abs() as usize));
+            self.send_terminal_input(id, format!("\x1b{start}{letter}").repeat(whole.unsigned_abs() as usize));
         }
     }
 

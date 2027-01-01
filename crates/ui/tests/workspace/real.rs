@@ -120,6 +120,24 @@ fn a_file_is_opened_edited_and_saved() {
     story.end();
 }
 
+/// Nobody has said that the folder can be trusted. The second line of the first file is not on the disk.
+#[test]
+fn a_text_is_found_in_all_files_and_in_what_is_not_saved() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE);
+    fs::create_dir(story.folder.join("src")).unwrap();
+    fs::write(story.folder.join("src/lib.rs"), "// main is elsewhere\n").unwrap();
+    fs::write(story.folder.join("picture"), b"main\0").unwrap();
+    story.screen.type_text("// first").press("enter ctrl-shift-f").type_text("main").press("enter");
+    let other = format!("found:{}:1:main:// main is elsewhere", std::path::Path::new("src").join("lib.rs").display());
+    story.sees("found:main.rs:2:main:fn main() {}").sees(&other).sees("search says:2 lines in 2 files");
+    story.sees("left out:1 file was not searched:1 not text in UTF-8");
+    story.screen.click("found:main.rs:2:main:fn main() {}");
+    assert_eq!(story.screen.caret(), "// first\nfn ".len());
+    story.end();
+}
+
 #[test]
 fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
     let mut story = Story::begin();
@@ -198,6 +216,45 @@ fn a_file_saved_through_a_link_is_the_one_in_the_tree() {
     story.shows("theirs").screen.double_click("tree:new.txt");
     story.screen.wait(100);
     assert_eq!(story.screen.texts(), ["theirs"]);
+    story.end();
+}
+
+/// Another program puts a link where the file was, to a file with the same text. The file behind it is one that the user never saw.
+#[cfg(unix)]
+#[test]
+fn a_file_that_became_a_link_is_changed_only_if_the_user_says_so() {
+    let mut story = Story::begin();
+    let file = story.folder.join("main.rs");
+    let lead_to = |target: &str, text: &str| {
+        fs::write(file.with_file_name(target), text).unwrap();
+        std::os::unix::fs::symlink(target, file.with_file_name("new link")).unwrap();
+        fs::rename(file.with_file_name("new link"), &file).unwrap();
+    };
+    let save = |story: &mut Story| {
+        story.screen.press("ctrl-s"); // Maybe before the news is here. Then the backend notices.
+        if !story.screen.sees("button:Save mine") {
+            story.sees("button:Choose").screen.click("button:Choose");
+        }
+    };
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE).screen.type_text("mine ");
+    lead_to("other.rs", CODE);
+    save(&mut story);
+    assert_eq!(story.read("other.rs"), CODE);
+    story.screen.click("button:Save mine");
+    story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
+    assert_eq!(story.read("other.rs"), format!("mine {CODE}"));
+
+    story.screen.type_text("more ");
+    lead_to("third.rs", &format!("mine {CODE}"));
+    save(&mut story);
+    story.screen.click("button:Use theirs");
+    // From now on the tab is about the third file, so the next save goes there without a question.
+    story.shows(&format!("mine {CODE}")).screen.press("ctrl-home").type_text("again ").press("ctrl-s");
+    story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
+    let texts = ["other.rs", "third.rs"].map(|name| story.read(name));
+    assert_eq!(texts, [format!("mine {CODE}"), format!("again mine {CODE}")]);
+    assert!(file.is_symlink());
     story.end();
 }
 

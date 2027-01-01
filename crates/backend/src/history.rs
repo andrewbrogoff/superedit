@@ -8,10 +8,11 @@
 //! nor another folder wait for it. The end of the backend does not wait for it either: the thread then has nobody to talk to, and its
 //! Git is killed with everything else that the backend has started.
 
-use crate::files;
+use crate::{files, names, save};
 use ::git::History;
 use protocol::{Event, Failure, HistoryRequest, Response, Stamp, ToUi, ToolState};
-use std::path::PathBuf;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -147,13 +148,42 @@ impl Recorder {
 
     fn answer(&mut self, request: HistoryRequest) -> Result<Response, Failure> {
         let history = self.history()?;
+        let listed = |versions| Ok(Response::Versions { versions, bytes: history.size()? });
         match request {
-            HistoryRequest::Versions { path } => history.versions(&path).map(Response::Versions),
-            HistoryRequest::Deleted => history.deleted().map(Response::Versions),
+            HistoryRequest::Versions { path, text } => {
+                let versions = history.versions(&path, text.as_deref());
+                // Without a list, the user reads why there is none, and not what Git says about a file that it cannot list.
+                let is_listed = versions.as_ref().is_ok_and(|versions| !versions.is_empty());
+                match (!is_listed).then(|| history.why_not(&path)).flatten() {
+                    Some(reason) => Err(Failure::Unsupported(reason)),
+                    None => listed(versions?),
+                }
+            }
+            HistoryRequest::Deleted => listed(history.deleted()?),
             HistoryRequest::Read { at, path } => {
+                // A window may still show the list from before the link. What it put back from there, a save would write into
+                // the file behind the link. This is the one way to a version, so nothing of the old list can be compared.
+                // With no file behind the link there is nothing to save into: the file is gone, and its last text may be seen.
+                if history.is_behind_a_link(&path) && Path::new(&path).exists() {
+                    let reason = "a link leads to its file by now, and the file behind a link has other versions";
+                    return Err(Failure::Unsupported(reason.into()));
+                }
                 let bytes = history.read(&at, &path)?;
                 let stamp = Stamp::of(&bytes);
-                Ok(Response::File { text: files::to_unicode(bytes)?, stamp })
+                Ok(Response::File { text: files::to_unicode(bytes)?, stamp, through_link: false })
+            }
+            HistoryRequest::PutBack { at, path } => {
+                let (file, content, may_run) = history.gone(&at, &path)?;
+                let refused = |error: io::Error| match error.kind() {
+                    // Windows says of a file where a folder was that nothing is found there.
+                    ErrorKind::AlreadyExists | ErrorKind::NotADirectory | ErrorKind::NotFound => {
+                        Failure::Unsupported("something has its name or the name of its folder by now".into())
+                    }
+                    _ => Failure::Failed(save::reason(&error, &file)),
+                };
+                names::create_whole(history.root(), &file, content.as_slice(), may_run)
+                    .map(|()| Response::Done)
+                    .map_err(refused)
             }
         }
     }

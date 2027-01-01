@@ -7,7 +7,7 @@ use protocol::{Entry, Failure, Request, Response, Stamp};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
-use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
+use support::{Interface, empty_folder, names_in, save_request, saved, stamp, stamp_at, text_of};
 
 fn read(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
     interface.ask(Request::ReadFile { path: text_of(path) })
@@ -25,9 +25,10 @@ fn save_while_blocked<B>(file: &Path, block: impl Fn() -> B, end_block: impl Fn(
     // A save may give up after a second. If this machine is so slow that it did, the test starts again.
     for _ in 0..10 {
         fs::write(file, "a").unwrap();
+        let expected = stamp_at(file, "a");
         let blocker = block();
         let start = Instant::now();
-        let id = interface.request(save_request(file, "b", Some(stamp("a"))));
+        let id = interface.request(save_request(file, "b", Some(expected)));
         // Time for a few tries to fail. A slow machine may get to none, which hides a mistake but fails no test.
         thread::sleep(Duration::from_millis(300));
         end_block(blocker);
@@ -126,7 +127,10 @@ fn a_file_is_read_with_the_stamp_that_a_save_needs() {
     let text = "\u{feff}one\r\ntwo\rthree\n😀";
     fs::write(&file, text).unwrap();
     let (mut interface, _end) = Interface::with_backend();
-    assert_eq!(read(&mut interface, &file), Ok(Response::File { text: text.into(), stamp: stamp(text) }));
+    assert_eq!(
+        read(&mut interface, &file),
+        Ok(Response::File { text: text.into(), stamp: stamp(text), through_link: false })
+    );
 }
 
 #[test]
@@ -137,7 +141,10 @@ fn the_size_limit_is_the_same_for_reading_and_saving() {
     let (mut interface, _end) = Interface::with_backend();
 
     assert!(interface.save(&file, &largest, None) == saved(&largest));
-    assert!(read(&mut interface, &file) == Ok(Response::File { text: largest.clone(), stamp: stamp(&largest) }));
+    assert!(
+        read(&mut interface, &file)
+            == Ok(Response::File { text: largest.clone(), stamp: stamp(&largest), through_link: false })
+    );
 
     assert_eq!(interface.save(&file, &too_large, Some(stamp(&largest))), Err(Failure::TooLarge));
     assert!(fs::read_to_string(&file).unwrap() == largest);
@@ -278,12 +285,46 @@ fn a_save_works_beside_temporary_files_of_others_and_leaves_them_alone() {
 mod unix {
     use super::*;
     use std::fs::File;
-    use std::io::Write;
+    use std::io::{self, Read, Write};
     use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
     use std::process::Command;
 
     fn set_mode(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A restore must not publish or remove another file that takes its temporary name during the write.
+    #[test]
+    fn a_restore_refuses_a_replaced_temporary_file() {
+        struct OnFirstRead<F> {
+            before: Option<F>,
+            content: &'static [u8],
+        }
+
+        impl<F: FnOnce()> Read for OnFirstRead<F> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if let Some(before) = self.before.take() {
+                    before();
+                }
+                self.content.read(buffer)
+            }
+        }
+
+        let root = empty_folder("restore-replaced-temporary");
+        let target = root.join("restored");
+        let temporary = root.join(protocol::temporary_save_name("restored", 0));
+        let aside = root.join("original-temporary");
+        let replace = || {
+            assert!(temporary.is_file());
+            fs::rename(&temporary, &aside).unwrap();
+            File::create_new(&temporary).unwrap().write_all(b"replacement").unwrap();
+        };
+        let content = OnFirstRead { before: Some(replace), content: b"restored" };
+        let error = backend::create_whole(&root, &target, content, false).unwrap_err();
+        assert!(error.to_string().contains("temporary file was replaced"), "{error}");
+        assert!(!target.exists());
+        assert_eq!(fs::read(&temporary).unwrap(), b"replacement");
+        assert_eq!(fs::read(&aside).unwrap(), b"restored");
     }
 
     #[test]
@@ -316,17 +357,63 @@ mod unix {
         symlink("real", folder.join("linked-folder")).unwrap();
         symlink("linked-folder/file.txt", folder.join("link")).unwrap();
         let (mut interface, _end) = Interface::with_backend();
+        let mut save = |name: &str, text: &str, expected| match interface.save(&folder.join(name), text, expected) {
+            Ok(Response::Saved { stamp, .. }) => Some(stamp),
+            answer => panic!("{name} was not saved: {answer:?}"),
+        };
 
-        assert_eq!(interface.save(&folder.join("link"), "new", Some(stamp("old"))), saved("new"));
-        assert_eq!(fs::read_to_string(folder.join("real/file.txt")).unwrap(), "new");
+        // The stamp that a save gives back is the one for the next save, as the stamp is that reading the file gives.
+        let after = save("link", "new", Some(stamp_at(&folder.join("link"), "old")));
+        save("link", "newer", after);
+        assert_eq!(fs::read_to_string(folder.join("real/file.txt")).unwrap(), "newer");
         assert!(folder.join("link").is_symlink() && folder.join("linked-folder").is_symlink());
 
-        assert_eq!(interface.save(&folder.join("linked-folder/more.txt"), "more", None), saved("more"));
+        let after = save("linked-folder/more.txt", "more", None);
+        save("linked-folder/more.txt", "and more", after);
         assert_eq!(names_in(&folder.join("real")), ["file.txt", "more.txt"]);
 
         let entry = |name: &str, is_dir| Entry { name: name.into(), is_dir };
         let expected = [entry("linked-folder", true), entry("real", true), entry("link", false)];
         assert_eq!(interface.ask(Request::ReadDir { path: text_of(&folder) }), Ok(Response::Entries(expected.into())));
+    }
+
+    /// Another program can put a link where a file or its folder was. Whoever saves without knowing that has seen another file.
+    #[test]
+    fn a_save_is_refused_if_the_file_or_its_folder_became_a_link_even_to_an_equal_file() {
+        let folder = empty_folder("became-a-link");
+        for name in ["sub/file.txt", "elsewhere/file.txt", "other.txt"] {
+            fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
+            fs::write(folder.join(name), "same").unwrap();
+        }
+        let (mut interface, _end) = Interface::with_backend();
+        interface.open(&folder, true);
+        let look = |interface: &mut Interface, file: &Path| match read(interface, file) {
+            Ok(Response::File { stamp, through_link, .. }) => (stamp, through_link),
+            answer => panic!("{answer:?}"),
+        };
+        let file = folder.join("sub/file.txt");
+        assert_eq!(look(&mut interface, &file), (stamp("same"), false));
+
+        fs::rename(folder.join("sub"), folder.join("old")).unwrap();
+        symlink("elsewhere", folder.join("sub")).unwrap();
+        let behind_folder = look(&mut interface, &file);
+        let was_file = folder.join("old/file.txt");
+        fs::remove_file(&was_file).unwrap();
+        symlink("../other.txt", &was_file).unwrap();
+        let behind_file = look(&mut interface, &was_file);
+        assert!(behind_folder.1 && behind_file.1, "both are read through a link");
+        // In a folder that was opened through a link, no link leads to the file from there.
+        interface.open(&folder.join("sub"), true);
+        assert!(!look(&mut interface, &file).1 && !look(&mut interface, &was_file).1, "nor to a file outside it");
+
+        for (path, now) in [(&file, behind_folder.0), (&was_file, behind_file.0)] {
+            assert_eq!(interface.save(path, "mine", Some(stamp("same"))), Err(Failure::Conflict));
+            assert_eq!(fs::read_to_string(path).unwrap(), "same");
+            // Who has read the file through the link may write it, as after "Save mine" in the window.
+            assert!(matches!(interface.save(path, "mine", Some(now)), Ok(Response::Saved { .. })));
+        }
+        let texts = ["elsewhere/file.txt", "other.txt"].map(|name| fs::read_to_string(folder.join(name)).unwrap());
+        assert_eq!(texts, ["mine", "mine"]);
     }
 
     #[test]
@@ -405,8 +492,45 @@ mod unix {
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
     }
 
+    /// The stamp of a save names the file that was written. Here another program turns the link as soon as the text is there,
+    /// to a file that holds the same. A stamp for which the save looks at the path again would name that one, and the next
+    /// save would change it without a question.
     #[test]
-    fn a_link_that_leads_elsewhere_after_a_block_is_followed_there() {
+    fn a_link_that_turns_right_after_a_save_makes_the_next_save_a_conflict() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let folder = empty_folder("turning-link");
+        let (mut interface, _end) = Interface::with_backend();
+        for round in 0..20 {
+            let name = |part: &str| folder.join(format!("{part}-{round}"));
+            let (seen, other, link) = (name("seen"), name("other"), name("link"));
+            fs::write(&seen, "old").unwrap();
+            fs::write(&other, "new").unwrap();
+            symlink(&seen, &link).unwrap();
+            let (read, written) = (stamp_at(&link, "old"), stamp_at(&link, "new"));
+            let is_over = AtomicBool::new(false);
+            let answer = thread::scope(|scope| {
+                scope.spawn(|| {
+                    let start = Instant::now();
+                    while fs::read(&seen).unwrap_or_default() != b"new" && !is_over.load(Ordering::Relaxed) {
+                        assert!(start.elapsed() < support::PATIENCE, "the save did not reach the file");
+                        std::hint::spin_loop();
+                    }
+                    symlink(&other, name("turned")).unwrap();
+                    fs::rename(name("turned"), &link).unwrap();
+                });
+                let answer = interface.save(&link, "new", Some(read));
+                is_over.store(true, Ordering::Relaxed);
+                answer
+            });
+            assert_eq!(answer, Ok(Response::Saved { version: 7, stamp: written }), "round {round}");
+            assert_eq!(interface.save(&link, "newest", Some(written)), Err(Failure::Conflict), "round {round}");
+            assert_eq!(fs::read_to_string(&other).unwrap(), "new");
+        }
+    }
+
+    /// Each try looks at the link again. The file it leads to by now is not the one that the user has seen, even with the same text.
+    #[test]
+    fn a_link_that_leads_elsewhere_after_a_block_is_not_followed_there() {
         let folder = empty_folder("blocked-link");
         let [first, second] = ["first", "second"].map(|name| folder.join(name));
         for place in [&first, &second] {
@@ -426,9 +550,9 @@ mod unix {
         let answer = save_while_blocked(&link, block, |()| lead_to("second/file.txt"));
         // Not before: a try that began before the link changed may still end at the first file.
         set_mode(&first, 0o755);
-        assert_eq!(answer, saved("b"));
+        assert_eq!(answer, Err(Failure::Conflict));
         let texts = [first, second].map(|place| fs::read_to_string(place.join("file.txt")).unwrap());
-        assert_eq!(texts, ["a", "b"]);
+        assert_eq!(texts, ["a", "a"]);
     }
 
     /// Writing a large text takes time, in which another program can save too.
@@ -554,8 +678,68 @@ fn a_file_whose_name_is_not_unicode_is_shown_and_opening_it_explains_why_not() {
     let name = "caf\u{fffd}.txt".to_string();
     let entries = vec![Entry { name: name.clone(), is_dir: false }];
     assert_eq!(interface.ask(Request::ReadDir { path: text_of(&folder) }), Ok(Response::Entries(entries)));
-    let answer = read(&mut interface, &folder.join(name));
-    assert!(is_failure_about(&answer, "not valid Unicode"), "{answer:?}");
+    // Its twin has the name that is shown. The user could mean either.
+    for twin in [false, true] {
+        let path = text_of(&folder.join(&name));
+        if twin {
+            fs::write(&path, "twin").unwrap();
+        }
+        interface.open(&folder, false);
+        for request in [
+            Request::ReadFile { path: path.clone() },
+            Request::ReadDir { path: path.clone() },
+            Request::Identity { path: path.clone() },
+            Request::Move { from: path.clone(), to: text_of(&folder.join("new")), open: vec![] },
+        ] {
+            let answer = interface.ask(request);
+            assert!(is_failure_about(&answer, "not valid Unicode"), "{answer:?}");
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1 + usize::from(twin));
+    }
+}
+
+/// The interface closes the tabs of what is gone, so it must not take anything else for that.
+#[cfg(unix)]
+#[test]
+fn only_what_is_missing_in_a_folder_that_can_be_read_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = empty_folder("gone");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::create_dir(folder.join("closed")).unwrap();
+    fs::write(folder.join("closed/file"), "").unwrap();
+    let mut ask = |name: &str| interface.ask(Request::Identity { path: text_of(&folder.join(name)) });
+    assert!(matches!(ask("closed/file"), Ok(Response::Identity(Some(_)))));
+    assert_eq!(ask("closed/missing"), Ok(Response::Identity(None)));
+    assert!(ask("missing/file").is_err());
+    fs::set_permissions(folder.join("closed"), fs::Permissions::from_mode(0o0)).unwrap();
+    assert!(is_failure_about(&ask("closed/file"), "denied"));
+    fs::set_permissions(folder.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_identity_error_other_than_not_found_is_reported() {
+    let folder = empty_folder("identity-long-name");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    let path = folder.join("x".repeat(4096));
+    assert!(matches!(interface.ask(Request::Identity { path: text_of(&path) }), Err(Failure::Failed(_))));
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn trash_refuses_a_stale_identity() {
+    let folder = empty_folder("trash-stale-identity");
+    let file = folder.join("file");
+    fs::write(&file, "stays").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    assert!(is_failure_about(
+        &interface.ask(Request::Trash { path: text_of(&file), identity: String::new() }),
+        "it was replaced after you were asked"
+    ));
+    assert_eq!(fs::read(&file).unwrap(), b"stays");
 }
 
 /// Python, for one, opens files in a way that stops others from replacing them.
@@ -654,7 +838,7 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     assert_eq!(names_in(&root.join("src")), ["A"]);
     let identity = backend.ask(check("src/A")).unwrap();
     assert!(backend.news.iter().any(|event| matches!(event, protocol::Event::Moving { id: of, identity: old }
-        if *of == id && identity == Response::Identity(old.clone()))));
+        if *of == id && identity == Response::Identity(Some(old.clone())))));
     assert_ne!(backend.ask(check("b")).unwrap(), identity);
     assert_eq!(backend.ask(check("missing")), Err(Failure::Stale));
     assert!(is_failure_about(&backend.ask(rename("src", "src/inside")), "into itself"));

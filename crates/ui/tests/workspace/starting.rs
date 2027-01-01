@@ -320,7 +320,12 @@ fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
         "tests do not need the program"
     );
     fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
-    screen.press(START);
+    // Draw before the timestamp check finishes. The Tests panel still describes the last test run.
+    let key = gpui::Keystroke::parse(crate::screen::on_this_system(START).leak()).unwrap();
+    screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    screen.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(screen.sees("program is:Starting…") && screen.sees("why:Not started"));
+    screen.cx.run_until_parked();
     assert!(screen.sees(question));
     screen.click("button:Start anyway");
     assert_eq!(started(&fake), program.to_str().unwrap());

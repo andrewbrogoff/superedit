@@ -4,7 +4,7 @@
 //! Each of the tools has a case in which no test ran and the exit code is 0. So a run has passed only if the tool has told what became of
 //! each test. And the result says nothing any more about a project that has changed since.
 
-use crate::debugger::Started;
+use crate::debugger::{Started, State};
 use crate::document::name_of;
 use crate::editor::Editor;
 use crate::highlight::Language;
@@ -14,7 +14,7 @@ use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
 use protocol::{Stamp, TestOutcome, TestRunner, TestScope};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -48,11 +48,32 @@ const NOT_OURS: [&str; 10] = [
     "coverage.lcov",
 ];
 
+/// A Rust module and a function can share a name. Keep the choice even for Run again.
+#[derive(Clone)]
+pub(crate) struct TestSelection {
+    pub scope: TestScope,
+    pub is_module: bool,
+}
+
+impl From<TestScope> for TestSelection {
+    fn from(scope: TestScope) -> Self {
+        Self { scope, is_module: false }
+    }
+}
+
+/// A question belongs to this report, which can outlive the debugger run that asked it.
+pub(crate) enum RustTests {
+    Waiting(u64),
+    Found(Vec<protocol::RustTest>),
+}
+
 /// The tests that were started last, while they run and after that.
 pub(crate) struct TestRun {
     pub runner: TestRunner,
     /// What was asked for, and its name for the user.
-    pub scope: TestScope,
+    pub selected: TestSelection,
+    pub features: Vec<String>,
+    pub rust: HashMap<String, RustTests>,
     pub what: String,
     pub started: Instant,
     /// The unsaved files that the user did not want to save for this run.
@@ -85,7 +106,14 @@ impl TestRun {
         if results.count() > 0 {
             parts.push(results.sum());
         } else if results.is_whole() {
-            parts.push("no tests found".into());
+            parts.push(
+                if self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All {
+                    "no tests ran"
+                } else {
+                    "no tests found"
+                }
+                .into(),
+            );
         }
         if results.missing() > 0 {
             parts.push(format!("{} without a result", results.missing()));
@@ -108,15 +136,16 @@ impl TestRun {
 
     /// What was asked for, to stand behind the result, so that nobody takes a part of the tests for all.
     pub fn of_what(&self) -> String {
-        if self.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
+        if self.selected.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
     }
 
     /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in a line can be this
     /// one. `None` if that is not known, or its file has changed.
     pub fn became(&self, test: &TestScope, is_here: impl Fn(u32) -> bool) -> Option<(TestOutcome, String)> {
         let TestScope::Named { path, name } = test else { return None };
-        let had_all_to_run = match &self.scope {
+        let had_all_to_run = match &self.selected.scope {
             TestScope::All | TestScope::File(_) => true,
+            TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => false,
             TestScope::Named { name: asked, .. } => {
                 name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
             }
@@ -145,8 +174,19 @@ impl TestRun {
 
     /// What the user has to know about the result. There is little room, so the most important one comes first.
     pub fn notes(&self) -> Vec<String> {
+        let cargo =
+            (self.runner == TestRunner::Cargo && self.selected.scope != TestScope::All && self.features.is_empty())
+                .then(|| {
+                    if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
+                        "A test in another package failed. See the output of all the tests.".into()
+                    } else if matches!(self.selected.scope, TestScope::CargoTarget { .. }) {
+                        "Matching targets in other packages run too. Only the chosen target counts.".into()
+                    } else {
+                        "Tests with the same names in other packages run too. Only the chosen target counts.".into()
+                    }
+                });
         if self.command.is_none() {
-            return Vec::new();
+            return cargo.into_iter().collect();
         }
         let outdated = self.outdated.as_ref().map(|why| format!("Out of date: {why}"));
         let left_out = (!self.left_out.is_empty())
@@ -162,7 +202,7 @@ impl TestRun {
             "These are not all results. The output may say why."
         };
         let cut_off = self.is_cut_off.then(|| cut_off.into());
-        [outdated, cut_off, left_out, uncounted].into_iter().flatten().collect()
+        [outdated, cut_off, left_out, uncounted, cargo].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
@@ -222,7 +262,7 @@ impl Workspace {
         let mut runners = RUNNERS.to_vec();
         runners.retain(|(runner, _)| self.tree.names().any(|name| suits(*runner, name)));
         if let [(runner, _)] = runners[..] {
-            return self.ask_about_unsaved(runner, TestScope::All, window, cx);
+            return self.ask_about_unsaved(runner, TestScope::All.into(), window, cx);
         }
         if runners.is_empty() {
             runners = RUNNERS.to_vec();
@@ -236,7 +276,7 @@ impl Workspace {
         self.ask_user("Which tests do you want to run?", detail, &answers, window, cx, {
             move |workspace, answer, window, cx| {
                 if let Some((runner, _)) = runners.get(answer) {
-                    workspace.ask_about_unsaved(*runner, TestScope::All, window, cx);
+                    workspace.ask_about_unsaved(*runner, TestScope::All.into(), window, cx);
                 }
             }
         });
@@ -246,12 +286,12 @@ impl Workspace {
     pub(crate) fn run_tests(
         &mut self,
         runner: TestRunner,
-        scope: TestScope,
+        selected: TestSelection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.may_run_tests(window, cx) {
-            self.ask_about_unsaved(runner, scope, window, cx);
+            self.ask_about_unsaved(runner, selected, window, cx);
         }
     }
 
@@ -265,7 +305,13 @@ impl Workspace {
     }
 
     /// The tests read the files on disk.
-    fn ask_about_unsaved(&mut self, runner: TestRunner, scope: TestScope, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_about_unsaved(
+        &mut self,
+        runner: TestRunner,
+        selected: TestSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The previous report still needs its old names if either question is cancelled.
         let since = self.test_panel.moves.get_or_insert_default().len();
         let documents = self.editors.iter().map(|editor| &editor.read(cx).document);
@@ -274,15 +320,15 @@ impl Workspace {
         let unsaved: Vec<_> =
             unsaved.filter_map(|document| document.path()).map(|path| self.path_inside(path)).collect();
         let question = match &unsaved[..] {
-            [] => return self.start_tests(runner, scope, Vec::new(), since, window, cx),
+            [] => return self.start_tests(runner, selected, Vec::new(), since, window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
         let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
         let answers = ["Save all and run", "Run saved files", "Cancel"];
         self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
-            0 => workspace.start_tests(runner, scope, Vec::new(), since, window, cx),
-            1 => workspace.start_tests(runner, scope, unsaved, since, window, cx),
+            0 => workspace.start_tests(runner, selected, Vec::new(), since, window, cx),
+            1 => workspace.start_tests(runner, selected, unsaved, since, window, cx),
             _ => {}
         });
     }
@@ -291,13 +337,13 @@ impl Workspace {
     fn start_tests(
         &mut self,
         runner: TestRunner,
-        scope: TestScope,
+        selected: TestSelection,
         left_out: Vec<String>,
         since: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let what = self.name_of_tests(&scope);
+        let what = self.name_of_tests(&selected.scope);
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
             workspace.test_panel.moves.get_or_insert_default().drain(..since);
@@ -306,7 +352,9 @@ impl Workspace {
             workspace.debugger.is_testing = true;
             workspace.debugger.tests = Some(TestRun {
                 runner,
-                scope,
+                selected,
+                features: Vec::new(),
+                rust: HashMap::new(),
                 what,
                 started,
                 left_out,
@@ -330,6 +378,14 @@ impl Workspace {
             TestScope::All => "All tests".into(),
             TestScope::File(path) => self.path_inside(path),
             TestScope::Named { name, .. } => name.clone(),
+            TestScope::CargoTarget { group, .. } => group.clone(),
+            TestScope::Cargo { group, names, .. } => {
+                if names.len() == 1 {
+                    names[0].clone()
+                } else {
+                    group.clone()
+                }
+            }
         }
     }
 
@@ -338,6 +394,7 @@ impl Workspace {
         if !self.debugger.is_testing {
             return;
         }
+        self.match_rust_tests(None, cx);
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);
         }
@@ -365,9 +422,10 @@ impl Workspace {
     /// Must be called for each file that has changed on disk.
     pub(crate) fn look_at_tests(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         let inside = self.path_inside(path);
-        // A file created while we save can be read by the tests. Remember its top-level name for a later deletion.
+        // Tests can read files created while we save or wait for rust-analyzer. Remember their top-level names.
         if let Some(tests) = &mut self.debugger.tests
-            && matches!(self.debugger.state, crate::debugger::State::Saving)
+            && self.debugger.is_testing
+            && matches!(self.debugger.state, State::Saving | State::Checking(_))
             && stamp.is_some()
             && let Some(top) = Path::new(&inside).iter().next().and_then(OsStr::to_str)
         {

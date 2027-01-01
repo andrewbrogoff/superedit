@@ -66,6 +66,7 @@ impl Workspace {
                 None if let Some(difference) = self.difference_in_front() => difference.view.focus_handle(cx),
                 None if self.tree.is_shown => self.tree.focus.clone(),
                 None if self.changes.is_shown => self.changes.focus.clone(),
+                None if self.history.is_shown => self.history.focus.clone(),
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
@@ -93,8 +94,10 @@ impl Render for Workspace {
         self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
         self.note_front(cx);
+        self.follow_front(window, cx);
         self.note_environment(cx);
         self.keep_searching(window, cx);
+        self.keep_history_fresh(cx);
         let drawn = self.drawn_printout();
         self.printouts().into_iter().filter(|one| Some(*one) != drawn).for_each(|one| end_selecting(one, cx));
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
@@ -152,6 +155,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::files_panel))
             .on_action(cx.listener(Self::changes_panel))
+            .on_action(cx.listener(Self::history_panel))
             .on_action(cx.listener(Self::problems_panel))
             .on_action(cx.listener(Self::terminal_panel))
             .on_action(cx.listener(Self::new_terminal))
@@ -172,6 +176,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::replace_text))
             .on_action(cx.listener(Self::next_match))
             .on_action(cx.listener(Self::previous_match))
+            .on_action(cx.listener(Self::search_in_files))
+            .on_action(cx.listener(Self::search_panel))
             .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
@@ -218,6 +224,9 @@ impl Render for Workspace {
                             .when(are_terminals_seen, |column| column.child(self.render_terminals(window, cx)))
                             .when(self.problems.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_problems(window, cx))
+                            })
+                            .when(self.search_panel.is_shown && self.output.is_none(), |column| {
+                                column.child(self.render_search_panel(window, cx))
                             })
                             .when(self.debug_panel.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_debug_panel(window, cx))

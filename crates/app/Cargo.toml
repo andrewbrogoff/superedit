@@ -34,6 +34,7 @@ dap.workspace = true
 gpui = { version = "=0.3.0", features = ["test-support"] }
 journal.workspace = true
 lsp = { path = "../lsp" }
+tempfile.workspace = true
 text.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

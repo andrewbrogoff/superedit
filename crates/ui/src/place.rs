@@ -348,6 +348,42 @@ fn folders(state_dir: &Path) -> Vec<Folder> {
     state_file::read(state_dir, FOLDERS).unwrap_or_default()
 }
 
+/// The spelling in the tree. Even a canonical Windows path can have the caller's case.
+pub fn disk_spelling(path: &Path) -> std::path::PathBuf {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return path.to_owned();
+    }
+    let mut result = std::path::PathBuf::new();
+    for part in path.components() {
+        result.push(part);
+        let std::path::Component::Normal(name) = part else { continue };
+        if !result.exists() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(result.parent().unwrap()) else { continue };
+        let folded = name.to_string_lossy().to_lowercase();
+        for actual in entries.flatten().map(|entry| entry.file_name()) {
+            if actual == name {
+                result.set_file_name(name);
+                break;
+            }
+            if actual.to_string_lossy().to_lowercase() == folded {
+                result.set_file_name(actual);
+            }
+        }
+    }
+    result
+}
+
+/// The deepest recent folder containing an absolute file, then its nearest working copy, then its parent.
+pub fn folder_for_file(state_dir: &Path, file: &Path) -> std::path::PathBuf {
+    let recent = folders(state_dir);
+    let mut parents = file.ancestors().skip(1);
+    let known = parents.clone().find(|parent| recent.iter().any(|folder| parent == &Path::new(&folder.path)));
+    let project = || parents.find(|parent| parent.join(".git").exists());
+    known.or_else(project).unwrap_or_else(|| file.parent().unwrap_or(file)).to_owned()
+}
+
 /// Coming back.
 impl Workspace {
     /// Whether all tabs of the last time are open again, except for those that cannot be. Reading a text for its colours can end the

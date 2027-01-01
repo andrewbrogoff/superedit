@@ -78,6 +78,9 @@ After a second without an answer, a line says that saving takes long. A save tha
 are small files that all windows share. A thread of its own writes
 them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
 is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
+Each open folder also has a directory under `windows` for requests from the command line. One thread checks it every 500 ms.
+The window takes a request by locking the file and deleting it while locked. After 1.5 seconds the caller tries the same steps
+and opens its own window if it wins.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.
@@ -173,6 +176,8 @@ Paths are absolute UTF-8 strings. A frame is a little-endian `u32` length then J
 ```rust
 pub struct Stamp(u64);                               // FNV-1a of the content; detects change, not attackers
 impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
+pub struct RealPlace { pub path: PathBuf, .. }       // where a file is without links, found once: read and write there
+impl Stamp { pub fn of_file(place: &RealPlace, bytes: &[u8]) -> Self; } // behind a link: also of the real place, so a save cannot go elsewhere
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
 pub enum ToBackend {
     Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request },
@@ -185,7 +190,12 @@ pub enum Request {
     OpenFolder { path: String, trusted: bool, chosen: Vec<(String, String)>, history: Option<String> },
     // chosen: the tools of a language, as in ChooseEnvironment. history: the state folder, if local history is to be recorded there
     ReadDir { path: String }, ReadFile { path: String },
+    Identity { path: String },                       // what is there? Answered after earlier saves
+    Trash { path: String, identity: String },        // only if it is still that one. Never repeated: afterwards, Identity says whether anything is still there
+    Ignored { root: String, path: String },          // which names in one folder does ListFiles leave out of root? ReadDir does not wait for that
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
+    // The lines with this text in these files; ends an earlier one. unsaved: files that the window searches itself
+    Search { path: String, query: Query, only: String, unsaved: Vec<String> },
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
@@ -207,14 +217,17 @@ pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
-pub enum HistoryRequest { Versions { path: String }, Deleted, Read { at: String, path: String } } // Read answers with File
+pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, PutBack { at: String, path: String } } // PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
 pub enum Step { Continue, Over, Into, Out }
 pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>),
+    Paths { more: bool, left_out: u32 },                         // left_out: folders that were not read
+    Searched { left_out: Vec<(String, u32)>, unread: u32, more: bool }, // files not searched for each reason, and folders not read
+    File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
@@ -226,12 +239,13 @@ pub enum Response {
     Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
     Environment { used: Result<String, String>, offers: Vec<Offer> }, // used: a word for the bar, or why nothing can be used
-    Versions(Vec<Version>),                                      // the newest first
+    Versions { versions: Vec<Version>, bytes: u64 },             // the newest first. bytes: what the whole history takes
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     ChangesMissed,                                               // look at every open file and folder again
     Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
+    Found { id: u64, files: Vec<FileMatches> },                  // a part of the answer to Search, in the order of the paths
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
@@ -545,6 +559,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
 | Finding files | `ignore` 0.4, which reads the rules of Git without Git |
+| Moving files to the trash | On Windows and macOS `trash` 5.4.2 (MIT), which asks the system. Its authors have ended the work on it. On Linux our own rename, because there the crate copies a file to another disk and then deletes it. `jiff` 0.2 (MIT or Unlicense), which GPUI brings too, gives the local time for the note |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Waiting for Windows test programs and hooks to release files | `win32job` 2 lists the job members and `winsafe` waits on their process handles |
@@ -569,7 +584,7 @@ Standard library for the rest: atomic save, locks, threads, channels, state fold
 - **Queued messages:** snapshot, rename, snapshot with a blocked pipe still gives the rename the first snapshot.
 - **Stale answers:** a completion, definition or rename for an old version, or for a closed tab, is dropped. Diagnostics may be old; they only decorate.
 - **Rename:** real servers, including Rust's shorthand fields, `r#type` and Zig's `@"odd name"`. Files changed, created or deleted on disk just before are treated as they now are, for all five servers. So is a rename straight after opening a large project. A file changed between the answer and reading it rejects the rename. A file whose tab was opened, edited, saved and closed is still renamed. Unsaved uses in ten other open tabs are renamed too, for all five servers. A JavaScript folder without a config file, a C folder whose `compile_commands.json` is missing, empty or unreadable (also with ten unsaved tabs), and one with a broken `build.zig` get an answer with a warning, not a wait. `build/compile_commands.json` and a `build.zig` below the opened folder count as found. All files change or none. Unopened files open as unsaved tabs, so nothing is written silently. Links are resolved before checking that a file is inside the folder. File creation and deletion are refused.
-- **Save:** resolve links. If the disk already holds the text, report success. If the stamp is not the expected one, report a conflict before anything is created. A file grown past the size limit is an error. Otherwise write a temporary file beside it, never open to more people than the old file, keep the group and permissions, sync, look at the file again in the same way, rename, sync the folder on Unix. After any error, such as a Windows sharing violation, start again from the links for about a second. If the group cannot be kept, group and others get only the rights that both had. Hard links are broken by the rename, and a small race with other writers remains; `save.rs` documents these and the other limits.
+- **Save:** resolve links. If the disk already holds the text, report success. If the stamp is not the expected one, or a link stands in the resolved place by now, report a conflict before anything is created. A file grown past the size limit is an error. Otherwise write a temporary file beside it, never open to more people than the old file, keep the group and permissions, sync, look at the file again in the same way, rename, sync the folder on Unix. After any error, such as a Windows sharing violation, start again from the links for about a second. If the group cannot be kept, group and others get only the rights that both had. Hard links are broken by the rename, and a small race with other writers remains; `save.rs` documents these and the other limits.
 - **Outside changes:** a clean buffer reloads as an undoable edit. A changed one shows a conflict and is never overwritten without a choice.
 - **Staging, both directions:** repeated identical blocks with an earlier hunk left out, missing final newline, CRLF, spaces, leading dashes, wildcard characters in names, mode changes, added and deleted files, renamed files, and hostile user Git settings. The diff must be one whose forward and reversed hunks differ.
 - **Windows addresses:** drive-letter case, `%3A`, network paths, spaces, `#`.

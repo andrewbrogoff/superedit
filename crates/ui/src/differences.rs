@@ -49,12 +49,14 @@ pub(crate) struct Content {
     pub whole_buttons: Vec<&'static str>,
     /// Whose lines the removed and the added ones are, for a screen reader.
     pub sides: [&'static str; 2],
+    /// Whether there is a file to open. There is none for a file that is gone.
+    pub has_file: bool,
 }
 
 impl Content {
     /// Says something in words, because there are no lines to show.
     pub fn words(title: String, instead: String, whole_buttons: Vec<&'static str>) -> Self {
-        Self { title, rows: vec![], instead, change_button: None, whole_buttons, sides: [""; 2] }
+        Self { title, rows: vec![], instead, change_button: None, whole_buttons, sides: [""; 2], has_file: true }
     }
 }
 
@@ -347,17 +349,19 @@ impl Differences {
         if text.is_empty() {
             return; // Such as on the title of a change. What is on the clipboard stays there.
         }
-        let item = match marked {
-            Some(_) => ClipboardItem::new_string(text),
-            None => {
-                if !text.ends_with('\n') {
-                    text.push('\n'); // A line needs an ending where it is pasted.
+        crate::write_to_clipboard(
+            cx,
+            match marked {
+                Some(_) => ClipboardItem::new_string(text),
+                None => {
+                    if !text.ends_with('\n') {
+                        text.push('\n'); // A line needs an ending where it is pasted.
+                    }
+                    let copied = Copied { pieces: vec![text.clone()], whole_lines: true };
+                    ClipboardItem::new_string_with_json_metadata(text, copied)
                 }
-                let copied = Copied { pieces: vec![text.clone()], whole_lines: true };
-                ClipboardItem::new_string_with_json_metadata(text, copied)
-            }
-        };
-        crate::write_to_clipboard(cx, item);
+            },
+        );
     }
 
     fn page(&self) -> usize {
@@ -551,7 +555,8 @@ impl Differences {
         let head = head.when(!self.content.rows.is_empty(), |head| {
             head.children([previous, next].map(|button| button.size(px(24.0)).rounded_md()))
         });
-        head.child(div().flex().gap_2().text_color(rgb(theme.text)).children(whole).child(open))
+        let open = self.content.has_file.then_some(open);
+        head.child(div().flex().gap_2().text_color(rgb(theme.text)).children(whole).children(open))
     }
 
     fn render_row(

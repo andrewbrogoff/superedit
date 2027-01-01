@@ -61,6 +61,7 @@ impl Tools {
 
 impl Workspace {
     pub(crate) fn tool_changed(&mut self, name: String, state: ToolState, cx: &mut Context<Self>) {
+        self.history.is_outdated |= name == "local history"; // It has just recorded something, or has failed to.
         self.tools.states.insert(name, state);
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);

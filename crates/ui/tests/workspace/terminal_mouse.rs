@@ -1,9 +1,10 @@
 //! Scrolling back in a terminal, and selecting and copying its text, with the wheel, the mouse and the keys. The backend is not real.
 
 use crate::terminals::{Story, started};
-#[cfg(target_os = "linux")]
-use gpui::InputEvent;
-use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
+use gpui::{
+    ClipboardItem, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, point, px,
+};
 use protocol::Event;
 use std::ops::RangeInclusive;
 
@@ -162,6 +163,24 @@ fn keys_scroll_unless_a_program_has_the_whole_screen() {
     story.print(id, "\x1b[?1049l");
     story.screen.press_exactly("shift-home");
     story.until("the oldest row", |story| story.heard().1.contains(&"row 1".into()));
+}
+
+#[test]
+fn the_scrollbar_covers_half_the_height_when_half_the_rows_are_in_view() {
+    let (mut story, id) = Story::with_shell();
+    story.screen.fields();
+    let area = story.screen.cx.debug_bounds("terminal").unwrap();
+    let rows = ((area.size.height - px(4.0)) / CELL.height) as usize;
+    // The first row is blank.
+    story.count(id, 1..=2 * rows - 1);
+    story.starts_with(&format!("row {rows}"));
+    let top = point(area.right() - px(10.0), area.center().y);
+    let bottom = point(area.right() - px(4.0), area.bottom());
+    story.screen.cx.update(|window, _| {
+        let expected = gpui::Bounds::from_corners(top, bottom).scale(window.scale_factor());
+        let bar = window.painted_quads().into_iter().rfind(|quad| quad.bounds == expected).expect("the lower half");
+        assert_eq!(bar.corner_radii, gpui::Corners::all(bar.bounds.size.width * 0.5));
+    });
 }
 
 #[test]
@@ -349,6 +368,59 @@ fn a_terminal_that_closes_during_a_drag_leaves_the_other_alone() {
 }
 
 /// The rows scroll away under a mouse that stays where it is, and nobody has dragged anything.
+#[test]
+fn a_click_selects_nothing_also_while_more_is_printed_or_another_tab_comes() {
+    let (mut story, id, _) = with_rows();
+    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    let (place, other) = (story.cell(1, 1), story.cell(2, 5));
+    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+    story.count(id, 101..=103);
+    story.screen.cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
+    assert_eq!(story.copied(id), "before");
+    // A hand that trembles while the button is down.
+    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+    story.count(id, 104..=106);
+    story.screen.cx.simulate_mouse_move(place + point(px(1.0), px(1.0)), MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
+    assert_eq!(story.copied(id), "before");
+    // A program writes over what is just being selected.
+    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(other, MouseButton::Left, Modifiers::none());
+    story.print(id, "\x1b[2J\x1b[H1 %\r\n2 %\r\n3 %\r\n4 %");
+    story.catch_up(id);
+    story.screen.cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(other, MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_up(other, MouseButton::Left, Modifiers::none());
+    assert_eq!(story.copied(id), "before", "only another press selects something else");
+    story.screen.press_exactly("ctrl-shift-t");
+    let second = story.answer(started());
+    story.count(second, 1..=100);
+    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+    story.screen.press("ctrl-tab");
+    story.screen.cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(other, MouseButton::Left, Modifiers::none());
+    assert_eq!(story.copied(id), "before");
+}
+
+/// The window is not drawn anew before the next click comes.
+#[test]
+fn a_click_can_come_after_the_last_terminal_was_closed() {
+    let (mut story, id) = Story::with_shell();
+    story.say(Event::TerminalEnded { id, code: Some(1), reason: String::new() });
+    let position = story.cell(1, 1);
+    story.screen.cx.update(|window, cx| {
+        #[cfg(target_os = "linux")]
+        cx.write_to_primary(ClipboardItem::new_string("text".into()));
+        let close = if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-shift-w" };
+        window.dispatch_keystroke(Keystroke::parse(close).unwrap(), cx);
+        for button in [MouseButton::Left, MouseButton::Middle] {
+            let press = MouseDownEvent { button, position, click_count: 1, ..MouseDownEvent::default() };
+            window.dispatch_event(press.to_platform_input(), cx);
+        }
+    });
+    assert!(!story.sees("terminal"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn copying_and_releasing_the_mouse_do_not_cancel_each_other() {

@@ -6,7 +6,7 @@ use gpui::{Modifiers, px, size};
 use proptest::prelude::*;
 use protocol::{Failure, Response};
 
-const COMPLETE: Result<Response, Failure> = Ok(Response::Paths { more: false });
+const COMPLETE: Result<Response, Failure> = Ok(Response::Paths { more: false, left_out: 0 });
 
 /// Opens a window with these files, and the box.
 fn open(names: &[&str]) -> (Fake, Screen) {
@@ -584,6 +584,34 @@ fn only_a_search_without_a_result_says_that_no_file_fits() {
     assert!(screen.type_text("x").sees(nothing_fits));
 }
 
+/// The file may be in a folder that the backend does not read, so the box says what the Search panel says.
+#[test]
+fn the_box_says_how_many_folders_were_not_read() {
+    let fake = Fake::with_files(&[("a1b", "")]);
+    fake.state().walks = Some(Vec::new());
+    let mut screen = fake.open(&empty_folder("go to"));
+    screen.press("ctrl-e").type_text("a");
+    let walk = fake.state().walks.clone().unwrap()[0];
+    fake.list(walk, &["a1b"], Ok(Response::Paths { more: false, left_out: 2 }), &mut screen);
+    assert!(screen.sees("choice:a1b:") || screen.sees("chosen:a1b:"));
+    assert!(screen.sees("news:2 folders were not read."));
+    screen.type_text("zzz");
+    // Nothing fits, and this may be why.
+    assert!(screen.sees("news:No file fits. Those that Git ignores are not listed. 2 folders were not read."));
+
+    fake.work(&mut screen);
+    let next = fake.state().walks.as_ref().unwrap()[1];
+    fake.list(next, &["a1b", "a2b", "a3b"], Ok(Response::Paths { more: true, left_out: 2 }), &mut screen);
+    let limited = "news:Only the first 3 files of this folder are listed. 2 folders were not read.";
+    assert!(screen.sees(limited));
+    screen.press("escape ctrl-e").type_text("a");
+    assert!(screen.sees(limited));
+    fake.work(&mut screen);
+    let last = fake.state().walks.as_ref().unwrap()[2];
+    fake.list(last, &[], Err(Failure::Failed("asleep".into())), &mut screen);
+    assert!(screen.sees("news:The files cannot be listed: asleep"));
+}
+
 /// The list comes from the backend whenever it has it.
 #[test]
 fn a_new_list_replaces_the_old_one_when_it_is_complete() {
@@ -595,7 +623,7 @@ fn a_new_list_replaces_the_old_one_when_it_is_complete() {
     assert!(screen.sees("news:Still reading the folder…"));
     let first = fake.state().walks.clone().unwrap();
     assert_eq!(first.len(), 1, "the first list must not begin again");
-    fake.list(first[0], &names[1..], Ok(Response::Paths { more: true }), &mut screen);
+    fake.list(first[0], &names[1..], Ok(Response::Paths { more: true, left_out: 0 }), &mut screen);
     assert_eq!(listed(&names, &mut screen), ["a2b", "a3b"]);
     assert!(screen.sees("news:Only the first 2 files of this folder are listed."));
     fake.work(&mut screen);

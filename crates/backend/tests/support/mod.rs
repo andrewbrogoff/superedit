@@ -1,7 +1,7 @@
 //! Talks to a backend the way the interface does. Used by all the tests of this crate.
 #![allow(dead_code, reason = "each test file uses its own part of this")]
 
-use protocol::{Event, Failure, Request, Response, Snapshot, Stamp, ToBackend, ToUi, frame};
+use protocol::{Event, Failure, RealPlace, Request, Response, Snapshot, Stamp, ToBackend, ToUi, frame};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -100,7 +100,7 @@ impl Interface {
     #[track_caller]
     pub fn list(&mut self, folder: &Path) -> (Vec<String>, bool) {
         let id = self.request(Request::ListFiles { path: text_of(folder) });
-        let Ok(Response::Paths { more }) = self.answer(id) else { panic!("{} is not listed", folder.display()) };
+        let Ok(Response::Paths { more, .. }) = self.answer(id) else { panic!("{} is not listed", folder.display()) };
         let mut found = Vec::new();
         self.news.retain(|event| match event {
             Event::Paths { id: of, paths } if *of == id => {
@@ -196,6 +196,11 @@ pub fn stamp(text: &str) -> Stamp {
     Stamp::of(text.as_bytes())
 }
 
+/// The stamp of a file that holds `text`, as things are on the disk now: with the place where it really is if a link leads there.
+pub fn stamp_at(path: &Path, text: &str) -> Stamp {
+    Stamp::of_file(&RealPlace::of(path).unwrap(), text.as_bytes())
+}
+
 /// The path as the backend writes it. On Windows this turns `/` into `\\`.
 pub fn text_of(path: &Path) -> String {
     path.components().collect::<PathBuf>().into_os_string().into_string().unwrap()
@@ -211,6 +216,18 @@ pub fn empty_folder(name: &str) -> PathBuf {
     }
     fs::create_dir_all(&folder).unwrap();
     folder
+}
+
+/// Gives back the right to open every folder in this one when the test ends, also if it fails. Otherwise `cargo clean` could not
+/// delete them.
+#[cfg(unix)]
+pub struct OpenAgain<'a>(pub &'a Path);
+
+#[cfg(unix)]
+impl Drop for OpenAgain<'_> {
+    fn drop(&mut self) {
+        open_folders(self.0);
+    }
 }
 
 /// Some tests take away the right to change a folder, and then nobody can delete what is in it.
