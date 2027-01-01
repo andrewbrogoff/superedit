@@ -114,10 +114,10 @@ jobs:
           merge-multiple: true
       - run: python3 ci/coverage.py coverage-*.lcov
 
-  # Breaks the changed code on purpose, one small way at a time. The tests must notice each time.
-  # With eight jobs, two ran out of time at 350 minutes. Ten take turns because some crates have much slower tests.
+  # Sample mutations before merge and test every mutation of each change pushed to main.
+  # Keep the same PR check names so existing branch rules still require the sampled runs.
   mutants:
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -126,7 +126,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    timeout-minutes: 350 # GitHub allows 360. Leave ten minutes for cleanup.
+    # A sampled run normally finishes inside an hour. Allow extra time for a hanging mutation.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 70 || 350 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,11 +145,16 @@ jobs:
       # In a stack of pull requests, `github.base_ref` is the base of the whole stack. Then the changes of all those below would be
       # broken here again.
       - run: |
-          base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .base.ref)
-          git diff "origin/$base...HEAD" > changes.diff
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .base.ref)
+            git diff "origin/$base...HEAD" > changes.diff
+          else
+            git diff "$BEFORE" HEAD > changes.diff
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
       # Exit code 3 means a break made a test hang, which is a way of noticing it. That code also hides unnoticed breaks,
       # so the list of those is checked separately.
       # One failed test is enough. Stopping there is an unfinished feature of the test runner, which RUSTC_BOOTSTRAP allows.
@@ -158,19 +164,31 @@ jobs:
       # Some breaks fill the memory or start programs without end. All of this step together gets less than the computer has, so only the
       # test ends, and GitHub does not lose the computer.
       - run: |
+          shard="$PART/$PARTS"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            count=$(cargo mutants --in-diff changes.diff --list --json | jq length)
+            # Choose evenly spaced round-robin shards, each with at most six mutations.
+            buckets=$(((count + 5) / 6))
+            if (( buckets > PARTS )); then
+              shard="$((PART * buckets / PARTS))/$buckets"
+            fi
+            echo "Sampling shard $shard from $count mutations."
+          fi
           wall=/sys/fs/cgroup/breaks
           sudo mkdir "$wall"
           echo 12G | sudo tee "$wall/memory.max"
           echo 4000 | sudo tee "$wall/pids.max"
           echo $$ | sudo tee "$wall/cgroup.procs"
           xvfb-run -a cargo mutants --in-diff changes.diff --in-place \
-            --shard ${{ matrix.part }}/${{ strategy.job-total }} --sharding round-robin --timeout-multiplier 2 --caught --unviable \
+            --shard "$shard" --sharding round-robin --timeout-multiplier 2 --caught --unviable \
             -- -- -Z unstable-options --fail-fast || test $? -eq 3
           test ! -s mutants.out/missed.txt
           # A few breaks may hang. If most of them do, the time limit is too short and nothing was tested.
           count() { cat "mutants.out/$1.txt" 2>/dev/null | wc -l; }
           test "$(count timeout)" -le "$(($(count caught) + 2))"
         env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
           RUSTC_BOOTSTRAP: 1
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/ci/run-mutant-test.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

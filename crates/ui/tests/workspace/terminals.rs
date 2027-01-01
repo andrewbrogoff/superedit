@@ -526,11 +526,24 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     assert!(!story.sees("output") && story.sees("terminal front:bash 2"));
     story.close("bash 2");
     assert!(!story.sees("output") && story.sees("terminal front:bash"));
-    story.screen.press("alt-1");
+    story.print(id, &"row\r\n".repeat(100));
+    let area = story.screen.cx.debug_bounds("terminal").unwrap();
+    let above = point(area.center().x, area.top() - px(60.));
+    story.screen.cx.simulate_mouse_down(area.center(), MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+    let workspace = story.screen.workspace.clone();
+    story.screen.cx.update(|window, cx| {
+        use gpui::Focusable;
+        let focus = workspace.read(cx).editor().unwrap().read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
     assert!(story.sees("output says:a hook says no") && !story.sees("terminal"));
     assert!(!story.screen.pressed().contains(&"Terminal".into()));
+    story.screen.wait(500);
+    story.print(id, "\x1b[m");
     story.screen.press("alt-7 alt-1");
     assert!(!story.sees("output") && story.sees("terminal"));
+    assert!(!story.sees("button:Latest"));
 }
 
 /// The user may want this very terminal to repair it, so it starts all the same.

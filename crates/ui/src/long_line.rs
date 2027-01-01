@@ -8,7 +8,9 @@ use crate::drawing::plain_line;
 use crate::line::{TAB_COLUMNS, column_width, tab_stop};
 use gpui::{Pixels, Window};
 use rustc_hash::FxHashMap;
+use std::hash::BuildHasher;
 use std::ops::Range;
+use std::rc::Rc;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// How many bytes of a line are laid out at once. Most lines are shorter, so they are one piece.
@@ -20,11 +22,17 @@ const LONGEST: usize = 1000;
 /// So many bytes of joined characters are measured as a whole. In more of them, each one is, see [`Widths::width_of_many`].
 const LONGEST_WORD: usize = 100;
 
+/// Per editor. Each key comes from at most one piece, even for a grapheme with thousands of accents.
+const MOST_WIDTHS: usize = 4096;
+
 /// How wide letters are that are not plain code, and words whose letters are joined, as far as that is known.
 ///
 /// A line can have millions of them, for which the standard library's own map would take longer than a frame.
 #[derive(Default)]
-pub(crate) struct Widths(FxHashMap<String, f64>);
+pub(crate) struct Widths {
+    measured: FxHashMap<Rc<str>, f64>,
+    words: Vec<Rc<str>>,
+}
 
 /// Where the pieces of a line are. Distances are not in [`Pixels`], whose precision ends at some millions of them.
 pub(crate) struct Measured {
@@ -181,11 +189,18 @@ impl Widths {
     }
 
     fn width_of_word(&mut self, word: &str, window: &Window) -> f64 {
-        if let Some(width) = self.0.get(word) {
+        if let Some(width) = self.measured.get(word) {
             return *width;
         }
         let width = plain_line(word, 0, window).width().into();
-        self.0.insert(word.into(), width);
+        if self.words.len() == MOST_WIDTHS {
+            // Evicting in order would miss every time on a line repeating 4,097 different words.
+            let slot = self.measured.hasher().hash_one(word) as usize % MOST_WIDTHS;
+            self.measured.remove(&self.words.swap_remove(slot));
+        }
+        let word = Rc::<str>::from(word);
+        self.words.push(word.clone());
+        self.measured.insert(word, width);
         width
     }
 }

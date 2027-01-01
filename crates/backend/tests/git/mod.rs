@@ -41,9 +41,35 @@ const SETTINGS: &str = "
 /// A folder for one test, with settings for Git.
 pub struct Home(pub PathBuf);
 
+pub struct TemporaryHome {
+    home: Home,
+    _folder: tempfile::TempDir,
+}
+
+impl std::ops::Deref for TemporaryHome {
+    type Target = Home;
+
+    fn deref(&self) -> &Self::Target {
+        &self.home
+    }
+}
+
+impl Drop for TemporaryHome {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        drop(crate::support::OpenAgain(&self.home.0));
+    }
+}
+
 impl Home {
     pub fn new(name: &str, settings: &str) -> Self {
         Self::at(empty_folder(name), settings)
+    }
+
+    pub fn isolated(name: &str) -> TemporaryHome {
+        let folder = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        let path = text_of(&folder.path().canonicalize().unwrap()).trim_start_matches(r"\\?\").into();
+        TemporaryHome { home: Self::at(path, ""), _folder: folder }
     }
 
     /// Outside superedit's own repository, even when Cargo puts its tests inside it.

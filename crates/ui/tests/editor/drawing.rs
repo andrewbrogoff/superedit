@@ -103,6 +103,46 @@ proptest! {
 }
 
 #[test]
+fn the_editor_reuses_widths_and_forgets_only_some_when_full() {
+    use gpui::EntityInputHandler;
+
+    // The editor measures these characters separately. Painting a whole piece is a different request.
+    let (mut studio, count) =
+        Studio::counting(|text| text.len() == 3 && text.starts_with(|c| ('\u{4e00}'..='\u{5e00}').contains(&c)));
+    let buffer = Buffer::new("").unwrap();
+    let window = studio
+        .cx
+        .open_window(size(px(WIDTH), px(3.0 * LINE)), |_, cx| cx.new(|cx| Editor::new(document(buffer), None, cx)))
+        .unwrap();
+    let editor = window.root(&mut studio.cx).unwrap();
+    let mut replace = |text: &str| {
+        studio
+            .cx
+            .update_window(window.into(), |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let end = editor.buffer().text().encode_utf16().count();
+                    editor.replace_text_in_range(Some(0..end), text, window, cx);
+                });
+            })
+            .unwrap();
+        // GPUI itself also caches the preceding frame's layouts.
+        studio.take_picture(window.into());
+        studio.take_picture(window.into());
+        count()
+    };
+    // The final piece would be a single character too. Give it a suffix to keep painting out of the count.
+    let mut line: String = ('\u{4e00}'..'\u{5e00}').chain(['.']).collect();
+    assert_eq!(replace(&line), 4096);
+    replace("other text");
+    assert_eq!(replace(&line), 4096, "all the widths still fit");
+    line.push('\u{5e00}');
+    let before = replace(&line);
+    replace("other text");
+    let measured = replace(&line) - before;
+    assert!((1..4097).contains(&measured), "measured {measured} of 4097 again");
+}
+
+#[test]
 fn one_oversized_grapheme_is_drawn_as_one_sign_and_keeps_its_bytes() {
     let ordinary = "x".repeat(4096);
     assert!(rows(&paint(&ordinary, None, WIDTH))[0].starts_with(" 1  xxxxx"));

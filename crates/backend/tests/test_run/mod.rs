@@ -149,7 +149,7 @@ fn stop_node_check() {
 }
 
 /// A stand-in for Node that uses the reporter the backend actually requested.
-fn with_reporter(name: &str, script: &str) -> (Child, Interface, PathBuf) {
+fn with_reporter(home: &crate::git::Home, script: &str) -> (Child, Interface, PathBuf) {
     let load = r#"
 if (process.argv.includes('--version')) { console.log(process.version); return; }
 const fs = require('node:fs');
@@ -158,7 +158,7 @@ const url = process.argv.find(arg => arg.startsWith(flag + 'file:')).slice(flag.
 const report = require(require('node:url').fileURLToPath(url));
 "#;
     let tools = json!({"node": ["node", "events.cjs"]});
-    let (child, interface, project) = start_backend(name, &tools, None);
+    let (child, interface, project) = crate::debug::start_in_home(home, &tools, None);
     write(&project, &[("events.cjs", &format!("{load}{script}"))]);
     (child, interface, project)
 }
@@ -194,7 +194,8 @@ async function* events() {
     require('node:assert/strict').ok(drained);
 })();
 "#;
-    let (child, mut interface, project) = with_reporter("node-summaries", script);
+    let home = crate::git::Home::isolated("node-summaries");
+    let (child, mut interface, project) = with_reporter(&home, script);
     for case in [
         json!({}),
         json!({"cases":2, "changes":{"tests":2}}),
@@ -257,7 +258,8 @@ async function replay(events) {
     if (!damageResults) await replay(events);
 })();
 "#;
-    let (child, mut interface, project) = with_reporter("node-faults", script);
+    let home = crate::git::Home::isolated("node-faults");
+    let (child, mut interface, project) = with_reporter(&home, script);
     write(&project, &[("tests/empty.cjs", ""), ("tests/all.cjs", tests)]);
     start(&mut interface, TestRunner::Node);
     let (output, news, exit) = everything(&mut interface);

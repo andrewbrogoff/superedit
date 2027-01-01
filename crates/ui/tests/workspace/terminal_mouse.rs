@@ -8,7 +8,6 @@ use gpui::{
 use protocol::Event;
 use std::ops::RangeInclusive;
 
-/// The size of a cell in these tests.
 const CELL: gpui::Size<Pixels> = gpui::size(px(7.8), px(22.0));
 const COPY: &str = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" };
 
@@ -63,7 +62,6 @@ impl Story {
         self.screen.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     }
 
-    /// Copies, and returns what is in the clipboard then.
     fn copied(&mut self, id: u64) -> String {
         self.screen.press_exactly(COPY);
         self.catch_up(id);
@@ -192,13 +190,15 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
     let bar = |y| point(area.right() - px(7.0), y);
     story.drag(bar(area.bottom() - px(2.0)), bar(area.top() - px(50.0)));
     story.until("the oldest row", |story| story.heard().1.contains(&"row 1".into()));
-    // The mouse holds it where it has pressed.
+    story.screen.cx.update(|window, _| {
+        let top = point(area.right() - px(10.), area.top()).scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|quad| quad.bounds.origin == top), "the thumb is at the top");
+    });
     story.screen.cx.simulate_mouse_down(bar(area.top() + px(20.0)), MouseButton::Left, Modifiers::none());
     story.screen.cx.simulate_mouse_move(bar(area.top() + px(20.0)), MouseButton::Left, Modifiers::none());
     assert!(story.heard().1.contains(&"row 1".into()));
     story.screen.cx.simulate_mouse_move(bar(area.bottom() + px(9.0)), MouseButton::Left, Modifiers::none());
     story.starts_with(&format!("row {}", 101 - rows));
-    // Without the button it moves no more, also if nobody has seen that the button went up.
     story.screen.cx.simulate_mouse_move(bar(area.top()), None, Modifiers::none());
     story.screen.cx.simulate_mouse_move(bar(area.top()), MouseButton::Left, Modifiers::none());
     story.catch_up(id);
@@ -207,21 +207,13 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
     story.until("the middle", |story| {
         story.heard().1.iter().any(|row| ["row 48", "row 49", "row 50"].contains(&&**row))
     });
-}
-
-#[test]
-fn a_scrollbar_as_tall_as_the_panel_cannot_move() {
-    let (mut story, id, _) = with_rows();
-    story.screen.cx.simulate_resize(gpui::size(px(700.0), px(284.0)));
+    story.screen.cx.simulate_resize(gpui::size(px(700.), px(284.)));
     story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
     let area = story.screen.cx.debug_bounds("terminal").unwrap();
-    assert!(area.size.height > px(0.0) && area.size.height <= px(24.0));
-    story.screen.press_exactly("shift-home");
-    story.until("scrolled back", |story| story.sees("button:Latest"));
-    let bar = point(area.right() - px(7.0), area.center().y);
-    story.drag(bar, area.bottom_right());
+    assert!(area.size.height > px(0.) && area.size.height < px(24.));
+    story.drag(point(area.right() - px(7.), area.top() + px(1.)), area.bottom_right());
     story.catch_up(id);
-    assert!(story.sees("button:Latest"));
+    assert!(!story.sees("button:Latest"));
 }
 
 #[test]
@@ -234,14 +226,11 @@ fn what_the_mouse_selects_is_copied() {
     story.screen.cx.simulate_click(from, Modifiers::shift());
     story.screen.cx.simulate_click(to, Modifiers::shift());
     assert_eq!(story.copied(id), "two-three\n  fo", "the first one begins it");
-    story.drag(from, to);
-    assert_eq!(story.copied(id), "two-three\n  fo");
     story.drag(from + point(CELL.width * 0.5, px(0.0)), to + point(CELL.width * 0.5, px(0.0)));
     assert_eq!(story.copied(id), "wo-three\n  fou", "from the right half of a cell to that of another");
     story.drag(from, to);
-    let modifiers = Modifiers::shift();
     let position = story.cell(2, 2);
-    story.screen.cx.simulate_click(position, modifiers);
+    story.screen.cx.simulate_click(position, Modifiers::shift());
     assert_eq!(story.copied(id), "two-three\n  four\nfi");
     story.screen.click_again(from, 1).click_again(from, 2);
     assert_eq!(story.copied(id), "two-three");
@@ -251,11 +240,14 @@ fn what_the_mouse_selects_is_copied() {
     story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
     assert_eq!(story.copied(id), "before", "a click selects nothing");
     assert_eq!(story.typed(id), "", "the program gets none of it");
-    // The right and the middle button select nothing.
-    story.screen.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::none());
-    story.screen.cx.simulate_mouse_move(to, MouseButton::Right, Modifiers::none());
-    story.screen.cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
-    assert_eq!(story.copied(id), "before");
+    let (mouse, modifiers) = (&mut story.screen.cx, Modifiers::none());
+    mouse.simulate_mouse_down(from, MouseButton::Left, modifiers);
+    mouse.simulate_mouse_down(from, MouseButton::Right, modifiers);
+    mouse.simulate_mouse_move(from, MouseButton::Right, modifiers);
+    mouse.simulate_mouse_up(from, MouseButton::Right, modifiers);
+    mouse.simulate_mouse_move(to, MouseButton::Left, modifiers);
+    mouse.simulate_mouse_up(to, MouseButton::Left, modifiers);
+    assert_eq!(story.copied(id), "two-three\n  fo");
     let margin = point(story.screen.cx.debug_bounds("terminal").unwrap().right() - px(7.0), from.y);
     story.drag(margin, from);
     assert_eq!(story.copied(id), "two-three", "without older rows the scrollbar takes no clicks");
@@ -446,6 +438,51 @@ fn copying_and_releasing_the_mouse_do_not_cancel_each_other() {
     let primary = story.screen.cx.update(|_, cx| cx.read_from_primary());
     assert_eq!(primary.unwrap().text().unwrap(), "one");
     assert_eq!(story.screen.cx.read_from_clipboard().unwrap().text().unwrap(), "one");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_newest_primary_selection_request_wins_across_windows() {
+    use crate::{
+        fake::Fake,
+        screen::{Screen, empty_folder},
+    };
+    use gpui::{MouseUpEvent, VisualTestContext, size};
+    let (mut first, first_id) = Story::with_shell();
+    let fake = Fake::default();
+    let handle = first.screen.cx.cx.open_window(size(px(2000.), px(600.)), |window, cx| {
+        ui::Workspace::new(fake.connect(), empty_folder("another-terminal-selection"), window, cx)
+    });
+    let screen = Screen {
+        cx: VisualTestContext::from_window(handle.into(), &first.screen.cx.cx),
+        workspace: handle.root(&mut first.screen.cx.cx).unwrap(),
+    };
+    let mut second = Story { screen, fake, printed: Default::default() };
+    second.screen.open_folder(crate::fake::FOLDER);
+    second.fake.work(&mut second.screen);
+    if second.sees("button:Trust") {
+        second.screen.click("button:Trust");
+    }
+    second.screen.press("alt-7");
+    let second_id = second.answer(started());
+    first.show_for_selection(first_id, "one");
+    second.show_for_selection(second_id, "two");
+    let (from, to, there) = (first.cell(0, 0), first.cell(0, 3), second.cell(0, 0));
+    let mods = Modifiers::none();
+    first.screen.cx.simulate_mouse_down(from, MouseButton::Left, mods);
+    first.screen.cx.simulate_mouse_move(to, MouseButton::Left, mods);
+    second.screen.cx.simulate_mouse_down(there, MouseButton::Left, mods);
+    first.screen.cx.update(|window, cx| {
+        cx.write_to_primary(ClipboardItem::new_string("before".into()));
+        let release = |position| MouseUpEvent { button: MouseButton::Left, position, ..Default::default() };
+        window.dispatch_event(release(to).to_platform_input(), cx);
+        gpui::AnyWindowHandle::from(handle)
+            .update(cx, |_, window, cx| window.dispatch_event(release(there).to_platform_input(), cx))
+            .unwrap();
+    });
+    first.catch_up(first_id);
+    second.catch_up(second_id);
+    assert_eq!(first.screen.cx.update(|_, cx| cx.read_from_primary()).unwrap().text().unwrap(), "before");
 }
 
 /// What is selected is there for the middle button in every window, and the clipboard keeps what it has.

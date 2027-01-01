@@ -11,6 +11,7 @@ use gpui::{
 #[cfg(target_os = "linux")]
 use gpui::{App, Window};
 use image::RgbaImage;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
 use ui::{Choice, Mode, ThemeName};
 
@@ -62,7 +63,15 @@ pub struct Picture {
 
 impl Studio {
     pub fn new() -> Self {
-        Self::with_fonts(Arc::new(Letters))
+        Self::with_fonts(Arc::new(Letters(None)))
+    }
+
+    /// How often the editor asks the font to measure a matching piece of text.
+    #[allow(dead_code, reason = "only the editor tests count measurements")]
+    pub fn counting(wanted: fn(&str) -> bool) -> (Self, impl Fn() -> usize) {
+        let counter = Arc::new(Measurements { wanted, count: AtomicUsize::new(0) });
+        let fonts = Arc::new(Letters(Some(counter.clone())));
+        (Self::with_fonts(fonts), move || counter.count.load(Ordering::Relaxed))
     }
 
     /// With the fonts that a user sees. Then the character of a glyph is only its number in its font.
@@ -196,12 +205,17 @@ impl PlatformHeadlessRenderer for Recorder {
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-        Arc::new(Letters)
+        Arc::new(Letters(None))
     }
 }
 
 /// GPUI's font for tests, except that the number of each glyph is its character.
-struct Letters;
+struct Letters(Option<Arc<Measurements>>);
+
+struct Measurements {
+    wanted: fn(&str) -> bool,
+    count: AtomicUsize,
+}
 
 /// An emoji that [`Letters`] has, but cannot draw.
 pub const UNDRAWABLE: char = '\u{1fae9}';
@@ -214,6 +228,11 @@ const LETTER: Bounds<DevicePixels> = Bounds {
 
 impl PlatformTextSystem for Letters {
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        if let Some(counter) = &self.0
+            && (counter.wanted)(text)
+        {
+            counter.count.fetch_add(1, Ordering::Relaxed);
+        }
         let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
         let mut shift = px(0.0);
         for run in &mut layout.runs {

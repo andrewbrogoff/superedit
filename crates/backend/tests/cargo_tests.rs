@@ -632,7 +632,8 @@ fn two_lines_in_latin_1_do_not_hide_results() {
 }
 
 fn custom_harness(stop: bool) -> Vec<TestNews> {
-    let folder = empty_folder(if stop { "cargo-stop" } else { "cargo-custom" });
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path();
     fs::create_dir(folder.join("tests")).unwrap();
     if stop {
         fs::create_dir(folder.join("src")).unwrap();
@@ -643,12 +644,16 @@ fn custom_harness(stop: bool) -> Vec<TestNews> {
         "[workspace]\n[package]\nname='custom'\nedition='2024'\n[[test]]\nname='other'\nharness=false\n",
     )
     .unwrap();
-    fs::write(folder.join("tests/other.rs"), if stop { "fn main() { std::thread::park(); }" } else { "fn main() {}" })
-        .unwrap();
+    fs::write(
+        folder.join("tests/other.rs"),
+        if stop { "fn main() { loop { std::thread::park(); } }" } else { "fn main() {}" },
+    )
+    .unwrap();
     let (mut interface, end) = support::Interface::with_backend();
-    interface.open(&folder, true);
+    interface.open(folder, true);
     interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, TestScope::All))).unwrap();
     let mut news = Vec::new();
+    let mut output = String::new();
     loop {
         match interface.next_news() {
             Event::Tests(items) => {
@@ -658,8 +663,9 @@ fn custom_harness(stop: bool) -> Vec<TestNews> {
                     interface.ask(Request::Debug(DebugRequest::Stop)).unwrap();
                 }
             }
+            Event::Output { text } => output.push_str(&text),
             Event::DebugEnded { exit } => {
-                assert_eq!(exit, (!stop).then_some(0));
+                assert_eq!(exit, (!stop).then_some(0), "{output}");
                 break;
             }
             _ => {}

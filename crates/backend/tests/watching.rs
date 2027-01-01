@@ -434,12 +434,13 @@ fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followe
 #[cfg(unix)]
 #[test]
 fn a_file_that_became_a_link_to_an_equal_file_is_reported_as_changed() {
-    let folder = empty_folder("became-a-link");
+    let temporary = tempfile::tempdir().unwrap();
+    let folder = temporary.path().canonicalize().unwrap();
     let file = folder.join("file");
     for name in ["file", "other"] {
         fs::write(folder.join(name), "same").unwrap();
     }
-    let (mut interface, _end) = Interface::with_backend();
+    let (mut interface, end) = Interface::with_backend();
     interface.open(&folder, false);
     fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink("other", &file).unwrap();
@@ -448,6 +449,7 @@ fn a_file_that_became_a_link_to_an_equal_file_is_reported_as_changed() {
     let news = interface.wait_for(is_there);
     assert_eq!(news, Event::FileChanged { path: text_of(&file), stamp: Some(support::stamp_at(&file, "same")) });
     assert_ne!(support::stamp_at(&file, "same"), stamp("same"));
+    interface.end(end);
 }
 
 /// On some systems `/home` is a link, so this is where all projects are.

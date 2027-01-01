@@ -132,6 +132,10 @@ impl Workspace {
         // Enter may start superedit itself. Its request should be allowed to take the keyboard.
         let typing = (text != "\r").then(|| (self.terminals.focus.downgrade(), cx.background_executor().now()));
         cx.set_global(LastEdit(typing));
+        self.send_terminal_input(id, text);
+    }
+
+    pub(super) fn send_terminal_input(&mut self, id: u64, text: String) {
         self.keep_terminal(id);
         if let Some(tab) = self.terminals.find(id) {
             tab.terminal.change(|screen| screen.scroll(Scroll::Bottom)); // The user wants to see what comes of it.

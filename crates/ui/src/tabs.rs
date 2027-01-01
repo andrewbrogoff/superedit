@@ -105,6 +105,9 @@ impl Render for Workspace {
         let mut context = KeyContext::default();
         self.note_terminal_focus(window);
         let are_terminals_seen = self.are_terminals_seen(window, cx);
+        if !are_terminals_seen {
+            self.terminals.drag = None;
+        }
         context.add(if self.terminals.takes_keys(window) { keys::TERMINAL } else { keys::WORKSPACE });
         if self.looks_paused() {
             context.add(keys::PAUSED);
