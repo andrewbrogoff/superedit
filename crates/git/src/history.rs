@@ -697,13 +697,14 @@ fn is_in(name: &str, left_out: &[String]) -> bool {
 /// A name as it is compared with what is left out. For Windows, `Secret` and `secret` are the same file. On a Mac that depends on
 /// the disk, and nearly all of them are like Windows. So it counts as the same there too: on the other disks, a file that differs
 /// from a left out one only in that is left out with it, which is better than recording a secret.
+/// In lower case alone, the Greek `ΟΣ` and `οσ` would differ, because a `Σ` at the end of a word gets a letter of its own.
 ///
 /// A Mac also takes an `é` of one character and one of `e` and an accent for the same, and its Git lists the first for a file that
 /// has the second. No system shows the two as different, so they count as the same everywhere.
 ///
 /// It is a path, because a user who repairs the list can also write `keys/` or `./keys`. That only counts behind a `/`.
 fn folded(name: &str) -> PathBuf {
-    let name = if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.into() };
+    let name = if cfg!(any(windows, target_os = "macos")) { name.to_lowercase().to_uppercase() } else { name.into() };
     Path::new("/").join(&*ComposingNormalizerBorrowed::new_nfc().normalize(&name))
 }
 
