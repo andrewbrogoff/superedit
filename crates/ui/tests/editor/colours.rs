@@ -286,6 +286,26 @@ fn broken_code_has_its_colours_after_a_rest() {
     assert_eq!(screen.syntax_of("return"), Syntax::Keyword);
 }
 
+/// The broken class can make `return` an identifier until a rest. Undoing the edits must fix it at once.
+#[test]
+fn return_is_a_keyword_again_after_edits_with_two_carets() {
+    let keys =
+        ["a", "{", "wait", "ctrl+ctrl-down", "backspace", "ctrl-z", "shift-ctrl-right", "wait", "}", "down", "(", ";"];
+    let edited = || {
+        let mut screen = open(CPP, Language::Cpp);
+        keys.iter().for_each(|key| screen.act(key));
+        screen.cx.run_until_parked();
+        screen
+    };
+
+    let mut repaired = edited();
+    keys.iter().for_each(|_| repaired.act("ctrl-z"));
+    repaired.cx.run_until_parked();
+    assert_eq!(repaired.text(), CPP);
+    assert_eq!(repaired.syntax_of("return"), Syntax::Keyword);
+    assert_eq!(edited().wait(REST).syntax_of("return"), Syntax::Keyword);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(50))]
 

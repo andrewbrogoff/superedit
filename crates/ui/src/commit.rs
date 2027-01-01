@@ -46,7 +46,7 @@ const LONG: Duration = Duration::from_secs(5);
 const MOVING: &str = "Changing what is staged…";
 
 /// The height of a row of the message.
-const ROW: Pixels = px(22.0);
+pub(crate) const ROW: Pixels = px(22.0);
 
 pub(crate) struct Commit {
     pub message: Entity<Editor>,

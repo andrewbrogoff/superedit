@@ -3,7 +3,7 @@
 use crate::screen::{Screen, empty_folder};
 use futures::{SinkExt, channel::mpsc, executor::block_on};
 use gpui::{ScrollDelta, ScrollEvent, point, px};
-use protocol::{Outbox, frame};
+use protocol::{Outbox, Request, ToBackend, ToUi, frame};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -14,8 +14,13 @@ use ui::Link;
 /// How long a test waits for something that must happen, however slow the machine is.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
-/// The queue to the backend that was started last. Closing it ends that backend.
-type Last = Arc<Mutex<Option<Arc<Outbox>>>>;
+type Last = Arc<Mutex<Option<Connection>>>;
+
+struct Connection {
+    outbox: Arc<Outbox>,
+    /// Requests to start watching the folder, including the one after choosing Trust.
+    opening: Arc<Mutex<Vec<u64>>>,
+}
 
 /// Runs the real backend on threads of this process, at the end of two pipes.
 fn connect(last: Last) -> impl Fn() -> io::Result<Link> {
@@ -25,22 +30,35 @@ fn connect(last: Last) -> impl Fn() -> io::Result<Link> {
         thread::spawn(move || {
             backend::run(backend_input, move |message| frame::write_frame(&mut backend_output, message))
         });
-        let outbox = Arc::new(Outbox::new());
-        let queue = outbox.clone();
+        let connection = Connection { outbox: Arc::new(Outbox::new()), opening: Arc::default() };
+        let queue = connection.outbox.clone();
+        let opening = connection.opening.clone();
         thread::spawn(move || {
             while let Some(message) = queue.next() {
+                if let ToBackend::Request { id, body: Request::OpenFolder { .. } } = &message {
+                    opening.lock().unwrap().push(*id);
+                }
                 frame::write_frame(&mut to_backend, &message).unwrap();
             }
         });
         let (mut send, receive) = mpsc::channel(16);
+        let opening = connection.opening.clone();
         thread::spawn(move || {
             while let Ok(Some(message)) = frame::read_frame(&mut from_backend) {
+                let answer = match &message {
+                    ToUi::Response { id, .. } => Some(*id),
+                    ToUi::Event(_) => None,
+                };
                 if block_on(send.send(message)).is_err() {
                     return;
                 }
+                if let Some(id) = answer {
+                    opening.lock().unwrap().retain(|pending| *pending != id);
+                }
             }
         });
-        *last.lock().unwrap() = Some(outbox.clone());
+        let outbox = connection.outbox.clone();
+        *last.lock().unwrap() = Some(connection);
         Ok(Link { outbox, receive })
     }
 }
@@ -87,6 +105,15 @@ impl Story {
     #[track_caller]
     pub fn sees(&mut self, name: &str) -> &mut Self {
         self.until(name, |screen| screen.sees(name))
+    }
+
+    /// The file can open before the watcher starts. A run in that gap is marked out of date.
+    fn run_from_sign(&mut self, name: &str) {
+        let button = format!("button:Run {name}");
+        self.sees(&button);
+        let opening = self.last.lock().unwrap().as_ref().unwrap().opening.clone();
+        self.until("the file watcher to start", |_| opening.lock().unwrap().is_empty());
+        self.screen.wait(0).click(&button); // Let the window handle the queued answers first.
     }
 
     #[track_caller]
@@ -376,7 +403,7 @@ fn text_survives_the_end_of_the_backend_and_of_the_window() {
     let mut story = Story::begin();
     story.sees("tree:main.rs").screen.double_click("tree:main.rs");
     story.shows(CODE).screen.type_text("1").press("ctrl-s").type_text("2");
-    story.last.lock().unwrap().take().unwrap().close(); // The backend sees the end of its input and ends.
+    story.last.lock().unwrap().take().unwrap().outbox.close(); // The backend sees the end of its input and ends.
     let last = story.last.clone();
     story.until("another backend", move |_| last.lock().unwrap().is_some());
     story.until("the save was answered", |screen| !screen.sees("button:Restart") && screen.sees("●:main.rs"));
@@ -506,7 +533,7 @@ fn a_part_of_the_tests_runs_with_pytest() {
     fs::write(folder.join("test_prices.py"), code).unwrap();
     let mut story = Story::open(folder, empty_folder("state"), "Trust");
     story.sees("tree:test_prices.py").screen.double_click("tree:test_prices.py");
-    story.sees("button:Run test_other").screen.click("button:Run test_other");
+    story.run_from_sign("test_other");
     story.sees("button:test_other: passed. Run again").sees("tick before all");
     assert!(story.screen.sees("chosen test:test_other") && story.screen.sees("button:Run test_total"));
 
@@ -517,6 +544,35 @@ fn a_part_of_the_tests_runs_with_pytest() {
     story.screen.press("alt-4 down down ctrl-shift-f10");
     story.sees("chosen test:test_total[c]").sees("button:test_total: failed. Run again");
     assert!(story.screen.sees("button:Run test_other"), "only what ran has a result");
+    story.end();
+}
+
+/// A suite of Node from its sign, a test in it with the key, and one whose name only a run can tell.
+#[test]
+fn a_part_of_the_tests_runs_with_node() {
+    let version = Command::new("node").arg("--version").output().map(|output| output.stdout).unwrap_or_default();
+    let version = String::from_utf8(version).unwrap();
+    let major = version.trim_start_matches('v').split('.').next().and_then(|major| major.parse::<u32>().ok());
+    if major.is_none_or(|major| major < 24) {
+        return; // Not everybody has it, and an older one may not tell its results.
+    }
+    let folder = empty_folder("javascript");
+    let code = "const { describe, it, test } = require('node:test');\ntest('total', () => {});\n\
+        describe('prices (in $)', () => {\n    it('total', () => {});\n    it('of [1]', () => { throw Error('no'); });\n});\n\
+        test('to ' + 1, () => {});\n";
+    fs::write(folder.join("[shop].test.js"), code).unwrap();
+    let mut story = Story::open(folder, empty_folder("state"), "Trust");
+    story.sees("tree:[shop].test.js").screen.double_click("tree:[shop].test.js");
+    story.run_from_sign("prices (in $)");
+    story.sees("button:prices (in $): 1 failed, 1 passed. Run again").sees("cross before all");
+    assert!(story.screen.sees("button:Run total"), "only what ran has a result");
+    story.until("the end", |screen| !screen.sees("why:Running: 1 failed, 1 passed · prices (in $)"));
+
+    story.screen.press("down down down ctrl-shift-f10");
+    story.sees("button:prices (in $) > total: passed. Run again").sees("tick before all");
+    assert!(story.screen.sees("button:Run prices (in $) > of [1]") && story.screen.sees("button:Run total"));
+    story.screen.press("down down down ctrl-shift-f10").click("button:Run the whole file");
+    story.sees("button:total: passed. Run again").sees("test:[shop].test.js: 1 failed, 3 passed");
     story.end();
 }
 

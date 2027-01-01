@@ -502,7 +502,7 @@ fn a_very_long_message_leaves_half_of_the_window_free() {
     let (fake, mut screen) = open(&[("a", "one")]);
     report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), &"line\n".repeat(200))]);
     rest_on(&mut screen, 0, 1);
-    assert_eq!(screen.cx.debug_bounds("hint").unwrap().size.height, px(300.0));
+    assert_eq!(screen.cx.debug_bounds("popup").unwrap().size.height, px(300.0));
 }
 
 /// While the user looks through the panel, tools go on reporting.

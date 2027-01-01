@@ -57,10 +57,11 @@ impl<R: BufRead> Reader<R> {
     }
 
     fn within_limits(&mut self, mut news: TestNews) -> Option<TestNews> {
-        if let TestNews::Result(TestResult { group, name, message, place, .. }) = &mut news {
+        if let TestNews::Result(TestResult { group, name, around, message, place, .. }) = &mut news {
             let place = place.as_ref().map_or(0, |(path, _)| path.len());
-            self.room_for_names =
-                self.room_for_names.checked_sub([EACH, group.len(), name.len(), place].iter().sum())?;
+            self.room_for_names = self.room_for_names.checked_sub(
+                [EACH, group.len(), name.len(), mem::size_of_val(around.as_slice()), place].iter().sum(),
+            )?;
             match self.room_for_messages.checked_sub(message.len()) {
                 Some(room) => self.room_for_messages = room,
                 None => *message = NO_ROOM.into(),
