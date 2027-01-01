@@ -11,7 +11,7 @@ use text::{Match, Point, Query};
 /// A search ends at this many lines.
 pub const MOST_FOUND_LINES: usize = 10_000;
 /// It also ends at this many bytes of lines and paths, 4 MiB, if that comes first.
-pub const MOST_FOUND_BYTES: usize = 4 << 20;
+pub const MOST_FOUND_BYTES: usize = 4_194_304;
 
 /// A message from the interface to the backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
