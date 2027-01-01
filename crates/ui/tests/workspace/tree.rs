@@ -395,9 +395,8 @@ fn of_two_dialogs_for_a_folder_each_answer_counts() {
     let [first, second] = ["first", "second"].map(empty_folder);
     for folder in [&first, &second] {
         screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
-        screen.cx.run_until_parked();
+        screen.wait_until_sees(&format!("folder:{}", folder.file_name().unwrap().display()), true);
     }
-    screen.wait_until_sees(&format!("folder:{}", second.file_name().unwrap().display()), true);
 }
 
 #[test]

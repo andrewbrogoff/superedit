@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 /// Git's own files here are a line long. A folder can hold anything under their names.
 const LONGEST: u64 = 4096;
 
+/// A folder in which the user works on a repository, which can have several of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkingCopy {
     /// The folder that all working copies of the repository share, by its real path. It is mostly called `.git`.
     pub repository: PathBuf,
+    /// The branch that it is on, or the start of the commit if it is on none. Empty if Git's file says neither.
     pub branch: String,
 }
 
