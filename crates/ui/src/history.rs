@@ -68,8 +68,8 @@ pub(crate) struct History {
     left_out: Vec<String>,
     /// What the backend is changing for the user now, such as `Leaving out target…`. It can have to wait for a long recording.
     pub changing: Option<String>,
-    /// The line at the bottom that says what was changed last.
-    told: Option<String>,
+    /// The line at the bottom that says what was changed last, and what that was.
+    told: Option<(String, HistoryRequest)>,
     /// Whether a question about the list is with the backend. Each holds the whole text and is answered even if nobody waits any
     /// more, so the next one goes only after the answer.
     is_asking: bool,
@@ -296,6 +296,7 @@ impl Workspace {
                 let _ = workspace.update(cx, |workspace, cx| {
                     if let Ok(Response::Kept { bytes, left_out }) = answer {
                         (workspace.history.bytes, workspace.history.left_out) = (Some(bytes), left_out);
+                        workspace.withdraw_if_untrue();
                         cx.notify();
                     }
                 });
@@ -571,16 +572,16 @@ impl Workspace {
     /// answer also comes with clearing.
     fn ask_to_leave_out(&mut self, path: String, folder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let question = format!("Leave {} out of the local history?", self.path_inside(&path));
-        let detail = "Nothing new of it is recorded from now on, as long as it has this name. What was recorded before \
-            stays, also a secret in it. Only clearing the history removes that: it deletes all earlier versions and \
-            deleted files of the open folder, and cannot be taken back.";
+        let detail = "What was recorded before stays, also a secret in it. Only clearing the history removes that: it \
+            deletes all earlier versions and deleted files of the open folder, and cannot be taken back.\nNothing new of \
+            it is recorded from now on, as long as it and its folders keep their names.";
         let mut answers = vec!["Leave out", "Leave out and clear history"];
         if folder.is_some() {
             answers.extend(["Leave out its folder", "Leave out its folder and clear history"]);
         }
         answers.push("Cancel");
         let count = answers.len() - 1;
-        self.ask_user(&question, detail, &answers, window, cx, move |workspace, answer, _, cx| {
+        self.ask_user(&question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
             if answer < count {
                 let path = folder.filter(|_| answer >= 2).unwrap_or(path);
                 workspace.change_history(
@@ -589,6 +590,7 @@ impl Workspace {
                     } else {
                         HistoryRequest::Clear { leaving_out: Some(path) }
                     },
+                    window,
                     cx,
                 );
             }
@@ -599,16 +601,16 @@ impl Workspace {
         let question = format!("Clear the local history of {}?", name_of(Some(&self.tree.root)));
         let detail = "All earlier versions and deleted files that superedit keeps of this folder are deleted, in every \
             window. This cannot be taken back. What is left out stays left out.";
-        self.ask_user(&question, detail, &["Cancel", "Clear history"], window, cx, |workspace, answer, _, cx| {
+        self.ask_user(&question, detail, &["Cancel", "Clear history"], window, cx, |workspace, answer, window, cx| {
             if answer == 1 {
-                workspace.change_history(HistoryRequest::Clear { leaving_out: None }, cx);
+                workspace.change_history(HistoryRequest::Clear { leaving_out: None }, window, cx);
             }
         });
     }
 
     /// Has the backend change what is kept, and then lists again. A failure is told, so that nobody takes a secret for gone that is
     /// still there.
-    fn change_history(&mut self, request: HistoryRequest, cx: &mut Context<Self>) {
+    fn change_history(&mut self, request: HistoryRequest, window: &mut Window, cx: &mut Context<Self>) {
         let (changing, refusal, done) = match &request {
             HistoryRequest::LeaveOut { path, leave: true } => {
                 let name = self.path_inside(path);
@@ -629,23 +631,29 @@ impl Workspace {
         };
         self.messages.retain(|message| !message.starts_with(&refusal));
         self.history.changing = Some(changing.clone());
-        let answer = self.request(Request::History(request), cx);
-        cx.spawn(async move |workspace, cx| {
+        let answer = self.request(Request::History(request.clone()), cx);
+        cx.spawn_in(window, async move |workspace, cx| {
             let answer = answer.await;
-            let _ = workspace.update(cx, |workspace, cx| {
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
                 let history = &mut workspace.history;
                 history.is_outdated = true;
                 // The user may have asked for something else meanwhile, which goes on.
                 history.changing.take_if(|now| *now == changing);
                 // The panel shows what was done. Without it, such as from the tree, nothing would.
-                let told = (!history.is_shown).then_some(done);
+                let told = (!history.is_shown).then_some((done, request.clone()));
                 match answer {
                     Err(failure) => workspace.tell(format!("{refusal}{}", explain(failure)), cx),
                     Ok(_) => {
                         // One line says it, however much is left out, and none once it can be untrue.
                         let before = std::mem::replace(&mut history.told, told.clone());
-                        workspace.messages.retain(|message| Some(message) != before.as_ref());
-                        told.into_iter().for_each(|told| workspace.tell(told, cx));
+                        workspace.messages.retain(|message| before.as_ref().is_none_or(|(told, _)| told != message));
+                        told.into_iter().for_each(|(told, _)| workspace.tell(told, cx));
+                        // It shows a text that is deleted now, and could put it back.
+                        if matches!(request, HistoryRequest::Clear { .. })
+                            && matches!(&workspace.difference, Some(Difference { source: Source::History(_), .. }))
+                        {
+                            workspace.close_difference(window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -653,6 +661,22 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Another window may have taken in again by now what the line at the bottom says is left out, or the other way round.
+    fn withdraw_if_untrue(&mut self) {
+        let History { told, left_out, .. } = &mut self.history;
+        let is_untrue = |(_, request): &mut (String, HistoryRequest)| {
+            let (path, leave) = match request {
+                HistoryRequest::LeaveOut { path, leave } => (path, *leave),
+                HistoryRequest::Clear { leaving_out: Some(path) } => (path, true),
+                _ => return false,
+            };
+            left_out.iter().any(|out| Path::new(out) == Path::new(path)) != leave
+        };
+        if let Some((told, _)) = told.take_if(is_untrue) {
+            self.messages.retain(|message| *message != told);
+        }
     }
 }
 
@@ -746,7 +770,11 @@ impl Workspace {
                     .on_click(cx.listener(move |workspace, _, window, cx| {
                         // The button goes, and then the text would get the keyboard.
                         window.focus(&workspace.history.focus, cx);
-                        workspace.change_history(HistoryRequest::LeaveOut { path: path.clone(), leave: false }, cx);
+                        workspace.change_history(
+                            HistoryRequest::LeaveOut { path: path.clone(), leave: false },
+                            window,
+                            cx,
+                        );
                     }));
                 let name = says(inside.clone()).flex_1().min_w_0().truncate();
                 let name = name.id(inside.clone()).tooltip(move |_, cx| tooltip(inside.clone(), cx));

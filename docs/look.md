@@ -75,9 +75,10 @@ From top to bottom:
   the mouse rests on it.
   Below that, the foot names each file and folder that the user has left out, with "Take in again" beside it, and has "Leave out…" for the file in
   front and "Clear history…". "Leave out…" asks first, for the file or for its folder, each alone or together with clearing, because what was
-  recorded before stays, also a secret in it. From then on nothing new of it is recorded, as long as it has this name.
+  recorded before stays, also a secret in it. From then on nothing new of it is recorded, as long as it and its folders keep their names.
+  A link is refused, and a line names the file to leave out instead.
   "Clear history…" asks too, with "Cancel" first because it cannot be taken back: all earlier versions and deleted files of the folder go, in every
-  window, and what is left out stays left out. Until either is done, the foot says "Leaving out target…" or "Clearing the local history…", or the
+  window, and what is left out stays left out. A tab that compares with an earlier version closes. Until either is done, the foot says "Leaving out target…" or "Clearing the local history…", or the
   status bar does while the panel is not shown. If it fails, a line says what was not done, and why.
   A folder that is too large to be recorded gets the line "No room for the local history of …", with the button "Show history" that shows this panel.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for

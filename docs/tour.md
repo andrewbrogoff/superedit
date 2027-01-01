@@ -642,10 +642,11 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    "Leave out…" there and in the menu of the tree asks with `ask_to_leave_out`, and "Clear history…" with `ask_to_clear_history`.
    `change_history` sends `LeaveOut` or `Clear` and says what is under way, because both wait for a recording. `Clear` can leave something out
    first. If that fails, nothing is cleared.
-   `History::leave_out` keeps the names in a file beside the store, replaced in one step and under the lock, so two windows agree.
+   `History::leave_out` keeps the names in a JSON file beside the store, replaced in one step and under the lock, so two windows agree.
+   If any of that file cannot be read, nothing is recorded: what is missing could be a secret. A link is refused, because the file behind it would still be recorded.
    A name counts as it is written: `*` stands for nothing else, and a folder that gets another name is recorded again. `folded` says where
-   capital letters matter. The next recording takes the file out of the store's list, but the earlier recordings still hold its text.
-   Only `History::clear` deletes that: it moves the store aside in one step, deletes it and starts a new one. What an interrupted clearing
+   capital letters matter, and that an accent counts the same however it is written. The next recording takes the file out of the store's list, but the earlier recordings still hold its text.
+   Only `History::clear` deletes that: it moves the store aside in one step, deletes it and starts a new one. It needs no room on the disk. What an interrupted clearing
    has left goes with the next lock. The list of what is left out stays. After both, the folder is recorded at once as it is now.
 
 ## Debugging a program

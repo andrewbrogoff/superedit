@@ -861,9 +861,9 @@ fn leave(name: &str, leave: bool) -> HistoryRequest {
     HistoryRequest::LeaveOut { path: path(name), leave }
 }
 
-const LEAVING_OUT: &str = "detail:Nothing new of it is recorded from now on, as long as it has this name. What was recorded \
-    before stays, also a secret in it. Only clearing the history removes that: it deletes all earlier versions and deleted \
-    files of the open folder, and cannot be taken back.";
+const LEAVING_OUT: &str = "detail:What was recorded before stays, also a secret in it. Only clearing the history removes \
+    that: it deletes all earlier versions and deleted files of the open folder, and cannot be taken back.\nNothing new of \
+    it is recorded from now on, as long as it and its folders keep their names.";
 const CLEARING: &str = "detail:All earlier versions and deleted files that superedit keeps of this folder are deleted, in \
     every window. This cannot be taken back. What is left out stays left out.";
 
@@ -970,6 +970,16 @@ fn a_row_of_the_tree_is_left_out_with_the_mouse_or_a_key_and_lines_say_how_it_we
     screen.click("button:Take in again");
     settle(&fake, &mut screen);
     sees_none(&mut screen, &[&done]);
+
+    // The line also goes if another window has taken it in again, but not before.
+    screen.press("alt-1").click("tree:er").press("ctrl-shift-h").press_button();
+    settle(&fake, &mut screen);
+    screen.press("alt-9");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &[&done, "button:Take in again"]);
+    fake.state().left_out.clear();
+    record(&fake, &mut screen);
+    sees_none(&mut screen, &[&done, "button:Take in again"]);
 }
 
 #[test]
@@ -1030,6 +1040,10 @@ fn the_folder_of_a_file_can_be_left_out() {
 fn clearing_asks_first_and_says_if_it_failed() {
     let (fake, mut screen) = open(&KEPT);
     let folder = Path::new(FOLDER).file_name().unwrap().display();
+    screen.press("escape").type_text("typed ");
+    settle(&fake, &mut screen);
+    screen.click("version:2 h ago").press("enter");
+    settle(&fake, &mut screen);
     screen.click("button:Clear history…");
     sees(&mut screen, &[&format!("question:Clear the local history of {folder}?"), CLEARING]);
     // Nothing brings it back, so Enter alone does not do it.
@@ -1041,9 +1055,12 @@ fn clearing_asks_first_and_says_if_it_failed() {
     let failure = "notice:The local history was not cleared: the disk is full";
     screen.click("button:Clear history…").click("button:Clear history");
     settle(&fake, &mut screen);
-    sees(&mut screen, &[failure, "version:2 h ago"]);
+    sees(&mut screen, &[failure, "version:2 h ago", "front:a.rs (earlier)"]);
     screen.click("button:Clear history…").click("button:Clear history");
     settle(&fake, &mut screen);
-    sees_none(&mut screen, &[failure, "version:2 h ago"]);
+    // The comparison would still show a secret, and could put it back. What the user typed stays.
+    sees_none(&mut screen, &[failure, "version:2 h ago", "front:a.rs (earlier)", "button:Put back all"]);
+    assert_eq!(screen.texts(), [format!("typed {NOW}")]);
+    sees(&mut screen, &["●:a.rs"]);
     assert_eq!(changes(&fake), [const { HistoryRequest::Clear { leaving_out: None } }; 2]);
 }

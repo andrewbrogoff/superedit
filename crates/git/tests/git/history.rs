@@ -1573,11 +1573,33 @@ fn nothing_is_recorded_while_the_list_of_what_is_left_out_cannot_be_read() {
         sandbox.write("a", "secret\n");
         let history = sandbox.history();
         let list = sandbox.store().with_extension("left-out");
+        let is_refused = || {
+            assert!(matches!(history.record(), Err(Failure::Failed(_))));
+            assert!(history.leave_out(&sandbox.path("b"), true).is_err() && history.left_out().is_err());
+        };
         fs::create_dir(&list).unwrap();
-        assert!(matches!(history.record(), Err(Failure::Failed(_))));
-        assert!(history.leave_out(&sandbox.path("a"), true).is_err());
+        is_refused();
         fs::remove_dir(&list).unwrap();
-        assert_eq!(sandbox.everything(), "");
+        history.leave_out(&sandbox.path("a"), true).unwrap();
+        // It counts only as a whole, or one wrong byte would take a secret in again.
+        let whole = fs::read(&list).unwrap();
+        for length in 0..whole.len() {
+            fs::write(&list, &whole[..length]).unwrap();
+            is_refused();
+        }
+        fs::write(&list, whole.iter().map(|byte| if *byte == b'a' { 0xff } else { *byte }).collect::<Vec<_>>())
+            .unwrap();
+        is_refused();
+        fs::write(&list, whole).unwrap();
+        // A list that cannot be written, as on a full disk, leaves the old one.
+        let new = list.with_extension("left-out.new");
+        fs::create_dir(&new).unwrap();
+        assert!(history.leave_out(&sandbox.path("b"), true).is_err());
+        fs::remove_dir(&new).unwrap();
+        assert_eq!(history.left_out().unwrap(), [sandbox.path("a")]);
+        history.record().unwrap();
+        assert!(!sandbox.everything().contains("secret"));
+        history.leave_out(&sandbox.path("a"), false).unwrap();
         history.record().unwrap();
         assert_eq!(sandbox.recorded(), ["a"]);
     });
@@ -1597,5 +1619,93 @@ fn a_name_in_other_letters_counts_as_the_system_counts_it() {
         assert_eq!(sandbox.recorded(), if is_one_file { vec!["a"] } else { vec!["KEYS/Ärger", "a"] });
         sandbox.history().leave_out(&sandbox.path("KEYS"), false).unwrap();
         assert_eq!(sandbox.history().left_out().unwrap().is_empty(), is_one_file);
+    });
+}
+
+/// A language server can send a path like `keys/./secret`, and the window asks with it.
+#[test]
+fn every_spelling_of_a_path_leaves_out_the_same_file() {
+    isolated("", &[], |sandbox| {
+        // `é` as one character, and as `e` with an accent. A Mac has both for one file, and Git lists the first.
+        let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+        sandbox.write("keys/secret", "secret");
+        sandbox.write(&format!("{one}/menu"), "secret");
+        sandbox.write("a", "");
+        let history = sandbox.history();
+        history.leave_out(&sandbox.path("keys/./secret"), true).unwrap();
+        history.leave_out(&sandbox.path(two), true).unwrap();
+        history.record().unwrap();
+        assert_eq!(sandbox.recorded(), ["a"]);
+        history.leave_out(&sandbox.path("keys//secret"), false).unwrap();
+        history.leave_out(&sandbox.path(one), false).unwrap();
+        assert_eq!(history.left_out().unwrap(), [""; 0]);
+    });
+}
+
+/// The file behind the link would be recorded under its own name, and the user would take the secret for safe.
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_left_out_but_the_user_hears_where_it_leads() {
+    use std::os::unix::fs::symlink;
+    isolated("", &[], |sandbox| {
+        sandbox.write("config/secret", "secret");
+        sandbox.write("elsewhere", "");
+        for (target, link) in [("config/secret", "env"), ("config", "linked"), ("nothing", "broken"), ("/", "outside")]
+        {
+            symlink(target, sandbox.root.join(link)).unwrap();
+        }
+        let history = sandbox.history();
+        for (path, reason) in [
+            ("env", "a link leads from there to config/secret. Leave that out instead"),
+            ("linked", "a link leads from there to config. Leave that out instead"),
+            ("linked/secret", "a link leads from there to config/secret. Leave that out instead"),
+            ("broken", "it is behind a link that leads nowhere"),
+            ("outside", "a link leads from there to /, of which nothing is recorded here"),
+        ] {
+            let refused = history.leave_out(&sandbox.path(path), true);
+            assert!(matches!(&refused, Err(Failure::Unsupported(why)) if why == reason), "{path}: {refused:?}");
+        }
+        assert_eq!(history.left_out().unwrap(), [""; 0]);
+        // A file can become a link after it was left out. Then it must still be possible to take it in.
+        history.leave_out(&sandbox.path("elsewhere"), true).unwrap();
+        fs::remove_file(sandbox.root.join("elsewhere")).unwrap();
+        symlink("config", sandbox.root.join("elsewhere")).unwrap();
+        history.leave_out(&sandbox.path("elsewhere"), false).unwrap();
+        assert_eq!(history.left_out().unwrap(), [""; 0]);
+    });
+}
+
+/// On a full disk, Git cannot even prepare the store, and clearing is what makes room. Here Git fails for another reason.
+#[test]
+fn a_store_that_git_cannot_use_can_still_be_cleared() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "one\n");
+        sandbox.record();
+        fs::write(sandbox.store().join("config"), "[broken").unwrap();
+        let history = sandbox.history();
+        assert!(history.record().is_err());
+        history.clear().unwrap();
+        history.record().unwrap();
+        assert_eq!(sandbox.contents("a"), [b"one\n"]);
+        fs::remove_dir_all(sandbox.store()).unwrap();
+        history.clear().unwrap();
+    });
+}
+
+/// Or one window would take in again what the other has just left out.
+#[test]
+fn two_windows_that_leave_something_out_at_once_lose_nothing() {
+    isolated("", &[], |sandbox| {
+        let (windows, sandbox) = ([sandbox.history(), sandbox.history()], &sandbox);
+        std::thread::scope(|scope| {
+            for (window, history) in windows.iter().enumerate() {
+                scope.spawn(move || {
+                    for file in 0..50 {
+                        history.leave_out(&sandbox.path(&format!("{window}-{file}")), true).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(windows[0].left_out().unwrap().len(), 100);
     });
 }
