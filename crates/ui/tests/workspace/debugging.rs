@@ -220,9 +220,42 @@ fn script(source: &str) {
     }
 }
 
-/// Waits until no debugger and no debugged program is left. Language servers may stay: they belong to the open folder.
+/// One test with a breakpoint, to its end. Then the one that fails, where the debugger stops by itself.
+#[test]
+fn a_test_of_pytest() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    if !Command::new(python).args(["-c", "import pytest, debugpy"]).output().unwrap().status.success() {
+        return; // Not everybody has them.
+    }
+    in_own_process("a_test_of_pytest", || {
+        let folder = real_folder("debugging-pytest");
+        let text = "def test_right():\n    total = 42\n    assert total\n\n\ndef test_wrong():\n    assert 1 == 2\n";
+        fs::write(folder.join("test_a.py"), text).unwrap();
+        let mut story = Story::open(folder, empty_folder("state"), "Trust");
+        story.sees("tree:test_a.py").screen.double_click("tree:test_a.py");
+        story.shows(text).sees("button:Run test_right").is_watched();
+        click_number(&mut story.screen, 2);
+        story.screen.press("down ctrl-shift-f9");
+        story.sees("why:Stopped at a breakpoint");
+        story.until("a variable", |screen| screen.paused_line() == Some(2) && screen.sees("variable:total=42"));
+        story.screen.press("f9");
+        story.sees("button:test_right: passed. Run again");
+        // The result comes a moment before the end, and until then the next one cannot start.
+        story.until("the end", |screen| !screen.sees("program is:Tests: Running, 1 of 1: 1 passed · test_right"));
+        story.screen.press("ctrl-end up ctrl-shift-f9");
+        story.sees("why:Stopped because of an error").sees("note:AssertionError: assert 1 == 2");
+        story.until("its line", |screen| screen.paused_line() == Some(6));
+        story.screen.press("f9");
+        story.sees("button:test_wrong: failed. Run again");
+        nothing_is_left(&mut story);
+        story.end();
+    });
+}
+
+/// Waits until no debugger and no debugged program is left. Language servers and the Git of the local history
+/// may stay: they belong to the open folder.
 fn nothing_is_left(story: &mut Story) {
-    const SERVERS: [&str; 6] = ["clangd", "ruff", "rust-analyzer", "tsc", "ty", "zls"];
+    const OF_THE_FOLDER: [&str; 7] = ["clangd", "git", "ruff", "rust-analyzer", "tsc", "ty", "zls"];
     let folder = story.folder.canonicalize().unwrap();
     let us = format!("PPid:\t{}\n", std::process::id());
     story.until("everything has ended", |_| {
@@ -233,7 +266,7 @@ fn nothing_is_left(story: &mut Story) {
             let command = read("cmdline");
             let program = Path::new(command.split('\0').next().unwrap_or_default()).file_name().unwrap_or_default();
             (works_there || read("status").contains(&us))
-                && !SERVERS.iter().any(|server| program.to_string_lossy().starts_with(server))
+                && !OF_THE_FOLDER.iter().any(|other| program.to_string_lossy().starts_with(other))
         })
     });
 }

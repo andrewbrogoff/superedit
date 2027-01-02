@@ -44,8 +44,20 @@ test = false
 doc = false
 
 [[bin]]
+name = "first_line"
+path = "fuzz_targets/first_line.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "file_address"
 path = "fuzz_targets/file_address.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "address_password"
+path = "fuzz_targets/address_password.rs"
 test = false
 doc = false
 
@@ -213,3 +225,9 @@ doc = false
 
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]
+
+[[bin]]
+name = "ssh_command"
+path = "fuzz_targets/ssh_command.rs"
+test = false
+doc = false

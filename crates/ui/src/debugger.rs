@@ -45,6 +45,7 @@ pub(crate) struct Debugger {
 }
 
 /// File stamps at launch. For tests they also follow later reads and writes.
+#[derive(Clone)]
 pub(crate) struct Started {
     /// What those held that we know, by path. `None` if we do not know it.
     pub files: HashMap<String, Option<Stamp>>,
@@ -217,9 +218,14 @@ impl Debugger {
         self.is_active() && !matches!(self.state, State::Saving | State::Checking(_))
     }
 
-    /// Whether there is a debugger that knows of the program. Tests run without one.
+    /// Whether what was started last is debugged. That is a program or a single test.
+    pub fn uses_debugger(&self) -> bool {
+        self.current_tests().is_none_or(|tests| tests.selected.is_debugged)
+    }
+
+    /// Whether there is a debugger that knows of the program.
     pub fn has_debugger(&self) -> bool {
-        self.was_sent() && !self.is_testing
+        self.was_sent() && self.uses_debugger()
     }
 }
 
@@ -301,7 +307,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn debugger_said(&mut self, event: Event, cx: &mut Context<Self>) {
+    pub(crate) fn debugger_said(&mut self, event: Event, window: &Window, cx: &mut Context<Self>) {
         if self.debugger.unanswered_stops > 0 {
             return;
         }
@@ -323,7 +329,9 @@ impl Workspace {
             }
             Event::Output { text } => {
                 // Nothing else changes, and there can be very many of these.
-                return self.current_output().update(cx, |printout, cx| printout.print(&text, cx));
+                return self
+                    .current_outputs()
+                    .for_each(|output| output.update(cx, |printout, cx| printout.print(&text, cx)));
             }
             Event::Tests(news) => self.add_test_results(news),
             Event::DebugEnded { exit } => {
@@ -332,6 +340,7 @@ impl Workspace {
                     _ => exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}")),
                 };
                 self.program_is_over(&how, cx);
+                self.offer_found_tests(window, cx);
                 self.match_rust_tests(None, cx);
             }
             _ => {}

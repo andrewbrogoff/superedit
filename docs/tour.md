@@ -330,20 +330,31 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Drawing the document
 
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
-2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
+2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
    up the widths of all letters and words, which says where each piece starts. If one grapheme is longer than a piece, the editor
-   measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_line`.
+   measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_row`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
-   If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
-   its part of the line, whether that is a wrapped row or some of the pieces, and everything after this step looks at rows only.
+   If long lines are wrapped, `rows_from` in [`wrap`](../crates/ui/src/wrap.rs) says which rows are in view, see below. Each `Row` holds its part of the line,
+   whether that is a wrapped row or some of the pieces, and everything after this step looks at rows only.
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, marked matches, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Wrapping long lines
+
+1. `wrap_button` in [`status`](../crates/ui/src/status.rs) changes what is `Chosen` for files with this ending, and
+   [`state_file`](../crates/ui/src/state_file.rs) keeps it for the next start. The next drawing asks `is_wrapped`. An editor with `wraps` set, such as the commit message, always does it.
+2. [`Wrap::breaks`](../crates/ui/src/wrap.rs) returns where the rows of one line start. GPUI measures that, and it is kept until the text or the width changes.
+   Of a line of more than 16 KB, `measure_again` measures only the rows near an edit and takes over the others.
+3. No one counts all rows of a document. `top` in the `Editor` is a line and a part of it, such as 7.5. `row_of` finds the place of a caret, and `below` a place
+   some rows further on. Whatever scrolls uses these two.
+4. If the width, the letters or the choice change, `follow_look` in [`drawing`](../crates/ui/src/drawing.rs) finds the text at the top among the new rows and scrolls there.
+   It remembers which letter that was while that row stays at the top and nobody types. Otherwise the view would creep upwards while somebody drags the edge of the window.
 
 ## Finding and replacing
 
@@ -510,6 +521,7 @@ for which nobody has suggestions.
 2. `change` notes the size for the whole program and has the window drawn again. Whatever shows such text calls `sized` in each drawing, as it calls `theme` for a colour.
 3. The [`Editor`](../crates/ui/src/drawing.rs), the [`Differences`](../crates/ui/src/differences.rs) and the [`Output`](../crates/ui/src/output.rs) know how high their lines were in the last drawing.
    If that is different now, they scroll so that the line at the top stays, or the one under the mouse in the view that got the wheel, and the editor forgets the widths of letters.
+   In the editor, `follow_look` does that.
 4. A terminal is drawn with the new cells at once, but `fit_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) tells its program only when `is_settling` has ended.
 5. [`place`](../crates/ui/src/place.rs) writes the size with the place of the window.
 
@@ -632,7 +644,7 @@ and the interface hears `GitChanged` and asks again.
    is killed, and there is no commit unless Git had already made it.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
-5. A hook can hang. After a second there is a button "Stop", which sends `StopGit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_git`,
+5. A hook can hang. After a second there is a button "Stop", which sends `StopGit`. The thread for Git is busy, so the `Dispatcher` sets the flag of `last_change`,
    and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
    Windows can report an empty job while a child still holds a file. Before ending the job, [`Group`](../crates/git/src/group/windows.rs)
@@ -657,6 +669,14 @@ and the interface hears `GitChanged` and asks again.
    Then `switch` runs `git switch` with what keeps it from overwriting anything, and then looks where `HEAD` is. A hook that fails afterwards does not undo a switch.
 6. `switch_is_over` shows what Git said, if it said anything. A save that has waited finds another file than it expects, and the user chooses which text counts. Open files, marks and the list of
    changes follow without more code: the backend [notices](#noticing-changes-by-other-programs) the files and the branch as after a switch in a terminal.
+
+## Fetching
+
+1. The button of the panel "Changes" calls `fetch` in [`remote`](../crates/ui/src/remote.rs). It sends the request and notes the `Work` in `git.remote`, beside
+   the commit or switch in `git.work`. So both go on, and each has its own "Stop": here it sends `StopRemote`.
+2. In the backend, `git_request` gives `Fetch` to the worker `network`. All else from Git has answers meanwhile.
+3. [`remote.rs`](../crates/git/src/remote.rs) of the `git` crate runs Git. `Settings` says which branch of which remote this one follows. `over_network` makes sure that Git asks nobody for a password, and `not_done` says what to do if it wanted one.
+4. `network_is_done` says what became of it. The line with the numbers comes with each `Status`.
 
 ## Keeping earlier versions
 
@@ -836,12 +856,13 @@ The tests take the place of a debugged program, in the window and in the backend
    only if its entire output fits in 8 KiB and is the single line reporting that pytest is missing.
 4. For pytest, `TestReport` in [`test_report`](../crates/backend/src/test_report.rs) first makes a private folder outside the project, with an empty file and our plugin
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
-   file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
+   file of the project. The command gets `-p superedit_pytest`, and the folder in `PYTHONPATH`. The plugin
    writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
    Stop keeps the results already sent. The reader ignores anything pytest or Node reports while shutting down.
    The [report reader](../crates/backend/src/test_report/reader.rs) keeps partial lines between reads and counts names and messages
    across batches. A malformed record stops the reader. If a message does not fit, a short notice takes its place.
-   All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
+   All that tells of tests in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
+   If only a part of the tests was asked for, `pytest_collection` drops the paths that the project adds, for example in `addopts`. pytest would run these too.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.
 5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
@@ -905,6 +926,12 @@ The tests take the place of a debugged program, in the window and in the backend
    If another call on that line could have registered the child, or a call or name is unknown,
    the panel offers to rerun the file.
    `TestRun::others` says if other tests ran too.
+10. One test can run under the debugger. `debug_test` and "Debug" in the panel take the same way with `TestSelection::is_debugged`, and `launch` sends `DebugRequest::DebugTest` with the breakpoints.
+    `Debugger::uses_debugger` says that everything about breakpoints and pauses counts, as for a program, while `is_testing` keeps the results.
+    In the backend, [`debugged_test`](../crates/backend/src/debugged_test.rs) takes the same command from `find_runner`, with the same `TestReport`, and gives it to `Session::launch`. So debugpy starts
+    pytest. The thread `pass_on` lets all news of the session through, and tells what became of the test right before `DebugEnded`.
+    `SUPEREDIT_DEBUGS` makes the plugin turn off what other plugins would do against the debugger, and show it the errors that pytest catches. If there are several tests, the plugin runs none and tells each as `NotRun`.
+    Then `offer_found_tests` shows them in the panel, with the one in `TestRun::failed_before` chosen. `offer_known_tests` does so before a start, if the last run has told of them.
 
 ## Inside the backend
 
@@ -1186,6 +1213,13 @@ As an example, someone renames a function in a Rust file.
    If one of the files is no longer as it was when `prepare_rename` looked, the answer is `Stale` instead.
    If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
    comes only the first time.
+
+The user can give up while they wait. `ask_patiently` in [`tools`](../crates/ui/src/tools.rs) notes each question as `Awaited`, and after two seconds
+`slow_questions` gives it a line with "Cancel" and "Start rust-analyzer again". `forget_question` drops it in the interface at once, because some
+servers answer all the same, and sends `Cancel`. The session tells the server, or never asks if the question still waits. The same happens when the task
+that waits is dropped, and in `forget_unwanted_questions` before each drawing when the user has gone on from where they asked.
+"Start again" sends `RestartTool`. `Language::restart` has the server stopped, forgets how often it has ended, and starts it with the newest texts, which the
+backend keeps. If that one ends too often as well, it stays stopped.
 
 Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
 `tool_version` takes the first word after the expected prefix if it starts with an ASCII digit. Python can add a distribution

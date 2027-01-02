@@ -60,8 +60,8 @@ fn run_all(fake: &Fake, screen: &mut Screen, news: Vec<TestNews>, exit: Option<i
     fake.say(Event::DebugEnded { exit }, screen);
 }
 
-/// The text beside the list.
-fn beside(screen: &mut Screen) -> String {
+/// The text beside the list, or the output in the panel Debug.
+pub fn beside(screen: &mut Screen) -> String {
     screen.wait(100).click("printout").press("ctrl-a ctrl-c");
     screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
 }

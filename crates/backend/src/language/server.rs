@@ -44,6 +44,8 @@ pub struct Server {
     failures: u32,
     /// Why no server could be started, once the user was told.
     missing: Option<Failure>,
+    /// Whether the user was told that a server starts, although the one before it had not stopped yet.
+    is_announced: bool,
     shown_notes: ShownNotes,
     environment_warning: Option<String>,
 }
@@ -86,6 +88,7 @@ impl Server {
             running: None,
             failures: 0,
             missing: None,
+            is_announced: false,
             shown_notes: ShownNotes::default(),
             environment_warning: None,
         }
@@ -100,6 +103,18 @@ impl Server {
     }
 
     fn handle(&mut self, mut news: News) {
+        // Before anything that looks whether there are questions. Otherwise a start could be left to one that is not asked any more.
+        let cancelled = std::mem::take(&mut news.cancelled);
+        for (id, ..) in news.questions.extract_if(.., |(id, ..)| cancelled.contains(id)) {
+            self.tell(ToUi::Response { id, result: Err(Failure::Stale) });
+        }
+        if let Some(Running { client, .. }) = &self.running {
+            cancelled.iter().for_each(|id| client.cancel(*id));
+        }
+        // All servers hear of every cancelled question, and that is no reason to try one again that could not start.
+        if news == News::default() {
+            return;
+        }
         let was_opened = news.folder.is_some();
         if let Some(chosen) = news.chosen {
             self.chosen = Arc::new(Mutex::new(chosen));
@@ -112,7 +127,14 @@ impl Server {
             self.files = None;
             self.failures = 0;
         }
-        if news.chose {
+        if news.restart {
+            // One that hangs needs two seconds to stop, and the user must see at once that something happens. But if the last document was
+            // closed in the same moment, no other server starts.
+            if self.documents.keys().any(|path| !news.closed.contains(path)) {
+                self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state: ToolState::Starting }));
+                self.is_announced = true;
+            }
+            self.missing = None; // So whatever keeps the next one from starting is told, also if it is the same again.
             self.stop();
             self.failures = 0;
         }
@@ -181,7 +203,7 @@ impl Server {
         };
         // What the user just chose is tried at once, so that they hear at once if it cannot be used.
         let may_start =
-            || was_opened || news.chose || self.running.is_none() && !self.inbox.wants_another_start() && ready();
+            || was_opened || news.restart || self.running.is_none() && !self.inbox.wants_another_start() && ready();
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
@@ -258,9 +280,16 @@ impl Server {
             }
             self.stop();
         }
-        let Some(folder) = self.folder.clone().filter(|_| !self.documents.is_empty()) else { return };
+        let Some(folder) = self.folder.clone().filter(|_| !self.documents.is_empty()) else {
+            // The last document was closed, or the folder left, while the one before was being stopped.
+            if std::mem::take(&mut self.is_announced) {
+                self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state: ToolState::Ready }));
+            }
+            return;
+        };
         let (failure, state) = match self.start(&folder) {
             Ok(running) => {
+                self.is_announced = false; // It says by itself how it is doing.
                 self.documents.values().for_each(|snapshot| running.client.sync(snapshot));
                 self.running = Some(running);
                 self.missing = None;
@@ -276,6 +305,7 @@ impl Server {
             // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
+        self.is_announced = false;
         // Questions that arrived during this start get its answer too, unless they belong to another folder or to other tools.
         let waiting = {
             let mut news = self.inbox.news.lock().expect(NEVER_POISONED);

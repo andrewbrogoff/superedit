@@ -4,10 +4,11 @@
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, history, start, this_program};
 use protocol::{
-    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, ProjectKind, Request, Response,
-    Side, SwitchTo, Version,
+    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, Outcome, ProjectKind, Request,
+    Response, Side, SwitchTo, Version,
 };
 use std::hash::{BuildHasher, RandomState};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -24,6 +25,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_switch_can_be_stopped_while_git_is_busy_with_it", stopped_switch),
     ("a_switch_and_what_writes_files_take_turns", turns),
     ("a_save_that_waits_for_a_switch_is_finished_when_the_backend_ends", end_during_switch),
+    ("a_server_that_hangs_holds_up_only_the_network", silent_server),
+    ("a_fetch_ends_with_the_trust", fetch_without_trust),
     ("a_missing_git_is_explained", missing_git),
     #[cfg(unix)]
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
@@ -255,13 +258,14 @@ fn listen(home: &Home, folder: &Path) {
     let (first, _) = status(&mut interface);
     let added = || FileStatus { path: text_of(&folder.join("new")), staged: Some(ChangeKind::Added), unstaged: None };
     fs::write(folder.join("new"), "text\n").unwrap();
-    let steps: [(&[&str], &str, Vec<FileStatus>); 6] = [
+    let steps: [(&[&str], &str, Vec<FileStatus>); 7] = [
         (&["add", "new"], &first, vec![added()]),
         (&["commit", "--quiet", "--message=second"], &first, vec![]),
         (&["switch", "--quiet", "--create", "other"], "other", vec![]),
         (&["reset", "--quiet", "--soft", "HEAD~"], "other", vec![added()]),
         (&["commit", "--quiet", "--message=third"], "other", vec![]),
         (&["branch", "--move", "renamed"], "renamed", vec![]),
+        (&["fetch", "--quiet", "."], "renamed", vec![]),
     ];
     for (command, branch, files) in steps {
         settle(&mut interface, folder, &format!("before {command:?}"));
@@ -426,7 +430,7 @@ fn untrusted_repository() {
     interface.open(&folder, false);
     home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=second"]);
     assert!(!settle(&mut interface, &folder, "after the commit"));
-    for request in [GitRequest::Branches, GitRequest::Switch(SwitchTo::New("other".into()))] {
+    for request in [GitRequest::Branches, GitRequest::Switch(SwitchTo::New("other".into())), GitRequest::Fetch] {
         assert_eq!(interface.ask(Request::Git(request)), Err(Failure::Untrusted));
     }
     end(child, interface);
@@ -643,6 +647,60 @@ fn end_during_switch() {
     assert!(!folder.join("made").exists());
     end(child, interface);
     assert_eq!(fs::read_to_string(folder.join("made/note")).unwrap(), "text");
+}
+
+fn not_begun() -> Result<Response, Failure> {
+    Ok(Response::Remote { outcome: Outcome::NotDone { was_stopped: true }, said: String::new() })
+}
+
+/// A folder that is trusted no more, or another folder.
+fn fetch_without_trust() {
+    let home = Home::new("git-trust-fetch", "");
+    let folder = home.repository("project");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    home.git(&folder, &["remote", "add", "origin", &format!("http://{}/project", server.local_addr().unwrap())]);
+    let (child, mut interface) = home.backend();
+    for (next, trusted) in [(&*folder, false), (folder.parent().unwrap(), true)] {
+        interface.open(&folder, true);
+        let fetch = interface.request(Request::Git(GitRequest::Fetch));
+        let _connection = server.accept().unwrap();
+        // The same again changes nothing.
+        interface.open(&folder, true);
+        assert!(!interface.is_answered(fetch));
+        interface.open(next, trusted);
+        assert_eq!(interface.answer(fetch), not_begun());
+    }
+    end(child, interface);
+}
+
+/// The server takes the connection and never says a word.
+fn silent_server() {
+    let home = Home::new("git-silent", "");
+    let folder = home.repository("project");
+    make_slow(&folder, "post-checkout");
+    fs::write(folder.join("file"), "changed\n").unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    home.git(&folder, &["remote", "add", "origin", &format!("http://{}/project", server.local_addr().unwrap())]);
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    let fetch = interface.request(Request::Git(GitRequest::Fetch));
+    let connection = server.accept().unwrap();
+
+    // All of this would wait for the server if Git did one thing at a time.
+    assert_eq!(status(&mut interface).1, [modified(&folder.join("file"))]);
+    stage(&mut interface, &folder.join("file"));
+    let commit = commit_request(&mut interface);
+    assert_eq!(interface.ask(commit), Ok(Response::Done));
+    let switch = interface.request(switch_request(SwitchTo::New("other".into())));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    // Each Stop reaches only what it is for.
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    assert!(matches!(interface.answer(switch), Ok(Response::Switched { switched: true, .. })));
+    assert!(!interface.is_answered(fetch));
+    assert_eq!(interface.ask(Request::StopRemote), Ok(Response::Done));
+    assert_eq!(interface.answer(fetch), not_begun());
+    drop(connection);
+    end(child, interface);
 }
 
 fn missing_git() {

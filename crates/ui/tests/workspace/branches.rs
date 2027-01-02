@@ -395,6 +395,21 @@ fn a_save_during_a_switch_has_the_text_of_that_moment() {
     }
 }
 
+/// ruff still works on the old text then, and its answer is of no use. Nobody waits for a definition any more.
+#[test]
+fn a_switch_that_changes_the_text_leaves_only_lines_that_are_true() {
+    let (fake, mut screen) = begin_switch("a.py");
+    let lines = ["notice:ruff is still reformatting a.py", "notice:ty is still looking for the definition"];
+    screen.press("ctrl-alt-l ctrl-b").wait(2_000);
+    assert_eq!(lines.map(|line| screen.sees(line)), [true, true]);
+    fake.write("a.py", Some("theirs"));
+    fake.end_switch(answer(true, ""), &mut screen);
+    assert_eq!(lines.map(|line| screen.shows("theirs").sees(line)), [true, false]);
+    fake.answer(Ok(Response::Edits(vec![])), &mut screen);
+    assert!(!screen.sees(lines[0]));
+    assert!(screen.sees("notice:a.py was not reformatted: a text was changed in the meantime"));
+}
+
 #[test]
 fn a_program_starts_only_after_a_save_that_waits_for_a_switch() {
     let (fake, mut screen) = begin_switch("main.py");
@@ -432,7 +447,7 @@ fn closing_during_a_switch_stops_it_before_the_last_text_is_saved() {
     assert!(!screen.is_open() && fake.read("a").unwrap() == "mine a");
 }
 
-fn git(folder: &Path, arguments: &[&str]) {
+pub fn git(folder: &Path, arguments: &[&str]) {
     let mut git = Command::new("git");
     // Otherwise a hook that runs the tests could lead this to its own repository.
     for name in backend::GIT_OVERRIDES {

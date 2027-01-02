@@ -108,13 +108,17 @@ impl Story {
         self.until(name, |screen| screen.sees(name))
     }
 
-    /// The file can open before the watcher starts. A run in that gap is marked out of date.
     fn run_from_sign(&mut self, name: &str) {
         let button = format!("button:Run {name}");
-        self.sees(&button);
+        self.sees(&button).is_watched().screen.click(&button);
+    }
+
+    /// The file can open before the watcher starts. A run in that gap is marked out of date.
+    pub fn is_watched(&mut self) -> &mut Self {
         let opening = self.last.lock().unwrap().as_ref().unwrap().opening.clone();
         self.until("the file watcher to start", |_| opening.lock().unwrap().is_empty());
-        self.screen.wait(0).click(&button); // Let the window handle the queued answers first.
+        self.screen.wait(0); // Let the window handle the queued answers first.
+        self
     }
 
     #[track_caller]

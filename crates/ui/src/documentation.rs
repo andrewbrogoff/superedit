@@ -135,12 +135,26 @@ impl Workspace {
         }
         let path = self.editor()?.read(cx).document.path().unwrap_or_default();
         let tool = language_servers(path).first().copied().unwrap_or("the backend");
-        let Some(answer) = self.ask_language_at(at, LanguageAsk::Hover, cx) else {
+        let (work, wanted) = match mouse {
+            Some(_) => (None, None),
+            None => (Some("looking for the documentation".into()), Some(spot)),
+        };
+        let Some(place) = self.place_to_ask(at, cx) else {
             let reason = self.why_not_asked(cx);
             self.show_known(spot, at, mouse, Some(Err(reason)), window, cx);
             return None;
         };
+        let answer = self.ask_patiently(place, LanguageAsk::Hover, work, wanted, cx);
         Some(cx.spawn_in(window, async move |workspace, cx| {
+            // Nothing more comes, so the window must not say that it is on its way.
+            let give_up = |workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                let is_open = |popup: &Popup| {
+                    matches!(&popup.content, Content::Known(Known { documentation: Some(Err(_)), by_mouse: false, .. }))
+                };
+                if workspace.popup.as_ref().is_some_and(is_open) {
+                    workspace.show_known(spot, at, mouse, None, window, cx);
+                }
+            };
             let show = |said, cx: &mut AsyncWindowContext| {
                 workspace.update_in(cx, |workspace, window, cx| {
                     let is_wanted = match mouse {
@@ -149,6 +163,8 @@ impl Workspace {
                     };
                     if is_wanted {
                         workspace.show_known(spot, at, mouse, Some(said), window, cx);
+                    } else if mouse.is_none() {
+                        give_up(workspace, window, cx); // Such as while the button to start the tool again is held down.
                     }
                 })
             };
@@ -162,9 +178,13 @@ impl Workspace {
                 }
             };
             let said = match answer {
-                Ok(Response::Documentation(text)) if !text.is_empty() => Ok(text),
-                Ok(_) => Err("Nothing is known about this.".into()),
-                Err(failure) => Err(explain(failure)),
+                None => {
+                    let _ = workspace.update_in(cx, give_up);
+                    return;
+                }
+                Some(Ok(Response::Documentation(text))) if !text.is_empty() => Ok(text),
+                Some(Ok(_)) => Err("Nothing is known about this.".into()),
+                Some(Err(failure)) => Err(explain(failure)),
             };
             let _ = show(said, cx);
             if mouse.is_some() {
@@ -266,7 +286,8 @@ impl Editor {
             // One column more, because a caret needs room too.
             let columns = |line: &str| line.width() + line.matches('\t').count() * TAB_COLUMNS as usize + 1;
             let columns = self.document.text().lines().map(columns).max().unwrap_or(0);
-            let width = (column_width(window) * columns as f32).min(room.width);
+            // GPUI rounds the size of what it draws. With another width than this, it would be drawn again and again.
+            let width = (column_width(window) * columns as f32).ceil().min(room.width);
             self.screen.wrap = Some(Wrap::new(width, window, cx));
             let rows = self.count_rows((room.height / ROW) as usize + 1);
             size(width, (ROW * rows as f32).min(room.height))

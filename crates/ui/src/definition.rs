@@ -22,9 +22,11 @@ pub(crate) struct Definition {
 impl Workspace {
     pub(crate) fn go_to_definition(&mut self, _: &GoToDefinition, window: &mut Window, cx: &mut Context<Self>) {
         let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx)) else { return };
-        let Some(answer) = self.ask_language(LanguageAsk::Definition, cx) else { return };
+        let Some(at) = self.place_to_ask(spot.selection.head, cx) else { return };
+        let work = Some("looking for the definition".into());
+        let answer = self.ask_patiently(at, LanguageAsk::Definition, work, Some(spot), cx);
         cx.spawn_in(window, async move |workspace, cx| {
-            let answer = answer.await;
+            let Some(answer) = answer.await else { return };
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 // Whoever has gone on does not want to be taken elsewhere.
                 if workspace.is_waiting(spot, window, cx) {
