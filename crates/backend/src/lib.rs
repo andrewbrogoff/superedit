@@ -7,8 +7,9 @@
 //! other threads, and each is free to be slow:
 //!
 //! - one reads files and folders (`files.rs`);
-//! - one saves files (`save.rs`), and says which file is at a path, because each save makes it another one. On Linux it also moves things to
-//!   the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so there each move has a thread of its own;
+//! - one saves files (`save.rs`), makes and renames them (`names.rs`), and says which file is at a path, because each save makes it another
+//!   one. On Linux it also moves things to the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so
+//!   there each move has a thread of its own. All of that takes turns with a switch to another branch (`turns.rs`);
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
@@ -36,6 +37,7 @@ mod test_report;
 mod test_run;
 mod tools;
 mod trash;
+mod turns;
 mod walk;
 mod watch;
 
@@ -48,8 +50,10 @@ pub use test_run::cargo_selection;
 pub use tools::find_tool;
 
 use history::Work;
-use language::Language;
-use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, UncheckedTypes, frame};
+use language::{Language, NEVER_POISONED};
+use protocol::{
+    DebugRequest, Failure, GitRequest, HistoryRequest, Request, Response, ToBackend, ToUi, UncheckedTypes, frame,
+};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -128,8 +132,11 @@ struct Dispatcher {
     saves: Worker,
     rules: Worker,
     git: Worker,
-    /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
-    stop_commit: Arc<AtomicBool>,
+    turns: turns::Turns,
+    /// The turn of the last switch, until Git begins with it.
+    next_switch: Arc<Mutex<Option<turns::Turn>>>,
+    /// Stops the last commit or switch of the branch when set. Each has its own, so that a late stop never reaches the next one.
+    stop_git: Arc<AtomicBool>,
     environments: Worker,
     chosen: environment::Chosen,
     /// Stops what `environments` does for a folder that is no longer open or trusted.
@@ -169,7 +176,9 @@ impl Dispatcher {
             saves: Worker::start(send.clone()),
             rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
-            stop_commit: Arc::default(),
+            turns: turns::Turns::default(),
+            next_switch: Arc::default(),
+            stop_git: Arc::default(),
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
@@ -225,14 +234,17 @@ impl Dispatcher {
             | Request::Identity { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
-                let worker = match body {
-                    Request::Trash { .. } | Request::Identity { .. } => &self.saves,
-                    _ => &self.files,
+                // Reading does not wait for a switch, so what writes must be on another thread.
+                let (worker, turn) = match body {
+                    Request::CheckMove { .. } => (&self.files, None),
+                    Request::Identity { .. } => (&self.saves, None),
+                    _ => (&self.saves, Some(self.turns.for_write())),
                 };
                 // The system trash can wait for the desktop. It must not hold up other saves.
                 #[cfg(any(windows, target_os = "macos"))]
                 let worker = if let Request::Trash { .. } = body { &Worker::start(send.clone()) } else { worker };
                 worker.run(id, move || {
+                    turn.iter().for_each(|turn| turn.wait(|| false));
                     names::change(folder.as_deref(), body, |identity| {
                         let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
                     })
@@ -250,16 +262,18 @@ impl Dispatcher {
             }
             Request::Save { snapshot, expected } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
+                let turn = self.turns.for_write();
                 self.saves.run(id, move || {
+                    turn.wait(|| false);
                     let saved = save::save(&snapshot, expected)?;
                     language.saved(&snapshot.path);
                     history::tell(&history, Work::Record { paths: vec![snapshot.path.into()], immediate: true });
                     Ok(saved)
                 });
             }
-            // The worker for Git is busy with the commit. The trust may be gone since that began.
-            Request::StopCommit => {
-                self.stop_commit.store(true, Relaxed);
+            // The worker for Git is busy with what is to be stopped. The trust may be gone since that began.
+            Request::StopGit => {
+                self.stop_git();
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::CheckJavaScript { .. }
@@ -312,13 +326,15 @@ impl Dispatcher {
     /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.
     fn tool_request(&mut self, id: u64, body: Request) {
         let Some(folder) = self.trusted_folder.clone() else {
-            // The file worker answers, because sending from this thread could wait for the interface.
+            // The thread that reads answers, because sending from this thread could wait for the interface.
             return self.files.run(id, || Err(Failure::Untrusted));
         };
         match body {
             Request::CheckJavaScript { file, path } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
-                self.files.run(id, move || {
+                let turn = self.turns.for_write();
+                self.saves.run(id, move || {
+                    turn.wait(|| false);
                     // The user agreed to this place. A project file can have come or gone since.
                     if language::javascript_project(&folder, &file) != Some(UncheckedTypes::Create(path.clone())) {
                         return Err(Failure::Failed("the project files have changed. Try again.".into()));
@@ -331,13 +347,20 @@ impl Dispatcher {
                 });
             }
             Request::Git(request) => {
-                if matches!(request, GitRequest::Commit { .. }) {
-                    self.stop_commit = Arc::default();
+                if matches!(request, GitRequest::Commit { .. } | GitRequest::Switch(_)) {
+                    self.stop_git = Arc::default();
+                    let turn = matches!(request, GitRequest::Switch(_)).then(|| self.turns.for_switch());
+                    self.next_switch = Arc::new(Mutex::new(turn));
                 }
-                let (stop, send) = (Arc::clone(&self.stop_commit), SyncSender::clone(&self.send));
+                let (stop, next_switch) = (Arc::clone(&self.stop_git), Arc::clone(&self.next_switch));
+                let send = SyncSender::clone(&self.send);
                 // Sending fails only while the backend ends.
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
-                self.git.run(id, move || git::run(&folder, request, &stop, &tell));
+                self.git.run(id, move || {
+                    let turn = next_switch.lock().expect(NEVER_POISONED).take();
+                    turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
+                    git::run(&folder, request, &stop, &tell)
+                });
             }
             Request::StartTerminal { size } => {
                 let chosen = Arc::clone(&self.chosen);
@@ -379,7 +402,11 @@ impl Dispatcher {
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::History(request) => match &self.history {
-                Some(history) => history.send(Work::Answer(id, request)).expect(WORKER_CRASHED),
+                Some(history) => {
+                    let writes = matches!(request, HistoryRequest::PutBack { .. });
+                    let turn = writes.then(|| self.turns.for_write());
+                    history.send(Work::Answer(id, request, turn)).expect(WORKER_CRASHED);
+                }
                 None => {
                     let reason = "no local history is recorded here".into();
                     self.files.run(id, || Err(Failure::Unsupported(reason)));
@@ -389,10 +416,16 @@ impl Dispatcher {
         }
     }
 
+    /// Git may hang with something else, so that a switch does not even begin. What waits for its turn must not wait for that.
+    fn stop_git(&self) {
+        self.stop_git.store(true, Relaxed);
+        self.next_switch.lock().expect(NEVER_POISONED).take();
+    }
+
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
-        self.stop_commit.store(true, Relaxed);
+        self.stop_git();
         self.stop_search.store(true, Relaxed);
         self.language.stop();
     }

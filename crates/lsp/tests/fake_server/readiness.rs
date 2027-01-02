@@ -666,8 +666,8 @@ fn a_report_about_javascript_waits_until_the_project_is_known() {
         version += 1;
         fake.sync(&path, version, &format!("new {version}"));
     }
-    // Only a change of a .json file can mean another place for a new project file.
-    for (name, revision) in [("b.js", 0), ("package.json", 1)] {
+    // Only a change of settings can mean another place for a new project file, or other settings.
+    for (name, revision) in [("b.js", 0), ("package.json", 1), ("base.jsonc", 2)] {
         fake.client().changed_on_disk(&[folder.path(name)]);
         version += 1;
         fake.sync(&path, version, &format!("new {version}"));

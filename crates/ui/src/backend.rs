@@ -60,7 +60,7 @@ impl Backend {
         }
     }
 
-    /// A pending read can open a tab before the file worker reaches a rename.
+    /// A pending read can open a tab before the backend reaches a rename.
     pub fn opening_paths(&self) -> impl Iterator<Item = &str> {
         self.asked.values().filter_map(Asked::opening_path)
     }

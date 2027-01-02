@@ -9,7 +9,7 @@
 use crate::button::{DoubleClick, button, choosable, sign_button, tooltip};
 use crate::document::{explain, name_of};
 use crate::font::with_keycaps;
-use crate::git::{Status, kind_on};
+use crate::git::{Status, UNTRUSTED, kind_on};
 use crate::icon::{MINUS, PLUS, icon};
 use crate::keys::{self, ChangesPanel, HidePanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow, StageSelected};
 use crate::panel::name_before_folder;
@@ -314,8 +314,7 @@ impl Workspace {
             _ if self.trusted != Some(true) => {
                 let trust = button("trust Git", "Trust…", cx)
                     .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_trust(window, cx)));
-                let text = "Git is off until you trust this folder.";
-                sentence(text, cx).child(div().pt_2().flex().child(trust)).into_any_element()
+                sentence(UNTRUSTED, cx).child(div().pt_2().flex().child(trust)).into_any_element()
             }
             None => sentence("Asking Git…", cx).into_any_element(),
             Some(Err(failure)) => sentence(&explain(failure.clone()), cx).into_any_element(),

@@ -136,9 +136,9 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Creating and renaming files
 
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
-   Both processes check that the path stays in the project. On Windows they also check for reserved names. The file worker in
-   [`names`](../crates/backend/src/names.rs) refuses to go through a link. It can rename the link itself.
-   A relative link must stay in its folder. Before moving a folder, the worker checks each part of the path below it for every
+   Both processes check that the path stays in the project. On Windows they also check for reserved names. The thread that saves, with
+   [`names`](../crates/backend/src/names.rs), refuses to go through a link. It can rename the link itself.
+   A relative link must stay in its folder. Before moving a folder, it checks each part of the path below it for every
    open file and every file still opening. `Asked::opening_path` counts both ordinary reads for a tab and source reads for the debugger.
    A link can lead out and back through the old folder name, so even one that ends inside
    stops the move. If any part cannot be checked, the move also stops. Closing the tab lets the link move with the folder.
@@ -155,8 +155,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
 4. A change of case on a disk that treats both names as one is checked against the listing and stays in the same folder. On Windows, `FindFirstFile` checks
    the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
-   The file worker holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
-   If Windows denies access or reports a sharing violation, the file worker retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
+   The backend holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
+   If Windows denies access or reports a sharing violation, it retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
    On Unix, a move needs an exclusive rename from the disk. If the disk does not support one, the backend refuses the move without creating a destination entry.
 5. The trash is a move without a new name: it waits, and others wait for it, as for a rename. `ask_to_trash` first asks the backend what is at
    the path, and only then the user, unless they have gone on. If something else is there after the answer, it stays. A save changes what is
@@ -613,12 +613,12 @@ and the interface hears `GitChanged` and asks again.
 2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
    Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
 3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise `run` in [`commit.rs`](../crates/git/src/commit.rs) starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
-   for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
+   for it, and everything else goes on. Meanwhile `work_begins` in [`git`](../crates/ui/src/git.rs) has the panel and the status bar say how long it has been.
    If the user closes the window all the same after `may_close` has asked, `Dispatcher::stop` stops the commit as in step 5. What is left about three seconds later
    is killed, and there is no commit unless Git had already made it.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
-5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
+5. A hook can hang. After a second there is a button "Stop", which sends `StopGit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_git`,
    and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
    Windows can report an empty job while a child still holds a file. Before ending the job, [`Group`](../crates/git/src/group/windows.rs)
@@ -630,6 +630,19 @@ and the interface hears `GitChanged` and asks again.
 7. If it failed, [`show_output`](../crates/ui/src/output.rs) shows the end of what Git and the hooks have said, and the message stays. A hook can print without end, so
    `keep_end` reads all of it and keeps only the last MiB. If the backend ended meanwhile,
    nobody knows whether there is a new commit, and the window says that.
+
+## Switching to another branch
+
+1. A click on the branch in the bar, or the key, calls `choose_branch` in [`branches`](../crates/ui/src/branches.rs). It opens the box that also goes to files, and asks Git for the branches each time.
+2. `branches` in [`branches.rs`](../crates/git/src/branches.rs) of the `git` crate asks `git for-each-ref` for all of them, and the log of `HEAD` for the order in which they were used.
+3. `show_branches` filters with each letter. Enter calls `take_branch`. For a new branch, a second box asks for the name, and stays open until Git has taken it.
+   If a document with a place is not saved, `ask_before_switch` says what becomes of it.
+4. `switch` has Git do it. Git runs the hooks as for a commit, so there is the same button "Stop" in a line of [`notice`](../crates/ui/src/notice.rs), and only one of the two can run at a time:
+   `Work` in `git` stands for either.
+5. In the backend, a [`Turn`](../crates/backend/src/turns.rs) has the switch wait for what was written before, and has everything that writes files wait for the switch.
+   Then `switch` runs `git switch` with what keeps it from overwriting anything, and then looks where `HEAD` is. A hook that fails afterwards does not undo a switch.
+6. `switch_is_over` shows what Git said, if it said anything. A save that has waited finds another file than it expects, and the user chooses which text counts. Open files, marks and the list of
+   changes follow without more code: the backend [notices](#noticing-changes-by-other-programs) the files and the branch as after a switch in a terminal.
 
 ## Keeping earlier versions
 

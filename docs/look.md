@@ -8,6 +8,12 @@ All three council members approved this plan. [design.md](design.md) says how ev
 From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
+  A click on the branch opens the list of branches, in a box as for going to a file: the current one and those used last come first, and the remote ones last.
+  Typing filters, the exact name comes first, and Enter switches. "New branch…" asks for a name and makes a branch from the current commit. It is the first line of the whole list,
+  and the last one behind what fits. A branch that another folder has checked out says where, and cannot be taken. Taking a remote one makes the local branch that follows it.
+  If Git refuses, a panel at the bottom shows its reason and the files, and nothing is put away or overwritten. If text is not saved, the window asks before it switches: the text stays
+  in its tab, and saving it over a file that is another one by now asks as always. What is saved, made, renamed or deleted during a switch waits until it is over. A switch that takes more than a second has a line with "Stop".
+  Branches are not deleted, renamed or merged here, and nothing is pushed or pulled.
   Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
   "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
   found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
@@ -250,6 +256,7 @@ Rules for all of it:
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
 | What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
 | Documentation at the caret, and what is wrong there | Ctrl+Q | F1 | documentation |
+| Switch to another branch, or make one | Ctrl+Shift+\` | Ctrl+Shift+\` | branches |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the chosen file, group or change | Space | Space | panels |
@@ -469,6 +476,7 @@ Rules for all of it:
 - On a Mac, a shifted sign arrives as that sign: Cmd+Shift+] is `cmd-}`. The tests press what the system really sends.
 - Known limits of other keyboards: where a digit needs Shift, as on a French one, Alt+1, Ctrl+4 and Cmd+1 need it too.
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
+  Ctrl+Shift+\` needs a key with both `` ` `` and `~`, as on a US keyboard. On others, the button in the bar opens the branches.
   On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
   Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard.
 - The keys for the size of the letters go by the sign, and every keyboard has `.` and `,`. With Shift, a German or Swiss one sends `:` and `;`, which count as well.

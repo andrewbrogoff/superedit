@@ -212,7 +212,7 @@ impl Inbox {
 }
 
 /// A lock is poisoned when a thread panics while holding it.
-const NEVER_POISONED: &str = "no code panics while holding this lock";
+pub const NEVER_POISONED: &str = "no code panics while holding this lock";
 
 /// Where a new jsconfig.json covers this JavaScript file, or the project file that leaves it out. `None` if neither helps.
 /// The nearest project file wins for everything below it. So a new one stands beside the one that is there and never below it,

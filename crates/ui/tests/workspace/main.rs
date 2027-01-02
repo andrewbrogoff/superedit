@@ -4,6 +4,7 @@
 //! in `languages` and `debugging` also real language servers and debuggers.
 
 mod bar;
+mod branches;
 mod breakpoints;
 mod buttons;
 mod changed_files;

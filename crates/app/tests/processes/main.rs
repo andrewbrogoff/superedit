@@ -371,7 +371,7 @@ fn hanging_hook() {
     });
 
     let (mut superedit, hook) = start("stop");
-    superedit.request(Request::StopCommit);
+    superedit.request(Request::StopGit);
     hook.into_iter().for_each(Witness::wait_until_gone);
     let is_stopped = |message: &ToUi| {
         matches!(message, ToUi::Response { result: Ok(Response::CommitStopped { made: Some(false), .. }), .. })

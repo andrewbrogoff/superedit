@@ -5,6 +5,7 @@
 //! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
 use crate::button::{button, line_id};
+use crate::commit::stop_button;
 use crate::document::{Conflict, explain, name_of};
 use crate::font::{code_font, window_font};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
@@ -93,6 +94,10 @@ impl Workspace {
                 }));
                 add(text, compare.into_iter().chain([choose]).collect());
             }
+        }
+        // The status bar names it at once. This is for one that takes long.
+        if let Some(work) = self.git.work.as_ref().filter(|work| work.branch.is_some() && work.can_be_stopped(cx)) {
+            add(work.long_news(cx), vec![stop_button(work, cx)]);
         }
         let renamed = self.unsaved_after_rename(cx).len();
         if renamed > 0 {

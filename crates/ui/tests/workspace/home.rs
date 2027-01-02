@@ -222,17 +222,12 @@ fn open_slow(fake: &Fake, state: &Path, last: &Path) -> Screen {
     panic!("the last folder was never late");
 }
 
-/// A folder behind a chain of links that the system takes long to follow. Until it has answered, its line has the name of the link.
+/// Until the folder has answered, its line has the name of the link.
 #[cfg(unix)]
 #[test]
 fn enter_on_home_waits_for_a_folder_that_has_not_answered_yet() {
     let [first] = copies(["first"]);
-    let mut slow = first.clone();
-    for number in 0..30 {
-        let link = first.with_file_name(format!("link-{number}"));
-        std::os::unix::fs::symlink(format!("{}{}", "first/../".repeat(100), name(&slow)), &link).unwrap();
-        slow = link;
-    }
+    let slow = crate::folders::slow_link(&first);
     let (fake, screen, state) = start(&[&slow]);
     screen.kill();
     let [waiting, answered] = [("link-29", ""), ("first", " · main")]

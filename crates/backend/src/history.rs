@@ -8,6 +8,7 @@
 //! nor another folder wait for it. The end of the backend does not wait for it either: the thread then has nobody to talk to, and its
 //! Git is killed with everything else that the backend has started.
 
+use crate::turns::Turn;
 use crate::{files, names, save};
 use ::git::History;
 use protocol::{Event, Failure, HistoryRequest, Response, Stamp, ToUi, ToolState};
@@ -41,8 +42,8 @@ pub fn history_paths(mut pending: Vec<PathBuf>, more: impl ExactSizeIterator<Ite
 pub enum Work {
     /// An empty list asks for a full check. A save does not wait for the folder to go quiet.
     Record { paths: Vec<PathBuf>, immediate: bool },
-    /// Answer the request with this number.
-    Answer(u64, HistoryRequest),
+    /// Answer the request with this number. One that writes a file takes its turn, and the questions after it wait too.
+    Answer(u64, HistoryRequest, Option<Turn>),
 }
 
 /// Keeps the recording going. When it is dropped, nothing new is recorded, and the thread ends after the last question.
@@ -96,13 +97,15 @@ impl Recorder {
                     let latest = if immediate { now } else { due.map_or(now + LONGEST_WAIT, |(_, latest)| latest) };
                     due = Some((latest.min(now + PAUSE), latest));
                 }
-                Ok(Work::Answer(id, request)) => {
+                Ok(Work::Answer(id, request, turn)) => {
                     // Whoever asks right after a save finds it.
                     if due.take_if(|(due, _)| *due <= now).is_some() {
                         self.record();
                     }
                     let changes = matches!(request, HistoryRequest::LeaveOut { .. } | HistoryRequest::Clear { .. });
+                    turn.iter().for_each(|turn| turn.wait(|| false));
                     let result = self.answer(request);
+                    drop(turn);
                     self.send(ToUi::Response { id, result });
                     if changes {
                         // The next question finds the folder as it is kept from now on.

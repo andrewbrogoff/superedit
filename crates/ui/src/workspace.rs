@@ -9,6 +9,7 @@
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
+use crate::branches::Branches;
 use crate::breakpoints::{BreakpointsChanged, Closed};
 use crate::changes::Changes;
 use crate::commit::{Commit, kept_message};
@@ -130,9 +131,10 @@ pub struct Workspace {
     /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
     pub(crate) presses: u8,
     pub(crate) files: Files,
-    /// The box for going to a file or a line, or for choosing tools.
+    /// The box for going to a file or a line, or for choosing tools or a branch.
     pub(crate) picking: Option<Picking>,
     pub(crate) environments: Environments,
+    pub(crate) branches: Branches,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,
@@ -276,6 +278,7 @@ impl Workspace {
             files: Files::default(),
             picking: None,
             environments: Environments::default(),
+            branches: Branches::default(),
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
@@ -1128,7 +1131,7 @@ impl Workspace {
     }
 
     /// Whether the text will soon be on disk without any more questions.
-    fn is_being_saved(&self, editor: &Entity<Editor>, cx: &App) -> bool {
+    pub(crate) fn is_being_saved(&self, editor: &Entity<Editor>, cx: &App) -> bool {
         self.backend.outbox.is_some() && editor.read(cx).document.is_being_saved()
     }
 
@@ -1157,13 +1160,16 @@ impl Workspace {
     pub(crate) fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
-        if self.commit.started.is_none() {
+        let Some(work) = &self.git.work else {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
-        }
-        self.stop_closing();
+        };
         let what = if self.next.is_some() { "folder" } else { "window" };
-        let question = "A commit is still running";
-        let detail = format!("If the {what} closes now, Git and its hooks are stopped, and there may be no commit.");
+        let (question, may_be) = match &work.branch {
+            None => ("A commit is still running", "there may be no commit"),
+            Some(_) => ("Git is still switching to another branch", "only some files may be those of that branch"),
+        };
+        self.stop_closing();
+        let detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
         let keep = format!("Keep the {what} open");
         let hold = self.hold_requests();
         self.ask_user(question, &detail, &[&keep, "Close"], window, cx, move |workspace, answer, window, cx| {
@@ -1186,6 +1192,7 @@ impl Workspace {
         // As for a single tab.
         if unsaved.iter().all(|editor| self.is_being_saved(editor, cx)) && !self.quitting {
             self.quitting = true;
+            self.stop_switch(cx);
             return false;
         }
         self.stop_closing();
@@ -1228,9 +1235,17 @@ impl Workspace {
     /// Saves one document after the other, because each may have a question for the user. Then it closes the window.
     fn save_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.unsaved(cx).first() {
+            self.stop_switch(cx);
             self.save(editor, window, cx);
         } else if self.terminals.check.is_none() {
             self.leave(window, cx);
+        }
+    }
+
+    /// What is saved before the window closes waits for it, and it may hang. The user has just said that it can be stopped.
+    fn stop_switch(&mut self, cx: &mut Context<Self>) {
+        if self.git.work.as_ref().is_some_and(|work| work.branch.is_some() && !work.is_stopping) {
+            self.stop_git(cx);
         }
     }
 

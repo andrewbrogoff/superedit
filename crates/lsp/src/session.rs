@@ -363,7 +363,8 @@ impl Session {
         const CREATED: u8 = 1;
         const DELETED: u8 = 3;
         // A new package.json can change where we offer to add a configuration, without changing the diagnostics.
-        if self.typescript && paths.iter().any(|path| path.ends_with(".json")) {
+        // Settings can also come from a base.jsonc that they extend.
+        if self.typescript && paths.iter().any(|path| path.contains(".json")) {
             self.settings_revision += 1;
         }
         for path in paths {

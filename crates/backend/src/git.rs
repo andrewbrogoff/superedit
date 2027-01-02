@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 /// Carries out one request in the open folder, which the user trusts. It runs on a thread of its own and may be slow. `stop` and `tell`
-/// are for a commit, see [`Repo::run`].
+/// are for a commit or a switch, see [`Repo::run`].
 pub fn run(folder: &Path, request: GitRequest, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<Response, Failure> {
     // A submodule, or a project in the open folder, has commits of its own. The panel is about the open folder.
     let file_folder = match &request {

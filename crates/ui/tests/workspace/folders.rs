@@ -39,6 +39,18 @@ pub fn row(folder: &Path) -> String {
     format!("choice:{}:{} · main", name(folder), folder.display())
 }
 
+/// The last of a chain of links to the folder `first`, which the system takes long to follow.
+#[cfg(unix)]
+pub fn slow_link(first: &Path) -> PathBuf {
+    let mut slow = first.to_path_buf();
+    for number in 0..30 {
+        let link = first.with_file_name(format!("link-{number}"));
+        std::os::unix::fs::symlink(format!("{}{}", "first/../".repeat(100), name(&slow)), &link).unwrap();
+        slow = link;
+    }
+    slow
+}
+
 /// Opens the list, waits until the folder has answered, and presses keys on its line, which its name has chosen.
 fn on_row(screen: &mut Screen, folder: &Path, keys: &str) {
     screen.press("alt-shift-o");
@@ -97,9 +109,10 @@ pub fn open(folder: &Path, listed: &[&PathBuf]) -> (Fake, Screen, PathBuf) {
 fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gone() {
     let [main, kept] = copies(["main", "kept"]);
     let home = main.parent().unwrap();
-    let [copy, plain, gone, tree] = ["copy", "plain", "gone", "kept/tree"].map(|name| home.join(name));
+    let [copy, plain, gone, tree, shop, till] =
+        ["copy", "plain", "gone", "kept/tree", "shop", "till"].map(|name| home.join(name));
     let of_copy = main.join(".git").join("worktrees").join("copy");
-    [&of_copy, &copy, &plain, &tree].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
+    [&of_copy, &copy, &plain, &tree, &shop, &till].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
     fs::write(of_copy.join("HEAD"), "0123456789abcdef\n").unwrap();
     fs::write(of_copy.join("commondir"), "../..\n").unwrap();
     fs::write(copy.join(".git"), format!("gitdir: {}\n", of_copy.display())).unwrap();
@@ -107,7 +120,10 @@ fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gon
     fs::rename(kept.join(".git"), kept.join(".bare")).unwrap();
     fs::write(kept.join(".bare").join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
     fs::write(tree.join(".git"), "gitdir: ../.bare\n").unwrap();
-    let (_fake, mut screen, _) = open(&plain, &[&copy, &gone, &main, &tree]);
+    // One that has its name from its own folder.
+    fs::write(shop.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(till.join(".git"), "gitdir: ../shop\n").unwrap();
+    let (_fake, mut screen, _) = open(&plain, &[&copy, &gone, &main, &tree, &till]);
 
     screen.click("folder:plain");
     let row = |name: &str, folder: &Path, more: &str| format!("choice:{name}:{}{more}", folder.display());
@@ -117,6 +133,7 @@ fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gon
         row("main", &main, " · main"),
         row("gone", &gone, " · not found"),
         row("kept", &tree, ""),
+        row("shop", &till, " · main"),
     ];
     rows.iter().for_each(|row| screen.wait_until_sees(row, true));
     let heights: Vec<_> = rows.iter().map(|row| screen.place(row).unwrap().y).collect();
@@ -128,7 +145,7 @@ fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gon
     // Each path and "Open folder…" have an "e" too, but whoever types it means a folder with that name.
     screen.press("backspace backspace backspace backspace").type_text("e");
     let first = rows[3].replace("choice", "chosen");
-    let order = [&*first, &rows[4], &rows[0], &rows[1], &rows[2], "choice:Open folder…:"];
+    let order = [&*first, &rows[4], &rows[0], &rows[1], &rows[2], &rows[5], "choice:Open folder…:"];
     let heights: Vec<_> = order.iter().map(|row| screen.place(row).unwrap().y).collect();
     assert!(heights.is_sorted(), "{heights:?}");
     screen.press("backspace").type_text("GONE!");
@@ -189,6 +206,25 @@ fn a_long_branch_leaves_room_for_the_path_and_is_found_by_its_end() {
     screen.cx.simulate_resize(ui::LEAST_SIZE);
     let [row, about] = [row, about].map(|name| screen.cx.debug_bounds(name.leak()).unwrap());
     assert!(row.bottom() <= about.top() && about.bottom() <= ui::LEAST_SIZE.height, "{row:?} {about:?}");
+}
+
+/// Now and then the folder has answered before the test presses Enter, so it tries a few times.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_has_not_answered_yet_is_not_opened_from_the_list() {
+    for _ in 0..50 {
+        let [here, first] = copies(["here", "first"]);
+        let slow = slow_link(&first);
+        let (_fake, mut screen, _) = open(&here, &[&slow]);
+        screen.press("alt-shift-o");
+        wait_at_once(&mut screen, &row(&here));
+        screen.type_text("link").press("enter");
+        if screen.sees(&format!("notice:{} cannot be opened: it has not answered yet", slow.display())) {
+            return assert!(screen.sees("folder:here"));
+        }
+        screen.kill();
+    }
+    panic!("the folder always answered at once");
 }
 
 /// A pipe that nobody writes to would never answer, so one in the place of a file of Git is not read.
