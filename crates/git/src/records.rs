@@ -1,5 +1,8 @@
 //! Git separates names with zero bytes so a file name can contain a tab, a newline or even what looks like a change.
 //! Local history reads the changes without needing a repository or touching any of those files.
+//! The list of branches is read here too, so that one fuzz target for each can feed them without a repository.
+
+use std::collections::{HashMap, HashSet};
 
 /// Each entry of a listing made with `-z` ends with a zero byte.
 pub(crate) fn entries(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -58,4 +61,49 @@ pub(crate) fn changes(listing: &[u8]) -> impl Iterator<Item = Change<'_>> {
             return Some(Change { at, time, name, old_mode, mode, before, after, status });
         }
     })
+}
+
+pub(crate) const LOCAL: &str = "refs/heads/";
+pub(crate) const REMOTE: &str = "refs/remotes/";
+
+pub(crate) struct ListedBranch<'a> {
+    pub name: &'a str,
+    pub is_remote: bool,
+    pub is_current: bool,
+    /// The working copy that has it checked out, if there is one.
+    pub folder: &'a str,
+}
+
+/// Reads six fields for each branch, which `Repo::branches` asks for. Each ends with a zero byte, because a folder can have any other
+/// sign in its path.
+pub(crate) fn listed_branches<'a>(listing: &'a str) -> Vec<ListedBranch<'a>> {
+    let fields: Vec<_> = listing.split('\0').collect();
+    let (listed, _) = fields.as_chunks::<6>();
+    // One with another name is no stand-in, or nobody would find `release` when `fix` follows it.
+    let namesakes = listed.iter().filter(|[_, name, _, _, there, _]| name == there);
+    let followed: HashSet<_> = namesakes.map(|[_, _, _, upstream, _, _]| *upstream).collect();
+    let branch = |&[head, name, leads_to, _, _, folder]: &[&'a str; 6]| {
+        let is_current = head.ends_with('*'); // Before it is the end of the last line.
+        let is_remote = name.starts_with(REMOTE);
+        // `origin/HEAD` is only another name for a branch.
+        if is_remote && (!leads_to.is_empty() || followed.contains(name)) {
+            return None;
+        }
+        let name = name.strip_prefix(LOCAL).or(name.strip_prefix(REMOTE))?;
+        Some(ListedBranch { name, is_remote, is_current, folder })
+    };
+    listed.iter().filter_map(branch).collect()
+}
+
+/// The names that were checked out last, each with its place in that order, the last one first. `moves` is what the log of `HEAD` says.
+pub(crate) fn last_used(moves: &str) -> HashMap<&str, usize> {
+    let mut used = HashMap::new();
+    for line in moves.lines() {
+        let names = line.strip_prefix("checkout: moving from ").and_then(|names| names.split_once(" to "));
+        for name in names.into_iter().flat_map(|(from, to)| [to, from]) {
+            let next = used.len();
+            used.entry(name).or_insert(next);
+        }
+    }
+    used
 }

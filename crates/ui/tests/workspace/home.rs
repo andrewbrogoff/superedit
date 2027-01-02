@@ -460,6 +460,11 @@ fn the_chosen_folder_stays_in_sight_when_the_window_gets_lower() {
     screen.cx.update(|window, cx| window.draw(cx).clear(cx));
     let [row, list] = ["chosen:9:/nowhere/9 · not found", "picker"].map(|name| screen.cx.debug_bounds(name).unwrap());
     assert!(list.top() <= row.top() && row.bottom() <= list.bottom(), "{row:?} {list:?}");
+    // The mouse can still scroll away from it.
+    let delta = ScrollDelta::Lines(point(0.0, 100.0));
+    screen.cx.simulate_event(ScrollEvent { position: row.center(), delta, ..Default::default() });
+    screen.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(screen.cx.debug_bounds("choice:0:/nowhere/0 · not found").is_some_and(|row| row.top() >= list.top()));
 }
 
 #[test]
