@@ -10,12 +10,12 @@
 
 use crate::branches::SWITCH;
 use crate::commit::{End, run};
-use crate::records::{LOCAL, Settings};
-use crate::{Repo, apart, failed, git};
+use crate::records::{LOCAL, Settings, for_merging};
+use crate::{Head, Repo, apart, failed, first_line, git};
 use protocol::{Apart, Event, Failure, Followed, Outcome, Response};
-use std::env;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::{env, fs};
 
 /// Ends a connection on which nothing has come for five minutes: less than one byte in a second. Git itself would wait for ever. A server
 /// that is busy says so every few seconds.
@@ -25,12 +25,8 @@ const SILENCE: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTi
 pub(crate) const NOT_BEGUN: Response =
     Response::Remote { outcome: Outcome::NotDone { has_begun: false, was_stopped: true }, said: String::new() };
 
-/// What Git says if it refuses a pull before it touches a file. Its exit code does not tell that: it is 1 too if the disk is full halfway.
-const REFUSED: [&str; 5] =
-    ["Aborting", "index.lock': File exists", "_HEAD exists)", "unresolved conflict", "GPG signature"];
-
 /// The words of Git about something that only the user can change, and what they can do about it.
-const ADVICE: [(&str, &str); 5] = [
+const ADVICE: [(&str, &str); 4] = [
     (
         "terminal prompts disabled",
         "The server wants a name and a password, and Git found none. Set up a credential helper, such as Git Credential Manager, \
@@ -50,7 +46,6 @@ const ADVICE: [(&str, &str); 5] = [
         "The server took none of your SSH keys. If your key has a password, give it to your SSH agent first: run `ssh-add` in a \
         terminal.",
     ),
-    ("couldn't find remote ref", "The branch that this one follows is not on the remote, or not any more."),
 ];
 
 impl Repo {
@@ -61,16 +56,13 @@ impl Repo {
         stop: &AtomicBool,
         tell: &dyn Fn(Event),
     ) -> Result<Response, Failure> {
-        let (head, listing) = (self.head()?.0, self.list_settings()?);
+        let head = branch.map_or_else(|| self.head(), |branch| self.head_on(branch))?.0;
+        let listing = self.list_settings()?;
         let (current, settings) = (head.trim_end().strip_prefix(LOCAL), Settings::read(&listing));
-        let followed = current.and_then(|current| settings.followed(current));
-        let mut command = self.over_network();
-        command.args(["fetch", "--"]);
+        let remote = current.and_then(|current| settings.remote(current));
+        let remote = remote.filter(|remote| branch.is_some() || *remote != ".").map(String::from);
         if let Some(branch) = branch {
-            if current != Some(branch) {
-                return Err(Failure::Stale);
-            }
-            let Some((remote, there)) = followed else {
+            let Some((remote, there)) = settings.followed(branch) else {
                 let text = format!("{branch} follows no remote branch, so there is nowhere to pull from.");
                 return Err(failed(format!("{text} Push it first.")));
             };
@@ -81,19 +73,53 @@ impl Repo {
                     format!("{branch} follows {there} on {remote}, but this repository is set up not to fetch that.");
                 return Err(failed(format!("{text} Pull in a terminal: git pull --ff-only")));
             }
-            // By name, so that Git says if it is gone. The rest is what a fetch takes anyway.
-            command.args([remote, there]).args(settings.all(&format!("remote.{remote}.fetch")));
-        } else {
-            let remote = followed.map(|(remote, _)| remote.to_owned()).filter(|remote| remote != ".");
-            // Without a name, and without a remote, Git would do nothing and call it a success.
-            command.arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
         }
+        let mut command = self.over_network();
+        // Without a name, and without a remote, Git would do nothing and call it a success.
+        command.args(["fetch", "--"]).arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
         if stop.load(Relaxed) {
             return Ok(NOT_BEGUN);
         }
         let end = run(command, "", stop, tell)?;
-        let done = Response::Remote { outcome: Outcome::Done, said: String::new() };
-        Ok(if end.status.success() { done } else { not_done(&end, false) })
+        if !end.status.success() {
+            return Ok(not_done(&end, false));
+        }
+        if branch.is_some() {
+            self.check_fetched()?;
+        }
+        Ok(Response::Remote { outcome: Outcome::Done, said: String::new() })
+    }
+
+    /// A pull goes on to the commit that the remote has now, and not to an older one that is still here. Git calls a fetch a success also without
+    /// that branch. The commit is only compared, because another Git can write the same file at any time.
+    fn check_fetched(&self) -> Result<(), Failure> {
+        let listing = fs::read(self.git_folder()?.join("FETCH_HEAD")).map_err(failed)?;
+        let listing = String::from_utf8_lossy(&listing);
+        let fetched: Vec<_> = for_merging(&listing).collect();
+        if fetched.is_empty() {
+            return Err(failed(
+                "The branch that this one follows is not on the remote any more, or this repository is set up not to fetch it.",
+            ));
+        }
+        if fetched != [first_line(&self.git(&["rev-parse", "--verify", "@{upstream}"], b"")?)?] {
+            return Err(failed(
+                "The commit that was fetched is not the one that this branch follows now. Another Git may have fetched at the same time, \
+                or the branch follows several. Nothing was pulled.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The last commit, if this branch is checked out. The window has asked about it, and another one can have come since.
+    fn head_on(&self, branch: &str) -> Result<Head, Failure> {
+        let head = self.head()?;
+        match head.0.trim_end().strip_prefix(LOCAL) {
+            Some(current) if current == branch => Ok(head),
+            Some(_) => Err(Failure::Stale),
+            None => Err(failed(
+                "No branch is checked out, as on a tag or during a rebase. Finish what has begun, or switch to a branch. Then try again.",
+            )),
+        }
     }
 
     /// Goes on to the last commit of the branch that this one follows. Git refuses if a file would be lost.
@@ -103,10 +129,7 @@ impl Repo {
         stop: &AtomicBool,
         tell: &dyn Fn(Event),
     ) -> Result<Response, Failure> {
-        let before = self.head()?;
-        if before.0.trim_end().strip_prefix(LOCAL) != Some(branch) {
-            return Err(Failure::Stale);
-        }
+        let before = self.head_on(branch)?;
         let mut command = in_english(git(&self.root));
         if before.1 == self.empty_folder()? {
             // Before the first commit, `merge` would replace files that Git ignores, whatever it is told.
@@ -134,7 +157,7 @@ impl Repo {
         if has_moved {
             return Ok(Response::Remote { outcome: Outcome::Done, said: without_passwords(&end.said) });
         }
-        Ok(not_done(&end, end.was_stopped || !REFUSED.iter().any(|words| end.said.contains(words))))
+        Ok(not_done(&end, end.was_stopped || !has_refused(&end)))
     }
 
     /// The remote that Git takes if the branch has none.
@@ -217,6 +240,24 @@ fn first_word(command: &str) -> (&str, &str) {
         false
     };
     command.split_at(command.find(is_end).unwrap_or(command.len()))
+}
+
+/// Whether Git has ended a pull before it touched a file. The exit code alone does not tell that: it is 1 too if the disk is full halfway.
+/// Filters and hooks print as well, but only after that. So Git's own words come first, or it is not certain.
+fn has_refused(end: &End) -> bool {
+    let first = end.said.lines().next().unwrap_or_default();
+    match end.status.code() {
+        // The names of the files that would be lost stand between these two lines. Or another Git is at work.
+        Some(1) if first.starts_with("error: ") => {
+            first.ends_with(':') && end.said.ends_with("\nAborting") || first.ends_with("index.lock': File exists.")
+        }
+        Some(128) => {
+            ["fatal: You have not concluded your ", "error: Merging is not possible because ", "fatal: Commit "]
+                .iter()
+                .any(|words| first.starts_with(words))
+        }
+        _ => false,
+    }
 }
 
 /// For a command whose words are looked at here.

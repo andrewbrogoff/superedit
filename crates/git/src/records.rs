@@ -63,6 +63,14 @@ pub(crate) fn changes(listing: &[u8]) -> impl Iterator<Item = Change<'_>> {
     })
 }
 
+/// The commits that the last fetch has brought for the current branch, from the file `FETCH_HEAD`. Their lines have nothing between the two
+/// tabs. All others have `not-for-merge` there.
+pub(crate) fn for_merging(listing: &str) -> impl Iterator<Item = &str> {
+    let commit =
+        |line| str::split_once(line, '\t').filter(|(_, rest)| rest.starts_with('\t')).map(|(commit, _)| commit);
+    listing.lines().filter_map(commit)
+}
+
 /// Git's settings, which `git config --null --list` prints: the files of the computer first, and those of the repository last.
 pub(crate) struct Settings<'a>(Vec<(&'a str, &'a str)>);
 
@@ -83,9 +91,14 @@ impl<'a> Settings<'a> {
         self.all(name).next_back()
     }
 
-    /// The remote of the branch that this one follows, and the full name of that branch there. The remote is `.` if that is here.
+    /// The remote of this branch, which it can also have without following a branch there. It is `.` for this repository itself.
+    pub fn remote(&self, branch: &str) -> Option<&'a str> {
+        self.get(&format!("branch.{branch}.remote"))
+    }
+
+    /// The remote of the branch that this one follows, and the full name of that branch there.
     pub fn followed(&self, branch: &str) -> Option<(&'a str, &'a str)> {
-        Some((self.get(&format!("branch.{branch}.remote"))?, self.get(&format!("branch.{branch}.merge"))?))
+        Some((self.remote(branch)?, self.get(&format!("branch.{branch}.merge"))?))
     }
 }
 

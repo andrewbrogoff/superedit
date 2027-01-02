@@ -465,10 +465,11 @@ impl Repo {
   A push sends the last commit as it was when Git began. The numbers of the panel can be old until the next question. After a push in a terminal, that is when something else changes or the window gets the keyboard.
 - **A pull only goes forward.** `git merge --ff-only`, without what `branch.*.mergeOptions` adds: `--squash` or `-s ours` there would undo it. It also gets `--no-autostash`, and
   `--no-overwrite-ignore` as a switch does. Before the first commit, Git ignores that option and replaces the files. So then a switch to a new branch of the same name does the work.
-  Git counts the commits of both sides first, so the numbers are those that it decides by. `merge` also ends with 1 if it could write only some files. So only its own words, such as "Aborting", tell that it
-  has refused before it touched one. In all other cases the window says that some files may be new.
-- **A pull fetches the branch that this one follows by its full name,** and with it what every fetch brings. Without the name, Git would not say that the branch is gone on the remote, and the pull would end at
-  an old commit. What a branch follows is read from `branch.*.remote` and `branch.*.merge`, because in a clone of a single branch Git's status does not know it. There the pull gives the reason.
+  Git counts the commits of both sides first, so the numbers are those that it decides by. `merge` also ends with 1 if it could write only some files. So only its own words, where it prints them, tell that it
+  has refused before it touched one: filters and hooks can print the same later. In all other cases the window says that some files may be new.
+- **A pull only goes on to what its own fetch has brought.** Git calls a fetch a success also if the branch is gone on the remote or left out by the settings, and the pull would end at
+  an old commit. So the line of `FETCH_HEAD` that is for merging must be there, and be the commit of `@{upstream}`. Only `@{upstream}` is ever pulled, because another Git can write `FETCH_HEAD` at any time.
+  What a branch follows is read from `branch.*.remote` and `branch.*.merge`, because in a clone of a single branch Git's status does not know it. There the pull gives the reason.
 - **Without trust, nothing goes on over the network.** If the folder or the trust changes, a fetch, a pull or a push is stopped as with "Stop", and the window says why.
 - **A push names both branches in full** and never begins with `+`, so nothing is forced and no name is an option or a tag. `--no-follow-tags` keeps tags here, because one that is public cannot be taken
   back, and `--no-recurse-submodules` leaves submodules alone. The table at `target` in [`push.rs`](../crates/git/src/push.rs) says what goes where. A branch made from `origin/main` follows that, but is not pushed into it:
