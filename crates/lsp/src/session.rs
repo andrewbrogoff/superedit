@@ -52,6 +52,7 @@ pub(crate) enum Input {
         at: Place,
         ask: LanguageAsk,
     },
+    Cancel(u64),
     Stop,
     // From the server.
     Message(Message),
@@ -264,6 +265,7 @@ impl Session {
             Input::ChangedOnDisk(paths) => self.changed_on_disk(&paths),
             Input::Close(path) => self.close(&path),
             Input::Request { id, at, ask } => self.request(id, at, ask),
+            Input::Cancel(id) => self.cancel(id),
             Input::Written => process.written(),
             Input::Message(message) => self.receive(message)?,
             Input::Ended(reason) => return Err(reason),
@@ -455,6 +457,20 @@ impl Session {
             };
         }
         self.waiting.push(question);
+    }
+
+    /// Gives up a question that is still open. Some servers go on and answer it all the same, which is then ignored.
+    fn cancel(&mut self, id: u64) {
+        let is_meant = |call: &Call| matches!(&call.purpose, Purpose::Prepare(question) | Purpose::Answer(question) if question.id == id);
+        let number = self.calls.iter().find(|(_, call)| is_meant(call)).map(|(number, _)| *number);
+        if let Some(number) = number {
+            self.calls.remove(&number);
+            self.abandoned.insert(number);
+            self.notify("$/cancelRequest", json!({ "id": number }));
+        }
+        if number.is_some() || self.waiting.extract_if(.., |question| question.id == id).next().is_some() {
+            self.answer(id, Err(Failure::Stale));
+        }
     }
 
     /// Ends the server in an orderly way: "shutdown", then "exit", then by force.

@@ -1099,7 +1099,10 @@ impl Workspace {
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         self.keep_breakpoints(editor, cx);
-        editor.update(cx, |editor, _| editor.document.discard());
+        editor.update(cx, |editor, _| {
+            editor.document.discard();
+            editor.reformatting = None;
+        });
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);
         }

@@ -53,6 +53,7 @@ mod running;
 mod saving;
 mod screen;
 mod search;
+mod slow_tools;
 mod speed;
 mod starting;
 mod state_files;

@@ -1173,6 +1173,13 @@ As an example, someone renames a function in a Rust file.
    If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
    comes only the first time.
 
+The user can give up while they wait. `ask_patiently` in [`tools`](../crates/ui/src/tools.rs) notes each question as `Awaited`, and after two seconds
+`slow_questions` gives it a line with "Cancel" and "Start rust-analyzer again". `forget_question` drops it in the interface at once, because some
+servers answer all the same, and sends `Cancel`. The session tells the server, or never asks if the question still waits. The same happens when the task
+that waits is dropped, and in `forget_unwanted_questions` before each drawing when the user has gone on from where they asked.
+"Start again" sends `RestartTool`. `Language::restart` has the server stopped, forgets how often it has ended, and starts it with the newest texts, which the
+backend keeps. If that one ends too often as well, it stays stopped.
+
 Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
 `tool_version` takes the first word after the expected prefix if it starts with an ASCII digit. Python can add a distribution
 name after the version. Zig and ZLS give no prefix and their version numbers are then checked by `semver`.

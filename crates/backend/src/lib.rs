@@ -202,6 +202,7 @@ impl Dispatcher {
             ToBackend::Sync(snapshot) => self.language.sync(&snapshot),
             ToBackend::Close { path } => self.language.close(&path),
             ToBackend::Request { id, body } => self.request(id, body),
+            ToBackend::Cancel { id } => self.language.cancel(id),
             ToBackend::Terminal { id, action } => self.terminals.tell(id, action),
         }
     }
@@ -279,6 +280,7 @@ impl Dispatcher {
             Request::CheckJavaScript { .. }
             | Request::StartTerminal { .. }
             | Request::Language { .. }
+            | Request::RestartTool { .. }
             | Request::Git(_)
             | Request::Debug(_)
             | Request::History(_)
@@ -394,6 +396,10 @@ impl Dispatcher {
                 if let Err(failure) = self.language.ask(id, at, ask) {
                     self.files.run(id, || Err(failure));
                 }
+            }
+            Request::RestartTool { name } => {
+                self.language.restart(&name);
+                self.files.run(id, || Ok(Response::Done));
             }
             Request::Environment { language } => {
                 // Only the newest search counts. An older one may wait for a tool that hangs, and nobody reads its answer.
