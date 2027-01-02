@@ -1112,7 +1112,7 @@ fn a_slow_look_at_the_javascript_settings_holds_up_nothing_but_the_problems() {
     assert!(slow.args.contains(&"--showConfig".into()), "{:?}", slow.args);
 
     // The reports on the next texts need no such look. They still come after the older one, and only the newest of them.
-    for version in [2, 3] {
+    for version in 2..=20 {
         editor.sync("a.js", version, &format!("next {version}"));
         server.expect("textDocument/didChange");
         report(&mut server, "");
@@ -1124,7 +1124,7 @@ fn a_slow_look_at_the_javascript_settings_holds_up_nothing_but_the_problems() {
         assert!(slow.is_waiting(), "the answer came only after the settings");
     }
     slow.print(r#"{ "compilerOptions": { "checkJs": false } }"#);
-    for expected in [Some(1), Some(3)] {
+    for expected in [Some(1), Some(20)] {
         let event = editor.interface.wait_for(|event| matches!(event, Event::Diagnostics { version: Some(_), .. }));
         let Event::Diagnostics { version, unchecked_types, .. } = event else { unreachable!() };
         let is_settled = matches!(unchecked_types, Some(UncheckedTypes::Configure(_))) == (version == Some(1));
@@ -1132,7 +1132,7 @@ fn a_slow_look_at_the_javascript_settings_holds_up_nothing_but_the_problems() {
     }
 
     // The server crashes in the meantime. Nothing that it said comes after that.
-    editor.sync("a.js", 4, "four");
+    editor.sync("a.js", 21, "the last");
     server.expect("textDocument/didChange");
     report(&mut server, &other);
     let slow = editor.silent_server();
@@ -1140,7 +1140,7 @@ fn a_slow_look_at_the_javascript_settings_holds_up_nothing_but_the_problems() {
     let is_late = |event: &Event| {
         matches!(
             event,
-            Event::Diagnostics { version: Some(4), .. } | Event::Tool { state: ToolState::Stopped { .. }, .. }
+            Event::Diagnostics { version: Some(21), .. } | Event::Tool { state: ToolState::Stopped { .. }, .. }
         )
     };
     let first = editor.interface.wait_for(is_late);
