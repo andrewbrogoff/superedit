@@ -410,10 +410,16 @@ impl Dispatcher {
             }
             Request::Git(request) => self.git_request(id, folder, request, still_trusted),
             // By the thread of the commits, switches and pulls, so it waits for them: they can change what is staged, and the file.
-            Request::UndoFile { path, seen } => self.git.run(id, move || {
-                still_trusted()?;
-                git::undo_file(&folder, &path, seen)
-            }),
+            // A save is another thread's. Both look whether the file is still the same, and then one could replace the other's.
+            Request::UndoFile { path, seen } => {
+                let turns = Arc::clone(&self.turns);
+                self.git.run(id, move || {
+                    let turn = turns.lock().expect(NEVER_POISONED).for_switch();
+                    turn.wait(|| false);
+                    still_trusted()?;
+                    git::undo_file(&folder, &path, seen)
+                });
+            }
             Request::StartTerminal { size } => {
                 let chosen = Arc::clone(&self.chosen);
                 let started = self.terminals.start(id, folder, size, chosen, SyncSender::clone(&self.send));

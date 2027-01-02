@@ -326,6 +326,7 @@ impl Workspace {
     /// Looks from time to time whether the user has taken their trust back in another window.
     pub(crate) fn watch_trust(window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |workspace, cx| {
+            let mut last = None;
             loop {
                 cx.background_executor().timer(LOOK_INTERVAL).await;
                 let look = workspace.update(cx, |workspace, _| {
@@ -335,11 +336,19 @@ impl Workspace {
                     is_trusted.then(|| (workspace.state_dir.clone(), folder, repository, unwritten))
                 });
                 let Ok(look) = look else { return };
-                let Some((state_dir, folder, repository, unwritten)) = look else { continue };
+                let Some((state_dir, folder, repository, unwritten)) = look else {
+                    last = None;
+                    continue;
+                };
                 // Not on the thread that writes, which can wait for other windows. A file that cannot be read at the moment says nothing.
-                let answer =
-                    cx.background_spawn(async move { unwritten.about(&state_dir, &folder, repository.as_deref()) });
-                let is_gone = answer.await.is_ok_and(|(answer, _)| answer != Some(true));
+                let answers = cx.background_spawn(async move {
+                    let about = |unwritten: &Unwritten| unwritten.about(&state_dir, &folder, repository.as_deref());
+                    Ok::<_, io::Error>((about(&unwritten)?.0, about(&Unwritten::default())?.0))
+                });
+                let Ok((answer, on_disk)) = answers.await else { continue };
+                // If the disk does not have the yes of this window, only a "no" that was not there before is newer.
+                let was_no = last.replace(on_disk).is_none_or(|last| last == Some(false));
+                let is_gone = answer != Some(true) || on_disk == Some(false) && !was_no;
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
                     if is_gone && workspace.trusted == Some(true) && !workspace.has_left() {
                         workspace.trusted = Some(false);

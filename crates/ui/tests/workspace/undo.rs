@@ -187,9 +187,12 @@ fn a_late_answer_about_one_file_is_not_shown_for_another() {
         fake.work(screen);
     };
     fake.work(&mut screen);
-    while !fake.state().received.iter().any(is_asked) {
-        answer_one(&mut screen);
+    for _ in 0..20 {
+        if !fake.state().received.iter().any(is_asked) {
+            answer_one(&mut screen);
+        }
     }
+    assert!(fake.state().received.iter().any(is_asked));
     screen.press("alt-1").double_click("tree:other");
     fake.work(&mut screen);
     screen.press("ctrl-alt-z");

@@ -458,6 +458,32 @@ fn a_yes_that_cannot_be_written_stays_valid_in_its_window() {
     assert!(screen.sees(OFF), "a no counts too");
 }
 
+#[test]
+fn a_new_no_of_another_window_counts_even_if_the_yes_of_this_one_cannot_be_written() {
+    for was_no in [true, false] {
+        let state = empty_folder("trust-back");
+        let no = serde_json::json!({ FOLDER: false }).to_string();
+        if was_no {
+            fs::write(state.join(TRUSTED), &no).unwrap();
+        }
+        fs::create_dir(state.join(format!("{TRUSTED}.lock"))).unwrap();
+        let fake = Fake::default();
+        let mut screen = fake.open(&state);
+        if was_no {
+            screen.click(OFF).click("button:Trust");
+        }
+        screen.wait_until_sees("button:Dismiss", true);
+        screen.wait(2500).wait(2500);
+        assert!(!screen.sees(OFF), "{was_no}: an older no does not count");
+        if was_no {
+            fs::remove_file(state.join(TRUSTED)).unwrap();
+            screen.wait(2500);
+        }
+        fs::write(state.join(TRUSTED), &no).unwrap();
+        assert!(screen.wait(2500).sees(OFF), "{was_no}");
+    }
+}
+
 /// The disk has the old "yes" all the time, and the window waits for it only five seconds between two folders.
 #[test]
 fn a_no_goes_along_to_another_folder_and_back_while_the_disk_is_stuck() {
@@ -653,5 +679,6 @@ fn a_window_that_closes_keeps_the_no_of_every_folder() {
     fs::remove_dir(&lock).unwrap();
     assert!(!screen.cx.simulate_close());
     wait_for(&mut screen, |screen| !screen.is_open());
-    assert!(is_no(&state));
+    let kept: serde_json::Value = serde_json::from_str(&fs::read_to_string(state.join(TRUSTED)).unwrap()).unwrap();
+    assert_eq!(kept, serde_json::json!({ names[0]: false, names[1]: false }));
 }
