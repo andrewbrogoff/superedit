@@ -475,7 +475,7 @@ Rules for all of it:
     This holds for code that is sound or not finished yet. In code that is broken in thousands of places, it can take many seconds.
   - In a JSX element of more than 20,000 bytes, a `}` can be left over if `{`, code and `}` are typed faster than the other thread reads.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
-  With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
+  With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments. Scripts and styles of a page have them too.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
 - "Wrap" or "No wrap" in the status bar says whether a line that is too long for the window goes on in the next row. A click changes that for all files with the same
   ending, now and after the next start. At first, only Markdown is wrapped. Files without an ending count as one kind, and new documents belong to them.
@@ -488,9 +488,9 @@ Rules for all of it:
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
-  a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page get the comments of its own
-  language. If its start tag is chosen too, the whole block is a part of the page and gets those of HTML. If the chosen lines need different signs, nothing
-  happens either.
+  a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page, or in a block of Markdown, get the comments of its own
+  language. If its start tag or its opening signs are chosen too, the whole block is a part of what is around it and gets those of HTML. If the chosen lines need different signs, nothing
+  happens either. In Markdown, neither do lines of two blocks at once get comments, nor the closing signs of a block alone.
   TOML, YAML and shell scripts get `#`, Markdown gets the comment of HTML, and JSON gets `//`, which only some readers of JSON accept.
   Some files have no colours, but their comments are known to begin with `#`: `Makefile`, `Dockerfile` and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - The ending of a file's name says which language it is: `.json` and `.jsonc`, `.toml`, `.yaml` and `.yml`, `.md` and `.markdown`, and `.sh`, `.bash` and `.zsh` have
@@ -498,7 +498,15 @@ Rules for all of it:
   its language from a first line such as `#!/bin/sh` or `#!/usr/bin/env python3`, as it was when the file was opened.
   Keys in JSON, TOML and YAML are plain and their values have colours, and the name of a table in TOML has one. In Markdown, titles, the signs of
   titles, lists and quotes, code, comments and the addresses of links have colours. Nothing is bold.
-  Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
+- In a page, what is in `<script>` and `<style>` has the colours of JavaScript and CSS, also in comparisons. The `type` of a script counts: `application/json`, `importmap` and the like are JSON,
+  `text/typescript` or `lang="ts"` is TypeScript, shaders are read as C, and what else a browser would not run, such as `text/template`, stays plain. So does the code in attributes such as `onclick`.
+  A style is CSS whatever its `type` is, because Less, SCSS and Tailwind look almost the same.
+  In Markdown, a block that names a language with colours has them too, as behind ```` ```rust ````.
+  Known limits: in a quote of Markdown, such a block has one colour, and its lines get the comments of HTML. Behind the first 20,000 scripts, styles and blocks of a file, the rest of
+  the scripts and styles is plain, and the rest of the blocks has one colour. After a `<` right before its end tag, a script seems to go on to the next end tag.
+  A word that only begins like the end tag, such as `</scripture>` in a string, already ends the colours.
+- Known limit: code inside of more than 50,000 other pieces of code is plain, such as the start of a sum of so many numbers.
+- Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
   120 levels inside of each other, or with as many pairs such as `a: 1` in one line, or with a line of more than 32,767 letters. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
   has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.
 - TypeScript can do what JavaScript can: `.ts`, `.mts` and `.cts` files have types, and `.tsx` files have tags such as `<p>` too. Node runs the first three by leaving out
@@ -507,7 +515,8 @@ Rules for all of it:
   Translations for Qt also end in `.ts`. They open as TypeScript, full of errors.
   For a file that no `tsconfig.json` covers, and for JavaScript, TypeScript's server fetches the type descriptions of the packages in use through `npm`, into its own cache. It
   runs none of their code, and it does so only in a trusted folder.
-- Known limits: inside the tags of a `.jsx` or `.tsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
+- Known limits: inside the tags of a `.jsx` or `.tsx` file, Ctrl+/ writes `//`, which is not a comment there. In a script of a page whose type superedit does not know,
+  it writes the comment of HTML, because most of them are templates.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
   user looks for, unless it is the match that was just found, or longer than 1,000 bytes. Otherwise the bar still has the last text. Matches are marked while the user types,

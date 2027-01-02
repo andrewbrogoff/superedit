@@ -337,14 +337,15 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 
 1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
    looks in these lines, because only the interface knows the language. Some files without colours are in the list `WITH_HASH`. For HTML and CSS,
-   `comment_signs` also looks whether a line is inside a longer comment, and `embedded_code` finds the scripts and styles of a page in the tree.
+   `comment_signs` also looks whether a line is inside a longer comment. For HTML and Markdown, `code_around` in [`embedded`](../crates/ui/src/embedded.rs)
+   finds the scripts, styles and blocks around the lines in the tree, and their languages.
    If all lines agree on the signs, it goes on.
 2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
    it makes edits that take the signs away, and otherwise edits that put them there.
 3. All of them go to `Buffer::edit` at once, as one step to undo. From there it goes on as for a typed character.
 
 The other commands on lines are built in the same way. Extending the selection changes no text: `larger_part` in `commands` asks the tree of the code for the next
-larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each step with the version of the text, so shrinking goes back only if nothing else has changed.
+larger part, in a script first that of the script. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each step with the version of the text, so shrinking goes back only if nothing else has changed.
 
 ## Drawing the document
 
@@ -532,14 +533,17 @@ a name without an ending, `Language::of_first_line` reads which program the firs
 for which nobody has suggestions.
 
 1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
+   Then `read_embedded` in [`embedded`](../crates/ui/src/embedded.rs) finds the scripts and styles of a page, or the blocks of Markdown that name their language.
+   Each of these pieces gets a tree of its own, which counts from the start of the piece.
    The interface never waits for it. A second thread does, only until the tree is there, so that searches and other work keep all of GPUI's threads.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
    After a mistake, one node of the tree can hold the whole document. So `searched` picks the nodes in and around these lines, and only they cost time.
    Markdown has a second grammar for what is inside a paragraph. `paint_inside_paragraphs` reads with it only the paragraphs in these lines,
    because over a whole document it can take a minute. It remembers them by their text, so that a key reads only the paragraph it changes.
+   At last, the colours of the scripts and other pieces in these lines are put on top.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
-   that would take too long, so the text has no colours until it is read again.) Then the changed parts are
-   read again as in step 1.
+   that would take too long, so the text has no colours until it is read again.) `Embedded::follow` moves each script behind the edit as a whole.
+   Then the changed parts are read again as in step 1. A script without a change keeps its tree.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 5. Five seconds after the last change, a new `Reader` reads the document afresh. The old one takes the old trees apart and ends. Only then does the
    system get their memory back, which can be more than 100 MB. Broken code also gets its final colours then: tree-sitter can come to another tree

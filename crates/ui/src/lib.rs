@@ -27,6 +27,7 @@ mod document;
 mod documentation;
 mod drawing;
 mod editor;
+mod embedded;
 mod environments;
 mod file_commands;
 mod find;

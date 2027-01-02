@@ -612,7 +612,9 @@ Nor may the window free anything that a reading thread allocated: it would keep 
 thread waits for work at a channel of the standard library, not at one of GPUI, where the sender frees what the waiting thread wrote.
 A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried.
 Markdown has a second grammar for the inside of a paragraph. Over all of a 1.1 MB file it took 84 s, so the window reads only the paragraphs in view, and keeps
-the colours of the last ones by their text. YAML's grammar ends the program if more than 253 levels are open, so such a file is not given to it. A crash in a C grammar
+the colours of the last ones by their text. Each script or style in a page has a tree that counts from its own start, not one with tree-sitter's included ranges:
+those count from the start of the document, so a key at the top would have to change each of 10,000 trees. Now it only moves 10,000 pairs of numbers (2027-01-02).
+YAML's grammar ends the program if more than 253 levels are open, so such a file is not given to it. A crash in a C grammar
 would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
