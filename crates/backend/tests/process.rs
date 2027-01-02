@@ -40,11 +40,12 @@ fn main() {
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
         // `--run` is a program that the debugger starts.
         [role, ..] if role == "--debugger" || role.starts_with("--run") => fake_debugger::main(),
-        _ => run_tests(),
+        names => run_tests(names),
     }
 }
 
-fn run_tests() {
+/// Runs all tests, or those whose name has one of these parts in it.
+fn run_tests(names: &[String]) {
     let mut tests: Vec<(&str, fn())> = vec![
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
@@ -86,6 +87,7 @@ fn run_tests() {
     tests.push(("what_went_to_the_trash_is_listed_as_deleted_and_can_be_put_back", history::trashed));
     #[cfg(target_os = "linux")]
     tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
+    tests.retain(|(name, _)| names.is_empty() || names.iter().any(|part| name.contains(part)));
     // All at once. A failure ends the program with an error when the scope ends.
     thread::scope(|scope| {
         for (name, test) in tests {

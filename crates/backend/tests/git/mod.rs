@@ -621,7 +621,8 @@ fn turns() {
 
 /// The end stops the switch, as for a commit.
 fn end_during_switch() {
-    let home = Home::new("git-end-switch", "");
+    // Not on a disk that all the other tests use at the same time: the save has only three seconds.
+    let home = Home::isolated("git-end-switch");
     let folder = home.repository("project");
     make_slow(&folder, "post-checkout");
     let (child, mut interface) = home.backend();
