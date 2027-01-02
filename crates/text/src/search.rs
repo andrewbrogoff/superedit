@@ -86,6 +86,8 @@ impl Match {
         });
         let same: Vec<u32> = same.map(|(_, number)| number).collect();
         let Twins { above, below, went_above, went_below, are_all } = twins;
+        // The end of a line can be like the end of others, in which the match is there and not further left.
+        let are_all = are_all && self.cut == 0;
         let from_below = same.len().saturating_sub(below + 1);
         let can_be = match (went_above, went_below) {
             _ if !are_all && (same.len() > above + 1 + below || same.contains(&self.start.line)) => 0..same.len(),

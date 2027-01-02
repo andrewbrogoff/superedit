@@ -1030,11 +1030,15 @@ fn each_of_several_same_lines_is_reached_while_the_user_edits_them() {
 #[test]
 fn a_long_line_is_not_taken_for_another_one() {
     let many = "a".repeat(250);
-    let text = format!("{many}one\none{}one\n", &many[3..]);
-    let pattern = Pattern::new(&Query { text: "one".into(), ..Query::default() }).unwrap();
-    let (fake, mut screen) = search_one_in(&text, pattern.lines(&text, &|| true).collect());
-    step(&fake, &mut screen, "ctrl-alt-down", "1 of 2, a.rs, line 1");
-    step(&fake, &mut screen, "ctrl-alt-down", "2 of 2, a.rs, line 2");
+    let logs = ["aaa", "bbb", "one"].map(|id| format!("id={id} {many} one failed\n")).concat();
+    for text in [format!("{many}one\none{}one\n", &many[3..]), logs] {
+        let pattern = Pattern::new(&Query { text: "one".into(), ..Query::default() }).unwrap();
+        let (fake, mut screen) = search_one_in(&text, pattern.lines(&text, &|| true).collect());
+        let count = text.lines().count();
+        for number in 1..=count {
+            step(&fake, &mut screen, "ctrl-alt-down", &format!("{number} of {count}, a.rs, line {number}"));
+        }
+    }
 }
 
 #[test]
