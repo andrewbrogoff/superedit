@@ -14,6 +14,7 @@ use futures::channel::mpsc::{self, Sender};
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use protocol::{Failure, Outbox, ProjectKind, Request, Response, ToBackend, ToUi};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -220,9 +221,9 @@ fn a_new_project_from_an_open_folder_asks_what_closing_that_asks() {
     assert!(screen.sees(TRUST) && screen.sees(&news));
 }
 
-/// Git looks only at its start whether it would replace a file.
+/// Git looks only at its start whether it would replace a file. The place beside the open folder can be in the same working copy.
 #[test]
-fn nothing_is_made_in_a_folder_while_git_switches_its_branch() {
+fn nothing_is_made_while_git_switches_the_branch() {
     let [old] = copies(["old"]);
     let (fake, maker) = (Fake::with_files(&[]), Maker::default());
     fake.state().repo = Some(repo());
@@ -230,18 +231,10 @@ fn nothing_is_made_in_a_folder_while_git_switches_its_branch() {
     screen.click("button:Trust").press("ctrl-~");
     fake.settle(&mut screen);
     fake.state().git_waits = true;
-    screen.press("down down enter alt-shift-o down enter").type_text("shop").click("button:Choose…");
-    screen.cx.simulate_path_prompt_response(|_| Some(vec![old.clone()]));
-    screen.cx.run_until_parked();
+    screen.press("down down enter alt-shift-o down enter").type_text("shop");
     create(&maker, &mut screen);
-    says(&mut screen, "Nothing was made, because Git is still switching the branch of the folder around it.");
+    says(&mut screen, "Nothing was made, because Git is still switching the branch.");
     assert!(maker.is_next.get());
-    // Beside that folder it is in nobody's way.
-    screen.click("button:Choose…");
-    screen.cx.simulate_path_prompt_response(|_| Some(vec![old.parent().unwrap().into()]));
-    screen.cx.run_until_parked();
-    screen.click(CREATE);
-    maker.is_asked(&mut screen);
 }
 
 /// Another program can ask for a file at any time.
@@ -253,10 +246,8 @@ fn a_file_that_opens_meanwhile_leaves_the_keyboard_in_the_box() {
     screen.cx.update(|window, _| window.activate_window());
     post(&state, serde_json::json!({ "path": old.join("other") }).to_string().as_bytes(), &mut screen);
     screen.type_text("shop");
-    assert!(screen.sees("Name:shop"));
-    assert!(
-        screen.sees(&format!("notice:You were typing. Opening {} in the background.", old.join("other").display()))
-    );
+    let news = format!("notice:You were typing. Opening {} in the background.", old.join("other").display());
+    assert!(screen.sees("Name:shop") && screen.sees(&news));
 }
 
 /// A question that is open when the project is done is about something else, and so is its answer.
@@ -296,15 +287,41 @@ fn what_was_answered_about_an_earlier_folder_is_forgotten_before_anything_is_mad
     fs::write(state.join(TRUSTED), all(true.into()).to_string()).unwrap();
     fs::write(state.join(TOOLS), all(serde_json::json!({ "Python": "evil" })).to_string()).unwrap();
     fill(&mut screen, "Rust", "Shop");
+    #[cfg(unix)]
+    {
+        // They are kept by the real path.
+        let link = state.join("link");
+        std::os::unix::fs::symlink(&around, &link).unwrap();
+        screen.click("button:Choose…").cx.simulate_path_prompt_response(|_| Some(vec![link]));
+        screen.cx.run_until_parked();
+    }
     create(&maker, &mut screen);
-    maker.is_asked(&mut screen);
+    assert_eq!(maker.is_asked(&mut screen).0, place("Shop"));
     for file in [TRUSTED, TOOLS] {
-        let left: serde_json::Value = serde_json::from_slice(&fs::read(state.join(file)).unwrap()).unwrap();
-        let mut left: Vec<_> = left.as_object().unwrap().keys().cloned().collect();
-        left.sort();
-        let mut kept = kept.to_vec();
-        kept.sort();
-        assert_eq!(left, kept, "{file}");
+        let left: BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(&fs::read(state.join(file)).unwrap()).unwrap();
+        assert!(left.len() == kept.len() && kept.iter().all(|path| left.contains_key(path)), "{file}: {left:?}");
+    }
+}
+
+/// Such as in another window, which still asked about the earlier folder. Also if only a part of the project could be made.
+#[test]
+fn the_new_folder_asks_about_trust_whatever_was_answered_meanwhile() {
+    for answer in [made(None), Err(Failure::Failed("no room".into()))] {
+        let (_fake, maker, mut screen, _, state) = home();
+        fill(&mut screen, "Empty", "shop");
+        create(&maker, &mut screen);
+        let (path, ..) = maker.is_asked(&mut screen);
+        fs::create_dir(&path).unwrap();
+        fs::write(state.join(TRUSTED), serde_json::json!({ path: true }).to_string()).unwrap();
+        maker.answers(answer.clone(), &mut screen);
+        if answer.is_err() {
+            screen.wait_until_sees("button:Open it", true);
+            screen.click("button:Open it");
+        }
+        screen.wait_until_sees("folder:shop", true);
+        assert!(screen.sees(TRUST));
+        wait_for_file(&state.join(TRUSTED), "{}"); // For the next start, and for agents.
     }
 }
 
@@ -315,15 +332,11 @@ fn nothing_is_made_if_an_earlier_answer_cannot_be_forgotten() {
         fs::create_dir(state.join(file)).unwrap();
         fill(&mut screen, "Empty", "shop");
         create(&maker, &mut screen);
+        screen.wait_until_sees("button:Cancel", true); // It is gone meanwhile.
+        let said = hears(&mut screen, "Alert").pop().unwrap()["label"].as_str().unwrap().to_owned();
         // The reason is in the words of the system.
-        screen.wait_until_sees("button:Cancel", true);
-        let start = Instant::now();
-        let words =
-            format!("Nothing was made, because the answers about an earlier folder {}", around.join("shop").display());
-        while !hears(&mut screen, "Alert").iter().any(|aria| aria["label"].as_str().unwrap().starts_with(&words)) {
-            assert!(start.elapsed().as_secs() < 60, "{file}");
-            thread::sleep(Duration::from_millis(5));
-        }
+        let words = format!("because the answers about an earlier folder {}", around.join("shop").display());
+        assert!(said.starts_with("Nothing was made, ") && said.contains(&words), "{file}: {said}");
         assert!(maker.hear().is_empty() && maker.is_next.get(), "a backend was started");
     }
 }
@@ -397,7 +410,7 @@ fn the_box_keeps_the_keyboard_and_the_mouse_until_it_closes() {
     assert!(screen.sees("Name:still here") && screen.sees(BOX));
     let behind = screen.cx.debug_bounds("button:Open…").unwrap().center();
     screen.cx.simulate_click(behind, Modifiers::none());
-    assert!(!screen.cx.did_prompt_for_new_path() && screen.sees(BOX));
+    assert!(!screen.cx.did_prompt_for_paths() && screen.sees(BOX));
     let title = screen.cx.debug_bounds(BOX).unwrap().origin + point(px(6.0), px(6.0));
     screen.cx.simulate_click(title, Modifiers::none());
     screen.type_text("!");
@@ -405,10 +418,8 @@ fn the_box_keeps_the_keyboard_and_the_mouse_until_it_closes() {
     screen.press("escape");
     assert!(!screen.sees(BOX));
     screen.type_text("o");
-    assert!(
-        screen.fields().iter().any(|[_, name, text]| name == "Open a folder" && text == "o"),
-        "Home has the keyboard"
-    );
+    // Home has the keyboard.
+    assert!(screen.fields().iter().any(|[_, name, text]| name == "Open a folder" && text == "o"));
 }
 
 #[test]
@@ -457,21 +468,30 @@ fn the_first_project_goes_to_a_folder_for_projects() {
 
 #[test]
 fn a_second_create_and_escape_do_nothing_while_the_project_is_made() {
-    let (_fake, maker, mut screen, _, _) = home();
+    let (_fake, maker, mut screen, around, _) = home();
     fill(&mut screen, "Python", "shop");
     maker.is_next.set(true);
-    screen.click_twice_at_once(CREATE);
+    screen.click("button:Choose…").click_twice_at_once(CREATE);
     maker.is_asked(&mut screen);
     maker.is_next.set(true);
     screen.press("enter escape").click(CREATE).press("escape");
     assert!(maker.is_next.get() && maker.hear().len() == 1 && screen.sees(BOX) && !maker.is_let_go());
+    // The form stays as it was when Create was pressed.
+    screen.cx.simulate_path_prompt_response(|_| Some(vec![around.join("old")]));
+    screen.type_text("next").press("backspace ctrl-z").click("button:Rust").click(TICKED).click("button:Choose…");
+    assert!(screen.sees("Name:shop") && screen.sees(TICKED) && !screen.cx.did_prompt_for_paths());
+    assert!(screen.sees(&format!("around:{}", around.display())) && screen.pressed()[0] == "Python");
+    let mut parts = ["TextInput", "CheckBox", "Button"].map(|role| hears(&mut screen, role)).concat();
+    parts.retain(|aria| aria["description"] == "Unavailable while the project is being made");
+    assert_eq!(parts.len(), 8, "the field, the tick, four kinds, the place and Create: {parts:?}");
     // A button that only flickers could get a click that was meant for another one.
     assert!(!screen.sees("button:Stop") && !screen.sees("button:Cancel"));
     maker.answers(Err(Failure::Failed("no room".into())), &mut screen);
     says(&mut screen, "The project was not made: no room");
     assert!(maker.is_let_go() && screen.sees("button:Cancel"));
-    screen.press("enter");
-    assert_eq!(maker.is_asked(&mut screen).1, ProjectKind::Python, "all that was filled in is still there");
+    screen.type_text("s").press("enter");
+    let (path, kind, ..) = maker.is_asked(&mut screen);
+    assert!(path.ends_with("shops") && kind == ProjectKind::Python, "all that was filled in is still there");
 }
 
 #[test]
@@ -492,8 +512,11 @@ fn a_slow_project_can_be_stopped_and_then_left() {
 
     // The window can close at any moment. Its backend ends with it.
     fill(&mut screen, "Python", "shop");
+    screen.click(TICKED);
     create(&maker, &mut screen);
     maker.is_asked(&mut screen);
+    screen.wait(1000).click("button:Stop");
+    assert!(screen.sees("new project news:Stopping…"), "no Git was asked for");
     assert!(screen.cx.simulate_close());
     screen.kill();
     assert!(maker.is_let_go());

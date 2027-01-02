@@ -1,8 +1,8 @@
 //! Makes the folder of a new project with its first files, for the box "New project" of the window.
 //!
-//! It only makes what is not there yet, and never takes the place of anything. Nothing that it makes is removed again: what is there after
-//! a failure can already be the user's. The files are few, and no check of ours finds anything in them. Each project is one of its own,
-//! whatever project lies around it.
+//! It only makes what is not there yet, and replaces nothing. It goes by paths: if another program puts a link in place of a folder
+//! meanwhile, the rest is made where that leads. Nothing that it makes is removed again: after a failure it can already be the user's.
+//! The files are few, and no check of ours finds anything in them. Each project is one of its own, whatever project lies around it.
 
 use crate::files::{exact, failed};
 use crate::names::{Rights, create_whole};
@@ -128,15 +128,12 @@ pub fn create(
         make_folder(around).or_else(|error| if around.is_dir() { Ok(()) } else { Err(error) })?;
     }
     make_folder(folder)?;
-    let manifest;
+    let manifest = cargo_manifest(name);
     let (files, more): (&[(&str, &str)], _) = match kind {
         ProjectKind::Empty => (&[], None),
         ProjectKind::Python => (&PYTHON, None),
         ProjectKind::JavaScript => (&JAVASCRIPT, None),
-        ProjectKind::Rust => {
-            manifest = cargo_manifest(name);
-            (&RUST, Some(("Cargo.toml", manifest.as_str())))
-        }
+        ProjectKind::Rust => (&RUST, Some(("Cargo.toml", manifest.as_str()))),
     };
     for (name, text) in files.iter().copied().chain(more) {
         let file = folder.join(name);

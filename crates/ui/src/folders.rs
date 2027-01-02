@@ -401,6 +401,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.leave_home(window, cx);
+        self.opens_new = false;
         self.place.looking_for = Some(folder.clone());
         cx.notify();
         let written = self.written(cx);

@@ -5,26 +5,23 @@
 //! is asked again: a second try would find the half of the first.
 //!
 //! A folder of this name may have been there before, and the user may have trusted it. The new one is another folder. So everything kept
-//! about the old one and the folders in it is forgotten on the disk before anything is made.
+//! about the old one and the folders in it is forgotten on the disk before anything is made, and the new one opens with the question about
+//! trust, whatever the disk says by then.
 //!
 //! The box is a part of the window and no [`Question`](crate::notice), because it has a field. Like a question it keeps the keyboard and
 //! the mouse to itself: the whole window has other keys while it is open, see [`NEW_PROJECT`](crate::keys::NEW_PROJECT).
 
-use crate::Link;
 use crate::button::button;
 use crate::document::explain;
 use crate::editor::{Edited, Editor};
-use crate::environments;
 use crate::find::{keep_one_line, render_field};
 use crate::folders::{Next, why};
 use crate::git::STOPPABLE;
 use crate::icon::{CHECK, icon};
 use crate::keys::{LeavePanel, NextButton, OpenSelected, PreviousButton};
 use crate::theme::theme;
-use crate::title_bar;
-use crate::trust;
 use crate::workspace::Workspace;
-use crate::{real_folder, running::OpenFile};
+use crate::{Link, environments, real_folder, running::OpenFile, state_file, title_bar, trust};
 use futures::StreamExt;
 use gpui::{
     AsyncWindowContext, Context, Div, Entity, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Task, Toggled,
@@ -43,6 +40,9 @@ const KINDS: [(ProjectKind, &str); 4] = [
     (ProjectKind::JavaScript, "JavaScript"),
     (ProjectKind::Rust, "Rust"),
 ];
+
+/// What a screen reader hears of each part of the form meanwhile.
+const FROZEN: &str = "Unavailable while the project is being made";
 
 /// The box while it is open.
 pub(crate) struct NewProject {
@@ -67,11 +67,13 @@ struct Problem {
     text: String,
     /// A folder that is there, and that the user may want to open.
     folder: Option<String>,
+    /// Whether that folder was made just now.
+    is_new: bool,
 }
 
 impl From<String> for Problem {
     fn from(text: String) -> Self {
-        Self { text, folder: None }
+        Self { text, folder: None, is_new: false }
     }
 }
 
@@ -132,7 +134,7 @@ fn find_place(around: &str, name: &str) -> Result<(String, bool), Problem> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok((path, is_missing)),
         Err(error) => Err(format!("{path} cannot be used: {}", why(&error)).into()),
         Ok(_) if Path::new(&path).is_dir() => {
-            Err(Problem { text: format!("There is a folder {path} already."), folder: Some(path) })
+            Err(Problem { text: format!("There is a folder {path} already."), folder: Some(path), is_new: false })
         }
         Ok(_) => Err(format!("There is something else at {path} already.").into()),
     }
@@ -140,8 +142,8 @@ fn find_place(around: &str, name: &str) -> Result<(String, bool), Problem> {
 
 /// Forgets whether the user trusts a folder and which tools they chose for it, also for each folder in it.
 fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
-    trust::forget(state_dir, folder)?;
-    environments::forget(state_dir, folder)
+    state_file::forget_folder(state_dir, trust::FILE, folder)?;
+    state_file::forget_folder(state_dir, environments::FILE, folder)
 }
 
 /// Opening and closing the box.
@@ -181,8 +183,9 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Changes what the form says, but not while that project is being made.
     fn change_project(&mut self, change: impl FnOnce(&mut NewProject), cx: &mut Context<Self>) {
-        if let Some(new) = &mut self.new_project {
+        if let Some(new) = self.new_project.as_mut().filter(|new| new.making.is_none()) {
             change(new);
         }
         cx.notify();
@@ -203,6 +206,9 @@ impl Workspace {
     }
 
     fn choose_around(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_project.as_ref().is_none_or(|new| new.making.is_some()) {
+            return;
+        }
         self.pick_folder(window, cx, |workspace, folder, _, cx| {
             let folder = folder.and_then(|folder| {
                 let shown = folder.display().to_string();
@@ -251,6 +257,7 @@ impl Workspace {
             });
         });
         let since = cx.background_executor().now();
+        new.name.update(cx, |name, _| name.document.set_read_only(Some(FROZEN.into())));
         new.problem = None;
         new.making = Some(Making { path, since, outbox: None, is_stopping: false, _work: work });
         cx.notify();
@@ -262,13 +269,11 @@ impl Workspace {
     }
 
     /// Starts the backend for the new project and asks it for that.
-    fn ask_to_create(&mut self, path: &str, body: Request) -> Result<Link, Problem> {
-        // Git could replace files that come into the folder after it has begun. Only the backend of that folder takes turns with it, and no
-        // switch begins while this box is open.
-        let is_switching = self.git.work.as_ref().is_some_and(|work| work.branch.is_some());
-        if is_switching && Path::new(path).starts_with(&self.tree.root) {
-            let text = "Nothing was made, because Git is still switching the branch of the folder around it.";
-            return Err(text.to_owned().into());
+    fn ask_to_create(&mut self, body: Request) -> Result<Link, Problem> {
+        // Git could replace files that come into the working copy after it has begun, and that can be larger than the open folder. Only the
+        // backend of that folder takes turns with it, and no switch begins while this box is open.
+        if self.git.work.as_ref().is_some_and(|work| work.branch.is_some()) {
+            return Err("Nothing was made, because Git is still switching the branch.".to_owned().into());
         }
         let started = (self.backend.connect)();
         let link =
@@ -281,13 +286,11 @@ impl Workspace {
     }
 
     fn project_failed(&mut self, problem: Problem, cx: &mut Context<Self>) {
-        self.change_project(
-            |new| {
-                (new.making, new.problem) = (None, Some(problem));
-                new.scroll.scroll_to_bottom(); // In a low window.
-            },
-            cx,
-        );
+        let Some(new) = &mut self.new_project else { return };
+        new.name.update(cx, |name, _| name.document.set_read_only(None));
+        (new.making, new.problem) = (None, Some(problem));
+        new.scroll.scroll_to_bottom(); // In a low window.
+        cx.notify();
     }
 
     /// The first time, it stops Git, and the answer says what there is. If even that does not come, such as from a disk that is gone,
@@ -329,6 +332,7 @@ impl Workspace {
             OpenFile { path: path.to_string_lossy().into_owned(), point: None }
         });
         self.open_after_writes(made.folder, file, window, cx);
+        self.opens_new = true;
     }
 }
 
@@ -347,7 +351,7 @@ async fn make(
         format!("Nothing was made, because the answers about an earlier folder {path} could not be taken back: {error}")
     })?;
     let body = Request::CreateProject { path: path.clone(), kind, parent, repository };
-    let mut link = workspace.update(cx, |workspace, _| workspace.ask_to_create(&path, body)).map_err(gone)??;
+    let mut link = workspace.update(cx, |workspace, _| workspace.ask_to_create(body)).map_err(gone)??;
     let reason = loop {
         match link.receive.next().await {
             Some(ToUi::Response { id: 1, result: Ok(Response::ProjectCreated { without_repository }) }) => {
@@ -360,10 +364,11 @@ async fn make(
     };
     let folder = path.clone();
     let is_there = cx.background_spawn(async move { Path::new(&folder).is_dir() }).await;
-    Err(match is_there {
-        true => Problem { text: format!("The project in {path} is not complete: {reason}"), folder: Some(path) },
-        false => format!("The project was not made: {reason}").into(),
-    })
+    if !is_there {
+        return Err(format!("The project was not made: {reason}").into());
+    }
+    let text = format!("The project in {path} is not complete: {reason}");
+    Err(Problem { text, folder: Some(path), is_new: true })
 }
 
 /// Drawing it.
@@ -381,14 +386,12 @@ impl Workspace {
     pub(crate) fn render_new_project(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let new = self.new_project.as_ref()?;
         let theme = theme(cx);
-        let faint = |text: String| {
-            div().debug_selector(|| format!("new project says:{text}")).text_color(rgb(theme.faint_text)).child(text)
-        };
-        let toggled = |is_on| if is_on { Toggled::True } else { Toggled::False };
+        let is_frozen = new.making.is_some();
+        let form = |part: Stateful<Div>| part.when(is_frozen, |part| part.aria_description(FROZEN));
         let called = |label: &'static str| div().w(px(40.0)).flex_none().child(label);
 
         let kinds = KINDS.map(|(kind, name)| {
-            let choose = button(name, name, cx).aria_toggled(toggled(kind == new.kind));
+            let choose = form(button(name, name, cx)).aria_toggled(toggled(kind == new.kind));
             let choose = choose.on_click(cx.listener(move |workspace, _, _, cx| {
                 workspace.change_project(|new| (new.kind, new.problem) = (kind, None), cx);
             }));
@@ -403,56 +406,57 @@ impl Workspace {
         // All of a long path is in the line below.
         let around = div().debug_selector(|| format!("around:{around}")).flex_1().min_w_0().truncate().child(around);
         let planned = new.planned(cx);
-        let plan = match &planned {
-            Ok(path) => format!("It will be in {path}"),
-            Err(reason) => reason.clone(),
-        };
+        let plan = planned.as_ref().map_or_else(Clone::clone, |path| format!("It will be in {path}"));
+        let says = div().id("plan").debug_selector(|| format!("new project says:{plan}")).role(Role::Status);
+        // Without a least width a long path takes more lines instead of going out of the box.
+        let says = says.aria_label(plan.clone()).flex_1().min_w_0().text_color(rgb(theme.faint_text));
+        let flip =
+            cx.listener(|workspace, _, _, cx| workspace.change_project(|new| new.repository = !new.repository, cx));
         let lines = [
             div().child(called("Kind")).child(kinds),
             div().child(called("Name")).child(name),
-            div().child(called("In")).child(around).child(choose),
-            div().child(
-                // Without a least width a long path takes more lines instead of going out of the box.
-                faint(plan.clone()).id("plan").role(Role::Status).aria_label(plan.clone()).flex_1().min_w_0(),
-            ),
-            div().child(tick("Create a Git repository", new.repository, cx).on_click(cx.listener(
-                |workspace, _, _, cx| {
-                    workspace.change_project(|new| new.repository = !new.repository, cx);
-                },
-            ))),
+            div().child(called("In")).child(around).child(form(choose)),
+            div().child(says.child(plan.clone())),
+            div().child(form(tick("Create a Git repository", new.repository, cx)).on_click(flip)),
         ];
         let lines = lines.into_iter().zip(&new.lines).map(|(line, focus)| {
             // A click beside a button leaves the keyboard where it is.
             let line = line.track_focus(focus).on_any_mouse_down(|_, window, _| window.prevent_default());
-            line.flex_none().flex().items_center().gap_2()
+            line.flex_none().flex().items_center().gap_2().when(is_frozen, |line| line.opacity(0.5))
         });
         let can_stop = |making: &&Making| cx.background_executor().now().duration_since(making.since) >= STOPPABLE;
         let news = match (&new.making, &new.problem) {
-            (Some(making), _) if making.is_stopping => Some("Stopping Git…".into()),
+            (Some(making), _) if making.is_stopping => {
+                Some(if new.repository { "Stopping Git…" } else { "Stopping…" }.into())
+            }
             (Some(making), _) => Some(format!("Making {}…", making.path)),
             (None, problem) => problem.as_ref().map(|problem| problem.text.clone()),
         };
         let news = news.map(|text| {
-            let colour = if new.problem.is_some() { theme.error } else { theme.faint_text };
-            let role = if new.problem.is_some() { Role::Alert } else { Role::Status };
+            let is_bad = new.problem.is_some();
+            let (colour, role) = if is_bad { (theme.error, Role::Alert) } else { (theme.faint_text, Role::Status) };
             let line = div().id("news").debug_selector(|| format!("new project news:{text}")).flex_none();
             line.role(role).aria_label(text.clone()).text_color(rgb(colour)).child(text)
         });
         // They can have a very long path, and the buttons below them must stay in the window.
         let words = div().id("words").flex().flex_col().gap_2().overflow_y_scroll().track_scroll(&new.scroll);
 
-        let open = new.problem.as_ref().and_then(|problem| problem.folder.clone()).map(|folder| {
+        let open = new.problem.as_ref().and_then(|problem| Some((problem.folder.clone()?, problem.is_new)));
+        let open = open.map(|(folder, is_new)| {
             let open = button("open made", "Open it", cx).aria_label(format!("Open {folder}"));
             open.on_click(cx.listener(move |workspace, _, window, cx| {
+                if is_new {
+                    let made = Made { folder: folder.clone(), main_file: None, without_repository: None };
+                    return workspace.project_was_made(made, window, cx);
+                }
                 workspace.close_new_project(window, cx);
                 workspace.go_to_folder(folder.clone().into(), false, window, cx);
             }))
         });
+        let cancel = button("cancel", "Cancel", cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.leave_new_project(window, cx)));
         let leave = match &new.making {
-            None => {
-                let cancel = button("cancel", "Cancel", cx);
-                Some(cancel.on_click(cx.listener(|workspace, _, window, cx| workspace.leave_new_project(window, cx))))
-            }
+            None => Some(cancel),
             Some(making) => Some(making).filter(can_stop).map(|making| {
                 let label = if making.is_stopping { "Stop waiting" } else { "Stop" };
                 button("stop", label, cx).on_click(cx.listener(|workspace, _, _, cx| workspace.stop_making(cx)))
@@ -460,38 +464,25 @@ impl Workspace {
         };
         // It stays while it does nothing, so that the keyboard stays on it.
         let create = button("create", "Create", cx)
-            .aria_description(plan)
-            .when(planned.is_err() || new.making.is_some(), |create| create.text_color(rgb(theme.faint_text)))
+            .aria_description(if is_frozen { FROZEN.into() } else { plan })
+            .when(planned.is_err() || is_frozen, |create| create.text_color(rgb(theme.faint_text)))
             .on_click(cx.listener(|workspace, _, window, cx| workspace.create_project(window, cx)));
         let buttons = div().flex_none().flex().flex_wrap().justify_end().gap_2().pt_2();
 
         let row = title_bar::height(window);
-        let frame = div()
+        let frame = div().p_4().flex().flex_col().gap_2().w(px(500.0)).max_w_full().max_h_full();
+        let frame = frame.rounded_lg().border_1().border_color(rgb(theme.border)).bg(rgb(theme.panel));
+        let frame = frame
             .id("project box")
             .debug_selector(|| "new project".into())
             .role(Role::Dialog)
             .aria_label("New project")
             .track_focus(&new.focus)
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .on_action(cx.listener(|workspace, _: &NextButton, window, cx| {
-                workspace.go_round_project(Window::focus_next, window, cx);
-            }))
-            .on_action(cx.listener(|workspace, _: &PreviousButton, window, cx| {
-                workspace.go_round_project(Window::focus_prev, window, cx);
-            }))
+            .on_action(cx.listener(|workspace, _: &NextButton, window, cx| workspace.go_round(true, window, cx)))
+            .on_action(cx.listener(|workspace, _: &PreviousButton, window, cx| workspace.go_round(false, window, cx)))
             .on_action(cx.listener(|workspace, _: &OpenSelected, window, cx| workspace.create_project(window, cx)))
             .on_action(cx.listener(|workspace, _: &LeavePanel, window, cx| workspace.leave_new_project(window, cx)))
-            .w(px(500.0))
-            .max_w_full()
-            .max_h_full()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
             .child(div().flex_none().text_size(px(15.0)).child("New project"))
             .child(words.children(lines).children(news))
             .child(buttons.children(open).children(leave).child(create));
@@ -500,8 +491,9 @@ impl Workspace {
     }
 
     /// Moves the keyboard to the next button of the box, or to the one before. What is behind the box gets none.
-    fn go_round_project(&mut self, go: fn(&mut Window, &mut gpui::App), window: &mut Window, cx: &mut Context<Self>) {
+    fn go_round(&mut self, is_forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = &self.new_project else { return };
+        let go = if is_forward { Window::focus_next } else { Window::focus_prev };
         go(window, cx);
         let first = window.focused(cx);
         while !new.focus.contains_focused(window, cx) {
@@ -513,22 +505,17 @@ impl Workspace {
     }
 }
 
+fn toggled(is_on: bool) -> Toggled {
+    if is_on { Toggled::True } else { Toggled::False }
+}
+
 /// A box that can have a tick, and what that means.
 fn tick(label: &'static str, is_on: bool, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let theme = theme(cx);
     let sign = div().size(px(16.0)).border_1().border_color(rgb(theme.faint_text)).rounded_sm();
     let sign = sign.when(is_on, |sign| sign.child(icon(CHECK, px(14.0), theme.text)));
-    button(SharedString::from(label), "", cx)
-        .debug_selector(|| format!("tick:{label}:{is_on}"))
-        .role(Role::CheckBox)
-        .aria_label(label)
-        .aria_toggled(if is_on { Toggled::True } else { Toggled::False })
-        .px_1()
-        .bg(transparent_black())
-        .border_color(transparent_black())
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(sign)
-        .child(label)
+    let tick = button(SharedString::from(label), "", cx).debug_selector(|| format!("tick:{label}:{is_on}"));
+    let tick = tick.role(Role::CheckBox).aria_label(label).aria_toggled(toggled(is_on));
+    let tick = tick.px_1().bg(transparent_black()).border_color(transparent_black());
+    tick.flex().items_center().gap_2().child(sign).child(label)
 }

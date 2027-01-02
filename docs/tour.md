@@ -108,15 +108,16 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Making a new project
 
 1. The button on Home and the line "New project…" in the list call `ask_for_project` in [`new_project`](../crates/ui/src/new_project.rs). While its box is open, the window has the keys of `NEW_PROJECT` in place of its
-   own, and `go_round_project` keeps Tab inside. `project_name` in [`protocol`](../crates/protocol/src/lib.rs) says whether the typed name is one name and not a path, and the backend asks it again.
+   own, and `go_round` keeps Tab inside. `project_name` in [`protocol`](../crates/protocol/src/lib.rs) says whether the typed name is one name and not a path, and the backend asks it again.
 2. Create calls `create_project`, and `make` does the steps one after the other. On another thread, `find_place` finds the real path and looks that nothing is there. Then `forget` takes the answers about trust
    and the chosen tools for that path and all below it out of their files, because an earlier folder may have had that path. If that fails, nothing is made.
 3. `ask_to_create` starts a backend of its own with the same `connect` as for a folder, and sends one `CreateProject`. Dropping `Making` ends that backend, whether it was done, given up, or went with the window.
-   That backend cannot take turns with a switch of the branch, so nothing is made inside the open folder while one runs.
+   That backend cannot take turns with a switch of the branch, so nothing is made while this window runs one: the working copy can be larger than the open folder.
 4. `create` in the backend's [`new_project`](../crates/backend/src/new_project.rs) makes the folder, which fails if anything is there, and the starter files. Then `init` in [`commit`](../crates/git/src/commit.rs) runs
    `git init` in a `Group`, because a template of the user can bring hooks. `StopGit` ends it as it ends a commit. Without Git, the project is whole all the same, and the answer says why it has no repository.
    No folder is open in this backend, so nobody is asked for trust, and nothing that was made runs.
 5. `project_was_made` goes the way of another folder, with `Next::Project`. `open_made` gives the main file to `open_at`, which opens it once the question about trust has an answer, as for a file from the command line.
+   `opens_new` has that question asked, whatever the disk says: another window can have answered its own about the earlier folder meanwhile.
 
 ## Opening a file
 

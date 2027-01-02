@@ -81,6 +81,8 @@ pub struct Workspace {
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
+    /// Whether the next folder is a project that was just made. Whatever the disk says about trust is then about another folder.
+    pub(crate) opens_new: bool,
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
@@ -243,6 +245,7 @@ impl Workspace {
             place,
             store: None,
             trusted: None,
+            opens_new: false,
             tree: Tree::new(panel_width, cx),
             problems: Problems::new(cx),
             git: Git::default(),
@@ -374,7 +377,13 @@ impl Workspace {
         self.show_tree(window, cx);
         self.recover(store, window, cx);
 
-        self.trusted = trust::remembered(&self.state_dir, &folder);
+        if mem::take(&mut self.opens_new) {
+            self.trusted = None;
+            let lost = "An answer about an earlier folder at this place could not be taken back";
+            self.keep(lost, move |state_dir| state_file::forget_folder(state_dir, trust::FILE, &folder), cx);
+        } else {
+            self.trusted = trust::remembered(&self.state_dir, &folder);
+        }
         self.recall_environments(cx);
         self.start_backend(window, cx);
     }

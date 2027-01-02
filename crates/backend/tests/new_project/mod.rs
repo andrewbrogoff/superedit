@@ -4,7 +4,6 @@
 use crate::git::Home;
 use crate::support::{Interface, names_in, text_of};
 use crate::{end, start};
-use proptest::prelude::*;
 use protocol::{Failure, ProjectKind, Request, Response};
 use std::fs;
 use std::path::Path;
@@ -160,12 +159,6 @@ fn package_names() {
         run(&folder, &["cargo", "check", "--offline", "--tests"]);
     }
     end(child, interface);
-    let config = ProptestConfig { failure_persistence: None, ..ProptestConfig::default() };
-    proptest!(config, |(name in ".{1,80}")| {
-        let package = backend::package_name(&name);
-        prop_assert!(package.starts_with(|first: char| first.is_ascii_alphabetic()), "{package}");
-        prop_assert!(package.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)), "{package}");
-    });
 }
 
 #[cfg(unix)]

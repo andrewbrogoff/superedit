@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-const FILE: &str = "environments.json";
+pub(crate) const FILE: &str = "environments.json";
 
 /// What the file holds: for each folder, what the user chose for each language.
 type Kept = BTreeMap<String, BTreeMap<String, String>>;
@@ -64,11 +64,6 @@ fn keep(state_dir: &Path, folder: String, language: &str, choice: Option<String>
         };
         kept.retain(|_, of_folder| !of_folder.is_empty());
     })
-}
-
-/// Forgets the choices for a folder and all folders in it, because a new one takes their place.
-pub(crate) fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
-    state_file::forget_folder::<BTreeMap<String, String>>(state_dir, FILE, folder)
 }
 
 /// The choices for this folder, shared by the window and agents.

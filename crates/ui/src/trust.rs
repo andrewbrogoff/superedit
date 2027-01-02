@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const FILE: &str = "trusted-folders.json";
+pub(crate) const FILE: &str = "trusted-folders.json";
 
 /// The name by which tools know a folder. They follow links, and we must mean the same files.
 pub fn real_folder(folder: &Path) -> PathBuf {
@@ -45,9 +45,4 @@ pub(crate) fn remember(state_dir: &Path, folder: &str, trusted: bool) -> io::Res
     state_file::change(state_dir, FILE, |answers: &mut BTreeMap<String, bool>| {
         answers.insert(folder.into(), trusted);
     })
-}
-
-/// Forgets the answers about a folder and all folders in it, because a new one takes their place.
-pub(crate) fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
-    state_file::forget_folder::<bool>(state_dir, FILE, folder)
 }

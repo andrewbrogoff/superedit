@@ -696,6 +696,8 @@ impl Render for Editor {
             .debug_selector(|| "text".into())
             .when_some(self.name, |field, name| {
                 let field = field.role(role).aria_label(name);
+                let reason = self.document.read_only().map(str::to_owned);
+                let field = field.when_some(reason, |field, reason| field.aria_description(reason));
                 field.when(window.is_a11y_active(), |field| field.aria_value(self.document.text()))
             })
             .size_full()

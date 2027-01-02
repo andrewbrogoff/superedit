@@ -81,13 +81,9 @@ pub(crate) fn change<T: DeserializeOwned + Default + Serialize>(
 }
 
 /// Forgets what a file holds for a folder and for each one below it. On some disks, other capital letters name the same folder.
-pub(crate) fn forget_folder<T: DeserializeOwned + Serialize>(
-    state_dir: &Path,
-    name: &str,
-    folder: &str,
-) -> io::Result<()> {
+pub(crate) fn forget_folder(state_dir: &Path, name: &str, folder: &str) -> io::Result<()> {
     let folder = folder.to_lowercase();
-    change(state_dir, name, |kept: &mut BTreeMap<String, T>| {
+    change(state_dir, name, |kept: &mut BTreeMap<String, serde_json::Value>| {
         kept.retain(|path, _| !Path::new(&path.to_lowercase()).starts_with(&folder));
     })
 }
