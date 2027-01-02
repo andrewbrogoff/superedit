@@ -839,7 +839,7 @@ impl Repo {
                 }
                 let (SwitchTo::Local(name) | SwitchTo::Remote(name) | SwitchTo::New(name)) = to;
                 self.branch = name;
-                Ok(Response::Switched { switched: true, has_begun: false, said: String::new() })
+                Ok(Response::Switched { switched: true, has_begun: true, said: String::new() })
             }
             GitRequest::Commit { seen, .. } if seen != self.stamp() => Err(Failure::Stale),
             GitRequest::Commit { message, .. } => {

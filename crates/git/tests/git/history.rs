@@ -496,8 +496,11 @@ fn one_file_that_cannot_be_recorded_does_not_stop_the_others() {
         sandbox.write("too-large", vec![b'x'; text::MAX_BYTES + 1]);
         sandbox.write("closed", "before\n");
         sandbox.commit("shut/file", "content\n");
+        sandbox.write("shut/secret", "content\n");
         sandbox.record();
-        assert_eq!(sandbox.recorded(), ["closed", "just-fits", "shut/file"]);
+        assert_eq!(sandbox.recorded(), ["closed", "just-fits", "shut/file", "shut/secret"]);
+        // This one goes all the same.
+        sandbox.history().leave_out(&sandbox.path("shut/secret"), true).unwrap();
         assert_eq!(sandbox.history().why_not(&sandbox.path("just-fits")), None);
 
         sandbox.write("closed", "after\n");

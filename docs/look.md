@@ -164,7 +164,7 @@ What the next start finds again:
 - `superedit` with no argument opens the last folder. Home appears instead at the very first start, after "Close project", if that folder is gone, which a line says, and if another window has it.
   If the last folder has not answered after 0.3 s, Home says that it is still opening and can be used already. Any key, click or scrolling there ends the wait, so the folder never takes the place of what the user has begun.
   A folder that the user chooses on Home opens as soon as it answers. Home says so until then, whatever is typed meanwhile, or until another one is chosen.
-- Home is what a window without a folder shows: the button "Open…" for any folder of the computer, and below it the list of the last folders that Alt+Shift+O opens, with the same lines and keys
+- Home is what a window without a folder shows: the button "Open…" for any folder of the computer, and below it the list of the last folders that Alt+Shift+O opens (Ctrl+Shift+O on macOS), with the same lines and keys
   and with the keyboard in its field. It has no lines for "Open folder…" and "Close project". Escape leaves it as it is, Shift+Tab goes to the button, and Tab never goes into a folder. A folder that
   cannot be opened leaves Home as it was. Without such folders there is one sentence. In a low window, the line about the keys gives its room to the folders, and notices always leave room for the button, the field and a folder. With Tab, a notice that is out of sight comes into view.
 - `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
@@ -184,7 +184,7 @@ What the next start finds again:
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
   Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone, and so does one that writes later what was changed earlier.
-- A click on the name of the folder in the bar, or Alt+Shift+O, opens a box as for going to a file: "Open folder…" first, "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
+- A click on the name of the folder in the bar, or Alt+Shift+O (Ctrl+Shift+O on macOS), opens a box as for going to a file: "Open folder…" first, "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
   Typing leaves what has the text in its name, branch or path, names first and the two commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
   which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. Of a long branch the line has the first 30 characters, and the line below the list has the rest, as far as there is room. One in the network that does not answer holds up nothing else.

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle, Scope};
 
@@ -22,6 +22,8 @@ const MOST_FAILURES: u32 = 3;
 
 /// How many messages of a server may wait for a slow interface.
 const WAITING_MESSAGES: usize = 16;
+/// So many events wait for a look at the settings. It is far more than anybody has files open, because a full queue holds up answers too.
+const WAITING_REPORTS: usize = 1_000;
 
 /// One language server, whether it runs or not.
 pub struct Server {
@@ -364,7 +366,7 @@ fn pass_on<'scope>(
     folder: &'scope Path,
 ) {
     // Once one event has to wait for a look at the settings, all later ones go the same way, so that they stay in order.
-    let mut settling: Option<Sender<Event>> = None;
+    let mut settling: Option<SyncSender<Event>> = None;
     for mut message in messages {
         if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
             &message
@@ -390,7 +392,7 @@ fn pass_on<'scope>(
                     *unchecked_types = Some(project);
                 }
                 if settling.is_none() && matches!(unchecked_types, Some(UncheckedTypes::Unresolved { .. })) {
-                    let (sender, events) = channel();
+                    let (sender, events) = sync_channel(WAITING_REPORTS);
                     scope.spawn(move || settle_types(events, send, health, folder));
                     settling = Some(sender);
                 }
@@ -421,7 +423,7 @@ fn settle_types(events: Receiver<Event>, send: &SyncSender<ToUi>, health: &Healt
     let mut last_revision = 0;
     let mut waiting = VecDeque::new();
     while let Some(mut event) = waiting.pop_front().or_else(|| events.recv().ok()) {
-        waiting.extend(events.try_iter());
+        waiting.extend(events.try_iter().take(WAITING_REPORTS - waiting.len()));
         // A newer report on the same file takes the place of this one.
         if let Event::Diagnostics { path, .. } = &event
             && waiting.iter().any(|later| matches!(later, Event::Diagnostics { path: same, .. } if same == path))
