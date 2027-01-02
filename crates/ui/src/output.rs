@@ -22,7 +22,7 @@ const MOST_CHARACTERS: usize = 20_000;
 const LINE: Pixels = px(20.0);
 
 pub(crate) struct Output {
-    title: &'static str,
+    title: String,
     text: String,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -31,7 +31,7 @@ pub(crate) struct Output {
 }
 
 impl Workspace {
-    pub(crate) fn show_output(&mut self, title: &'static str, text: &str, cx: &mut Context<Self>) {
+    pub(crate) fn show_output(&mut self, title: impl Into<String>, text: &str, cx: &mut Context<Self>) {
         // Some programs move the cursor, ring the bell or use colours.
         let is_shown = |character: &char| !character.is_control() || ['\n', '\t'].contains(character);
         let mut text: String = text.chars().filter(is_shown).collect();
@@ -39,8 +39,13 @@ impl Workspace {
             text = format!("… only the end is shown\n{}", &text[start..]);
         }
         let focus = cx.focus_handle().tab_stop(true);
-        self.output =
-            Some(Output { title, text, focus, scroll: ScrollHandle::new(), line: Cell::new(sized(LINE, cx)) });
+        self.output = Some(Output {
+            title: title.into(),
+            text,
+            focus,
+            scroll: ScrollHandle::new(),
+            line: Cell::new(sized(LINE, cx)),
+        });
         cx.notify();
     }
 
@@ -83,15 +88,17 @@ impl Workspace {
             .size(px(24.0))
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.hide_output(&HidePanel, window, cx)));
-        let name = div().debug_selector(|| format!("output:{title}")).font_weight(FontWeight::SEMIBOLD).child(*title);
-        let head = div().flex_1().flex().items_center().gap_2().pr_2();
+        let name =
+            div().debug_selector(|| format!("output:{title}")).font_weight(FontWeight::SEMIBOLD).child(title.clone());
+        // Without `min_w_0`, a long title would push the buttons out of a narrow window.
+        let head = div().flex_1().min_w_0().flex().items_center().gap_2().pr_2();
         let head = head.child(name.flex_1().min_w_0().truncate()).child(copy).child(close);
         let has_keyboard = focus.is_focused(window);
         let lines = div()
             .id("output")
             .debug_selector(|| "output".into())
             .role(Role::Document)
-            .aria_label(*title)
+            .aria_label(title.clone())
             .when(window.is_a11y_active(), |lines| lines.aria_value(text.clone()))
             .key_context(keys::OUTPUT)
             .track_focus(focus)

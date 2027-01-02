@@ -13,8 +13,8 @@
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
-//! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
-//!   (`debug.rs`);
+//! - one serves each language server (`language.rs`), and one the debugger and the tests (`debug.rs`);
+//! - one serves Git (`git.rs`), and another one what Git does over the network, so that a slow server holds up nothing else;
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
 //! - one records the local history of the open folder (`history.rs`);
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
@@ -53,7 +53,8 @@ pub use tools::find_tool;
 use history::Work;
 use language::{Language, NEVER_POISONED};
 use protocol::{
-    DebugRequest, Failure, GitRequest, HistoryRequest, Request, Response, ToBackend, ToUi, UncheckedTypes, frame,
+    DebugRequest, Failure, GitRequest, HistoryRequest, Outcome, Request, Response, ToBackend, ToUi, UncheckedTypes,
+    frame,
 };
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
@@ -133,11 +134,13 @@ struct Dispatcher {
     saves: Worker,
     rules: Worker,
     git: Worker,
+    /// For a fetch. Git itself allows both while it does something else in the same repository.
+    network: Worker,
     turns: turns::Turns,
-    /// The last commit or switch of the branch, until Git begins with it. Whoever takes it out answers the request.
-    next_change: Arc<Mutex<Option<NextChange>>>,
-    /// Stops the last commit or switch of the branch when set. Each has its own, so that a late stop never reaches the next one.
-    stop_git: Arc<AtomicBool>,
+    /// The last commit or switch of the branch.
+    last_change: Stoppable,
+    /// The last fetch.
+    last_remote: Stoppable,
     environments: Worker,
     chosen: environment::Chosen,
     /// Stops what `environments` does for a folder that is no longer open or trusted.
@@ -177,9 +180,10 @@ impl Dispatcher {
             saves: Worker::start(send.clone()),
             rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
+            network: Worker::start(send.clone()),
             turns: turns::Turns::default(),
-            next_change: Arc::default(),
-            stop_git: Arc::default(),
+            last_change: Stoppable::default(),
+            last_remote: Stoppable::default(),
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
@@ -275,7 +279,11 @@ impl Dispatcher {
             }
             // The worker for Git is busy with what is to be stopped. The trust may be gone since that began.
             Request::StopGit => {
-                self.stop_git();
+                self.last_change.stop(&self.files);
+                self.files.run(id, || Ok(Response::Done));
+            }
+            Request::StopRemote => {
+                self.last_remote.stop(&self.files);
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::CheckJavaScript { .. }
@@ -304,6 +312,10 @@ impl Dispatcher {
         // Answering the trust question opens the same folder again.
         if self.folder.as_ref() != Some(&folder) {
             self.search = None;
+        }
+        // Without trust, nothing may go on with a server.
+        if self.folder.as_ref() != Some(&folder) || !trusted {
+            self.last_remote.stop(&self.files);
         }
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
@@ -349,34 +361,7 @@ impl Dispatcher {
                     Ok(Response::Done)
                 });
             }
-            Request::Git(request) => {
-                let said = String::new();
-                let change = match &request {
-                    GitRequest::Commit { .. } => Some((None, Response::CommitStopped { made: Some(false), said })),
-                    GitRequest::Switch(_) => {
-                        let stopped = Response::Switched { switched: false, has_begun: false, said };
-                        Some((Some(self.turns.for_switch()), stopped))
-                    }
-                    _ => None,
-                };
-                let next = change.map(|(turn, stopped)| Arc::new(Mutex::new(Some(NextChange { id, turn, stopped }))));
-                if let Some(next) = &next {
-                    self.stop_git = Arc::default();
-                    self.next_change = Arc::clone(next);
-                }
-                let stop = Arc::clone(&self.stop_git);
-                let send = SyncSender::clone(&self.send);
-                // Sending fails only while the backend ends.
-                let tell = move |event| drop(send.send(ToUi::Event(event)));
-                self.git.run_unless_answered(id, move || {
-                    let mut turn = None;
-                    if let Some(next) = next {
-                        turn = next.lock().expect(NEVER_POISONED).take()?.turn;
-                    }
-                    turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
-                    Some(git::run(&folder, request, &stop, &tell))
-                });
-            }
+            Request::Git(request) => self.git_request(id, folder, request),
             Request::StartTerminal { size } => {
                 let chosen = Arc::clone(&self.chosen);
                 let started = self.terminals.start(id, folder, size, chosen, SyncSender::clone(&self.send));
@@ -435,19 +420,43 @@ impl Dispatcher {
         }
     }
 
-    /// Git may hang with something else, so that a commit or switch does not even begin. Its answer and what waits for a switch must not
-    /// wait for that.
-    fn stop_git(&self) {
-        self.stop_git.store(true, Relaxed);
-        if let Some(NextChange { id, stopped, .. }) = self.next_change.lock().expect(NEVER_POISONED).take() {
-            self.files.run(id, || Ok(stopped));
-        }
+    fn git_request(&mut self, id: u64, folder: PathBuf, request: GitRequest) {
+        let said = String::new();
+        let (worker, last, stopped) = match &request {
+            GitRequest::Commit { .. } => {
+                let stopped = Response::CommitStopped { made: Some(false), said };
+                (&self.git, &mut self.last_change, Some((None, stopped)))
+            }
+            GitRequest::Switch(_) => {
+                let stopped = Response::Switched { switched: false, has_begun: false, said };
+                (&self.git, &mut self.last_change, Some((Some(self.turns.for_switch()), stopped)))
+            }
+            GitRequest::Fetch => {
+                let stopped = Response::Remote { outcome: Outcome::NotDone { was_stopped: true }, said };
+                (&self.network, &mut self.last_remote, Some((None, stopped)))
+            }
+            _ => (&self.git, &mut self.last_change, None),
+        };
+        let next = stopped.map(|(turn, stopped)| last.replace(Next { id, turn, stopped }));
+        let stop = Arc::clone(&last.stop);
+        let send = SyncSender::clone(&self.send);
+        // Sending fails only while the backend ends.
+        let tell = move |event| drop(send.send(ToUi::Event(event)));
+        worker.run_unless_answered(id, move || {
+            let mut turn = None;
+            if let Some(next) = next {
+                turn = next.lock().expect(NEVER_POISONED).take()?.turn;
+            }
+            turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
+            Some(git::run(&folder, request, &stop, &tell))
+        });
     }
 
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
-        self.stop_git();
+        self.last_change.stop(&self.files);
+        self.last_remote.stop(&self.files);
         self.stop_search.store(true, Relaxed);
         self.language.stop();
     }
@@ -456,13 +465,37 @@ impl Dispatcher {
 /// Without this thread its requests would never be answered. The backend ends too, and the interface starts a new one.
 const WORKER_CRASHED: &str = "a worker thread crashed";
 
-/// A commit or a switch of the branch that Git has not begun.
-struct NextChange {
+/// Work of Git that the user can stop. Of each kind they can stop only the last one.
+#[derive(Default)]
+struct Stoppable {
+    /// Until Git begins with it. Whoever takes it out answers the request.
+    next: Arc<Mutex<Option<Next>>>,
+    /// Stops it when set. Each has its own, so that a late stop never reaches the next one.
+    stop: Arc<AtomicBool>,
+}
+
+/// What Git has not begun.
+struct Next {
     id: u64,
     /// Only a switch has one.
     turn: Option<turns::Turn>,
     /// The answer if it is stopped now.
     stopped: Response,
+}
+
+impl Stoppable {
+    fn replace(&mut self, next: Next) -> Arc<Mutex<Option<Next>>> {
+        *self = Self { next: Arc::new(Mutex::new(Some(next))), stop: Arc::default() };
+        Arc::clone(&self.next)
+    }
+
+    /// Git may hang with something else, so that this does not even begin. Its answer must not wait for that. So another worker gives it.
+    fn stop(&self, other: &Worker) {
+        self.stop.store(true, Relaxed);
+        if let Some(Next { id, stopped, .. }) = self.next.lock().expect(NEVER_POISONED).take() {
+            other.run(id, || Ok(stopped));
+        }
+    }
 }
 
 /// `None` if the request has its answer already.

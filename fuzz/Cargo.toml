@@ -56,6 +56,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "address_password"
+path = "fuzz_targets/address_password.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "git_branches"
 path = "fuzz_targets/git_branches.rs"
 test = false
@@ -213,3 +219,9 @@ doc = false
 
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]
+
+[[bin]]
+name = "ssh_command"
+path = "fuzz_targets/ssh_command.rs"
+test = false
+doc = false

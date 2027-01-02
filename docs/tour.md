@@ -630,7 +630,7 @@ and the interface hears `GitChanged` and asks again.
    is killed, and there is no commit unless Git had already made it.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
-5. A hook can hang. After a second there is a button "Stop", which sends `StopGit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_git`,
+5. A hook can hang. After a second there is a button "Stop", which sends `StopGit`. The thread for Git is busy, so the `Dispatcher` sets the flag of `last_change`,
    and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
    Windows can report an empty job while a child still holds a file. Before ending the job, [`Group`](../crates/git/src/group/windows.rs)
@@ -655,6 +655,14 @@ and the interface hears `GitChanged` and asks again.
    Then `switch` runs `git switch` with what keeps it from overwriting anything, and then looks where `HEAD` is. A hook that fails afterwards does not undo a switch.
 6. `switch_is_over` shows what Git said, if it said anything. A save that has waited finds another file than it expects, and the user chooses which text counts. Open files, marks and the list of
    changes follow without more code: the backend [notices](#noticing-changes-by-other-programs) the files and the branch as after a switch in a terminal.
+
+## Fetching
+
+1. The button of the panel "Changes" calls `fetch` in [`remote`](../crates/ui/src/remote.rs). It sends the request and notes the `Work` in `git.remote`, beside
+   the commit or switch in `git.work`. So both go on, and each has its own "Stop": here it sends `StopRemote`.
+2. In the backend, `git_request` gives `Fetch` to the worker `network`. All else from Git has answers meanwhile.
+3. [`remote.rs`](../crates/git/src/remote.rs) of the `git` crate runs Git. `Settings` says which branch of which remote this one follows. `over_network` makes sure that Git asks nobody for a password, and `not_done` says what to do if it wanted one.
+4. `network_is_done` says what became of it. The line with the numbers comes with each `Status`.
 
 ## Keeping earlier versions
 
