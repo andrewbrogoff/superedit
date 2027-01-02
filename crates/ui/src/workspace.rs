@@ -20,6 +20,7 @@ use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::documentation::Asking;
 use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::environments::Environments;
+use crate::evaluate::Expressions;
 use crate::find::Find;
 use crate::folders::{Next, Recent};
 use crate::git::{Git, Job, Work};
@@ -105,6 +106,7 @@ pub struct Workspace {
     pub(crate) debugger: Debugger,
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
+    pub(crate) expressions: Expressions,
     pub(crate) test_panel: TestPanel,
     pub(crate) search_panel: SearchPanel,
     pub(crate) terminals: TerminalPanel,
@@ -280,6 +282,7 @@ impl Workspace {
             debugger: Debugger::new(),
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
+            expressions: Expressions::new(cx),
             test_panel: TestPanel::new(cx),
             search_panel: SearchPanel::new(cx),
             terminals: TerminalPanel::new(cx),

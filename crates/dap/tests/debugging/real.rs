@@ -11,7 +11,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use std::{env, fs};
+use std::{env, fs, thread};
 
 fn tool(program: &str, args: &[&str]) -> ToolCommand {
     ToolCommand { program: program.into(), args: args.iter().map(ToString::to_string).collect() }
@@ -132,6 +132,7 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     assert_at(&user.stack(thread)[0], source, moved);
     let locals = user.locals(thread);
     assert_eq!(["a", "b", "first"].map(|name| variable(&locals, name).value.as_str()), ["40", "2", "42"]);
+    look_at_names(&mut user, thread);
 
     for _ in 0..steps {
         user.step(thread, Step::Over);
@@ -147,6 +148,85 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     assert_eq!(user.wait_for_end(), knows_exit.then_some(3));
     assert_eq!(user.ask(DebugRequest::Stack { thread }), Err(Failure::Failed("the program has ended".into())));
     assert!(user.output().contains("hello 43"), "{:?}", user.output());
+}
+
+/// In the middle of `add`, where `first` is 42. Nobody takes a command of the debugger for an expression.
+fn look_at_names(user: &mut User, thread: i64) {
+    let [here, caller] = [0, 1].map(|index| user.stack(thread)[index].id);
+    let found = user.evaluate(here, "first * 2").unwrap();
+    assert_eq!((found.name.as_str(), found.value.as_str()), ("first * 2", "84"));
+    assert_eq!(user.value(here, "first").unwrap(), Variable { name: "first".into(), value: "42".into(), reference: 0 });
+    for expression in ["first", "b +"] {
+        assert!(user.evaluate(caller, expression).is_err(), "{expression}");
+    }
+    assert!(user.evaluate(here, "nowhere").unwrap_err().contains("nowhere"));
+    for command in ["version", "`version", "platform shell echo"] {
+        assert!(user.evaluate(here, command).is_err(), "{command}");
+    }
+    for more in ["first = 1", "first++", "add(1, 2)", "", "first."] {
+        assert_eq!(user.value(here, more), Err("only names can be looked up".into()), "{more}");
+    }
+    assert!(user.value(caller, "first").is_err());
+    assert_eq!(user.value(here, "first").unwrap().value, "42");
+}
+
+/// Python and JavaScript have a dot where Rust has a reference and lldb wants an arrow. Without `__0`, lldb says 0 for `self.pair.0`.
+#[test]
+fn names_inside_of_others_are_found_in_each_language() {
+    let python = folder().join("inside.py");
+    fs::write(&python, "class Shop:\n    items = [7] * 200\nshop = Shop()\nprint(shop)\n").unwrap();
+    let javascript = folder().join("inside.js");
+    fs::write(&javascript, "const shop = { items: Array(200).fill(7) };\nconsole.log(shop);\n").unwrap();
+    let rust = source("inside.rs");
+    let built = build(&rust);
+    for (adapter, source, program, text, name) in [
+        (debugpy(), &python, python.to_str().unwrap(), "print", "shop.items"),
+        (js_debug(), &javascript, javascript.to_str().unwrap(), "console", "shop.items"),
+        (lldb(), &rust, &built, "first + self", "self.items"),
+    ] {
+        let lines = vec![line_of(source, text)];
+        let is_rust = name.starts_with("self");
+        let mut user = launch(adapter, program, &[], vec![(source.to_str().unwrap().into(), lines)]);
+        let (thread, _) = user.wait_for_stop();
+        let frame = user.stack(thread)[0].id;
+        for found in [user.evaluate(frame, name).unwrap(), user.value(frame, name).unwrap()] {
+            assert_eq!(found.name, name);
+            let elements = user.variables(found.reference);
+            let sevens = elements.iter().filter(|element| element.value == "7").count();
+            assert!(sevens == 100 && elements.len() < 110, "{name}: {elements:?}");
+        }
+        if is_rust {
+            for ask in [User::evaluate, User::value] {
+                assert_eq!(ask(&mut user, frame, "self.pair.1").unwrap().value, "5");
+            }
+            for refused in ["self.pair.0 + 1", "self.pair .0 + 1"] {
+                assert!(user.evaluate(frame, refused).unwrap_err().contains(".__0"), "{refused}");
+            }
+            assert_eq!(user.evaluate(frame, r#"sizeof("v.1")"#).unwrap().value, "4");
+            assert_eq!(user.evaluate(frame, "self.pair.__0 + 1").unwrap().value, "5");
+        }
+    }
+}
+
+/// Only these two wait for ever. lldb gives up after half a second by itself.
+#[test]
+fn an_expression_that_does_not_end_can_be_stopped() {
+    let (python, javascript) = (source("story.py"), source("story.js"));
+    for (adapter, source, endless) in
+        [(debugpy(), python, "[0 for _ in iter(int, 1)]"), (js_debug(), javascript, "(() => { while (true); })()")]
+    {
+        let line = line_of(&source, "first = a");
+        let path = source.to_str().unwrap();
+        let mut user = launch(adapter, path, &["hello"], vec![(path.into(), vec![line])]);
+        let (thread, _) = user.wait_for_stop();
+        let frame = user.stack(thread)[0].id;
+        let number = user.send(DebugRequest::Evaluate { frame, expression: endless.into() });
+        thread::sleep(Duration::from_millis(300)); // By now it runs.
+        let (start, (answers, events)) = (Instant::now(), user.stop());
+        assert_eq!(answers, [(number, Err(Failure::Failed("the program was stopped".into())))]);
+        last_event_is_the_end(&events);
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    }
 }
 
 #[test]

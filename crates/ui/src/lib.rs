@@ -30,6 +30,7 @@ mod drawing;
 mod editor;
 mod embedded;
 mod environments;
+mod evaluate;
 mod file_commands;
 mod find;
 mod first_line;

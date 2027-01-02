@@ -57,7 +57,7 @@ const KEYS: [&str; 42] = [
     "escape",
 ];
 
-const PLACES: [&str; 44] = [
+const PLACES: [&str; 45] = [
     "button:Close search",
     "button:Replace",
     "button:Replace all",
@@ -102,6 +102,7 @@ const PLACES: [&str; 44] = [
     "button:Cancel",
     "button:Rename",
     "place of a problem",
+    "hint:Work out an expression",
 ];
 
 #[derive(Clone, Debug)]
@@ -171,6 +172,7 @@ fn tell(request: &DebugRequest) -> Response {
         DebugRequest::Stack { .. } => Response::Frames(vec![frame(1, "a.py"), frame(2, "b.py")]),
         DebugRequest::Scopes { .. } => Response::Variables(vec![variable("Locals", 1)]),
         DebugRequest::Variables { .. } => Response::Variables(vec![variable("x", 0), variable("y", 2)]),
+        DebugRequest::Evaluate { .. } | DebugRequest::Value { .. } => Response::Variables(vec![variable("name", 3)]),
         _ => Response::Done,
     }
 }

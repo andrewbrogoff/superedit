@@ -443,7 +443,9 @@ After confirmation `CheckJavaScript` looks for the place again, writes `JSCONFIG
    While the server still loads the project, no answer means that it does not know yet.
 4. `show_known` takes the problems anew and puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
    counts if the user has done nothing since, and the mouse is still on the name or in its own window. If there is no documentation, only a key gets a line that says why.
-5. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.
+5. While a program is paused, `ask_about` also calls `look_up` in [`evaluate`](../crates/ui/src/evaluate.rs). `variable_at` reads the names in the tree of the code, such as `self` and `items`, and
+   `DebugRequest::Value` asks for what they hold. `show_value` puts that on top, whichever answer comes first. It belongs to one stop, so `close_old_popup` closes it with the next step.
+6. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.
    `close_old_popup` closes the window after any other key. `scrolled` closes it when something else is scrolled, and drops what is still to come.
 
 ## Completing a name
@@ -906,6 +908,8 @@ The section above tells what the backend does. This is the same program, seen fr
    A pending rename finishes before launch. After a file or folder moves, `Started` keeps both names until the program ends. Stack frames follow the new path.
    Breakpoint requests still use the path the debug adapter knew at launch.
 5. F8 calls `step`. The line is no longer marked, because the program runs, and it goes on with 3. Values that differ from the last stop are marked.
+6. Enter in the field above the variables calls `work_out` in [`evaluate`](../crates/ui/src/evaluate.rs), which sends `DebugRequest::Evaluate` for the chosen function. In `dap`, `work_out_typed` asks the adapter.
+   `show_answer` puts the answer above the groups, as one more `Node`, and asks for all variables again, because the expression may have changed them.
 
 What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/src/printout.rs) collects it, and changes the text on the screen every 60 ms at most.
 [`Printed`](../crates/text/src/printed.rs) leaves out the codes for a terminal, and the oldest lines if it is more than a mebibyte. The rest is an `Editor` that nobody can type in.

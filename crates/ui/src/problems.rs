@@ -281,7 +281,7 @@ impl Workspace {
         if found.is_empty() {
             return self.note(spot, "There is no problem here.".into(), cx);
         }
-        let known = Known { problems: found, documentation: None, by_mouse: false };
+        let known = Known { value: None, problems: found, documentation: None, by_mouse: false };
         self.popup = Some(Popup::new(spot, caret, Content::Known(known)));
         cx.notify();
     }

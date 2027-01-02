@@ -37,6 +37,8 @@ pub(crate) const NEW_PROJECT: &str = "NewProject";
 // Around the bar that finds and replaces.
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
+// Around the field for an expression, in that panel.
+pub(crate) const EXPRESSION: &str = "Expression";
 pub(crate) const TESTS: &str = "Tests";
 pub(crate) const SEARCH: &str = "Search";
 // What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
@@ -185,6 +187,13 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(panel, "shift-escape", HidePanel, cx);
     }
     // These come after the keys of the editor, so they win. The small window lets those through that it does not need.
+    let in_expression = format!("{EXPRESSION} > {EDITOR}");
+    bind_in(&in_expression, "up", SelectAbove, cx);
+    bind_in(&in_expression, "down", SelectBelow, cx);
+    bind_in(&in_expression, "enter", OpenSelected, cx);
+    bind_in(&in_expression, "tab", NextButton, cx);
+    bind_in(&in_expression, "shift-tab", PreviousButton, cx);
+    bind_in(&in_expression, "escape", LeavePanel, cx);
     for list in [POPUP, PICKER, NEW_NAME].map(|list| format!("{list} > {EDITOR}")) {
         bind_in(&list, "up", SelectAbove, cx);
         bind_in(&list, "down", SelectBelow, cx);

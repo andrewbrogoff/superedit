@@ -186,6 +186,8 @@ impl Asked {
                 | DebugAsk::Step { .. }
                 | DebugAsk::Stack { .. }
                 | DebugAsk::Inside { .. }
+                | DebugAsk::Expression { .. }
+                | DebugAsk::Value { .. }
                 | DebugAsk::Stop,
             )
             | Self::Once(_)

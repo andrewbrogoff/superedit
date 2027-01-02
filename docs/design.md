@@ -18,7 +18,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, TypeScript, Rust, C, C++, Zig |
 
 Out: findings (phase 3, so that crate is not created), terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML,
-settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
+settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
@@ -232,6 +232,7 @@ pub enum Side { Unstaged, Staged }
 pub enum DebugRequest {
     Launch(Launch), Run { program: String, args: Vec<String> }, Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
+    Evaluate { frame: i64, expression: String }, Value { frame: i64, names: Vec<String> }, // Value is for the mouse: nothing but names gets to the debugger
 }
 pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, Keep { path: String, stamp: Stamp }, PutBack { at: String, path: String }, LeaveOut { path: String, leave: bool }, Clear { leaving_out: Option<String> }, Kept } // Keep records now, and is Done if the last version then has this stamp. PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
@@ -548,6 +549,9 @@ impl Repo {
 - **The adapter follows the program:** `.py` uses debugpy, JavaScript and TypeScript that Node can run use js-debug, `.jsx` and `.tsx` are refused, anything else uses lldb-dap.
 - **An error that the program does not handle pauses it.** debugpy and js-debug have a filter for that. For Rust, lldb stops at the first instruction of the function `rust_panic`,
   which every panic goes through, so one that the program catches pauses it too. `sys.exit(3)` is such an error for debugpy, and is let go on.
+- **What is typed is evaluated as `watch`, and a name as `hover`.** With `repl`, or without a context, lldb-dap takes its own commands, such as `platform shell`, and debugpy answers with a traceback of its own code.
+  But `hover` protects nobody: js-debug runs even calls and assignments with it. So `Value` carries a list of names, and `dap` refuses anything else. Properties and getters still run, because no adapter says which name is one.
+- **lldb takes `.` or `->` only where it fits.** So `dap` tries both for each name on the way, also in Rust and Zig. Inside a longer expression it reads `pair.0` as `pair` and the number `.0`, and would answer with a wrong value. So that is refused there, and `pair.__0` works.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
 

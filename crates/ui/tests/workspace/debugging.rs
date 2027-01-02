@@ -209,7 +209,13 @@ fn script(source: &str) {
     }
     story.until("the first line of the function", |screen| screen.paused_line() == Some(start));
     story.until("an argument", |screen| ["variable:a=40", "changed:a=40"].iter().any(|name| screen.sees(name)));
-    story.screen.click("button:Stop");
+
+    // What an expression gives there, and the value of a name.
+    story.screen.click("hint:Work out an expression").type_text("a * b").press("enter");
+    story.until("the answer", |screen| screen.sees("variable:a * b=80"));
+    story.screen.press("escape end left ctrl-q");
+    story.until("the value", |screen| screen.sees("value:b = 2"));
+    story.screen.press("escape").click("button:Stop");
     nothing_is_left(&mut story);
     story.end();
     // The language server works in the folder until the backend has ended it, and Windows deletes no folder that is in use.
