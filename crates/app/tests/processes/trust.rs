@@ -18,7 +18,7 @@ pub fn user() {
     until(&mut screen, |screen| screen.sees("terminal front:sh") && screen.sees("tree:a.rs"));
     screen.double_click("tree:a.rs");
     until(&mut screen, |screen| !screen.texts().is_empty());
-    screen.press("shift-f10 ctrl-k");
+    screen.press("alt-shift-f10 ctrl-k");
     until(&mut screen, |screen| screen.sees("button:Stage all"));
     screen.type_text("message").click("button:Stage all");
     until(&mut screen, |screen| screen.sees("button:Commit"));
@@ -34,7 +34,13 @@ pub fn user() {
     if screen.cx.simulate_close() {
         screen.cx.update(|window, _| window.remove_window());
     }
-    until(&mut screen, |screen| !screen.is_open());
+    until(&mut screen, |screen| {
+        // A disk that takes longer than a few seconds leads to a question.
+        if screen.is_open() && screen.sees("button:Close anyway") {
+            screen.click("button:Close anyway");
+        }
+        !screen.is_open()
+    });
     ::superedit::finish_cleanup();
     writeln!(test, "1").unwrap();
 }
