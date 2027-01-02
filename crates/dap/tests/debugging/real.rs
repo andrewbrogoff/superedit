@@ -288,6 +288,14 @@ fn a_debugger_that_starts_through_another_tool_runs_a_program_in_its_own_python(
     assert!(user.output().contains("hello from the child"), "{:?}", user.output());
 }
 
+/// As with `python -m calendar 2026`.
+#[test]
+fn a_module_of_python_runs_by_its_name() {
+    let mut user = launch(debugpy(), "calendar", &["2026"], vec![]);
+    user.wait_for_end();
+    assert!(user.output().contains("December"), "{:?}", user.output());
+}
+
 /// js-debug says that something ended when the program shuts it out, and again when the program itself ends.
 #[test]
 fn a_javascript_program_that_shuts_the_debugger_out_runs_to_its_end() {

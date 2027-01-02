@@ -117,6 +117,7 @@ From top to bottom:
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
   which also stands behind the result, here and in the bar. The list then holds only what this run told. A Cargo target chosen after a full run runs the whole target again. After a selection, it repeats the listed names. Node cannot run a test alone that is inside of another test, so the outer one runs.
+  "Debug" beside it starts the chosen test under the debugger. It is dimmed if the line stands for a file or for all tests, and for Cargo and Node.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
@@ -134,7 +135,7 @@ From top to bottom:
   Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
   A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
   If a tool gives no report, such as when pytest is missing or a build has failed, there is only the output and exit code.
-  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, with tests that were only found for the debugger a line, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
@@ -222,6 +223,10 @@ Rules for all of it:
   Only the mouse scrolls it, because Up, Down, Page Up and Page Down stay with the text.
   Marks such as `**` stay as the server writes them, but not the lines around code, nor signs like `&lt;` for `<`. Code and plain text stay as the user wrote them. A link is text like the rest. If there is nothing
   to say, Ctrl+Q says so in one line, and the mouse says nothing.
+- If a language server takes longer than two seconds for something that the user waits for, a line says what it does, such as "ty is still looking for the uses of total".
+  It has "Cancel" and "Start ty again". Escape in the text cancels too, and does nothing else then. An open list of suggestions takes Escape first. Without such a line, Escape does what it always does. After "Cancel", "Start ty again" or this Escape, a late answer changes nothing.
+  Going on, for example by typing, also ends the wait for a definition or for documentation, but not for a rename, for reformatting or for the tests of a Rust file. The mouse and suggestions get no line.
+  "Start ty again" is also in the title of the Problems panel, for each tool of the file in front. Shift+Tab goes there from the list, after "Check types…" if that is there.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
 ## Shortcuts
@@ -269,6 +274,7 @@ Rules for all of it:
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Run all tests | Shift+F10 | Shift+F10 | tests |
 | Run the test at the caret, or in the panel what is chosen there | Ctrl+Shift+F10 | Ctrl+Shift+R | tests |
+| Debug the test at the caret, or in the panel the one that is chosen there | Ctrl+Shift+F9 | Ctrl+Shift+D | tests |
 | Go to the chosen test in its file | Enter | Enter | tests |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
 | Step over, into, out | F8, F7, Shift+F8 | F8, F7, Shift+F8 | panels |
@@ -316,6 +322,15 @@ Rules for all of it:
   stays where it is.
 - An error that the program does not handle pauses it too. Known limits: a program cannot ask for input yet, it only hears that there is none.
   In Rust, a panic that the program catches pauses it as well, and in JavaScript an error in a promise that the program handles only later.
+- One test of pytest can be debugged. It stops at the breakpoints, also in fixtures and in `conftest.py`, and the panel Debug opens and works as for a program. At the end the test
+  has its sign, as after a run without the debugger. After Stop it has none, and what it has started ends with it. All files must be saved first, because breakpoints
+  would be at other lines otherwise. If the user types something while they are being saved, nothing starts.
+  If the name at the caret stands for several tests, such as the cases of one or a class, none starts. The panel Tests lists them, with the first failed one chosen, and the user debugs one from there.
+  If superedit does not know all of them yet, or their file has changed, the first press only finds them. The list says "not run" then, the title says for example "Choose one of 3 to debug", and the one that failed before is chosen.
+  A failed assertion, or another error that fails the test, pauses it in its line. An error that the test expects does not, nor one while pytest reads the files: that is only shown as the result.
+  Under the debugger, pytest-xdist and pytest-forked start no other processes, pytest-cov measures nothing, and pytest-timeout and pytest's own `faulthandler_timeout`, `--pdb` and `--trace` do not count, whatever the project's settings say.
+  Known limits: with a debugpy older than 1.8.22, a failed assertion does not pause the test. With pytest-rerunfailures, it pauses in each attempt. pytest keeps what a test prints until the end, and only shows it if the test fails, unless the project
+  has `-s` in its `addopts`. Among the variables are some of pytest's own, such as `@py_assert1`. What a test that ends by itself leaves running goes on, as with a program.
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
@@ -328,8 +343,8 @@ Rules for all of it:
   When rust-analyzer requests features, the command selects that package and enables those features. Otherwise it keeps `--workspace`. Tests with the same names in other packages can run too. Only the chosen target counts,
   but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,
-  and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. What a
-  project names in `addopts` runs too, also another file. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
+  and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. For a part
+  of the tests, files and folders that a project names in its `addopts` or adds in its `conftest.py` do not count, but its options do. With `-m "not slow"`, a slow test does not run, and the panel says that no tests ran. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
   tests of the folder `tests` instead of those in `tests[one]`. So superedit does not start pytest for a part with such a path, nor for all tests if the path of the open folder has one, and says why.
   That is so even if the project names its `testpaths`. If a class is defined twice in a file and its first test comes from a class above it there, both definitions show the result.
   For Node, `test`, `it`, `describe` and `suite` count, also with `.only`, `.skip` and `.todo`, if `node:test` is within the first 10,000 characters of the file. The tests of

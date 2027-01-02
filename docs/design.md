@@ -181,6 +181,7 @@ impl Stamp { pub fn of_file(place: &RealPlace, bytes: &[u8]) -> Self; } // behin
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
 pub enum ToBackend {
     Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request },
+    Cancel { id: u64 },                                          // nobody waits any more for this answer of a language server
     Terminal { id: u64, action: TerminalAction },                // id: the number of the StartTerminal
 }
 pub enum TerminalAction { Registered, Input(Vec<u8>), Answer(Vec<u8>), Resize(TerminalSize), Parsed { through: u64 }, Stop }
@@ -202,10 +203,11 @@ pub enum Request {
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     StopGit,                                                     // goes past the worker for Git, which is busy with a commit or a switch
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
+    RestartTool { name: String },                                // a language server, also one that has ended too often
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { tab: u32, spaces: bool } }
+pub enum LanguageAsk { Complete, Definition, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not

@@ -6,8 +6,9 @@
 mod reader;
 
 use lsp::address;
-use protocol::TestNews;
+use protocol::{Failure, TestNews};
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufReader};
 use std::path::PathBuf;
@@ -24,6 +25,8 @@ const LOADER: &str = r#"import os
 with open(os.path.join(os.path.dirname(__file__), "plugin"), encoding="utf-8") as plugin:
     exec(compile(plugin.read(), "<superedit>", "exec"))
 "#;
+
+pub const LOAD_PLUGIN: [&str; 2] = ["-p", "superedit_pytest"];
 
 /// The plugin writes shorter ones. If there is a longer one, somebody else has written into the file.
 const LONGEST_LINE: usize = 1 << 20;
@@ -48,7 +51,14 @@ impl Drop for PrivateFolder {
 }
 
 impl TestReport {
-    pub fn new(command: &mut Command, node_reporter: Option<&str>) -> io::Result<Self> {
+    /// For pytest, or for this command of Node, which also keeps its usual reporter.
+    pub fn new(node: Option<(&mut Command, &str)>) -> Result<Self, Failure> {
+        Self::in_private_folder(node).map_err(|error| {
+            Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))
+        })
+    }
+
+    fn in_private_folder(node: Option<(&mut Command, &str)>) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
         // Two of the same process can ask within one tick of the clock.
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -61,7 +71,7 @@ impl TestReport {
         builder.create(&folder)?; // It fails if somebody else has made one with this name.
         let folder = PrivateFolder(folder);
         let mut files = folder.0.clone();
-        if let Some(usual) = node_reporter {
+        if let Some((command, usual)) = node {
             // Without process isolation Node would count the reporter in the project's coverage.
             files.push("node_modules");
             fs::create_dir(&files)?;
@@ -88,15 +98,15 @@ impl TestReport {
         Ok(Self { reader, folder })
     }
 
-    /// Lets this command, which must be pytest, load the plugin.
-    pub fn load_plugin(&self, command: &mut Command) {
+    /// Where Python finds the plugin. Pytest also has to be told [`LOAD_PLUGIN`].
+    pub fn python_path(&self) -> (&'static str, OsString) {
         let mut places = self.folder.0.clone().into_os_string();
         // An empty one counts as none, but an empty place in it is the folder where Python starts.
         if let Some(others) = env::var_os("PYTHONPATH").filter(|others| !others.is_empty()) {
             places.push(if cfg!(windows) { ";" } else { ":" });
             places.push(others);
         }
-        command.args(["-p", "superedit_pytest"]).env("PYTHONPATH", places);
+        ("PYTHONPATH", places)
     }
 
     /// Some of what was written since the last time. It is empty if there is nothing more yet.

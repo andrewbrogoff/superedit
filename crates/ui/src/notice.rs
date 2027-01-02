@@ -12,6 +12,7 @@ use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
 use crate::title_bar;
+use crate::tools::start_again_button;
 use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
     App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, Global, PromptButton, PromptResponse,
@@ -108,6 +109,16 @@ impl Workspace {
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.undo_rename(window, cx)));
             let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
             add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
+        }
+        for (id, tool, work) in self.slow_questions(cx) {
+            let cancel = button(("cancel", id), "Cancel", cx).on_click(cx.listener(move |workspace, _, _, cx| {
+                workspace.forget_question(id);
+                cx.notify();
+            }));
+            let text = format!("{tool} is still {work}");
+            // There can be several, and a screen reader says only the button.
+            let cancel = cancel.aria_label(format!("Cancel: {text}"));
+            add(text, vec![cancel, start_again_button(tool, Some(id), cx)]);
         }
         if self.store.is_some() && self.trusted != Some(true) {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
