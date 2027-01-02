@@ -55,7 +55,7 @@ use gpui::{
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
 use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
-use text::{Buffer, Point};
+use text::{Buffer, Match, Point, Twins};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
@@ -177,9 +177,11 @@ pub struct Workspace {
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Goal {
     Point(Point),
+    /// A line of the Search panel, wherever it is by now.
+    Found(Match, Twins),
     Offset(usize),
     /// As the status bar shows it: both count from one, and a column is a character.
     Shown {
@@ -482,7 +484,7 @@ impl Workspace {
             return self.tell(self.wait_for_move(), cx);
         }
         self.place.stop_waiting_for(&path);
-        self.wanted = Some((path.clone(), place));
+        self.wanted = Some((path.clone(), place.clone()));
         let Some(index) = self.position(&path, cx) else {
             return self.read_for_tab(path, cx);
         };
@@ -490,6 +492,7 @@ impl Workspace {
         self.activate(index, window, cx);
         if let Some(place) = place {
             self.editors[index].update(cx, |editor, cx| editor.go_to_place(place, cx));
+            self.step_arrived(cx);
         }
     }
 

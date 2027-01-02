@@ -5,10 +5,10 @@
 //!
 //! None of this is quick enough for the interface to wait for: a large text can hold millions of matches.
 
-use crate::{Edit, Point};
+use crate::{Buffer, Edit, Point};
 use regex::{Captures, Error, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 /// More matches than this are replaced several at a time, or so many edits would take gigabytes and many seconds.
 const MOST_EDITS: usize = 10_000;
@@ -66,6 +66,55 @@ impl Match {
             cut: units(&line[..from]),
         }
     }
+
+    /// Where the match is in a text that may be another one by now: at its old column, in the line that is the same as this one was. If
+    /// the `twins` do not tell which of several lines that is, it is the nearest to the old number, and of two as near the upper one.
+    pub fn place_in(&self, buffer: &Buffer, twins: Twins) -> Option<usize> {
+        let goes_on = self.text.chars().nth(MOST_SHOWN - 1).is_some();
+        let is_same = |line: &str| {
+            let mut passed = 0;
+            let first = line.find(|character: char| {
+                let is_first = passed == self.cut;
+                passed += character.len_utf16() as u32;
+                is_first
+            });
+            let shown = first.map_or("", |first| line[first..].trim_end_matches(['\r', '\n']));
+            shown == self.text || goes_on && shown.starts_with(&self.text)
+        };
+        let same = buffer.text.lines().zip(0..).filter(|(line, _)| {
+            line.len_bytes() >= self.text.len() && is_same(&Cow::from(*line)) // The length comes first, because it is quick.
+        });
+        let same: Vec<u32> = same.map(|(_, number)| number).collect();
+        let Twins { above, below, went_above, went_below, are_all } = twins;
+        // The end of a line can be like the end of others, in which the match is there and not further left.
+        let are_all = are_all && self.cut == 0;
+        let from_below = same.len().saturating_sub(below + 1);
+        let can_be = match (went_above, went_below) {
+            _ if !are_all && (same.len() > above + 1 + below || same.contains(&self.start.line)) => 0..same.len(),
+            (true, false) => from_below..from_below + 1,
+            (false, true) => above..above + 1,
+            _ => above.min(from_below)..above.max(from_below) + 1,
+        };
+        let nearest = |lines: &[u32]| lines.iter().copied().min_by_key(|line| line.abs_diff(self.start.line));
+        let line = same.get(can_be).and_then(nearest).or_else(|| nearest(&same))?;
+        buffer.offset(Point { line, utf16: self.start.utf16 })
+    }
+}
+
+/// The lines in the list that have the same words as a [`Match`] and are in the same file. They tell which of several lines it is, even
+/// if the user has added or deleted some of them on the way through the list.
+#[derive(Clone, Copy, Debug)]
+pub struct Twins {
+    /// How many are above it.
+    pub above: usize,
+    /// How many are below it.
+    pub below: usize,
+    /// Whether the user has been to one of those above. Where they have not been, all is as it was, so it is counted from there.
+    pub went_above: bool,
+    /// The same for those below.
+    pub went_below: bool,
+    /// Whether the list had each line with these words. Otherwise the text can have others, and then counting does not help.
+    pub are_all: bool,
 }
 
 /// A [`Query`] that is ready to be used.

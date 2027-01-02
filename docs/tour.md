@@ -509,8 +509,10 @@ A rename that is still open comes first: until then the question waits in `postp
 6. `lines_were_found` drops lines of an older request, and the others wait their turn. For a file without lines, `search_unsaved` searches the text that was taken,
    on another thread, with `Pattern::lines` of [`text`](../crates/text/src/search.rs) and for as many lines as the list still takes, once the rows of the search before are gone. `add_found` counts them against
    the same limits and adds the rows at the end of the list. `files_were_searched` takes the answer: which files were left out, how many folders were not read, and whether there were more lines.
-7. Enter on a row calls `open_found`, which calls `open_file` with the place of the match. `search_saw_edit` and `search_saw_change` note each file and folder that changes
+7. Enter on a row calls `open_found`, which calls `open_file` with the match. `search_saw_edit` and `search_saw_change` note each file and folder that changes
    from the moment when the search took its texts. If such a file has rows, or a file below such a folder, the head offers "Search again".
+8. Ctrl+Alt+Down, Ctrl+Alt+Up and the two buttons in the head call `step_found`, which chooses a row and goes there with `visit_chosen`, like `open_found`. Once the file is there, `go_to_place` has
+   `Match::place_in` of [`text`](../crates/text/src/search.rs) look for the line, and `Twins` tells which of several with the same words it is. `step_arrived` then gives a screen reader the words, and `found_news` is what the status bar shows.
 
 ## Renaming something
 
