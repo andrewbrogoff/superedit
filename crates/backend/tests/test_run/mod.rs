@@ -733,7 +733,7 @@ def test_exit(): sys.exit(3)
 "#;
 
 fn debugged_tests() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-debugged", &json!({}), None);
@@ -799,7 +799,7 @@ fn debugged_tests() {
 
 /// What the project's settings name besides, a time that is over and other cases never come between the user and the test.
 fn only_what_was_asked_for() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-only-one", &json!({}), None);
@@ -1041,7 +1041,7 @@ fn more_than_once() {
 /// The tests of the user must run as if we did not listen, also if the disk is full or somebody has removed our file.
 #[cfg(unix)]
 pub fn unwritable_reports() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-unwritable-report", &json!({}), None);

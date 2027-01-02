@@ -81,7 +81,8 @@ fn pass_on(
             ToUi::Response { id, result: Ok(response) } if *id == launch => {
                 *response = Response::TestsStarted { command: command.into() };
             }
-            ToUi::Event(Event::Output { text }) if first_words.is_empty() => first_words.clone_from(text),
+            // A line can come in parts.
+            ToUi::Event(Event::Output { text }) if first_words.len() < 8192 => first_words += text,
             ToUi::Event(Event::DebugEnded { .. }) => {
                 // Its folder goes as soon as it is read.
                 if let Some(mut report) = report.take() {
