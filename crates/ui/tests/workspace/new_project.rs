@@ -11,7 +11,7 @@ use crate::running::post;
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use futures::channel::mpsc::{self, Sender};
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+use gpui::{Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
 use protocol::{Event, Failure, NewEnvironment, Outbox, ProjectKind, Request, Response, ToBackend, ToUi};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -152,6 +152,17 @@ fn says(screen: &mut Screen, text: &str) {
     screen.wait_until_sees(&format!("new project news:{text}"), true);
 }
 
+/// The kinds that look chosen.
+fn marked(screen: &mut Screen) -> Vec<&'static str> {
+    let kinds = [("Empty", "button:Empty"), ("Python", "button:Python"), ("Rust", "button:Rust")];
+    let places = kinds.map(|(kind, button)| (kind, screen.cx.debug_bounds(button).unwrap()));
+    let (quads, scale) = screen.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let is_marked = |place: Bounds<Pixels>| {
+        quads.iter().any(|quad| quad.bounds == place.scale(scale) && !quad.background.is_transparent())
+    };
+    places.into_iter().filter(|(_, place)| is_marked(*place)).map(|(kind, _)| kind).collect()
+}
+
 #[test]
 fn a_project_is_made_with_the_keyboard_alone_and_opens_with_its_main_file_in_front() {
     let (fake, maker, mut screen, around, _) = home();
@@ -180,6 +191,7 @@ fn a_project_is_made_with_the_keyboard_alone_and_opens_with_its_main_file_in_fro
     assert_eq!(screen.pressed(), all);
     screen.press("tab tab tab tab tab").press_button().press_button();
     assert_eq!(screen.pressed(), all);
+    assert_eq!(marked(&mut screen), ["Python"]);
     screen.press("shift-tab shift-tab").type_text(" my shop ");
     let path = around.join("my shop");
     assert!(screen.sees(&format!("new project says:It will be in {}", path.display())));
@@ -675,7 +687,9 @@ fn the_line_in_the_list_opens_the_box_beside_the_open_folder() {
     let lines = ["chosen:Open folder…:", "choice:New project…:", "choice:Close project:"];
     let heights = lines.map(|line| screen.place(line).unwrap().y);
     assert!(heights.is_sorted(), "{heights:?}");
-    screen.press("down enter").type_text("new");
+    screen.press("down");
+    assert!(screen.sees("news:Makes a folder with the first files of a project, and opens it."));
+    screen.press("enter").type_text("new");
     let path: &Path = &old.with_file_name("new");
     assert!(screen.sees(&format!("new project says:It will be in {}", path.display())) && !screen.sees("picker"));
     screen.press("escape");

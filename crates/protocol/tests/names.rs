@@ -116,3 +116,11 @@ fn installed_packages_are_known_by_the_names_of_their_folders() {
     assert!(["node_modules/a.js", "web/Node_Modules/b/c.js", "bower_components"].into_iter().all(is_in_package));
     assert!(!["a.js", "web/my_node_modules/a.js", "node_modules.js"].into_iter().any(is_in_package));
 }
+
+/// The window opens it, and only the name says whether the editor knows its language.
+#[test]
+fn a_new_project_begins_with_a_file_in_its_own_language() {
+    use protocol::ProjectKind::{Empty, JavaScript, Python, Rust};
+    let files = [Empty, Python, JavaScript, Rust].map(protocol::ProjectKind::main_file);
+    assert_eq!(files, [None, Some("main.py"), Some("main.js"), Some("src/main.rs")]);
+}
