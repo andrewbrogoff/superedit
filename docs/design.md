@@ -18,7 +18,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
 Out: findings (phase 3, so that crate is not created), terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML,
-settings screen, soft wrap, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
+settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
@@ -26,8 +26,7 @@ Of a larger file, only the first 8 MiB are shown, and they cannot be changed or 
 To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
 Of a long line, only the part in view is laid out. Widths of letters and words before it tell where it starts. Each editor reuses
 up to 4,096 measured widths. Asking the text system for the places of 8 million letters would take seconds on each key.
-In the commit message, whose lines are wrapped, and in a diff, a line is drawn
-up to 10,000 characters and then marked as cut off.
+In a diff, a line is drawn up to 10,000 characters and then marked as cut off.
 A line of Hebrew or Arabic without a Latin letter, such as JSON, that is longer than 4,096 bytes shows its pieces from left to right, and only the
 words in each from right to left.
 
