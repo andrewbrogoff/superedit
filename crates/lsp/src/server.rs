@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A language server that superedit knows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub(crate) struct Loading {
     pub times: u64,
     /// What went wrong, in the server's words.
     pub trouble: Option<String>,
+    /// When rust-analyzer last let rustc look at the saved files.
+    pub rustc_began: Option<SystemTime>,
     /// Whether Zig crashed since ZLS began to load.
     crashed: bool,
     crashes: u32,
@@ -193,6 +196,12 @@ impl Loading {
                 self.times += u64::from(status.quiescent && self.finished != Some(true));
                 self.finished = Some(status.quiescent);
                 self.trouble = (status.health != "ok").then(|| status.message.unwrap_or_default());
+            }
+            (Server::RustAnalyzer, "$/progress") => {
+                let is_rustc = params["token"].as_str().is_some_and(|task| task.starts_with("rust-analyzer/flycheck/"));
+                if is_rustc && params["value"]["kind"] == "begin" {
+                    self.rustc_began = Some(SystemTime::now());
+                }
             }
             (Server::Clangd | Server::Zls, "$/progress") => {
                 let progress = Progress::deserialize(params)?.value;

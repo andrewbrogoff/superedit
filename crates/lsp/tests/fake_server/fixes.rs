@@ -2,8 +2,10 @@
 
 use crate::fake::{Fake, edit, range};
 use crate::folder::Folder;
-use protocol::{Base, Failure, FixKind, LanguageAsk, Response, ToUi};
+use protocol::{Base, Failure, FixKind, LanguageAsk, Place, Response, ToUi};
 use serde_json::{Value, json};
+use std::time::Duration;
+use text::Point;
 
 const ACTION: &str = "textDocument/codeAction";
 
@@ -13,6 +15,7 @@ struct Open {
     fake: Fake,
     name: &'static str,
     last: u64,
+    version: u64,
 }
 
 impl Open {
@@ -28,7 +31,7 @@ impl Open {
         } else {
             fake.notify(PUBLISH, json!({ "uri": folder.address(name), "version": 1, "diagnostics": problems }));
         }
-        Self { folder, fake, name, last: 0 }
+        Self { folder, fake, name, last: 0, version: 1 }
     }
 
     /// Asks at a place, and returns the question that the server gets.
@@ -39,7 +42,9 @@ impl Open {
 
     fn send_question(&mut self, place: (u32, u32)) {
         self.last += 1;
-        self.fake.ask(self.last, &self.folder.path(self.name), place, LanguageAsk::Fixes { server: String::new() });
+        let point = Point { line: place.0, utf16: place.1 };
+        let at = Place { path: self.folder.path(self.name), version: self.version, point };
+        self.fake.client().request(self.last, at, LanguageAsk::Fixes { server: String::new() });
     }
 
     fn answer(&mut self) -> Result<Response, Failure> {
@@ -58,6 +63,32 @@ impl Open {
         let question = self.ask(place);
         self.fake.reply(&question, actions);
         titles(self.answer())
+    }
+
+    /// Checks that the user hears that rustc must first see the text, if the server answers with this.
+    #[track_caller]
+    fn assert_too_early(&mut self, place: (u32, u32), actions: Value) {
+        let question = self.ask(place);
+        self.fake.reply(&question, actions);
+        let answer = self.answer();
+        assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("Save it")), "{answer:?}");
+    }
+
+    /// rust-analyzer starts rustc.
+    fn rustc_looks(&mut self) {
+        let params =
+            json!({ "token": "rust-analyzer/flycheck/0", "value": { "kind": "begin", "title": "cargo check" } });
+        self.fake.notify("$/progress", params);
+        // Once this is answered, superedit has heard of it.
+        let question = self.ask((0, 0));
+        self.fake.reply(&question, Value::Null);
+        let _ = self.answer();
+    }
+
+    /// rust-analyzer passes on a problem at the start of a line.
+    fn rustc_says(&mut self, version: Value, line: u32) {
+        let address = self.folder.address(self.name);
+        self.fake.notify(PUBLISH, json!({ "uri": address, "version": version, "diagnostics": [problem(line, 0, 3)] }));
     }
 
     /// An action with these edits in the document itself.
@@ -251,37 +282,66 @@ fn a_file_with_a_byte_order_mark_is_not_changed() {
 /// rust-analyzer passes on what rustc said about the saved text, without a version. It can say so late, when another text has been saved.
 #[test]
 fn a_fix_of_rustc_is_offered_only_while_its_text_is_on_the_screen() {
-    for (on_disk, version, others_too, is_offered) in [
+    for (on_disk, version, others_too, has_seen) in [
         ("one", Value::Null, false, true),
         ("one", json!(1), false, true),
         ("one", json!(0), false, false),
         ("one!", json!(1), false, false),
-        ("one", json!(1), true, false),
+        ("one", json!(1), true, true),
         ("one!", json!(1), true, false),
     ] {
         let mut rust = Open::with("rust-analyzer", "a.rs", &[("a.rs", "one"), ("b.rs", "one")], json!([]));
         rust.folder.write("a.rs", on_disk);
-        let address = rust.folder.address("a.rs");
-        rust.fake.notify(PUBLISH, json!({ "uri": address, "version": version, "diagnostics": [problem(0, 0, 3)] }));
+        rust.rustc_looks();
+        rust.rustc_says(version.clone(), 0);
         let mut of_rustc = rust.action("rustc", json!([edit(0, 0, 3)]));
         if others_too {
             of_rustc["edit"]["changes"][rust.folder.address("b.rs")] = json!([edit(0, 0, 3)]);
         }
-        let document = json!({ "uri": address, "version": 1 });
+        let document = json!({ "uri": rust.folder.address("a.rs"), "version": 1 });
         let own = action("own", json!({ "documentChanges": [{ "textDocument": document, "edits": [edit(0, 0, 3)] }] }));
+        let is_offered = has_seen && !others_too;
         let expected = if is_offered { &["rustc", "own"][..] } else { &["own"] };
         assert_eq!(rust.offers((0, 0), json!([of_rustc, own])), expected, "{on_disk} {version} {others_too}");
 
         // If that was all, the user hears what helps. Saving does not help if rustc's fix changes other files too.
-        let question = rust.ask((0, 0));
-        rust.fake.reply(&question, json!([of_rustc]));
-        match rust.answer() {
-            Err(Failure::Failed(reason)) => {
-                assert!(!is_offered && !others_too && reason.contains("Save it"), "{reason}")
-            }
-            answer => assert_eq!(titles(answer).len(), usize::from(is_offered), "{on_disk} {version} {others_too}"),
+        if has_seen {
+            assert_eq!(rust.offers((0, 0), json!([of_rustc])).len(), usize::from(is_offered), "{version} {others_too}");
+        } else {
+            rust.assert_too_early((0, 0), json!([of_rustc]));
         }
     }
+}
+
+/// What rustc found in one text can arrive after another one was saved, and rust-analyzer then says that it is about the new one.
+#[test]
+fn a_fix_of_rustc_from_before_a_save_is_not_offered() {
+    let mut rust = Open::with("rust-analyzer", "a.rs", &[("a.rs", "one")], json!([]));
+    let of_rustc = json!([rust.action("rustc", json!([edit(0, 0, 3)]))]);
+    rust.rustc_looks();
+    std::thread::sleep(Duration::from_millis(50)); // Some disks count time in steps.
+    rust.folder.write("a.rs", "one");
+    rust.rustc_says(json!(1), 0);
+    rust.assert_too_early((0, 0), of_rustc.clone());
+    std::thread::sleep(Duration::from_millis(50));
+    rust.rustc_looks();
+    rust.rustc_says(json!(1), 0);
+    assert_eq!(rust.offers((0, 0), of_rustc), ["rustc"]);
+}
+
+/// rust-analyzer then knows of no problem at the caret, because it does not follow the text as the window does.
+#[test]
+fn a_problem_of_rustc_that_moved_is_not_called_hopeless() {
+    let mut rust = Open::with("rust-analyzer", "a.rs", &[("a.rs", "one\ntwo")], json!([]));
+    rust.rustc_looks();
+    rust.rustc_says(json!(1), 1);
+    rust.fake.sync(&rust.folder.path("a.rs"), 2, "// why\none\ntwo");
+    rust.fake.expect("textDocument/didChange");
+    let question = rust.fake.expect("textDocument/diagnostic");
+    rust.fake.reply(&question, json!({ "kind": "full", "items": [] }));
+    rust.version = 2;
+    rust.assert_too_early((2, 1), json!([]));
+    assert_eq!(rust.offers((1, 1), json!([])), [""; 0]);
 }
 
 /// TypeScript calls it a fix too. But it does not say which problem it solves, because it is about the whole file.

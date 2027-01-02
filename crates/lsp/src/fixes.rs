@@ -111,20 +111,14 @@ pub(crate) fn keep_those_for_a_problem(answer: &mut Value) {
 }
 
 /// Leaves out of rust-analyzer's answer the fixes of rustc that may not fit. They have no version, and are about the text that was saved
-/// when rustc looked at it. `saved` is that text, if it is known. Returns whether some may come back once rustc has seen this text.
-pub(crate) fn keep_those_that_fit(address: &str, text: &str, saved: Option<&str>, answer: &mut Value) -> bool {
-    let Some(actions) = answer.as_array_mut() else { return false };
-    let mut is_too_early = false;
+/// when rustc looked at it. So rustc must have seen this text, and no other file may change.
+pub(crate) fn keep_those_that_fit(address: &str, has_seen: bool, answer: &mut Value) {
+    let Some(actions) = answer.as_array_mut() else { return };
+    let is_ours =
+        |file: &String| to_path(file, HERE).and_then(|path| from_path(&path, HERE)).as_deref() == Some(address);
     actions.retain(|action| {
-        let Some(files) = action["edit"]["changes"].as_object() else { return true };
-        let is_ours =
-            |file: &String| to_path(file, HERE).and_then(|path| from_path(&path, HERE)).as_deref() == Some(address);
-        let fits = saved == Some(text);
-        let is_ours = files.keys().all(is_ours);
-        is_too_early |= is_ours && !fits;
-        is_ours && fits
+        action["edit"]["changes"].as_object().is_none_or(|files| has_seen && files.keys().all(is_ours))
     });
-    is_too_early
 }
 
 /// A part of a line.

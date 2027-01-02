@@ -23,7 +23,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a server may take to stop by itself.
 const PATIENCE_AT_END: Duration = Duration::from_secs(2);
@@ -139,7 +139,7 @@ struct Problems {
     sent: Vec<Diagnostic>,
     /// The saved text at the time when `sent` came, if that is what those are about.
     saved_text: Option<String>,
-    /// Whether the server knew the newest text when it sent them. Otherwise another text can have been saved since rustc looked.
+    /// Whether rustc has seen `saved_text`, and the server knew the newest text when it sent them. Otherwise rustc saw an older one.
     is_in_time: bool,
     asked: Vec<Diagnostic>,
     unchecked_types: Option<UncheckedTypes>,
@@ -603,7 +603,10 @@ impl Session {
                 let is_about_saved_text = !self.agent && self.reports_when_asked && !found.is_empty();
                 let saved_text = is_about_saved_text.then(|| saved_text(&address)).flatten();
                 let newest = self.documents.get(&address).map(|document| document.number);
-                let is_in_time = published.version.is_none() || published.version == newest;
+                let knows_newest = published.version.is_none() || published.version == newest;
+                // What rustc found before a save can arrive after it, and then names the text that was saved.
+                let is_in_time =
+                    knows_newest && self.loading.rustc_began.is_some_and(|began| is_older(&address, began));
                 self.change_problems(&address, |problems| {
                     (problems.sent, problems.saved_text, problems.is_in_time) = (found, saved_text, is_in_time);
                 });
@@ -874,7 +877,7 @@ impl Session {
     }
 
     /// Leaves out of a list of fixes what is not for the caret or not for this text. Each server needs something else. Returns whether rustc
-    /// may know some once it has seen this text.
+    /// found a problem here, but in an older text.
     fn keep_right_fixes(&self, question: &Question, answer: &mut Value) -> bool {
         let Some(document) = self.documents.get(&question.address) else { return false };
         match self.server {
@@ -884,9 +887,14 @@ impl Session {
             }
             Server::TypeScript => fixes::keep_those_for_a_problem(answer),
             Server::RustAnalyzer => {
-                let problems = self.problems.get(&question.address).filter(|problems| problems.is_in_time);
+                let problems = self.problems.get(&question.address);
                 let saved = problems.and_then(|problems| problems.saved_text.as_deref());
-                return fixes::keep_those_that_fit(&question.address, &document.text, saved, answer);
+                let has_seen = problems.is_some_and(|problems| problems.is_in_time) && saved == Some(&document.text);
+                fixes::keep_those_that_fit(&question.address, has_seen, answer);
+                let found = problems.map(|problems| problems.sent.clone()).unwrap_or_default();
+                let found = change::follow(found, saved.unwrap_or(&document.text), &document.text);
+                let is_here = |problem: &Diagnostic| (problem.start..=problem.end).contains(&question.at.point);
+                return !has_seen && found.iter().any(is_here);
             }
             Server::Ty | Server::Ruff | Server::Clangd => {}
         }
@@ -1375,6 +1383,12 @@ fn read_file(path: &str) -> Result<Source, Failure> {
 /// The text of a file as it is on the disk, if it can be read.
 fn saved_text(address: &str) -> Option<String> {
     Some(read_file(&address::to_path(address, HERE)?).ok()?.text)
+}
+
+/// Whether a file was last written before this moment.
+fn is_older(address: &str, moment: SystemTime) -> bool {
+    let written = address::to_path(address, HERE).and_then(|path| fs::metadata(path).ok()?.modified().ok());
+    written.is_some_and(|written| written < moment)
 }
 
 /// A path as it is, and with links followed. An answer may name a link to a file that changed, and a link can itself change.

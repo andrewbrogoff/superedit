@@ -1108,6 +1108,35 @@ fn fix(server: &str, files: &[(&str, &str)], problem: &str, word: &str, title: &
     assert_eq!(apply(text, &file.edits), fixed, "{server}: {best:?}");
 }
 
+/// rustc knows only the saved text, so a fix of it waits for the next save.
+#[test]
+fn a_fix_of_rustc_comes_back_with_the_next_save() {
+    let wrong = "pub fn f() -> u8 {\n    let mut a = 1;\n    a\n}\n";
+    let mut editor = Editor::start(RUST.command, &[RUST.project[0], ("src/lib.rs", wrong)]);
+    editor.open(&["src/lib.rs"]);
+    let wait = |editor: &mut Editor, text: &str| {
+        let end = Instant::now() + LIMIT;
+        loop {
+            let answer = editor.ask("src/lib.rs", "mut", LanguageAsk::Fixes { server: String::new() });
+            if let Ok(Response::Fixes(fixes)) = &answer
+                && let Some(fix) = fixes.iter().find(|fix| fix.title.contains("remove this `mut`"))
+            {
+                return assert_eq!(apply(text, &fix.files[0].edits), text.replace("mut ", ""));
+            }
+            assert!(Instant::now() < end, "{answer:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait(&mut editor, wrong);
+    let moved = format!("// Why.\n{wrong}");
+    editor.type_text("src/lib.rs", &moved);
+    let answer = editor.ask("src/lib.rs", "mut", LanguageAsk::Fixes { server: String::new() });
+    assert!(!format!("{answer:?}").contains("remove this `mut`"), "{answer:?}");
+    editor.folder.write("src/lib.rs", &moved);
+    editor.client().saved(&editor.folder.path("src/lib.rs"));
+    wait(&mut editor, &moved);
+}
+
 /// None of them needs a second question for the edits.
 #[test]
 fn every_server_offers_a_fix_with_its_edits() {
