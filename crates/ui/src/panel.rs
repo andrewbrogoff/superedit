@@ -141,8 +141,8 @@ impl Workspace {
         } else {
             ("History", self.render_history(cx))
         };
-        let (fetch, distance) = match self.changes.is_shown {
-            true => (self.render_fetch(cx), self.render_distance(cx)),
+        let (remote, distance) = match self.changes.is_shown {
+            true => (self.render_remote_buttons(cx), self.render_distance(cx)),
             false => (None, None),
         };
         let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title);
@@ -180,7 +180,7 @@ impl Workspace {
             .flex_col()
             .border_r_1()
             .border_color(rgb(theme.border))
-            .child(head.child(title).children(new_file).children(fetch))
+            .child(head.child(title).children(new_file).children(remote))
             .children(distance)
             .child(content)
             .children(commit)

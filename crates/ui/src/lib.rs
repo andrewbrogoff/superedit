@@ -55,6 +55,7 @@ mod place;
 mod popup;
 mod printout;
 mod problems;
+mod push;
 mod remote;
 mod rename;
 pub mod running;

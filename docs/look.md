@@ -13,7 +13,7 @@ From top to bottom:
   and the last one behind what fits. A branch that another folder has checked out says where, and cannot be taken. Taking a remote one makes the local branch that follows it.
   If Git refuses, a panel at the bottom shows its reason and the files, and nothing is put away or overwritten. If text is not saved, the window asks before it switches: the text stays
   in its tab, and saving it over a file that is another one by now asks as always. What is saved, made, renamed or deleted during a switch waits until it is over. A switch that takes more than a second has a line with "Stop".
-  Branches are not deleted, renamed or merged here. Fetch is in the panel Changes, and nothing is pulled or pushed.
+  Branches are not deleted, renamed or merged here. Fetch, Pull and Push are in the panel Changes.
   Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
   "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
   found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
@@ -57,10 +57,14 @@ From top to bottom:
   `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped,
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
-  Beside the title is Fetch. The line below says how far the branch is from the remote one that it follows, as of the last fetch: "2 ahead, 3 behind origin/main",
-  "Not fetched: origin/main", or "No remote branch". Nothing is fetched without a press, and that runs beside everything else, also beside a commit or a switch.
+  Beside the title are Fetch, Pull and Push. The line below says how far the branch is from the remote one that it follows, as of the last fetch: "2 ahead, 3 behind origin/main",
+  "Not fetched: origin/main", or "No remote branch". Nothing is fetched, pulled or pushed without a press. All three run beside everything else, also beside a commit or a switch.
   The status bar says what runs and for how long, and after a second there is a line with "Stop".
-  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do.
+  Pull fetches and then goes on to the new commits. It never merges: if both sides have commits, nothing changes, and the window gives the numbers and says that this needs a terminal
+  or an agent for now. If a file would be lost, Git refuses and names it. Only while Git writes files does a save wait.
+  Push sends the branch to the one that it follows, and never by force. If it follows none, or one with another name, the window asks once, with the name of the remote and the branch.
+  Tags stay here. If Git is set up to push something else than the branch, it points to the terminal. If the remote has commits that are not here, it says to pull first. What the server prints, such as the address for a pull request, is shown.
+  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do. Only an SSH program of their own can still wait, because nobody knows its options.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
   A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
@@ -287,6 +291,7 @@ Rules for all of it:
 | Documentation at the caret, and what is wrong there | Ctrl+Q | F1 | documentation |
 | Switch to another branch, or make one | Ctrl+Shift+\` | Ctrl+Shift+\` | branches |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
+| Pull, push | Ctrl+T, Ctrl+Shift+K | Cmd+T, Cmd+Shift+K | remote |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the chosen file, group or change | Space | Space | panels |
 | Show what has changed in the chosen file | Enter | Enter | panels |

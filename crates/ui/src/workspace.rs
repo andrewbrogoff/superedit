@@ -1191,16 +1191,23 @@ impl Workspace {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
         // A fetch may be lost: it can be done again.
-        let (question, may_be) = match self.git.work.as_ref().map(|work| &work.job) {
+        let remote = self.git.remote.as_ref().filter(|work| !matches!(work.job, Job::Fetch));
+        let work = self.git.work.as_ref().or(remote);
+        let removes_clone = work.is_some() && self.is_cloning();
+        let (question, may_be) = match work.map(|work| &work.job) {
             Some(Job::Commit) => ("A commit is still running", "there may be no commit"),
-            Some(_) => ("Git is still switching to another branch", "only some files may be those of that branch"),
+            Some(Job::Switch(_)) => {
+                ("Git is still switching to another branch", "only some files may be those of that branch")
+            }
+            Some(Job::Push) => ("A push is still running", "the remote may not have your commits"),
+            Some(_) => ("A pull is still running", "only some files may be the new ones"),
             None if self.is_cloning() => ("A repository is still being cloned", "what was downloaded is removed"),
             None => return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx),
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
         self.stop_closing();
         let mut detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
-        if self.git.work.is_some() && self.is_cloning() {
+        if removes_clone {
             detail += " The repository that is being cloned is removed too.";
         }
         let keep = format!("Keep the {what} open");
@@ -1275,10 +1282,13 @@ impl Workspace {
         }
     }
 
-    /// What is saved before the window closes waits for it, and it may hang. The user has just said that it can be stopped.
+    /// What is saved before the window closes waits for a switch or a pull, and it may hang. The user has just said that it can be stopped.
     fn stop_switch(&mut self, cx: &mut Context<Self>) {
         if matches!(self.git.work, Some(Work { job: Job::Switch(_), .. })) {
             self.stop_git(false, cx);
+        }
+        if matches!(self.git.remote, Some(Work { job: Job::Pull, .. })) {
+            self.stop_git(true, cx);
         }
     }
 

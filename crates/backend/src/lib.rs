@@ -9,7 +9,7 @@
 //! - one reads files and folders (`files.rs`);
 //! - one saves files (`save.rs`), makes and renames them (`names.rs`), and says which file is at a path, because each save makes it another
 //!   one. On Linux it also moves things to the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so
-//!   there each move has a thread of its own. All of that takes turns with a switch to another branch (`turns.rs`);
+//!   there each move has a thread of its own. All of that takes turns with a switch to another branch and with a pull (`turns.rs`);
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
@@ -139,12 +139,12 @@ struct Dispatcher {
     saves: Worker,
     rules: Worker,
     git: Worker,
-    /// For a fetch. Git itself allows both while it does something else in the same repository.
+    /// For a fetch or a push. Git itself allows both while it does something else in the same repository.
     network: Worker,
-    turns: turns::Turns,
+    turns: Arc<Mutex<turns::Turns>>,
     /// The last commit, switch of the branch, new project or clone.
     last_change: Stoppable,
-    /// The last fetch.
+    /// The last fetch, pull or push.
     last_remote: Stoppable,
     environments: Worker,
     chosen: environment::Chosen,
@@ -186,7 +186,7 @@ impl Dispatcher {
             rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             network: Worker::start(send.clone()),
-            turns: turns::Turns::default(),
+            turns: Arc::default(),
             last_change: Stoppable::default(),
             last_remote: Stoppable::default(),
             environments: Worker::start(send.clone()),
@@ -248,8 +248,7 @@ impl Dispatcher {
                 // Reading does not wait for a switch, so what writes must be on another thread.
                 let (worker, turn) = match body {
                     Request::CheckMove { .. } => (&self.files, None),
-                    Request::Identity { .. } => (&self.saves, None),
-                    _ => (&self.saves, Some(self.turns.for_write())),
+                    _ => (&self.saves, Some(self.turn_to_write())),
                 };
                 // The system trash can wait for the desktop. It must not hold up other saves.
                 #[cfg(any(windows, target_os = "macos"))]
@@ -273,7 +272,7 @@ impl Dispatcher {
             }
             Request::Save { snapshot, expected } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
-                let turn = self.turns.for_write();
+                let turn = self.turn_to_write();
                 self.saves.run(id, move || {
                     turn.wait(|| false);
                     let saved = save::save(&snapshot, expected)?;
@@ -325,7 +324,7 @@ impl Dispatcher {
         if self.folder.as_ref() != Some(&folder) {
             self.search = None;
         }
-        // Without trust, nothing may go on with a server.
+        // Without trust, no hook may go on, and nothing may go to a server.
         if self.folder.as_ref() != Some(&folder) || !trusted {
             self.last_remote.stop(&self.files);
         }
@@ -364,6 +363,10 @@ impl Dispatcher {
         move |event| drop(send.send(ToUi::Event(event)))
     }
 
+    fn turn_to_write(&self) -> turns::Turn {
+        self.turns.lock().expect(NEVER_POISONED).for_write()
+    }
+
     fn history_listener(&self) -> history::Listener {
         self.history.as_ref().map(Arc::downgrade).unwrap_or_default()
     }
@@ -377,7 +380,7 @@ impl Dispatcher {
         match body {
             Request::CheckJavaScript { file, path } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
-                let turn = self.turns.for_write();
+                let turn = self.turn_to_write();
                 self.saves.run(id, move || {
                     turn.wait(|| false);
                     // The user agreed to this place. A project file can have come or gone since.
@@ -438,7 +441,7 @@ impl Dispatcher {
             Request::History(request) => match &self.history {
                 Some(history) => {
                     let writes = matches!(request, HistoryRequest::PutBack { .. });
-                    let turn = writes.then(|| self.turns.for_write());
+                    let turn = writes.then(|| self.turn_to_write());
                     history.send(Work::Answer(id, request, turn)).expect(WORKER_CRASHED);
                 }
                 None => {
@@ -452,28 +455,31 @@ impl Dispatcher {
 
     fn git_request(&mut self, id: u64, folder: PathBuf, request: GitRequest) {
         let (said, tell) = (String::new(), self.teller());
+        let not_done =
+            Response::Remote { outcome: Outcome::NotDone { has_begun: false, was_stopped: true }, said: String::new() };
         let (worker, last, stopped) = match &request {
             GitRequest::Commit { .. } => {
-                let stopped = Response::CommitStopped { made: Some(false), said };
-                (&self.git, &mut self.last_change, Some((None, stopped)))
+                (&self.git, &mut self.last_change, Some(Response::CommitStopped { made: Some(false), said }))
             }
             GitRequest::Switch(_) => {
                 let stopped = Response::Switched { switched: false, has_begun: false, said };
-                (&self.git, &mut self.last_change, Some((Some(self.turns.for_switch()), stopped)))
+                (&self.git, &mut self.last_change, Some(stopped))
             }
-            GitRequest::Fetch => {
-                let stopped = Response::Remote { outcome: Outcome::NotDone { was_stopped: true }, said };
-                (&self.network, &mut self.last_remote, Some((None, stopped)))
+            GitRequest::FastForward { .. } => (&self.git, &mut self.last_remote, Some(not_done)),
+            GitRequest::Fetch { .. } | GitRequest::Push { .. } => {
+                (&self.network, &mut self.last_remote, Some(not_done))
             }
             _ => (&self.git, &mut self.last_change, None),
         };
-        let next = stopped.map(|(turn, stopped)| last.replace(Next { id, turn, stopped }));
-        let stop = Arc::clone(&last.stop);
+        let next = stopped.map(|stopped| last.replace(Next { id, stopped }));
+        let (stop, turns) = (Arc::clone(&last.stop), Arc::clone(&self.turns));
         worker.run_unless_answered(id, move || {
-            let mut turn = None;
             if let Some(next) = next {
-                turn = next.lock().expect(NEVER_POISONED).take()?.turn;
+                next.lock().expect(NEVER_POISONED).take()?;
             }
+            let writes_files = matches!(request, GitRequest::Switch(_) | GitRequest::FastForward { .. });
+            // Not before Git gets to it. It can be busy with a commit whose hook takes minutes, and no save waits for that.
+            let turn = writes_files.then(|| turns.lock().expect(NEVER_POISONED).for_switch());
             turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
             Some(git::run(&folder, request, &stop, &tell))
         });
@@ -504,8 +510,6 @@ struct Stoppable {
 /// What Git has not begun.
 struct Next {
     id: u64,
-    /// Only a switch has one.
-    turn: Option<turns::Turn>,
     /// The answer if it is stopped now.
     stopped: Response,
 }
@@ -519,7 +523,7 @@ impl Stoppable {
     /// Git may hang with something else, so that this does not even begin. Its answer must not wait for that. So another worker gives it.
     fn stop(&self, other: &Worker) {
         self.stop.store(true, Relaxed);
-        if let Some(Next { id, stopped, .. }) = self.next.lock().expect(NEVER_POISONED).take() {
+        if let Some(Next { id, stopped }) = self.next.lock().expect(NEVER_POISONED).take() {
             other.run(id, || Ok(stopped));
         }
     }
