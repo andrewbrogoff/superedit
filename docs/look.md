@@ -436,7 +436,7 @@ Rules for all of it:
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
   a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page, or in a block of Markdown, get the comments of its own
   language. If its start tag or its opening signs are chosen too, the whole block is a part of what is around it and gets those of HTML. If the chosen lines need different signs, nothing
-  happens either.
+  happens either. In Markdown, neither do lines of two blocks at once get comments, nor the closing signs of a block alone.
   TOML, YAML and shell scripts get `#`, Markdown gets the comment of HTML, and JSON gets `//`, which only some readers of JSON accept.
   Some files have no colours, but their comments are known to begin with `#`: `Makefile`, `Dockerfile` and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - The ending of a file's name says which language it is: `.json` and `.jsonc`, `.toml`, `.yaml` and `.yml`, `.md` and `.markdown`, and `.sh`, `.bash` and `.zsh` have
