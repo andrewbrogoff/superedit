@@ -432,7 +432,7 @@ fn closing_during_a_switch_stops_it_before_the_last_text_is_saved() {
     assert!(!screen.is_open() && fake.read("a").unwrap() == "mine a");
 }
 
-fn git(folder: &Path, arguments: &[&str]) {
+pub fn git(folder: &Path, arguments: &[&str]) {
     let mut git = Command::new("git");
     // Otherwise a hook that runs the tests could lead this to its own repository.
     for name in backend::GIT_OVERRIDES {

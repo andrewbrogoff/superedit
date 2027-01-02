@@ -48,6 +48,7 @@ mod random;
 mod read_only;
 mod real;
 mod recovery;
+mod remote;
 mod rename;
 mod running;
 mod saving;

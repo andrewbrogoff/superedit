@@ -1,6 +1,6 @@
 //! Git separates names with zero bytes so a file name can contain a tab, a newline or even what looks like a change.
 //! Local history reads the changes without needing a repository or touching any of those files.
-//! The list of branches is read here too, so that one fuzz target for each can feed them without a repository.
+//! The list of branches and the settings are read here too, so that one fuzz target for each can feed them without a repository.
 
 use std::collections::{HashMap, HashSet};
 
@@ -61,6 +61,27 @@ pub(crate) fn changes(listing: &[u8]) -> impl Iterator<Item = Change<'_>> {
             return Some(Change { at, time, name, old_mode, mode, before, after, status });
         }
     })
+}
+
+/// Git's settings, which `git config --null --list` prints: the files of the computer first, and those of the repository last.
+pub(crate) struct Settings<'a>(Vec<(&'a str, &'a str)>);
+
+impl<'a> Settings<'a> {
+    pub fn read(listing: &'a str) -> Self {
+        // A name cannot have a new line in it, and a value can. Without a value, the setting is switched on.
+        let setting = |entry: &'a str| entry.split_once('\n').unwrap_or((entry, "true"));
+        Self(listing.split_terminator('\0').map(setting).collect())
+    }
+
+    /// The last one counts. The section and the last part of the name must be in small letters.
+    fn get(&self, name: &str) -> Option<&'a str> {
+        self.0.iter().rfind(|(its_name, _)| *its_name == name).map(|(_, value)| *value)
+    }
+
+    /// The remote of the branch that this one follows, and the full name of that branch there. The remote is `.` if that is here.
+    pub fn followed(&self, branch: &str) -> Option<(&'a str, &'a str)> {
+        Some((self.get(&format!("branch.{branch}.remote"))?, self.get(&format!("branch.{branch}.merge"))?))
+    }
 }
 
 pub(crate) const LOCAL: &str = "refs/heads/";

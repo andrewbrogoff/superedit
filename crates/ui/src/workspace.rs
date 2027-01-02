@@ -22,7 +22,7 @@ use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::environments::Environments;
 use crate::find::Find;
 use crate::folders::{Next, Recent};
-use crate::git::Git;
+use crate::git::{Git, Job, Work};
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
@@ -1160,13 +1160,14 @@ impl Workspace {
     pub(crate) fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
+        // A fetch may be lost: it can be done again.
         let Some(work) = &self.git.work else {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
-        let (question, may_be) = match &work.branch {
-            None => ("A commit is still running", "there may be no commit"),
-            Some(_) => ("Git is still switching to another branch", "only some files may be those of that branch"),
+        let (question, may_be) = match &work.job {
+            Job::Commit => ("A commit is still running", "there may be no commit"),
+            _ => ("Git is still switching to another branch", "only some files may be those of that branch"),
         };
         self.stop_closing();
         let detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
@@ -1244,8 +1245,8 @@ impl Workspace {
 
     /// What is saved before the window closes waits for it, and it may hang. The user has just said that it can be stopped.
     fn stop_switch(&mut self, cx: &mut Context<Self>) {
-        if self.git.work.as_ref().is_some_and(|work| work.branch.is_some() && !work.is_stopping) {
-            self.stop_git(cx);
+        if matches!(self.git.work, Some(Work { job: Job::Switch(_), .. })) {
+            self.stop_git(false, cx);
         }
     }
 
