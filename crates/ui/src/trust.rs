@@ -94,7 +94,7 @@ impl Unwritten {
         waiting.iter().map(|(name, answer)| (name.clone(), answer.trusted)).collect()
     }
 
-    /// What the user said last about a folder, and whether they trust all working copies of its repository.
+    /// What the user said last about a folder, or else about its repository, and whether they trust all its working copies.
     fn about(&self, state_dir: &Path, folder: &str, repository: Option<&str>) -> io::Result<(Option<bool>, bool)> {
         let waiting = self.waiting(); // Before the disk, or one that is written just now would be missing in both.
         let mut answers: Answers = state_file::read(state_dir, FILE)?;
@@ -103,7 +103,8 @@ impl Unwritten {
         }
         waiting.iter().for_each(|(name, trusted)| set_answer(&mut answers, name, *trusted, IGNORES_CAPITALS));
         let about = |name| answer_about(&answers, name, IGNORES_CAPITALS);
-        Ok((about(folder), repository.and_then(about) == Some(true)))
+        let all = repository.and_then(about);
+        Ok((about(folder).or(all), all == Some(true)))
     }
 
     /// What is known about a folder at once. While a "no" for a whole repository waits, a yes on the disk may be too old, and only
@@ -125,11 +126,17 @@ impl Unwritten {
 
     /// The answer counts from now on, and the result says how it went on the disk. All names get it there at once. A "no" for a repository
     /// is also one for each working copy that the user trusts on its own, in whichever window they have said that.
-    fn write(&self, writer: &StateWriter, names: Vec<String>, answer: Answer) -> oneshot::Receiver<io::Result<()>> {
+    fn write(
+        &self,
+        writer: &StateWriter,
+        names: Vec<String>,
+        trusted: bool,
+        was_trusted: bool,
+    ) -> oneshot::Receiver<io::Result<()>> {
         let unwritten = self.0.clone();
         let mut waiting = unwritten.lock().expect(NEVER_POISONED);
-        let Answer { trusted, mut was_trusted } = answer;
-        was_trusted |= names.iter().filter_map(|name| waiting.get(name)).any(|before| before.was_trusted);
+        let was_trusted =
+            was_trusted || names.iter().any(|name| waiting.get(name).is_some_and(|last| last.was_trusted));
         let answer = Arc::new(Answer { trusted, was_trusted });
         waiting.extend(names.iter().map(|name| (name.clone(), answer.clone())));
         drop(waiting);
@@ -162,8 +169,8 @@ struct Looked {
 
 fn look_at(state_dir: &Path, folder: &str, unwritten: &Unwritten) -> Looked {
     let repository = repository_of(Path::new(folder));
-    let (own, trusts_all) = unwritten.about(state_dir, folder, repository.as_deref()).unwrap_or_default();
-    Looked { repository, trusts_all, is_trusted: own.unwrap_or(trusts_all) }
+    let (answer, trusts_all) = unwritten.about(state_dir, folder, repository.as_deref()).unwrap_or_default();
+    Looked { repository, trusts_all, is_trusted: answer == Some(true) }
 }
 
 /// Giving trust and taking it back.
@@ -260,8 +267,7 @@ impl Workspace {
             false => "Your answer will be asked for again, because it could not be kept",
         };
         let names = repository.into_iter().chain([self.tree.root.clone()]).collect();
-        let answer = Answer { trusted, was_trusted };
-        self.tell_if_lost(lost, self.unwritten_trust.write(&self.state_writer, names, answer), cx);
+        self.tell_if_lost(lost, self.unwritten_trust.write(&self.state_writer, names, trusted, was_trusted), cx);
     }
 
     /// Asks once what to trust no longer: the open folder, or with it all working copies of its repository if the user trusts those.
@@ -317,7 +323,7 @@ impl Workspace {
                 // Not on the thread that writes, which can wait for other windows. A file that cannot be read at the moment says nothing.
                 let answer =
                     cx.background_spawn(async move { unwritten.about(&state_dir, &folder, repository.as_deref()) });
-                let is_gone = answer.await.is_ok_and(|(own, trusts_all)| !own.unwrap_or(trusts_all));
+                let is_gone = answer.await.is_ok_and(|(answer, _)| answer != Some(true));
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
                     if is_gone && workspace.trusted == Some(true) && !workspace.has_left() {
                         workspace.trusted = Some(false);
@@ -339,11 +345,7 @@ impl Workspace {
         if self.keeping_no.is_some() {
             return false; // Otherwise someone who tries again and again would wait for ever.
         }
-        let written = self.unwritten_trust.write(
-            &self.state_writer,
-            taken_back.clone(),
-            Answer { trusted: false, was_trusted: true },
-        );
+        let written = self.unwritten_trust.write(&self.state_writer, taken_back.clone(), false, true);
         let late = cx.background_executor().timer(LAST_WRITES);
         self.keeping_no = Some(cx.spawn_in(window, async move |workspace, cx| {
             let problem = match select(written, late).await {

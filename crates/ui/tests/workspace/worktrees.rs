@@ -35,6 +35,12 @@ fn add(git_folder: &Path, folder: &Path) {
     fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{name}\n")).unwrap();
 }
 
+/// A Git folder of its own.
+fn make(git_folder: &Path) {
+    fs::create_dir_all(git_folder).unwrap();
+    fs::write(git_folder.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 /// A repository with two more working copies, all in one folder, what stands for all of them, and the folder for the answers.
 fn repository() -> ([PathBuf; 3], PathBuf, PathBuf) {
     let [main] = copies(["main"]);
@@ -84,8 +90,7 @@ fn only_what_the_repository_itself_names_is_trusted_with_it() {
     fs::create_dir(&evil).unwrap();
     let genuine = fs::read_to_string(first.join(".git")).unwrap();
     let module = git.join("modules").join("evil");
-    fs::create_dir_all(&module).unwrap();
-    fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    make(&module);
     fs::write(module.join("gitdir"), evil.join(".git").display().to_string()).unwrap();
     for claim in [
         genuine.clone(),
@@ -100,8 +105,7 @@ fn only_what_the_repository_itself_names_is_trusted_with_it() {
     }
     // Git would take the settings of the other repository for this one.
     fs::remove_file(evil.join(".git")).unwrap();
-    fs::create_dir(evil.join(".git")).unwrap();
-    fs::write(evil.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    make(&evil.join(".git"));
     fs::write(evil.join(".git/commondir"), git.display().to_string()).unwrap();
     assert_eq!(trusted(&evil), Some(false));
 
@@ -121,8 +125,7 @@ fn only_what_the_repository_itself_names_is_trusted_with_it() {
     assert_eq!(trusted(&moved), Some(false));
     fs::create_dir(&first).unwrap();
     assert_eq!(trusted(&first), Some(false), "another folder in the place of one that was removed");
-    fs::create_dir(first.join(".git")).unwrap();
-    fs::write(first.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    make(&first.join(".git"));
     assert_eq!(trusted(&first), Some(false), "and another repository there");
 
     fs::write(state.join(TRUSTED), "{\"").unwrap();
@@ -161,8 +164,7 @@ fn a_repository_without_files_of_its_own_has_working_copies_beside_it() {
     let moved = project.with_file_name("moved");
     add(&bare, &moved);
     fs::remove_file(moved.join(".git")).unwrap();
-    fs::create_dir(moved.join(".git")).unwrap();
-    fs::write(moved.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    make(&moved.join(".git"));
     say(&state, [(&all(&bare), true), (&project, true), (&moved, true)]);
     let (_fake, mut screen) = open(&state, &tree);
     stop(&mut screen, "button:All worktrees");
@@ -177,20 +179,13 @@ fn a_repository_without_files_of_its_own_has_working_copies_beside_it() {
 #[test]
 fn a_no_wins_whatever_the_capitals_are_where_they_mean_the_same_folder() {
     let mut answers = BTreeMap::new();
-    for (name, trusted) in [("C:\\x\\FIX", false), ("C:\\x\\fix", true)] {
-        set_answer(&mut answers, name, trusted, false);
-    }
-    let about = |answers: &_, ignores| {
-        ["C:\\x\\FIX", "C:\\x\\fix", "C:\\x\\Fix"].map(|name| answer_about(answers, name, ignores))
-    };
+    set_answer(&mut answers, "FIX", false, false);
+    set_answer(&mut answers, "fix", true, false);
+    let about = |answers: &_, ignores| ["FIX", "fix", "Fix"].map(|name| answer_about(answers, name, ignores));
     assert_eq!(about(&answers, false), [Some(false), Some(true), None]);
     assert_eq!(about(&answers, true), [Some(false); 3]);
-    set_answer(&mut answers, "C:\\x\\fix", true, true);
-    assert_eq!(
-        about(&answers, true),
-        [None, Some(true), None],
-        "the last answer counts, and a yes only for its own name"
-    );
+    set_answer(&mut answers, "fix", true, true);
+    assert_eq!(about(&answers, true), [None, Some(true), None], "a yes counts only for its own name");
 }
 
 #[test]
