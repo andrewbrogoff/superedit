@@ -91,6 +91,8 @@ exclude_re = [
     'replace - with \+ in settle_types$',
     # Two problems of the same kind at the same place give the same mark.
     'replace < with <= in Editor::marks_of_problems$',
+    # Then a change whose place is taken gets a mark without any height. Nobody sees it, and a click finds the mark above it first.
+    'replace < with <= in Editor::marks_of_changes$',
     # Then more of what a debugged test prints is kept. Only the memory for it grows.
     'replace (< with <=|match guard first_words.* with true) in pass_on$',
 ]
