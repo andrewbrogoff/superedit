@@ -17,7 +17,7 @@ use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, AvailableSpace, Canvas, Context, Div, ElementId, Entity, EntityId, Pixels, Role, ScrollStrategy,
-    Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
+    Stateful, Task, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
 };
 use protocol::{Failure, LanguageAsk, Place, Request, Response};
 use std::ops::Range;
@@ -66,6 +66,10 @@ pub(crate) enum Content {
     /// What is known about a place.
     Known(Known),
     Suggestions(Suggestions),
+    /// A list is on its way. It ends with the small window, and so does the question.
+    Coming {
+        _task: Task<()>,
+    },
     /// The user has to say which one is meant.
     Definitions(Vec<Definition>),
     /// What the tools can do about a problem. It is empty until one of them has answered.
@@ -85,10 +89,19 @@ impl Popup {
     /// The number of lines to choose from.
     fn count(&self) -> usize {
         match &self.content {
-            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => 0,
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } | Content::NewName { .. } => 0,
             Content::Suggestions(suggestions) => suggestions.count(),
             Content::Definitions(definitions) => definitions.len(),
             Content::Fixes(fixes) => fixes.rows.len(),
+        }
+    }
+
+    /// Whether a list is still to come here.
+    fn is_coming(&self) -> bool {
+        match &self.content {
+            Content::Coming { .. } => true,
+            Content::Fixes(fixes) => fixes.rows.is_empty(),
+            _ => false,
         }
     }
 
@@ -100,7 +113,7 @@ impl Popup {
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {
-            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => None,
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } | Content::NewName { .. } => None,
             Content::Suggestions(suggestions) => suggestions.row(index),
             Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
             Content::Fixes(fixes) => fixes.rows.get(index).map(|row| (&*row.fix.title, &*row.detail)),
@@ -110,7 +123,7 @@ impl Popup {
     /// The id of a line. It also says what a click does, because two lines can look the same and add different imports.
     fn id(&self, index: usize) -> Option<ElementId> {
         let line = match &self.content {
-            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => return None,
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } | Content::NewName { .. } => return None,
             Content::Suggestions(suggestions) => format!("{:?}", suggestions.get(index)?),
             Content::Definitions(definitions) => format!("{:?}", definitions.get(index)?),
             Content::Fixes(fixes) => format!("{:?}", fixes.rows.get(index)?),
@@ -266,11 +279,13 @@ impl Workspace {
 
     fn take_chosen(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         self.close_old_popup(window, cx); // A click can come after the caret has moved and before the next drawing.
+        if self.popup.as_ref().is_some_and(Popup::is_coming) {
+            return; // The key is for the list, which the user expects to be there, and not for the text.
+        }
         let Some(Popup { content, chosen, .. }) = self.popup.take() else { return cx.propagate() };
         cx.notify();
         match content {
-            Content::Note(_) | Content::Known(_) => cx.propagate(),
-            Content::Fixes(fixes) if fixes.rows.is_empty() => cx.propagate(),
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } => cx.propagate(),
             Content::NewName { old, field } => self.name_was_given(old, &field, window, cx),
             Content::Suggestions(suggestions) => self.take_suggestion(&suggestions, chosen, window, cx),
             Content::Definitions(mut definitions) => self.go_to(definitions.swap_remove(chosen), window, cx),
@@ -295,8 +310,8 @@ impl Workspace {
         if let Some(text) = note {
             return frame.child(div().debug_selector(|| format!("note:{text}")).child(text)).into_any_element();
         }
-        if popup.count() == 0 && matches!(popup.content, Content::Fixes(_)) {
-            return div().into_any_element(); // The answers are on their way.
+        if popup.is_coming() {
+            return div().into_any_element();
         }
         if let Content::Known(known) = &popup.content {
             return known.render(frame, room, window, cx);
@@ -314,11 +329,12 @@ impl Workspace {
         let columns = |(label, detail): (&str, &str)| label.chars().count() + detail.chars().count();
         let widest = (0..count).filter_map(|index| popup.row(index)).map(columns).max().unwrap_or(0);
         let width = column_width(window) * widest as f32 + GAP + px(28.0);
+        let is_wide = matches!(&popup.content, Content::Fixes(fixes) if fixes.may_grow);
         frame
             .id("choices")
             .role(Role::ListBox)
             .px_1()
-            .w(width.min(WIDTH))
+            .w(if is_wide { WIDTH } else { width.min(WIDTH) })
             .h((ROW * count.min(MOST_ROWS) as f32 + EDGES).min(room))
             .font(code_font())
             .child(uniform_list("choice rows", count, rows).size_full().track_scroll(&popup.scroll))
@@ -375,7 +391,7 @@ fn popup_canvas(cx: &mut Context<Workspace>) -> Canvas<()> {
     let show = move |_, window: &mut Window, cx: &mut App| {
         // The list asks the workspace for its lines while it is measured, so the workspace must be free by then.
         let made = workspace.update(cx, |workspace, cx| {
-            let popup = workspace.popup.as_ref()?;
+            let popup = workspace.popup.as_ref().filter(|popup| !matches!(popup.content, Content::Coming { .. }))?;
             let editor = workspace.editor()?.read(cx);
             let line_height = editor.screen.line_height;
             let Some(place) = editor.screen.place_of(popup.at) else {

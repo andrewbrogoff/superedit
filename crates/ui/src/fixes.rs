@@ -17,7 +17,6 @@ use crate::workspace::Workspace;
 use futures::stream::{FuturesUnordered, StreamExt};
 use gpui::{App, Context, Div, Pixels, Stateful, Task, Window, prelude::*};
 use protocol::{Failure, Fix, LanguageAsk, Response, language_servers};
-use std::rc::Rc;
 
 /// What each tool has answered, or `None` if the user has cancelled the question.
 type Answer = (&'static str, Option<Result<Response, Failure>>);
@@ -34,6 +33,8 @@ pub(crate) struct Fixes {
     is_late: bool,
     /// How many rows the list had when it opened.
     first_rows: usize,
+    /// Whether a tool was still asked then. So the list is as wide as it can become, or a longer row would move it sideways.
+    pub may_grow: bool,
     /// The texts that the fixes are for.
     before: OpenTexts,
     /// It ends with the list, and so do the questions.
@@ -108,6 +109,7 @@ impl Workspace {
             reasons: Vec::new(),
             is_late: false,
             first_rows: 0,
+            may_grow: false,
             before: self.open_texts(cx),
             _task: task,
         };
@@ -152,7 +154,7 @@ impl Workspace {
         fixes.reasons.extend(reasons);
         fixes.is_late = true;
         if fixes.first_rows == 0 {
-            fixes.first_rows = fixes.rows.len();
+            (fixes.first_rows, fixes.may_grow) = (fixes.rows.len(), !fixes.asked.is_empty());
         }
         cx.notify();
         if fixes.rows.is_empty() && fixes.asked.is_empty() {
@@ -180,22 +182,25 @@ impl Workspace {
     pub(crate) fn fix_button(cx: &mut Context<Self>) -> Stateful<Div> {
         button("fix", format!("Fix… ({})", keys::shortcut(&ShowFixes, cx)), cx).on_click(cx.listener(
             |workspace, _, window, cx| {
-                // The mouse can have asked about another place than that of the caret.
-                let place = workspace.place_under_mouse(cx);
-                if let (Some(place), Some(editor)) = (place, workspace.editor().cloned()) {
-                    editor.update(cx, |editor, cx| editor.go_to(place, cx));
-                }
+                let (Some(place), Some(editor)) = (workspace.place_to_fix(cx), workspace.editor().cloned()) else {
+                    workspace.popup = None; // The problem has gone while its message was open.
+                    return cx.notify();
+                };
+                editor.update(cx, |editor, cx| editor.go_to(place, cx));
                 workspace.focus_document(window, cx);
                 workspace.show_fixes(&ShowFixes, window, cx);
             },
         ))
     }
 
-    /// Where the problem begins whose message the mouse has opened.
-    fn place_under_mouse(&self, cx: &App) -> Option<usize> {
+    /// The caret, or where the problem begins if the mouse has opened its message. A tool can have reported the same again since.
+    fn place_to_fix(&self, cx: &App) -> Option<usize> {
         let Content::Known(known) = &self.popup.as_ref()?.content else { return None };
-        let problem = known.problems.first().filter(|_| known.by_mouse)?;
-        let is_it = |mark: &&Mark| Rc::ptr_eq(&mark.found, problem);
-        Some(self.editor()?.read(cx).marks.iter().find(is_it)?.range.start)
+        let editor = self.editor()?.read(cx);
+        if !known.by_mouse {
+            return Some(editor.lead().head);
+        }
+        let is_shown = |mark: &&Mark| known.problems.contains(&mark.found);
+        Some(editor.marks.iter().find(is_shown)?.range.start)
     }
 }

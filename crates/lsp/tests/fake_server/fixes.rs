@@ -239,27 +239,61 @@ fn a_server_that_loses_track_of_files_changes_only_the_one_in_front() {
 fn a_file_with_a_byte_order_mark_is_not_changed() {
     let files = [("a.ts", "one"), ("b.ts", "\u{feff}one"), ("c.ts", "one")];
     let mut tsc = Open::with("tsc", "a.ts", &files, json!([]));
-    let in_file = |name: &str| action(name, json!({ "changes": { tsc.folder.address(name): [edit(0, 0, 3)] } }));
+    let in_file = |name: &str| {
+        let mut action = action(name, json!({ "changes": { tsc.folder.address(name): [edit(0, 0, 3)] } }));
+        action["diagnostics"] = json!([problem(0, 0, 3)]);
+        action
+    };
     let actions = json!([in_file("b.ts"), in_file("c.ts")]);
     assert_eq!(tsc.offers((0, 0), actions), ["c.ts"]);
 }
 
-/// rust-analyzer passes on what rustc said about the saved text, without a version.
+/// rust-analyzer passes on what rustc said about the saved text, without a version. It can say so late, when another text has been saved.
 #[test]
 fn a_fix_of_rustc_is_offered_only_while_its_text_is_on_the_screen() {
-    for (on_disk, others_too, is_offered) in [("one", false, true), ("one!", false, false), ("one", true, false)] {
+    for (on_disk, version, others_too, is_offered) in [
+        ("one", Value::Null, false, true),
+        ("one", json!(1), false, true),
+        ("one", json!(0), false, false),
+        ("one!", json!(1), false, false),
+        ("one", json!(1), true, false),
+        ("one!", json!(1), true, false),
+    ] {
         let mut rust = Open::with("rust-analyzer", "a.rs", &[("a.rs", "one"), ("b.rs", "one")], json!([]));
         rust.folder.write("a.rs", on_disk);
-        rust.fake.notify(PUBLISH, json!({ "uri": rust.folder.address("a.rs"), "diagnostics": [problem(0, 0, 3)] }));
+        let address = rust.folder.address("a.rs");
+        rust.fake.notify(PUBLISH, json!({ "uri": address, "version": version, "diagnostics": [problem(0, 0, 3)] }));
         let mut of_rustc = rust.action("rustc", json!([edit(0, 0, 3)]));
         if others_too {
             of_rustc["edit"]["changes"][rust.folder.address("b.rs")] = json!([edit(0, 0, 3)]);
         }
-        let document = json!({ "uri": rust.folder.address("a.rs"), "version": 1 });
+        let document = json!({ "uri": address, "version": 1 });
         let own = action("own", json!({ "documentChanges": [{ "textDocument": document, "edits": [edit(0, 0, 3)] }] }));
         let expected = if is_offered { &["rustc", "own"][..] } else { &["own"] };
-        assert_eq!(rust.offers((0, 0), json!([of_rustc, own])), expected, "{on_disk} {others_too}");
+        assert_eq!(rust.offers((0, 0), json!([of_rustc, own])), expected, "{on_disk} {version} {others_too}");
+
+        // If that was all, the user hears what helps. Saving does not help if rustc's fix changes other files too.
+        let question = rust.ask((0, 0));
+        rust.fake.reply(&question, json!([of_rustc]));
+        match rust.answer() {
+            Err(Failure::Failed(reason)) => {
+                assert!(!is_offered && !others_too && reason.contains("Save it"), "{reason}")
+            }
+            answer => assert_eq!(titles(answer).len(), usize::from(is_offered), "{on_disk} {version} {others_too}"),
+        }
     }
+}
+
+/// TypeScript calls it a fix too. But it does not say which problem it solves, because it is about the whole file.
+#[test]
+fn typescript_offers_nothing_for_the_whole_file() {
+    let mut tsc = Open::with("tsc", "a.ts", &[("a.ts", "one")], json!([problem(0, 0, 3)]));
+    let mut import = tsc.action("import one", json!([edit(0, 0, 3)]));
+    import["diagnostics"] = json!([problem(0, 0, 3)]);
+    let mut nothing = tsc.action("for no problem", json!([edit(0, 0, 3)]));
+    nothing["diagnostics"] = json!([]);
+    let all = tsc.action("import all", json!([edit(0, 0, 3)]));
+    assert_eq!(tsc.offers((0, 0), json!([all, nothing, import])), ["import one"]);
 }
 
 /// It does so if one of them would make a file, and says it in words that nobody understands.
@@ -272,6 +306,26 @@ fn a_server_that_refuses_offers_nothing() {
     let question = rust.ask((0, 0));
     rust.fake.reply_error(&question, -32603, "it broke");
     assert_eq!(rust.answer(), Err(Failure::Failed("it broke".into())));
+}
+
+#[test]
+fn of_zls_a_word_in_front_of_the_problem_can_have_more_than_one_blank_behind_it() {
+    let text = "fn f(\n    a: u8,\n    b: u8,\n) void {\n    var \t x = 1;\n}";
+    let (a, b, x) = (problem(1, 4, 5), problem(2, 4, 5), problem(4, 10, 11));
+    let mut zls = Open::with("zls", "a.zig", &[("a.zig", text)], json!([a, b, x]));
+    let remove = |from: [u32; 2], to: [u32; 2]| {
+        let place = |[line, character]: [u32; 2]| json!({ "line": line, "character": character });
+        json!([{ "range": { "start": place(from), "end": place(to) }, "newText": "" }])
+    };
+    let actions = json!([
+        zls.action("remove a", remove([0, 5], [2, 0])),
+        zls.action("remove b", remove([1, 9], [2, 9])),
+        zls.action("const", json!([edit(4, 4, 7)])),
+        zls.action("far away", json!([edit(4, 0, 2)])),
+    ]);
+    for (caret, expected) in [((1, 4), "remove a"), ((2, 4), "remove b"), ((4, 10), "const")] {
+        assert_eq!(zls.offers(caret, actions.clone()), [expected]);
+    }
 }
 
 /// ZLS always names what it can do in the whole file.

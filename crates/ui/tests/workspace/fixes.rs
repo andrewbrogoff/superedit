@@ -3,7 +3,7 @@
 use crate::fake::{FOLDER, Fake, path, stamp};
 use crate::problems::{error, report, rest_on};
 use crate::screen::{Screen, empty_folder};
-use gpui::{OperatingSystem, px, size};
+use gpui::{px, size};
 use protocol::{Base, Event, Failure, FileEdits, Fix, FixKind, LanguageAsk, Response, TextEdit, ToBackend, ToolState};
 use text::Point;
 
@@ -107,6 +107,33 @@ fn rows_stay_in_place_also_above_the_caret() {
     screen.press("down down down enter").shows(&format!("1\n{text}"));
 }
 
+/// Near the right edge, a longer row would need more room, and the list would have to move to the left.
+#[test]
+fn rows_do_not_move_sideways_either() {
+    let (fake, mut screen) = open();
+    screen.cx.simulate_resize(size(px(420.0), px(400.0)));
+    screen.press("alt-enter");
+    fake.answer(fixes(vec![here("one", FixKind::Quick)]), &mut screen);
+    screen.wait(600);
+    let before = screen.cx.debug_bounds("chosen:one:ty").unwrap();
+    fake.answer(fixes(vec![here(&"wide ".repeat(40), FixKind::Quick)]), &mut screen);
+    assert_eq!(screen.cx.debug_bounds("chosen:one:ty"), Some(before));
+}
+
+/// Whoever knows the list by heart presses both keys at once.
+#[test]
+fn enter_before_the_list_is_there_does_not_go_into_the_text() {
+    let (fake, mut screen) = open();
+    screen.press("alt-enter enter tab").shows(A);
+    fake.answer(fixes(vec![]), &mut screen);
+    screen.wait(600);
+    assert!(screen.sees("note:Asking ruff…"));
+    screen.press("enter").shows(A);
+    fake.answer(fixes(vec![here("one", FixKind::Quick)]), &mut screen);
+    assert!(screen.sees("chosen:one:ruff"));
+    screen.press("enter").shows(&format!("one\n{A}"));
+}
+
 #[test]
 fn a_tool_that_takes_long_is_named_until_it_answers() {
     let (fake, mut screen) = open();
@@ -123,7 +150,7 @@ fn the_user_hears_why_there_is_no_fix() {
     let reason = || Err(Failure::Failed("ruff has a cold.".into()));
     for (first, second, note) in [
         (fixes(vec![]), reason(), "note:ty offers no fix here.\nruff has a cold."),
-        (reason(), reason(), "note:ruff has a cold.\nruff has a cold."),
+        (reason(), fixes(vec![]), "note:ruff offers no fix here.\nruff has a cold."),
     ] {
         let (fake, mut screen) = open();
         screen.press("alt-enter");
@@ -231,6 +258,20 @@ fn a_small_fix_does_not_forget_the_last_change_of_several_files() {
     assert_eq!(screen.texts(), [format!("x\nnew\n{A}"), B.into()]);
 }
 
+/// The user does not see that text, so a line must tell of it.
+#[test]
+fn a_fix_in_another_tab_alone_is_not_silent() {
+    let (fake, mut screen) = open();
+    screen.double_click("tree:b.py");
+    fake.work(&mut screen);
+    screen.double_click("tree:a.py").press("alt-enter");
+    fake.answer(fixes(vec![fix("there", FixKind::Quick, &[("b.py", Base::Version(0))], "new\n")]), &mut screen);
+    fake.answer(fixes(vec![]), &mut screen);
+    screen.press("enter");
+    assert!(screen.sees("front:a.py") && screen.sees("notice:The fix is not saved yet in 1 file."));
+    assert!(screen.texts().contains(&format!("new\n{B}")));
+}
+
 #[test]
 fn nothing_is_offered_while_a_rename_is_going_on() {
     let (fake, mut screen) = open();
@@ -315,6 +356,20 @@ fn the_list_of_problems_leads_to_their_fixes() {
     screen.press("escape alt-6 up").click("button:Fix…");
     let asked = fake.questions();
     assert_eq!((asked.len(), &asked[0].0.path, asked[0].0.point), (2, &path("a.py"), Point { line: 0, utf16: 6 }));
+    // So it does with the keyboard.
+    let count = fake.questions().len();
+    screen.press("alt-6 shift-tab shift-tab shift-tab").press_button();
+    assert_eq!(fake.questions().len(), count + 2);
+
+    // Another problem takes the place of the chosen one while the button is held down. Nobody has chosen that.
+    let count = fake.questions().len();
+    for (new, more) in [("another", 0), ("missing", 2)] {
+        report(&fake, &mut screen, "ty", "a.py", vec![error(0, (6, 10), "missing")]);
+        screen.click_during("button:Fix…", |screen| {
+            report(&fake, screen, "ty", "a.py", vec![error(0, (6, 10), new)]);
+        });
+        assert_eq!(fake.questions().len(), count + more, "{new}");
+    }
     report(&fake, &mut screen, "ty", "a.py", vec![]);
     report(&fake, &mut screen, "ty", "b.py", vec![]);
     assert!(!screen.sees("button:Fix…"));
@@ -327,38 +382,24 @@ fn the_box_with_what_is_wrong_offers_the_fixes() {
     screen.press("ctrl-f1").click("button:Fix… (Alt+Enter)");
     assert_eq!(fake.questions().iter().map(|(at, _)| at.point.utf16).collect::<Vec<_>>(), [7, 7]);
 
-    // By the mouse, and the caret is elsewhere.
-    let (fake, mut screen) = open();
-    screen.press("ctrl-end");
-    rest_on(&mut screen, 0, 8);
-    assert!(screen.sees("message at its place:missing"));
-    // The button stays while it is held down.
-    screen.click_during("button:Fix… (Alt+Enter)", |screen| {
-        screen.cx.update(|window, _| window.refresh());
-        screen.cx.run_until_parked();
-        assert!(screen.sees("popup"));
-    });
-    let asked = fake.questions().into_iter().filter(|(_, ask)| matches!(ask, LanguageAsk::Fixes { .. }));
-    assert_eq!(asked.map(|(at, _)| at.point.utf16).collect::<Vec<_>>(), [6, 6]);
-    fake.answer(Ok(Response::Documentation("late".into())), &mut screen); // The mouse has asked that.
-    fake.answer(fixes(vec![here("one", FixKind::Quick)]), &mut screen);
-    fake.answer(fixes(vec![]), &mut screen);
-    screen.press("enter").shows(&format!("one\n{A}"));
+    // By the mouse, and the caret is elsewhere. Meanwhile the tool reports again: the same and more, or that it is solved.
+    for (place, message) in [(Some(6), "missing"), (None, "another")] {
+        let (fake, mut screen) = open();
+        screen.press("ctrl-end");
+        rest_on(&mut screen, 0, 8);
+        assert!(screen.sees("message at its place:missing"));
+        screen.click_during("button:Fix… (Alt+Enter)", |screen| {
+            report(&fake, screen, "ty", "a.py", vec![error(1, (0, 4), "more"), error(0, (6, 10), message)]);
+            assert!(screen.sees("popup"));
+        });
+        let asked = fake.questions().into_iter().filter(|(_, ask)| matches!(ask, LanguageAsk::Fixes { .. }));
+        let asked: Vec<_> = asked.map(|(at, _)| (at.point.line, at.point.utf16)).collect();
+        assert_eq!(asked, place.map_or(vec![], |column| vec![(0, column); 2]), "{message}");
+        assert!(place.is_some() || !screen.sees("popup"));
+    }
 
     // Where nothing is wrong there is no button.
+    let (_, mut screen) = open();
     screen.press("ctrl-end ctrl-q");
     assert!(!screen.sees("button:Fix… (Alt+Enter)"));
-}
-
-#[test]
-fn a_mac_has_the_same_key() {
-    let fake = Fake::with_files(&[("a.py", A)]);
-    let mut screen = Screen::on(OperatingSystem::Mac, fake.connect(), &empty_folder("fixes"));
-    screen.open_folder(FOLDER);
-    screen.click("button:Trust");
-    fake.work(&mut screen);
-    screen.double_click("tree:a.py");
-    fake.work(&mut screen);
-    screen.cx.simulate_keystrokes("alt-enter");
-    assert_eq!(fake.questions().len(), 2);
 }

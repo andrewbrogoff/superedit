@@ -395,9 +395,10 @@ impl Repo {
   and nobody can choose a fix that turns out to be impossible. Ruff and rust-analyzer would otherwise want a second question, `codeAction/resolve`. Commands are never run.
   | Server | What it needs or does |
   | --- | --- |
-  | ty, TypeScript, clangd | Their own problems at the caret, sent back to them |
-  | Ruff | The same, with its `data`: it takes the edits from there. So it is asked only after its report on the newest text |
-  | rust-analyzer | It sends the fixes of rustc without a version, and they are about the saved text. They count only while that is on the screen. If a fix would make a file, as for `mod new;`, it refuses to answer at all |
+  | ty, clangd | Their own problems at the caret, sent back to them |
+  | TypeScript | The same. It also sends "Add all missing imports" as a fix, which we leave out: it names no problem that it solves |
+  | Ruff | The same, with its `data`: it takes the edits from there. So it is asked only after its report on the newest text. After ten seconds without one it is asked all the same, with no problems at all |
+  | rust-analyzer | It sends the fixes of rustc without a version, and they are about the saved text. They count only while that is on the screen, and not if its report names an older version than the newest. If a fix would make a file, as for `mod new;`, it refuses to answer at all |
   | ZLS | It names the fixes for the whole file and does not say which is for which. `fixes` in `lsp` finds those for the caret by their place and name |
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.

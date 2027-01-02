@@ -18,8 +18,8 @@ use crate::theme::theme;
 use crate::tools::start_again_button;
 use crate::workspace::{Goal, Workspace};
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment, ListState, Role, Stateful, Window,
-    div, list, prelude::*, px, relative, rgb, transparent_black,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment, ListState, MouseDownEvent, Role,
+    Stateful, Window, div, list, prelude::*, px, relative, rgb, transparent_black,
 };
 use protocol::{Diagnostic, Request, Severity, UncheckedTypes};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
@@ -31,6 +31,8 @@ pub(crate) struct Problems {
     found: BTreeMap<String, BTreeMap<String, Vec<Rc<Diagnostic>>>>,
     /// The line of the panel that the keyboard works on. After a problem is solved, that is the next one.
     chosen: usize,
+    /// The problem that was chosen when the mouse went down on the button for its fixes.
+    pressed: Option<Row>,
     focus: FocusHandle,
     /// The lines that were drawn last. How high each one is depends on its message.
     rows: Rc<Vec<Row>>,
@@ -43,6 +45,7 @@ impl Problems {
             is_shown: false,
             found: BTreeMap::new(),
             chosen: 0,
+            pressed: None,
             focus: cx.focus_handle().tab_stop(true),
             rows: Rc::default(),
             // Enough beyond the edge that the next line is known when the keyboard goes there.
@@ -324,19 +327,25 @@ impl Workspace {
     }
 
     fn open_problem(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.problem_rows(cx);
-        // The list may have become shorter since the last drawing.
-        if let Some(Row { path, place, .. }) = rows.get(self.problems.chosen).or(rows.last()) {
-            self.open_file(path.to_string(), Some(Goal::Point(*place)), window, cx);
-        }
+        self.open_chosen(Goal::Point, window, cx);
     }
 
     /// Goes to the chosen problem and asks there what can be done about it.
     fn fix_chosen(&mut self, _: &ShowFixes, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.problem_rows(cx);
-        if let Some(Row { path, place, .. }) = rows.get(self.problems.chosen).or(rows.last()) {
-            self.open_file(path.to_string(), Some(Goal::Problem(*place)), window, cx);
+        self.open_chosen(Goal::Problem, window, cx);
+    }
+
+    fn open_chosen(&mut self, goal: fn(Point) -> Goal, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Row { path, place, .. }) = self.chosen_problem(cx) {
+            self.open_file(path.to_string(), Some(goal(place)), window, cx);
         }
+    }
+
+    /// The list may have become shorter since the last drawing.
+    fn chosen_problem(&self, cx: &App) -> Option<Row> {
+        let mut rows = self.problem_rows(cx);
+        let last = rows.len().checked_sub(1)?;
+        Some(rows.swap_remove(self.problems.chosen.min(last)))
     }
 
     /// This is about the file in front, even when the list has problems in other files.
@@ -443,8 +452,17 @@ impl Workspace {
             .pb_1()
             .child(content);
         let fix = (count > 0).then(|| {
-            let fix = button("fix chosen", "Fix…", cx);
-            fix.on_click(cx.listener(|workspace, _, window, cx| workspace.fix_chosen(&ShowFixes, window, cx)))
+            button("fix chosen", "Fix…", cx)
+                .on_any_mouse_down(cx.listener(|workspace, _: &MouseDownEvent, _, cx| {
+                    workspace.problems.pressed = workspace.chosen_problem(cx);
+                }))
+                .on_click(cx.listener(|workspace, click: &ClickEvent, window, cx| {
+                    // While the button was held down, another problem can have taken the place of the chosen one.
+                    let pressed = workspace.problems.pressed.take();
+                    if matches!(click, ClickEvent::Keyboard(_)) || pressed == workspace.chosen_problem(cx) {
+                        workspace.fix_chosen(&ShowFixes, window, cx);
+                    }
+                }))
         });
         let again =
             self.tools_in_front(cx).iter().map(|tool| start_again_button(tool, None, cx).flex_shrink(1.0).truncate());

@@ -1100,6 +1100,8 @@ fn fix(server: &str, files: &[(&str, &str)], problem: &str, word: &str, title: &
         std::thread::sleep(Duration::from_millis(100)); // rust-analyzer needs a moment after it has loaded the project.
     };
     assert!(fixes.is_sorted_by_key(|fix| fix.kind), "{server}: {fixes:?}");
+    // TypeScript would add those of other problems too.
+    assert!(!fixes.iter().any(|fix| fix.title.contains("all missing")), "{server}: {fixes:?}");
     let best = fixes.iter().find(|fix| fix.title.contains(title)).unwrap();
     let [file] = &best.files[..] else { panic!("{server}: {best:?}") };
     assert_eq!((&file.path, file.base), (&editor.folder.path(name), Base::Version(1)));
@@ -1111,13 +1113,13 @@ fn fix(server: &str, files: &[(&str, &str)], problem: &str, word: &str, title: &
 fn every_server_offers_a_fix_with_its_edits() {
     let python = "import os\n\nmath.pi\n";
     let noqa = "import os\n\nmath.pi  # noqa: F821\n";
-    let script = "import { one } from './b';\none(two);\n";
-    let imported = "import { one, two } from './b';\none(two);\n";
+    let script = "import { one } from './b';\none(two);\none(three);\n";
+    let imported = "import { one, two } from './b';\none(two);\none(three);\n";
     let rust = "pub fn f() -> HashMap<u8, u8> {\n    loop {}\n}\n";
     let c = "int main(void) {\n  int length = 1;\n  return lengt;\n}\n";
-    let zig = "pub fn main() void {\n    const a = 1;\n}\nfn f(a: u8) void {}\n";
+    let zig = "pub fn main() void {\n    const a = 1;\n    var  b: u8 = 2;\n    _ = b;\n}\nfn f(a: u8) void {}\n";
     let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n";
-    let b = "export const two = 2;\nexport function one(a: number) { return a; }\n";
+    let b = "export const two = 2;\nexport const three = 3;\nexport function one(a: number) { return a; }\n";
     std::thread::scope(|scope| {
         scope.spawn(|| {
             fix("ty server", &[("a.py", python)], "math", "math", "import math", &format!("import math\n{python}"));
@@ -1145,6 +1147,7 @@ fn every_server_offers_a_fix_with_its_edits() {
         scope.spawn(|| {
             let fixed = zig.replace("a = 1;", "a = 1;\n    _ = a; // autofix");
             fix("zls", &[("a.zig", zig)], "unused local constant", "a = 1", "discard value", &fixed);
+            fix("zls", &[("a.zig", zig)], "never mutated", "b: u8 =", "use 'const'", &zig.replace("var", "const"));
         });
     });
 }

@@ -518,7 +518,7 @@ A rename that is still open comes first: until then the question waits in `postp
    It notes the version of every open text in `before`, as a rename does, and asks each server of the file with `LanguageAsk::Fixes`. The small window is there from now on, but shows nothing yet. It holds the task, so closing it gives up the questions.
 2. In `lsp`, the question waits until the server has reported on the newest text, but at most ten seconds. `for_server` and `problems_at` send back what the server itself has said about the caret.
 3. [`fixes::read`](../crates/lsp/src/fixes.rs) leaves out all that is not only a change of text, sorts the rest and has `file_edits` check each, which a rename uses too. `read_answer` in the session then checks the files.
-   What only ZLS and rust-analyzer do is handled by `keep_those_about` and `keep_those_that_fit`. In the backend, `pass_on` leaves out a fix for a file that has changed on the disk.
+   What only one server does is handled by `keep_right_fixes`. In the backend, `pass_on` leaves out a fix for a file that has changed on the disk.
 4. `fixes_came` takes all answers of the first half second together and sorts them. Each later one goes to the end of the list.
 5. Enter calls `make_fix`, which passes the edits to `change_files`. From there on it is step 3 of "Renaming something". Only if nothing but the text in front changes, `make_edits` shows no line about unsaved files.
 

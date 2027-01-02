@@ -139,6 +139,8 @@ struct Problems {
     sent: Vec<Diagnostic>,
     /// The saved text at the time when `sent` came, if that is what those are about.
     saved_text: Option<String>,
+    /// Whether the server knew the newest text when it sent them. Otherwise another text can have been saved since rustc looked.
+    is_in_time: bool,
     asked: Vec<Diagnostic>,
     unchecked_types: Option<UncheckedTypes>,
     /// What the interface was told last, and which version of the document the server had reported on then.
@@ -600,7 +602,11 @@ impl Session {
                 // A server that is asked sends only what an outside tool found in the saved text.
                 let is_about_saved_text = !self.agent && self.reports_when_asked && !found.is_empty();
                 let saved_text = is_about_saved_text.then(|| saved_text(&address)).flatten();
-                self.change_problems(&address, |problems| (problems.sent, problems.saved_text) = (found, saved_text));
+                let newest = self.documents.get(&address).map(|document| document.number);
+                let is_in_time = published.version.is_none() || published.version == newest;
+                self.change_problems(&address, |problems| {
+                    (problems.sent, problems.saved_text, problems.is_in_time) = (found, saved_text, is_in_time);
+                });
             }
         }
         Ok(())
@@ -843,16 +849,7 @@ impl Session {
             (false, None) => Failure::Failed(error.message),
             (false, Some(warning)) => Failure::Failed(format!("{}\n{warning}", error.message)),
         })?;
-        if is_about_fixes && let Some(document) = self.documents.get(&question.address) {
-            if self.server == Server::Zls {
-                let report = self.newest_report(&question.address).unwrap_or(&Value::Null);
-                fixes::keep_those_about(&fixes::problems_at(question.at.point, report), &document.text, &mut answer);
-            } else if self.server == Server::RustAnalyzer {
-                let problems = self.problems.get(&question.address);
-                let saved = problems.and_then(|problems| problems.saved_text.as_deref());
-                fixes::keep_those_that_fit(&question.address, &document.text, saved, &mut answer);
-            }
-        }
+        let is_too_early = is_about_fixes && self.keep_right_fixes(question, &mut answer);
         let find = |path: &str| self.find(path, question);
         let mut response = answer::read(&question.ask, &question.at, answer, &find)?;
         if let Response::Rename { files, warning: shown } = &mut response {
@@ -864,12 +861,36 @@ impl Session {
                 !self.server.loses_track_of_files() || files.iter().all(|file| file.path == question.at.path)
             };
             fixes.retain(|fix| knows_all(&fix.files) && self.check_files(&fix.files).is_ok());
+            if fixes.is_empty() && is_too_early {
+                let reason = "rustc has not checked this text yet. Save it, and ask again in a moment.";
+                return Err(Failure::Failed(reason.into()).into());
+            }
         } else if let Response::Uses { warning: shown, .. } = &mut response {
             let name = self.server.name();
             let is_early = || format!("Some uses may be missing, because {name} is still loading the project.");
             *shown = question.is_early.then(is_early).or(warning);
         }
         Ok(response)
+    }
+
+    /// Leaves out of a list of fixes what is not for the caret or not for this text. Each server needs something else. Returns whether rustc
+    /// may know some once it has seen this text.
+    fn keep_right_fixes(&self, question: &Question, answer: &mut Value) -> bool {
+        let Some(document) = self.documents.get(&question.address) else { return false };
+        match self.server {
+            Server::Zls => {
+                let report = self.newest_report(&question.address).unwrap_or(&Value::Null);
+                fixes::keep_those_about(&fixes::problems_at(question.at.point, report), &document.text, answer);
+            }
+            Server::TypeScript => fixes::keep_those_for_a_problem(answer),
+            Server::RustAnalyzer => {
+                let problems = self.problems.get(&question.address).filter(|problems| problems.is_in_time);
+                let saved = problems.and_then(|problems| problems.saved_text.as_deref());
+                return fixes::keep_those_that_fit(&question.address, &document.text, saved, answer);
+            }
+            Server::Ty | Server::Ruff | Server::Clangd => {}
+        }
+        false
     }
 
     /// Finds the text of a file that an answer names: the open document, or the file on disk.
@@ -1043,12 +1064,12 @@ impl Session {
             let report: DiagnosticReport = serde_json::from_value(answer)?;
             answer::problems(report.items, self.server.name())
         };
-        let report = answer.as_ref().map(|answer: &Value| answer["items"].clone());
+        let report = answer.as_ref().map_or(Value::Null, |answer| answer["items"].clone());
         let found = answer.map(decode).transpose()?;
         document.asked = false;
-        document.report = report.unwrap_or_else(|| std::mem::take(&mut document.report));
         let ask_again = document.ask_again;
         if let Some(found) = found {
+            document.report = report;
             // Otherwise this is about an older text, or not about the whole project.
             if !ask_again && !loading {
                 document.reported = Some(document.version);

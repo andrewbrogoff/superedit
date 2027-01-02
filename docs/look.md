@@ -258,10 +258,12 @@ Rules for all of it:
   Marks such as `**` stay as the server writes them, but not the lines around code, nor signs like `&lt;` for `<`. Code and plain text stay as the user wrote them. A link is text like the rest. If there is nothing
   to say, Ctrl+Q says so in one line, and the mouse says nothing.
 - Alt+Enter lists what the tools can do about the problem at the caret, such as adding an import: first what a tool recommends, then the other fixes, then other changes that are possible there.
-  Each line names its tool, and also the place if two have the same title. All tools of the file are asked. After half a second the list opens with what is there, and what a slow tool adds later comes below, so nothing moves.
+  Each line names its tool, and also the place if two have the same title. All tools of the file are asked. After half a second the list opens with what is there, and what a slow tool adds later comes below. The rows that are there keep their place.
+  Enter before the list is there waits for it and does not go into the text. Ctrl+B does the same for a list of definitions.
   "Fix…" does the same in the title of Problems and in the small window that says what is wrong. Enter makes the chosen fix, as one step for Undo. One that changes several files gets the same line as a rename, with "Undo in 2 files" and "Save all".
-  A fix only changes texts. One that would run a command of the tool, make or move a file, or reach outside the open folder is not listed, and neither is anything about the whole file, such as sorting its imports.
-  If there is nothing, a line says so or gives the reason. What rustc suggests is listed only while the text is as it was saved, because it is about that text.
+  A fix only changes texts. One that would run a command of the tool, make or move a file, or reach outside the open folder is not listed.
+  Nor is what a tool can always do with the whole file, such as adding all missing imports. Sorting the imports is listed where Ruff reports that as a problem.
+  If there is nothing, a line says so or gives the reason. What rustc suggests is listed only while the text is as it was saved, because it is about that text. If that was all, a line says to save the file first.
 - If a language server takes longer than two seconds for something that the user waits for, a line says what it does, such as "ty is still looking for the uses of total".
   It has "Cancel" and "Start ty again". Escape in the text cancels too, and does nothing else then. An open list of suggestions takes Escape first. Without such a line, Escape does what it always does. After "Cancel", "Start ty again" or this Escape, a late answer changes nothing.
   Going on, for example by typing, also ends the wait for a definition or for documentation, but not for uses, for a rename, for reformatting or for the tests of a Rust file. The list of fixes waits for its tools until it is closed. The mouse and suggestions get no line.
