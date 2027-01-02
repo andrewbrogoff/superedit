@@ -234,6 +234,7 @@ Diagnostics can quote source text, including secrets, and the host may send them
    with a note that the check was incomplete.
    Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
    ZLS 0.17.1 gives no version at all, so Zig is reported as unchecked.
+   For JavaScript, the answer includes the same limit on type checks as the Problems panel.
 4. The backend reads the file again. A different stamp gets one retry. A refused file leaves the servers running.
    Large answers continue with a cursor tied to the whole report. A changed file or a replaced report starts a new check.
    After 30 seconds a slow check stays open for the next call.
@@ -359,6 +360,13 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 4. Ctrl+F1 calls `show_problem`, which shows the message at the caret. When the mouse rests on a mark, `mouse_rests` does that, as the next part says.
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
 6. When the backend ends, all problems are forgotten. The tools of the next one find them again.
+
+For JavaScript, `session` asks TypeScript which configuration covers the file with `custom/projectInfo`.
+`javascript_types` checks the leading comments and the settings. For inherited settings or comments in the configuration,
+the backend asks TypeScript itself with `--showConfig`, in [`settle_types`](../crates/backend/src/language/server.rs) on a thread of its own,
+so that only the events wait for it. The window and the agent get the result with the diagnostics.
+Without a project, [`javascript_project`](../crates/backend/src/language.rs) finds the place for a new file, or the project file that leaves this one out.
+After confirmation `CheckJavaScript` looks for the place again, writes `JSCONFIG` with `create_whole` and tells the server.
 
 ## Showing the documentation of a name
 

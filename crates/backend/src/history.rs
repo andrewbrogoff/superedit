@@ -185,7 +185,8 @@ impl Recorder {
                     }
                     _ => Failure::Failed(save::reason(&error, &file)),
                 };
-                names::create_whole(history.root(), &file, content.as_slice(), may_run)
+                let rights = if may_run { names::Rights::PrivateProgram } else { names::Rights::Private };
+                names::create_whole(history.root(), &file, content.as_slice(), rights)
                     .map(|()| Response::Done)
                     .map_err(refused)
             }

@@ -42,14 +42,14 @@ mod watch;
 pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, tool_version, toolchain};
 pub use history::history_paths;
-pub use names::create_whole;
+pub use names::{Rights, create_whole};
 pub use search::{Only, only_in};
 pub use test_run::cargo_selection;
 pub use tools::find_tool;
 
 use history::Work;
 use language::Language;
-use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
+use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, UncheckedTypes, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -262,7 +262,8 @@ impl Dispatcher {
                 self.stop_commit.store(true, Relaxed);
                 self.files.run(id, || Ok(Response::Done));
             }
-            Request::StartTerminal { .. }
+            Request::CheckJavaScript { .. }
+            | Request::StartTerminal { .. }
             | Request::Language { .. }
             | Request::Git(_)
             | Request::Debug(_)
@@ -315,6 +316,20 @@ impl Dispatcher {
             return self.files.run(id, || Err(Failure::Untrusted));
         };
         match body {
+            Request::CheckJavaScript { file, path } => {
+                let (language, history) = (Arc::clone(&self.language), self.history_listener());
+                self.files.run(id, move || {
+                    // The user agreed to this place. A project file can have come or gone since.
+                    if language::javascript_project(&folder, &file) != Some(UncheckedTypes::Create(path.clone())) {
+                        return Err(Failure::Failed("the project files have changed. Try again.".into()));
+                    }
+                    names::create_whole(&folder, files::exact(&path)?, protocol::JSCONFIG.as_bytes(), Rights::Usual)
+                        .map_err(|error| files::failed(&path, error))?;
+                    language.saved(&path);
+                    history::tell(&history, Work::Record { paths: vec![path.into()], immediate: true });
+                    Ok(Response::Done)
+                });
+            }
             Request::Git(request) => {
                 if matches!(request, GitRequest::Commit { .. }) {
                     self.stop_commit = Arc::default();
