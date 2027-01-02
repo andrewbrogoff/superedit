@@ -492,7 +492,7 @@ impl Repo {
   back, and `--no-recurse-submodules` leaves submodules alone. The table at `target` in [`push.rs`](../crates/git/src/push.rs) says what goes where. A branch made from `origin/main` follows that, but is not pushed into it:
   the window asks for a branch of its own name there. Only `push.default=upstream` says that the user wants the other. Whoever pushes to another remote than they pull from
   (`remote.pushDefault`, `branch.*.pushRemote`) has set that up, so nothing is asked and nothing set.
-  With `push.default=nothing`, `remote.*.push`, `remote.*.mirror` or several `branch.*.merge` a push means something else than this branch, such as `refs/for/main` of Gerrit. Then the window refuses and points to the terminal.
+  With `push.default=nothing`, `remote.*.push`, `remote.*.mirror`, several addresses of one remote or several `branch.*.merge` a push means something else than this branch, such as `refs/for/main` of Gerrit. Then the window refuses and points to the terminal.
   The question names the branch and the place, and no other branch is ever pushed after it and nothing to another place, whatever has changed meanwhile.
 - **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
   is left as it is, because nobody knows its options. An unknown host key ends it too. Credential helpers still run, and the one for Windows opens a window of its own. For the usual reasons, a sentence
