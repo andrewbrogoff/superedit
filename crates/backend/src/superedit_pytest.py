@@ -29,6 +29,15 @@ def pytest_load_initial_conftests(early_config):
     yield
 
 
+# It comes before pytest-xdist, which starts its processes or refuses `--pdb` here.
+@pytest.hookimpl(hookwrapper=True)
+def pytest_cmdline_main(config):
+    if DEBUGGER:
+        # The debugger does not see what the other processes of pytest-xdist do, and the last two would ask at a terminal.
+        vars(config.option).update(numprocesses=0, looponfail=False, usepdb=False, trace=False)
+    yield
+
+
 # It comes after those of the project, and before the one of pytest that looks for the tests.
 def pytest_collection(session):
     # What the project names in `addopts` or adds by itself would run besides the part that the user asked for, or even alone.
@@ -39,8 +48,6 @@ def pytest_collection(session):
 
 def pytest_configure(config):
     if DEBUGGER:
-        # The debugger does not see what the other processes of pytest-xdist do, and the last two would ask at a terminal.
-        vars(config.option).update(dist="no", usepdb=False, trace=False)
         # The first runs the test in another process. The others can end one that takes too long, and time goes on while the user looks.
         for name in ("pytest_forked", "timeout", "pytest_timeout", "faulthandler"):
             plugin = config.pluginmanager.get_plugin(name)

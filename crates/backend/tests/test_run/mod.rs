@@ -743,12 +743,12 @@ fn debugged_tests() {
     write(&project, &[("part/test_shop.py", DEBUGGED), ("conftest.py", conftest)]);
     // The debugger would see nothing of what these do in other processes, or in its own place, and time goes on while the user looks.
     let options = [
-        ("xdist", " -n 2 --dist loadfile"),
+        ("xdist", " -n 2 --dist loadfile --looponfail"),
         ("pytest_cov", " --cov=. --cov-fail-under=99"),
         ("pytest_forked", " --forked"),
     ];
     let options: String = options.iter().filter(|(module, _)| has(module)).map(|(_, option)| *option).collect();
-    let options = options + " --trace";
+    let options = options + " --trace --pdb";
     write(&project, &[("pytest.ini", &format!("[pytest]\naddopts ={options}\n"))]);
     let (file, conftest) = (project.join("part").join("test_shop.py"), project.join("conftest.py"));
     let line_of = |text: &str| DEBUGGED.lines().position(|line| line.contains(text)).unwrap() as u32;
