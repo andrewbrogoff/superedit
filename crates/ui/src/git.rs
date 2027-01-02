@@ -10,12 +10,21 @@
 use crate::changed_lines;
 use crate::staging;
 use crate::workspace::Workspace;
-use gpui::{AsyncApp, Context, WeakEntity};
+use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side, Stamp};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long to wait before the next round, if something has changed since the last one began.
 const PAUSE: Duration = Duration::from_millis(100);
+
+/// Most of Git's work is over before this. Until then there is no button to stop it: it would only flicker, and a second click on "Commit"
+/// could hit it.
+pub(crate) const STOPPABLE: Duration = Duration::from_secs(1);
+
+/// After this time, the user may ask themselves what Git is waiting for.
+const LONG: Duration = Duration::from_secs(5);
+
+pub(crate) const UNTRUSTED: &str = "Git is off until you trust this folder.";
 
 #[derive(Default)]
 pub(crate) struct Git {
@@ -28,6 +37,52 @@ pub(crate) struct Git {
     /// How often the user has staged or unstaged something, and how many of these the status shows.
     moves: usize,
     moves_shown: usize,
+    /// The commit or the switch that is under way. There is one at most, because the user can only stop the last one.
+    pub work: Option<Work>,
+}
+
+/// What Git does for the user that can take long, because it runs their hooks.
+pub(crate) struct Work {
+    /// The branch to switch to. `None` for a commit.
+    pub branch: Option<String>,
+    started: Instant,
+    /// Whether the user has stopped it. Its hook gets a moment to end.
+    pub is_stopping: bool,
+    /// Draws how long it takes.
+    _clock: Task<()>,
+}
+
+impl Work {
+    fn time(&self, cx: &App) -> Duration {
+        cx.background_executor().now().duration_since(self.started)
+    }
+
+    /// Whether to show the button that stops it.
+    pub fn can_be_stopped(&self, cx: &App) -> bool {
+        self.time(cx) >= STOPPABLE && !self.is_stopping
+    }
+
+    /// What the status bar says.
+    pub fn news(&self, cx: &App) -> String {
+        let seconds = self.time(cx).as_secs();
+        match &self.branch {
+            _ if self.is_stopping => format!("Stopping the {}…", self.name()),
+            None => format!("Committing… {seconds} s"),
+            Some(branch) => format!("Switching to {branch}… {seconds} s"),
+        }
+    }
+
+    /// The same where there is more room.
+    pub fn long_news(&self, cx: &App) -> String {
+        let is_long = self.time(cx) >= LONG && !self.is_stopping;
+        let hint = ". A hook may still be running, or a password is asked for in another window.";
+        self.news(cx) + if is_long { hint } else { "" }
+    }
+
+    /// For the button that stops it. The debugger has a button "Stop" too, and whoever only hears them must know which is which.
+    pub fn name(&self) -> &'static str {
+        if self.branch.is_some() { "switch" } else { "commit" }
+    }
 }
 
 #[derive(PartialEq)]
@@ -69,6 +124,26 @@ pub(crate) fn kind_on(file: &FileStatus, side: Side) -> Option<ChangeKind> {
 }
 
 impl Workspace {
+    /// Must be called when Git begins a commit, or a switch to this branch.
+    pub(crate) fn work_begins(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
+        self.output = None;
+        self.stop_closing(); // Or the window would close when a text is saved, and stop the work.
+        let clock = cx.spawn(async move |workspace, cx| {
+            while workspace.update(cx, |_, cx| cx.notify()).is_ok() {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        });
+        let started = cx.background_executor().now();
+        self.git.work = Some(Work { branch, started, is_stopping: false, _clock: clock });
+    }
+
+    pub(crate) fn stop_git(&mut self, cx: &mut Context<Self>) {
+        self.git.work.iter_mut().for_each(|work| work.is_stopping = true);
+        // The answer to the commit or the switch itself says how it went.
+        drop(self.request(Request::StopGit, cx));
+        cx.notify();
+    }
+
     /// Must be called whenever an answer of Git may be another one than before. That may be wrong or too often, and costs little.
     pub(crate) fn git_changed(&mut self, cx: &mut Context<Self>) {
         self.git.is_outdated = true;

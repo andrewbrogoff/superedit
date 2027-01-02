@@ -1,0 +1,49 @@
+//! Lets a switch to another branch take turns with everything of ours that writes files into the open folder.
+//!
+//! Git looks only at its start whether a file would be lost. What we wrote after that, it could replace without a word.
+//! So whoever writes waits for an earlier switch, and a switch waits for earlier writes. Another window is another process, and not covered.
+//! So is the backend that makes a new project. There the window looks for a switch itself.
+
+use std::sync::{Arc, Weak};
+use std::thread;
+use std::time::Duration;
+
+/// Hands out the turns. The order is that of the requests, whichever thread gets to work first.
+#[derive(Default)]
+pub struct Turns {
+    writes: Vec<Weak<()>>,
+    switches: Vec<Weak<()>>,
+}
+
+/// It is over when this is dropped.
+pub struct Turn {
+    earlier: Vec<Weak<()>>,
+    _own: Arc<()>,
+}
+
+impl Turns {
+    pub fn for_write(&mut self) -> Turn {
+        next(&mut self.writes, &self.switches)
+    }
+
+    pub fn for_switch(&mut self) -> Turn {
+        next(&mut self.switches, &self.writes)
+    }
+}
+
+/// One thread does all of a kind, so they never wait for each other here.
+fn next(own_kind: &mut Vec<Weak<()>>, others: &[Weak<()>]) -> Turn {
+    let own = Arc::new(());
+    own_kind.retain(|turn| turn.strong_count() > 0);
+    own_kind.push(Arc::downgrade(&own));
+    Turn { earlier: others.to_vec(), _own: own }
+}
+
+impl Turn {
+    /// Waits for what comes earlier, or until `is_stopped`.
+    pub fn wait(&self, is_stopped: impl Fn() -> bool) {
+        while self.earlier.iter().any(|turn| turn.strong_count() > 0) && !is_stopped() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}

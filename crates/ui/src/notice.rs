@@ -5,6 +5,7 @@
 //! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
 use crate::button::{button, line_id};
+use crate::commit::stop_button;
 use crate::document::{Conflict, explain, name_of};
 use crate::font::{code_font, window_font};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
@@ -94,6 +95,10 @@ impl Workspace {
                 add(text, compare.into_iter().chain([choose]).collect());
             }
         }
+        // The status bar names it at once. This is for one that takes long.
+        if let Some(work) = self.git.work.as_ref().filter(|work| work.branch.is_some() && work.can_be_stopped(cx)) {
+            add(work.long_news(cx), vec![stop_button(work, cx)]);
+        }
         let renamed = self.unsaved_after_rename(cx).len();
         if renamed > 0 {
             let save = button("save renamed", "Save all", cx)
@@ -143,14 +148,14 @@ impl Workspace {
             .into_iter()
             .enumerate()
             .map(|(index, (text, line))| {
-                let state = window.use_keyed_state(line_id(index, text), cx, |_, cx| (cx.focus_handle(), false));
-                let (around, had_keyboard) = state.read(cx).clone();
-                let has_keyboard = around.contains_focused(window, cx);
-                // Only when the keyboard comes. After that, the mouse can scroll to another one.
-                if has_keyboard && !had_keyboard {
+                let state = window.use_keyed_state(line_id(index, text), cx, |_, cx| (cx.focus_handle(), None));
+                let (around, before) = state.read(cx).clone();
+                let now = around.contains_focused(window, cx).then(|| window.viewport_size());
+                // Only when the keyboard comes or the window gets another size. After that, the mouse can scroll to another one.
+                if now.is_some() && now != before {
                     self.notices_scroll.scroll_to_item(index);
                 }
-                state.update(cx, |state, _| state.1 = has_keyboard);
+                state.update(cx, |state, _| state.1 = now);
                 // A click on the text leaves the keyboard where it is.
                 line.track_focus(&around).on_any_mouse_down(|_, window, _| window.prevent_default())
             })

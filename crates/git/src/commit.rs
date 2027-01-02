@@ -1,5 +1,4 @@
-//! Making a commit or a repository. Unlike anything else that Git is asked for, it runs the user's hooks,
-//! and a hook can hang or print without end.
+//! Making a commit or a repository. Like a switch to another branch, both run the user's hooks, and a hook can hang or print without end.
 //!
 //! So another thread can stop it, and only the end of what is printed is kept. Ending only Git would leave the hook running. Therefore
 //! Git and its hooks are a [`Group`], and all of it is ended.
@@ -10,7 +9,7 @@ use protocol::{Event, Failure, Response, Stamp};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -22,8 +21,8 @@ const MOST_KEPT: usize = 1 << 20;
 pub fn init(folder: &Path, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<(), Failure> {
     let mut command = git(folder);
     command.args(["init", "--quiet"]);
-    let End { has_worked, was_stopped, said } = run(command, "", stop, tell)?;
-    match (has_worked, was_stopped) {
+    let End { status, was_stopped, said } = run(command, "", stop, tell)?;
+    match (status.success(), was_stopped) {
         (true, _) => Ok(()),
         (false, true) => Err(failed("Git was stopped")),
         (false, false) => Err(failed(said)),
@@ -55,8 +54,8 @@ impl Repo {
         let mut command = git(&self.root);
         // Without `--cleanup`, a user setting could remove lines that start with `#`.
         command.args(["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "--file=-"]);
-        let End { has_worked, was_stopped, said } = run(command, message, stop, tell)?;
-        match (was_stopped, has_worked) {
+        let End { status, was_stopped, said } = run(command, message, stop, tell)?;
+        match (was_stopped, status.success()) {
             (false, true) => Ok(Response::Done),
             (false, false) => Err(failed(said)),
             // Git was done, and something that a hook has left running was stopped.
@@ -91,16 +90,16 @@ impl Repo {
 }
 
 /// How Git and its hooks came to their end.
-struct End {
-    has_worked: bool,
+pub(crate) struct End {
+    pub status: ExitStatus,
     /// Whether something still ran and had to be ended. That can also be a program that a hook has left behind, after the end of Git.
-    was_stopped: bool,
+    pub was_stopped: bool,
     /// The end of what all of them have printed.
-    said: String,
+    pub said: String,
 }
 
 /// Runs Git until it and its hooks print nothing more, or until it is stopped.
-fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<End, Failure> {
+pub(crate) fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<End, Failure> {
     command.stdin(Stdio::piped());
     let (mut group, output) = Group::start(command).map_err(not_started)?;
     let number = group.id();
@@ -127,7 +126,7 @@ fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event
     tell(Event::GroupEnded { group: number });
     let said = said.lock().expect(NEVER_POISONED).make_contiguous().to_vec();
     let said = String::from_utf8_lossy(&said).trim().into();
-    Ok(End { has_worked: status.map_err(failed)?.success(), was_stopped, said })
+    Ok(End { status: status.map_err(failed)?, was_stopped, said })
 }
 
 const NEVER_POISONED: &str = "no code panics while holding this lock";

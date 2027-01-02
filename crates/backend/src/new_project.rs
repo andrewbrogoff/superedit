@@ -5,9 +5,9 @@
 //! whatever project lies around it.
 
 use crate::files::{exact, failed};
+use crate::names::{Rights, create_whole};
 use protocol::{Event, Failure, JSCONFIG, ProjectKind, Response};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -134,15 +134,14 @@ pub fn create(
         ProjectKind::Python => (&PYTHON, None),
         ProjectKind::JavaScript => (&JAVASCRIPT, None),
         ProjectKind::Rust => {
-            make_folder(&folder.join("src"))?;
             manifest = cargo_manifest(name);
             (&RUST, Some(("Cargo.toml", manifest.as_str())))
         }
     };
     for (name, text) in files.iter().copied().chain(more) {
         let file = folder.join(name);
-        let write = || File::create_new(&file)?.write_all(text.as_bytes());
-        write().map_err(|error| failed(&file.to_string_lossy(), error))?;
+        create_whole(folder, &file, text.as_bytes(), Rights::Usual)
+            .map_err(|error| failed(&file.to_string_lossy(), error))?;
     }
     let made = if repository { ::git::init(folder, stop, tell) } else { Ok(()) };
     Ok(Response::ProjectCreated { without_repository: made.err() })

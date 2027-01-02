@@ -3,7 +3,7 @@
 
 use crate::fake::{CONTENT_MODIFIED, Fake, edit, range, rename, tool};
 use crate::folder::Folder;
-use protocol::{Failure, LanguageAsk, Response, ToolState};
+use protocol::{Event, Failure, LanguageAsk, Response, ToUi, ToolState, UncheckedTypes};
 use serde_json::{Value, json};
 use std::fs;
 use std::time::{Duration, Instant};
@@ -619,4 +619,100 @@ fn zls_is_asked_at_once_where_there_is_no_project() {
     folder.write("a.zig", "old");
     fake.ask(1, &folder.path("a.zig"), (0, 0), rename());
     assert_eq!(finish_rename(&mut fake, 1, &folder.address("a.zig")), None);
+}
+
+fn unchecked_types(fake: &Fake) -> (Option<u64>, Option<UncheckedTypes>) {
+    match fake.next_news() {
+        ToUi::Event(Event::Diagnostics { version, unchecked_types, .. }) => (version, unchecked_types),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Reports no problems each time it is asked, until it is asked for the project.
+fn project_question(fake: &mut Fake) -> Value {
+    loop {
+        let question = fake.read();
+        match question["method"].as_str() {
+            Some("textDocument/diagnostic") => fake.reply(&question, json!({ "items": [] })),
+            Some("custom/projectInfo") => return question,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_report_about_javascript_waits_until_the_project_is_known() {
+    let folder = Folder::with(&[("jsconfig.json", r#"{"compilerOptions":{"checkJs":true}}"#)]);
+    let path = folder.path("a.js");
+    let about = |config: &str| json!({ "configFilePath": config });
+    let typescript = json!({ "diagnosticProvider": { "identifier": "typescript" } });
+    let mut fake = Fake::start_with("tsc", &folder, typescript.clone());
+    fake.open(&path, 1, "old");
+    let project = project_question(&mut fake);
+    // What is known of the old text says nothing about the new one.
+    fake.sync(&path, 2, "new");
+    fake.expect("textDocument/didChange");
+    fake.reply(&project, about(""));
+    let mut version = 2;
+    for (answer, expected) in [
+        (about(&folder.path("jsconfig.json")), None),
+        (about("jsconfig.json"), Some(UncheckedTypes::Unknown)),
+        (Value::Null, Some(UncheckedTypes::Unknown)),
+        (about(""), Some(UncheckedTypes::NoProject(0))),
+    ] {
+        let project = project_question(&mut fake);
+        fake.reply(&project, answer);
+        assert_eq!(unchecked_types(&fake), (Some(version), expected));
+        version += 1;
+        fake.sync(&path, version, &format!("new {version}"));
+    }
+    // Only a change of settings can mean another place for a new project file, or other settings.
+    for (name, revision) in [("b.js", 0), ("package.json", 1), ("base.jsonc", 2)] {
+        fake.client().changed_on_disk(&[folder.path(name)]);
+        version += 1;
+        fake.sync(&path, version, &format!("new {version}"));
+        loop {
+            let project = project_question(&mut fake);
+            fake.reply(&project, about(""));
+            let (reported, unchecked) = unchecked_types(&fake);
+            if reported == Some(version) {
+                break assert_eq!(unchecked, Some(UncheckedTypes::NoProject(revision)), "{name}");
+            }
+        }
+    }
+
+    // The answer comes after the tab was closed.
+    fake.sync(&path, version + 1, "last");
+    let project = project_question(&mut fake);
+    fake.client().close(&path);
+    fake.expect("textDocument/didClose");
+    fake.reply(&project, about(""));
+    fake.open(&path, 1, "again");
+    let project = project_question(&mut fake);
+    fake.reply(&project, about(&folder.path("jsconfig.json")));
+    loop {
+        if let (Some(1), unchecked) = unchecked_types(&fake) {
+            break assert_eq!(unchecked, None);
+        }
+    }
+
+    for file in ["a.js", "a.mjs", "a.cjs", "a.jsx"] {
+        let mut fake = Fake::start_with("tsc", &folder, typescript.clone());
+        fake.open(&folder.path(file), 1, "old");
+        let project = project_question(&mut fake);
+        fake.reply(&project, about(""));
+        assert_eq!(unchecked_types(&fake), (Some(1), Some(UncheckedTypes::NoProject(0))), "{file}");
+    }
+
+    // No such question about other files or to other servers.
+    for (server, file, identifier) in
+        [("tsc", "a.ts", "typescript"), ("tsc", "a.js", "other"), ("ty", "a.js", "typescript")]
+    {
+        let provider = json!({ "diagnosticProvider": { "identifier": identifier } });
+        let mut fake = Fake::start_with(server, &folder, provider);
+        fake.open(&folder.path(file), 1, "old");
+        let report = fake.expect("textDocument/diagnostic");
+        fake.reply(&report, json!({ "items": [] }));
+        assert_eq!(unchecked_types(&fake), (Some(1), None), "{server} {file}");
+    }
 }

@@ -112,6 +112,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 2. Create calls `create_project`, and `make` does the steps one after the other. On another thread, `find_place` finds the real path and looks that nothing is there. Then `forget` takes the answers about trust
    and the chosen tools for that path and all below it out of their files, because an earlier folder may have had that path. If that fails, nothing is made.
 3. `ask_to_create` starts a backend of its own with the same `connect` as for a folder, and sends one `CreateProject`. Dropping `Making` ends that backend, whether it was done, given up, or went with the window.
+   That backend cannot take turns with a switch of the branch, so nothing is made inside the open folder while one runs.
 4. `create` in the backend's [`new_project`](../crates/backend/src/new_project.rs) makes the folder, which fails if anything is there, and the starter files. Then `init` in [`commit`](../crates/git/src/commit.rs) runs
    `git init` in a `Group`, because a template of the user can bring hooks. `StopGit` ends it as it ends a commit. Without Git, the project is whole all the same, and the answer says why it has no repository.
    No folder is open in this backend, so nobody is asked for trust, and nothing that was made runs.
@@ -148,9 +149,9 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Creating and renaming files
 
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
-   Both processes check that the path stays in the project. On Windows they also check for reserved names. The file worker in
-   [`names`](../crates/backend/src/names.rs) refuses to go through a link. It can rename the link itself.
-   A relative link must stay in its folder. Before moving a folder, the worker checks each part of the path below it for every
+   Both processes check that the path stays in the project. On Windows they also check for reserved names. The thread that saves, with
+   [`names`](../crates/backend/src/names.rs), refuses to go through a link. It can rename the link itself.
+   A relative link must stay in its folder. Before moving a folder, it checks each part of the path below it for every
    open file and every file still opening. `Asked::opening_path` counts both ordinary reads for a tab and source reads for the debugger.
    A link can lead out and back through the old folder name, so even one that ends inside
    stops the move. If any part cannot be checked, the move also stops. Closing the tab lets the link move with the folder.
@@ -167,8 +168,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    A second hard link has the same numbers. The window never resends the rename after a disconnect.
 4. A change of case on a disk that treats both names as one is checked against the listing and stays in the same folder. On Windows, `FindFirstFile` checks
    the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
-   The file worker holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
-   If Windows denies access or reports a sharing violation, the file worker retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
+   The backend holds readable handles to the folders above each name without sharing delete access, so they cannot be renamed while it checks them.
+   If Windows denies access or reports a sharing violation, it retries for up to a second. Before retrying, it checks the source identity, open files and destination again.
    On Unix, a move needs an exclusive rename from the disk. If the disk does not support one, the backend refuses the move without creating a destination entry.
 5. The trash is a move without a new name: it waits, and others wait for it, as for a rename. `ask_to_trash` first asks the backend what is at
    the path, and only then the user, unless they have gone on. If something else is there after the answer, it stays. A save changes what is
@@ -246,6 +247,7 @@ Diagnostics can quote source text, including secrets, and the host may send them
    with a note that the check was incomplete.
    Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
    ZLS 0.17.1 gives no version at all, so Zig is reported as unchecked.
+   For JavaScript, the answer includes the same limit on type checks as the Problems panel.
 4. The backend reads the file again. A different stamp gets one retry. A refused file leaves the servers running.
    Large answers continue with a cursor tied to the whole report. A changed file or a replaced report starts a new check.
    After 30 seconds a slow check stays open for the next call.
@@ -372,6 +374,13 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
 6. When the backend ends, all problems are forgotten. The tools of the next one find them again.
 
+For JavaScript, `session` asks TypeScript which configuration covers the file with `custom/projectInfo`.
+`javascript_types` checks the leading comments and the settings. For inherited settings or comments in the configuration,
+the backend asks TypeScript itself with `--showConfig`, in [`settle_types`](../crates/backend/src/language/server.rs) on a thread of its own,
+so that only the events wait for it. The window and the agent get the result with the diagnostics.
+Without a project, [`javascript_project`](../crates/backend/src/language.rs) finds the place for a new file, or the project file that leaves this one out.
+After confirmation `CheckJavaScript` looks for the place again, writes `JSCONFIG` with `create_whole` and tells the server.
+
 ## Showing the documentation of a name
 
 1. Ctrl+Q calls `show_documentation` in [`documentation`](../crates/ui/src/documentation.rs). Each move of the mouse calls `mouse_moved`, which starts to wait anew. After half a
@@ -475,10 +484,16 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Colouring code
 
+`Language::of` in [`highlight`](../crates/ui/src/highlight.rs) tells the language by the ending of the file's name or by a well known name. For
+a name without an ending, `Language::of_first_line` reads which program the first line names. `Language::is_code` tells programs from data and text,
+for which nobody has suggestions.
+
 1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
    The interface never waits for it. A second thread does, only until the tree is there, so that searches and other work keep all of GPUI's threads.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
    After a mistake, one node of the tree can hold the whole document. So `searched` picks the nodes in and around these lines, and only they cost time.
+   Markdown has a second grammar for what is inside a paragraph. `paint_inside_paragraphs` reads with it only the paragraphs in these lines,
+   because over a whole document it can take a minute. It remembers them by their text, so that a key reads only the paragraph it changes.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
    that would take too long, so the text has no colours until it is read again.) Then the changed parts are
    read again as in step 1.
@@ -611,7 +626,7 @@ and the interface hears `GitChanged` and asks again.
 2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
    Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
 3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise `run` in [`commit.rs`](../crates/git/src/commit.rs) starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
-   for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
+   for it, and everything else goes on. Meanwhile `work_begins` in [`git`](../crates/ui/src/git.rs) has the panel and the status bar say how long it has been.
    If the user closes the window all the same after `may_close` has asked, `Dispatcher::stop` stops the commit as in step 5. What is left about three seconds later
    is killed, and there is no commit unless Git had already made it.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
@@ -628,6 +643,19 @@ and the interface hears `GitChanged` and asks again.
 7. If it failed, [`show_output`](../crates/ui/src/output.rs) shows the end of what Git and the hooks have said, and the message stays. A hook can print without end, so
    `keep_end` reads all of it and keeps only the last MiB. If the backend ended meanwhile,
    nobody knows whether there is a new commit, and the window says that.
+
+## Switching to another branch
+
+1. A click on the branch in the bar, or the key, calls `choose_branch` in [`branches`](../crates/ui/src/branches.rs). It opens the box that also goes to files, and asks Git for the branches each time.
+2. `branches` in [`branches.rs`](../crates/git/src/branches.rs) of the `git` crate asks `git for-each-ref` for all of them, and the log of `HEAD` for the order in which they were used.
+3. `show_branches` filters with each letter. Enter calls `take_branch`. For a new branch, a second box asks for the name, and stays open until Git has taken it.
+   If a document with a place is not saved, `ask_before_switch` says what becomes of it.
+4. `switch` has Git do it. Git runs the hooks as for a commit, so there is the same button "Stop" in a line of [`notice`](../crates/ui/src/notice.rs), and only one of the two can run at a time:
+   `Work` in `git` stands for either.
+5. In the backend, a [`Turn`](../crates/backend/src/turns.rs) has the switch wait for what was written before, and has everything that writes files wait for the switch.
+   Then `switch` runs `git switch` with what keeps it from overwriting anything, and then looks where `HEAD` is. A hook that fails afterwards does not undo a switch.
+6. `switch_is_over` shows what Git said, if it said anything. A save that has waited finds another file than it expects, and the user chooses which text counts. Open files, marks and the list of
+   changes follow without more code: the backend [notices](#noticing-changes-by-other-programs) the files and the branch as after a switch in a terminal.
 
 ## Keeping earlier versions
 

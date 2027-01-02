@@ -2,6 +2,7 @@
 //!
 //! The folder that is open has the usual fake backend. The box starts one of its own, and here that is the test.
 
+use crate::branches::repo;
 use crate::buttons::hears;
 use crate::fake::Fake;
 use crate::folders::{FOLDERS, TRUST, copies, open, root, row};
@@ -149,7 +150,7 @@ fn a_project_is_made_with_the_keyboard_alone_and_opens_with_its_main_file_in_fro
     };
     assert_eq!(what(&mut screen, "Dialog", "label"), ["New project"]);
     assert_eq!(what(&mut screen, "CheckBox", "label"), ["Create a Git repository"]);
-    assert_eq!(what(&mut screen, "Status", "label"), ["Give the project a name."]);
+    assert_eq!(what(&mut screen, "Status", "label").last().unwrap(), "Give the project a name.");
     let names = what(&mut screen, "Button", "label");
     assert!(names.contains(&format!("In {}. Choose another folder", around.display())), "{names:?}");
 
@@ -217,6 +218,30 @@ fn a_new_project_from_an_open_folder_asks_what_closing_that_asks() {
     screen.workspace = root(&mut screen);
     screen.wait_until_sees("folder:new", true);
     assert!(screen.sees(TRUST) && screen.sees(&news));
+}
+
+/// Git looks only at its start whether it would replace a file.
+#[test]
+fn nothing_is_made_in_a_folder_while_git_switches_its_branch() {
+    let [old] = copies(["old"]);
+    let (fake, maker) = (Fake::with_files(&[]), Maker::default());
+    fake.state().repo = Some(repo());
+    let mut screen = Screen::open(maker.connect(&fake), &empty_folder("new-project"), old.to_str().unwrap());
+    screen.click("button:Trust").press("ctrl-~");
+    fake.settle(&mut screen);
+    fake.state().git_waits = true;
+    screen.press("down down enter alt-shift-o down enter").type_text("shop").click("button:Choose…");
+    screen.cx.simulate_path_prompt_response(|_| Some(vec![old.clone()]));
+    screen.cx.run_until_parked();
+    create(&maker, &mut screen);
+    says(&mut screen, "Nothing was made, because Git is still switching the branch of the folder around it.");
+    assert!(maker.is_next.get());
+    // Beside that folder it is in nobody's way.
+    screen.click("button:Choose…");
+    screen.cx.simulate_path_prompt_response(|_| Some(vec![old.parent().unwrap().into()]));
+    screen.cx.run_until_parked();
+    screen.click(CREATE);
+    maker.is_asked(&mut screen);
 }
 
 /// Another program can ask for a file at any time.
@@ -342,7 +367,8 @@ fn a_name_that_is_none_says_so_and_create_leads_to_the_field() {
         maker.is_next.set(true);
         screen.press("enter").press("tab tab tab tab").press_button();
         assert!(screen.sees("new project says:This name cannot be used: choose a name, not a path."), "{name}");
-        assert_eq!(hears(&mut screen, "Status").len(), 1, "{name}");
+        let said = hears(&mut screen, "Status").pop().unwrap()["label"].as_str().unwrap().to_owned();
+        assert!(said.starts_with("This name cannot be used"), "{name}: {said}");
         assert!(maker.is_next.get(), "{name}");
         // The keyboard is back in the field.
     }

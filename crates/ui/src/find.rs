@@ -657,22 +657,22 @@ fn bar_button(name: &'static str, shortcut: &dyn Action, sign: impl IntoElement,
     sign_button(name, name, Some(shortcut), sign, false, cx).size(px(26.0)).rounded_md()
 }
 
-/// Takes the line endings out of a field that shows one line, because they were pasted. Returns whether there were any. Then the field
-/// says once more that it was edited.
+/// Takes pasted line endings out of a field that shows one line. Returns whether there were any. Then the field says once more that it
+/// was edited.
 pub(crate) fn keep_one_line(field: &Entity<Editor>, cx: &mut App) -> bool {
     let text = field.read(cx).document.text();
-    let without = |text: &str| text.replace(['\n', '\r'], "");
-    let has_more = without(&text) != text;
-    if has_more {
-        field.update(cx, |field, cx| {
-            let place = without(&text[..field.lead().head]).len();
-            let edit = Edit { range: 0..text.len(), insert: without(&text) };
-            let change = field.document.edit(|buffer| buffer.edit(vec![edit], Group::Join).ok());
-            field.follow(change.expect("the text gets shorter"), cx);
-            field.select(vec![caret(place)]);
-        });
+    if !text.contains(['\n', '\r']) {
+        return false;
     }
-    has_more
+    let without = |text: &str| text.replace(['\n', '\r'], "");
+    field.update(cx, |field, cx| {
+        let place = without(&text[..field.lead().head]).len();
+        let edit = Edit { range: 0..text.len(), insert: without(&text) };
+        let change = field.document.edit(|buffer| buffer.edit(vec![edit], Group::Join).ok());
+        field.follow(change.expect("the text gets shorter"), cx);
+        field.select(vec![caret(place)]);
+    });
+    true
 }
 
 pub(crate) fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {

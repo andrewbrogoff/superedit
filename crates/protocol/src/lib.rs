@@ -73,6 +73,12 @@ pub fn is_temporary_save(path: &std::path::Path) -> bool {
     !target.is_empty() && number.parse().is_ok_and(|number| temporary_save_name(target, number) == name)
 }
 
+/// Whether this is inside a folder of installed packages. TypeScript passes over those, in any letters and on every disk.
+pub fn is_in_package(path: &std::path::Path) -> bool {
+    let folders = ["node_modules", "bower_components", "jspm_packages"];
+    path.iter().any(|name| folders.iter().any(|folder| name.eq_ignore_ascii_case(folder)))
+}
+
 /// A name to make in the tree, relative to the open folder. Both processes check this before using it.
 /// The backend must also keep links on disk from leading out of the folder.
 pub fn tree_path<'a>(root: &std::path::Path, path: &'a std::path::Path) -> io::Result<&'a std::path::Path> {

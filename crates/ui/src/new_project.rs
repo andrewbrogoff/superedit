@@ -17,6 +17,7 @@ use crate::editor::{Edited, Editor};
 use crate::environments;
 use crate::find::{keep_one_line, render_field};
 use crate::folders::{Next, why};
+use crate::git::STOPPABLE;
 use crate::icon::{CHECK, icon};
 use crate::keys::{LeavePanel, NextButton, OpenSelected, PreviousButton};
 use crate::theme::theme;
@@ -33,7 +34,7 @@ use protocol::{Failure, Outbox, ProjectKind, Request, Response, ToBackend, ToUi,
 use std::io::{self, ErrorKind};
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{env, fs};
 
 const KINDS: [(ProjectKind, &str); 4] = [
@@ -42,9 +43,6 @@ const KINDS: [(ProjectKind, &str); 4] = [
     (ProjectKind::JavaScript, "JavaScript"),
     (ProjectKind::Rust, "Rust"),
 ];
-
-/// Most projects are made before this. Until then there is no button to stop it, which would only flicker.
-const STOPPABLE: Duration = Duration::from_secs(1);
 
 /// The box while it is open.
 pub(crate) struct NewProject {
@@ -264,7 +262,14 @@ impl Workspace {
     }
 
     /// Starts the backend for the new project and asks it for that.
-    fn ask_to_create(&mut self, body: Request) -> Result<Link, Problem> {
+    fn ask_to_create(&mut self, path: &str, body: Request) -> Result<Link, Problem> {
+        // Git could replace files that come into the folder after it has begun. Only the backend of that folder takes turns with it, and no
+        // switch begins while this box is open.
+        let is_switching = self.git.work.as_ref().is_some_and(|work| work.branch.is_some());
+        if is_switching && Path::new(path).starts_with(&self.tree.root) {
+            let text = "Nothing was made, because Git is still switching the branch of the folder around it.";
+            return Err(text.to_owned().into());
+        }
         let started = (self.backend.connect)();
         let link =
             started.map_err(|error| format!("Nothing was made, because the backend cannot be started: {error}"))?;
@@ -342,7 +347,7 @@ async fn make(
         format!("Nothing was made, because the answers about an earlier folder {path} could not be taken back: {error}")
     })?;
     let body = Request::CreateProject { path: path.clone(), kind, parent, repository };
-    let mut link = workspace.update(cx, |workspace, _| workspace.ask_to_create(body)).map_err(gone)??;
+    let mut link = workspace.update(cx, |workspace, _| workspace.ask_to_create(&path, body)).map_err(gone)??;
     let reason = loop {
         match link.receive.next().await {
             Some(ToUi::Response { id: 1, result: Ok(Response::ProjectCreated { without_repository }) }) => {

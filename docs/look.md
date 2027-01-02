@@ -8,6 +8,12 @@ All three council members approved this plan. [design.md](design.md) says how ev
 From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
+  A click on the branch opens the list of branches, in a box as for going to a file: the current one and those used last come first, and the remote ones last.
+  Typing filters, the exact name comes first, and Enter switches. "New branch…" asks for a name and makes a branch from the current commit. It is the first line of the whole list,
+  and the last one behind what fits. A branch that another folder has checked out says where, and cannot be taken. Taking a remote one makes the local branch that follows it.
+  If Git refuses, a panel at the bottom shows its reason and the files, and nothing is put away or overwritten. If text is not saved, the window asks before it switches: the text stays
+  in its tab, and saving it over a file that is another one by now asks as always. What is saved, made, renamed or deleted during a switch waits until it is over. A switch that takes more than a second has a line with "Stop".
+  Branches are not deleted, renamed or merged here, and nothing is pushed or pulled.
   Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
   "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
   found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
@@ -98,6 +104,11 @@ From top to bottom:
 - **Search**, **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
   until it is closed or one of the five is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
   So the shortcut of another panel first shows what waits there, and the next press shows the panel.
+  In a trusted folder, Problems says when TypeScript did not check the types of the JavaScript file in front.
+  If a project file is in the way, the line names it and the setting to change. Otherwise "Check types…" shows a new `jsconfig.json` and asks before
+  adding it. It goes beside the nearest `tsconfig.json`, else beside the nearest `package.json`, else into the open folder, and opens in a tab behind
+  the source. Shift+Tab goes from the list to the button. A file that the new one would leave out gets no button but the advice to start with `// @ts-check`, such as one in `dist` or `build`, a hidden or a minified one, or `a.js` beside `a.ts`. A file of an installed package gets neither.
+  The list can then also show what is no mistake: a package without type declarations (`npm i --save-dev @types/node` brings those of Node), and names that only the HTML page supplies, such as those of a library that it loads.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
@@ -250,6 +261,7 @@ Rules for all of it:
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
 | What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
 | Documentation at the caret, and what is wrong there | Ctrl+Q | F1 | documentation |
+| Switch to another branch, or make one | Ctrl+Shift+\` | Ctrl+Shift+\` | branches |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the chosen file, group or change | Space | Space | panels |
@@ -376,10 +388,12 @@ Rules for all of it:
   where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
 - In code, an opening bracket or quote brings its closing one, if there is nothing right behind the caret but a blank, a closing bracket, `,`, `;`, `:`, `<` or `>`.
   A quote does so only as the first thing of a text: not behind a letter or digit, except behind letters that belong to the text, as in `f""`. Three quotes
-  bring three in Python. In Rust, `'` is most often a lifetime and stays alone. With a selection, both signs go around it, and it stays selected.
+  bring three in Python. In Rust, `'` is most often a lifetime and stays alone, and JSON has no such quotes. With a selection, both signs go around it, and it stays selected.
   A bracket whose other one is there already gets none, as when the `{` of `if a {` is typed again above its lines.
 - Nothing is closed in strings, comments and macros, nor behind `\`. In HTML only the values of attributes are closed, and in the text between the tags
   of JavaScript only `{`. A missing sign is better than a wrong one.
+  In Markdown and YAML, text needs no quotes, so nobody can tell whether a sign is code. Nothing is closed there, and Enter keeps the indentation.
+  Nothing is closed in the here-documents of a shell script either.
 - A closing sign that is typed in front of the same sign steps over it, if none is missing around it: `foo(1|)` needs no other one, but
   `foo(bar(1|)` does. It does not matter who typed it or when. Stepping over changes no text, so there is nothing to undo.
   A closing bracket as the first thing in its line also steps over blanks before the one that is there.
@@ -406,8 +420,16 @@ Rules for all of it:
   a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page get the comments of its own
   language. If its start tag is chosen too, the whole block is a part of the page and gets those of HTML. If the chosen lines need different signs, nothing
   happens either.
-  Some files have no colours, but their comments are known to begin with `#`: `.toml`, `.yaml`, `.yml`, `.sh`, `.bash`, `.zsh`, `Makefile`, `Dockerfile`
-  and `.gitignore`. In all other files, Ctrl+/ does nothing.
+  TOML, YAML and shell scripts get `#`, Markdown gets the comment of HTML, and JSON gets `//`, which only some readers of JSON accept.
+  Some files have no colours, but their comments are known to begin with `#`: `Makefile`, `Dockerfile` and `.gitignore`. In all other files, Ctrl+/ does nothing.
+- The ending of a file's name says which language it is: `.json` and `.jsonc`, `.toml`, `.yaml` and `.yml`, `.md` and `.markdown`, and `.sh`, `.bash` and `.zsh` have
+  colours beside the languages with a server. So have a few well known names, such as `Cargo.lock`, `Pipfile` and `.bashrc`. Capitals do not matter, as in `README.MD`. A file whose name has no ending gets
+  its language from a first line such as `#!/bin/sh` or `#!/usr/bin/env python3`, as it was when the file was opened.
+  Keys in JSON, TOML and YAML are plain and their values have colours, and the name of a table in TOML has one. In Markdown, titles, the signs of
+  titles, lists and quotes, code, comments and the addresses of links have colours. Nothing is bold.
+  Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
+  120 levels inside of each other, or with as many pairs such as `a: 1` in one line, or with a line of more than 32,767 letters. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
+  has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
@@ -459,6 +481,7 @@ Rules for all of it:
 - On a Mac, a shifted sign arrives as that sign: Cmd+Shift+] is `cmd-}`. The tests press what the system really sends.
 - Known limits of other keyboards: where a digit needs Shift, as on a French one, Alt+1, Ctrl+4 and Cmd+1 need it too.
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
+  Ctrl+Shift+\` needs a key with both `` ` `` and `~`, as on a US keyboard. On others, the button in the bar opens the branches.
   On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
   Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard.
 - The keys for the size of the letters go by the sign, and every keyboard has `.` and `,`. With Shift, a German or Swiss one sends `:` and `;`, which count as well.

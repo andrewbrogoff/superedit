@@ -592,7 +592,8 @@ impl Workspace {
 impl Workspace {
     /// Writes what has changed since the last time. This is called every two seconds.
     pub(crate) fn keep_place(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.is_back(cx) {
+        // Home has no tabs to wait for.
+        if self.store.is_some() && !self.is_back(cx) {
             return;
         }
         self.note_window(window, cx);

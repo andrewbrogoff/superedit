@@ -210,7 +210,10 @@ fn the_numbers_and_the_small_windows_follow_the_lines() {
     let [start, end] = [0, 5].map(|utf16| text::Point { line: 2, utf16 });
     let (severity, message, source) = (Severity::Error, "wrong".into(), "ty".into());
     let items = vec![Diagnostic { start, end, severity, message, source, code: None }];
-    fake.say(Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: None, items }, &mut screen);
+    fake.say(
+        Event::Diagnostics { unchecked_types: None, tool: "ty".into(), path: path("a.py"), version: None, items },
+        &mut screen,
+    );
     (0..19).for_each(|_| _ = screen.press("alt->"));
     let text = screen.cx.debug_bounds("text").unwrap().origin;
     // The middle of a letter. The line numbers have one digit, and the code begins with the fifth column.

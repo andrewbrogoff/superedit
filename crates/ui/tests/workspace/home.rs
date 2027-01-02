@@ -222,17 +222,12 @@ fn open_slow(fake: &Fake, state: &Path, last: &Path) -> Screen {
     panic!("the last folder was never late");
 }
 
-/// A folder behind a chain of links that the system takes long to follow. Until it has answered, its line has the name of the link.
+/// Until the folder has answered, its line has the name of the link.
 #[cfg(unix)]
 #[test]
 fn enter_on_home_waits_for_a_folder_that_has_not_answered_yet() {
     let [first] = copies(["first"]);
-    let mut slow = first.clone();
-    for number in 0..30 {
-        let link = first.with_file_name(format!("link-{number}"));
-        std::os::unix::fs::symlink(format!("{}{}", "first/../".repeat(100), name(&slow)), &link).unwrap();
-        slow = link;
-    }
+    let slow = crate::folders::slow_link(&first);
     let (fake, screen, state) = start(&[&slow]);
     screen.kill();
     let [waiting, answered] = [("link-29", ""), ("first", " · main")]
@@ -496,4 +491,28 @@ fn a_notice_comes_into_view_when_its_button_gets_the_keyboard() {
     assert_eq!(bounds(&mut screen, notice(&folders[0])).top(), room.top());
     screen.press_button();
     assert!(!screen.sees(&notice(&folders[4])));
+}
+
+#[test]
+fn a_notice_with_the_keyboard_stays_in_view_when_the_window_gets_lower() {
+    let folders: Vec<_> = (0..4).map(|number| PathBuf::from(format!("/nowhere/{number}"))).collect();
+    let (_fake, mut screen, _) = start(&folders.iter().collect::<Vec<_>>());
+    for folder in &folders {
+        screen.wait_until_sees(&format!("chosen:{}:{} · not found", name(folder), folder.display()), true);
+        screen.press("enter down");
+    }
+    screen.press("tab tab tab tab");
+    screen.cx.simulate_resize(LEAST_SIZE);
+    screen.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let last = "notice:/nowhere/3 cannot be opened: it is not there any more";
+    let [line, room] = [last, "notices"].map(|name| screen.cx.debug_bounds(name).unwrap());
+    assert!(room.top() <= line.top() && line.bottom() <= room.bottom(), "{line:?} {room:?}");
+}
+
+/// A second window takes it from the disk.
+#[test]
+fn home_keeps_the_size_of_the_letters_before_it_closes() {
+    let (_fake, mut screen, state) = start(&[]);
+    screen.press("alt->").wait(3000);
+    wait_for_file(&state.join(WINDOW), r#""text_size":14"#);
 }

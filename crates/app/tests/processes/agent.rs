@@ -54,6 +54,7 @@ pub fn backend(input: Stdin, mut output: superedit::Output) -> io::Result<()> {
                         path: path.clone(),
                         version: Some(version),
                         items: vec![],
+                        unchecked_types: None,
                     }))?;
                 }
                 // Both tools have answered. These events precede the reply to the verification read.
@@ -64,6 +65,7 @@ pub fn backend(input: Stdin, mut output: superedit::Output) -> io::Result<()> {
                         path: path.clone(),
                         version: Some(version),
                         items: vec![],
+                        unchecked_types: None,
                     }))?;
                     output(&ToUi::Event(Event::Rechecking { tool: "ruff".into(), path: path.clone(), version }))?;
                     output(&ToUi::Event(Event::Unchecked { tool: "ruff".into(), path, version, items: vec![] }))?;

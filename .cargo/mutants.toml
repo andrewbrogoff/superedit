@@ -27,6 +27,8 @@ exclude_re = [
     'crates/app/src/agent\.rs:\d+:30: replace < with <= in Backend::read$',
     # An opening would have to have exactly the timestamp of the later write on the background thread.
     'replace > with >= in OnDisk::write_folder$',
+    # It scrolls by 1 or by -1.
+    'replace \* with / in Workspace::scroll_output$',
     # No two of these flags share a bit.
     'replace \| with \^ in Place::create$',
     # The file that this flag is for gets no text here.
@@ -50,6 +52,10 @@ exclude_re = [
     'replace Watch::is_watched_already -> bool with false$',
     # These find the same colours more slowly, which shows only in the timed tests, or never end.
     'replace (&& with \|\||> with (==|<|>=)) in searched$',
+    # The same: then paragraphs are forgotten too soon and read again.
+    'replace >= with < in Highlighter::paint_inside_paragraphs$',
+    # A node that only begins where the part ends has nothing to show in it.
+    'replace < with <= in outermost$',
     # Then plain characters and short words are measured like all others, which is only slower too.
     "(delete match arm (' '|\\.\\.= LONGEST_WORD)|replace match guard .* with false).* in Widths::(end_of|width_of)$",
     # Then the window's thread takes the last trees apart. That takes longer, but nothing goes wrong.

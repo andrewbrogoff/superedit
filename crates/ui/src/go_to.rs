@@ -52,6 +52,10 @@ pub(crate) enum Purpose {
     Line,
     /// The tools of this language, see `environments.rs`.
     Tools(&'static str),
+    /// The branches, see `branches.rs`.
+    Branch,
+    /// The name of a new one.
+    NewBranch,
     /// The folders that were opened lately, see `folders.rs`.
     Folders,
     /// The same in a window without a folder, where the list does not go away. See `home.rs`.
@@ -176,10 +180,13 @@ impl Workspace {
                 workspace.user_acted(cx); // Input methods write without a key.
                 workspace.search_files(window, cx);
                 workspace.show_offers(window, cx);
+                workspace.show_branches(None, window, cx);
                 workspace.show_folders(cx);
                 workspace.show_tests(cx);
             }
             Picked::Taken | Picked::Aside => match purpose {
+                Purpose::Branch => workspace.take_branch(window, cx),
+                Purpose::NewBranch => workspace.make_branch(window, cx),
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
                 Purpose::Folders | Purpose::Home => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
                 Purpose::Tests => workspace.take_test(window, cx),

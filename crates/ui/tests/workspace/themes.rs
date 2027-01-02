@@ -100,6 +100,7 @@ impl Window {
             }
         });
         let found = Event::Diagnostics {
+            unchecked_types: None,
             tool: "rust-analyzer".into(),
             path: path("a.rs"),
             version: Some(1),
@@ -115,7 +116,13 @@ impl Window {
         let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
         let (severity, message, source) = (Severity::Error, message.into(), "rustc".into());
         let items = vec![Diagnostic { start, end, severity, message, source, code: None }];
-        self.fake.send(Event::Diagnostics { tool: "rust-analyzer".into(), path: path(name), version: None, items });
+        self.fake.send(Event::Diagnostics {
+            unchecked_types: None,
+            tool: "rust-analyzer".into(),
+            path: path(name),
+            version: None,
+            items,
+        });
         self.press("alt-6");
     }
 

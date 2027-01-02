@@ -393,8 +393,8 @@ impl Workspace {
     }
 
     /// Opens a folder in a window without one, once everything about the folder before is on the disk: then the list has that one,
-    /// and it comes back as it was left, also with the answer about trust. Then `file` is opened too.
-    /// Until then the window says what it is doing, and hears the user.
+    /// and it comes back as it was left, also with the answer about trust. Until then the window says what it is doing, and hears the user.
+    /// `file` comes to the front after that.
     pub(crate) fn open_after_writes(
         &mut self,
         folder: String,
