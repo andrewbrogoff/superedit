@@ -96,6 +96,15 @@ impl Repo {
         let switched = end.status.success() || self.head().is_ok_and(|(now, _)| now != before);
         // Without a switch, 1 says that Git has refused before it touched a file. With any other number it can have been on the way.
         let has_begun = switched || end.was_stopped || end.status.code() != Some(1);
+        // Windows cannot ask Git to end, so it leaves its lock behind, and every later Git would refuse. Before the switch, nobody else
+        // can have made this one.
+        #[cfg(windows)]
+        if end.was_stopped
+            && !switched
+            && let Ok(folder) = self.git_folder()
+        {
+            let _ = std::fs::remove_file(folder.join("index.lock"));
+        }
         Ok(Response::Switched { switched, has_begun, said: end.said })
     }
 
