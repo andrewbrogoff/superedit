@@ -402,6 +402,11 @@ Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks i
 calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the
 small window lists them. Each edit moves the places on the way back along with their text, in `keep_way_back`.
 
+Looking for the uses of a name, in [`uses`](../crates/ui/src/uses.rs), asks in this way too, but for the Search panel. `look_for_uses` ends what runs
+there, and its task waits for the answer, so whatever takes the place of that task cancels the question. In `lsp`, `uses` of
+[`answer`](../crates/lsp/src/answer.rs) makes the lines from the text of each file, the unsaved one if it is open. `uses_came` hands them to `add_found`, like those of a search.
+If a file was closed or has changed on the disk since clangd or ZLS started, the backend first starts a new one, as before each rename.
+
 ## Going to a file
 
 1. When a folder is opened, and each time the box opens, `list_files` in [`go_to`](../crates/ui/src/go_to.rs) asks the backend for all files.

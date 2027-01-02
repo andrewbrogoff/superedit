@@ -2,7 +2,8 @@
 
 use crate::fake::{Fake, LIMIT, edit, range, rename, tool};
 use crate::folder::Folder;
-use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Response, Severity, Stamp, ToUi, ToolState};
+use protocol::{Base, Diagnostic, Event, Failure, FileEdits, FileMatches, LanguageAsk, Response, Severity};
+use protocol::{Stamp, ToUi, ToolState};
 use serde_json::{Value, json};
 use text::Point;
 
@@ -10,6 +11,14 @@ use text::Point;
 fn renamed(answer: Result<Response, Failure>) -> Vec<(String, Base)> {
     let Ok(Response::Rename { files, .. }) = answer else { panic!("{answer:?}") };
     files.into_iter().map(|FileEdits { path, base, .. }| (path, base)).collect()
+}
+
+/// The file, the number and the text of each line.
+fn used_lines(answer: Result<Response, Failure>) -> Vec<(String, u32, String)> {
+    let Ok(Response::Uses { files, .. }) = answer else { panic!("{answer:?}") };
+    let lines =
+        |file: FileMatches| file.lines.into_iter().map(move |line| (file.path.clone(), line.start.line, line.text));
+    files.into_iter().flat_map(lines).collect()
 }
 
 fn failure_text(answer: Result<Response, Failure>) -> String {
@@ -128,7 +137,7 @@ fn questions_name_the_place_and_get_the_answer() {
     let question = fake.expect("textDocument/rename");
     assert_eq!(question["params"]["newName"], "new");
     assert_eq!(question["params"]["position"], place["position"]);
-    fake.reply(&question, json!({ "changes": { address: [edit(1, 0, 3)] } }));
+    fake.reply(&question, json!({ "changes": { &address: [edit(1, 0, 3)] } }));
     assert_eq!(renamed(fake.answer_to(3)), [(path.clone(), Base::Version(1))]);
 
     fake.ask(4, &path, (1, 2), LanguageAsk::Format { tab: 2, spaces: false });
@@ -145,6 +154,13 @@ fn questions_name_the_place_and_get_the_answer() {
     assert_eq!(question["params"], place);
     fake.reply(&question, json!({ "contents": "about it" }));
     assert_eq!(fake.answer_to(5), Ok(Response::Documentation("about it".into())));
+
+    fake.ask(6, &path, (1, 2), LanguageAsk::Uses);
+    let question = fake.expect("textDocument/references");
+    assert_eq!(question["params"]["position"], place["position"]);
+    assert_eq!(question["params"]["context"], json!({ "includeDeclaration": true }));
+    fake.reply(&question, json!([{ "uri": address, "range": range(1, 0, 3) }]));
+    assert_eq!(used_lines(fake.answer_to(6)), [(path, 1, "old".into())]);
 }
 
 #[test]
@@ -167,7 +183,8 @@ fn an_answer_is_stale_if_its_document_changed_or_closed_meanwhile() {
     let path = folder.path("a.py");
     let mut fake = Fake::start("ty", &folder);
     let format = LanguageAsk::Format { tab: 4, spaces: true };
-    for (id, ask) in [(1, LanguageAsk::Complete), (2, LanguageAsk::Definition), (3, rename()), (4, format)] {
+    let asks = [LanguageAsk::Complete, LanguageAsk::Definition, rename(), format, LanguageAsk::Uses];
+    for (id, ask) in (1..).zip(asks) {
         fake.open(&path, 1, "text");
         fake.ask(id, &path, (0, 0), ask.clone());
         let question = fake.read();
@@ -221,6 +238,36 @@ fn a_rename_is_stale_if_any_file_it_names_changed_meanwhile() {
     fake.reply(&question, change(["b.py", "c.py"]));
     let on_disk = Base::Disk(Stamp::of(b"old"));
     assert_eq!(renamed(fake.answer_to(3)), [(b, Base::Version(2)), (c, on_disk)]);
+}
+
+/// The list shows the newest text of each file. What the server says about an older one has no place in it.
+#[test]
+fn uses_are_shown_in_the_newest_text_or_left_out() {
+    let folder = Folder::with(&[("a.py", "old"), ("b.py", "older on the disk"), ("c.py", "in c"), ("d.py", "in d")]);
+    let path = |name: &str| folder.path(name);
+    let mut fake = Fake::start("ty", &folder);
+    fake.open(&path("a.py"), 1, "old");
+    fake.open(&path("b.py"), 1, "in b, not saved");
+    let places =
+        ["a.py", "b.py", "c.py", "d.py"].map(|name| json!({ "uri": folder.address(name), "range": range(0, 0, 3) }));
+    fake.ask(1, &path("a.py"), (0, 0), LanguageAsk::Uses);
+    let question = fake.expect("textDocument/references");
+    fake.reply(&question, json!(places));
+    let line = |name: &str, text: &str| (path(name), 0, text.to_owned());
+    let all = [line("a.py", "old"), line("b.py", "in b, not saved"), line("c.py", "in c"), line("d.py", "in d")];
+    assert_eq!(used_lines(fake.answer_to(1)), all);
+
+    fake.ask(2, &path("a.py"), (0, 0), LanguageAsk::Uses);
+    let question = fake.expect("textDocument/references");
+    fake.sync(&path("b.py"), 2, "new");
+    fake.expect("textDocument/didChange");
+    fake.client().changed_on_disk(&[path("d.py")]);
+    fake.expect("workspace/didChangeWatchedFiles");
+    fake.reply(&question, json!(places));
+    let answer = fake.answer_to(2);
+    let Ok(Response::Uses { left_out, .. }) = &answer else { panic!("{answer:?}") };
+    assert_eq!(*left_out, [("changed in the meantime".into(), 2)]);
+    assert_eq!(used_lines(answer), [line("a.py", "old"), line("c.py", "in c")]);
 }
 
 #[test]

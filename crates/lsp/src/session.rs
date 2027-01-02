@@ -30,6 +30,9 @@ const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 /// How long a question may wait for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// How long the uses of a name wait for the project. After that, a list that may lack some is better than none.
+const PATIENCE_FOR_USES: Duration = Duration::from_secs(10);
+
 /// How long to wait before a definition is asked for again that was not found while the project loads. rust-analyzer can find many long
 /// before it says that it has finished.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -150,6 +153,8 @@ struct Question {
     clock: u64,
     /// When it is asked again, if the project is not loaded before.
     ask_again_at: Option<Instant>,
+    /// Whether it was asked before the server had loaded the project.
+    is_early: bool,
     /// How often the server had loaded the project when this was asked. See [`Loading::times`].
     loaded_times: u64,
     /// Whether the server must first be asked something else. See [`Session::prepare`].
@@ -444,11 +449,15 @@ impl Session {
             since: Instant::now(),
             clock: self.clock,
             ask_again_at: None,
+            is_early: false,
             loaded_times: 0,
             needs_preparation: false,
             project: None,
         };
-        if question.is_rename() {
+        if question.ask == LanguageAsk::Uses {
+            question.ask_again_at = Some(question.since + PATIENCE_FOR_USES);
+        }
+        if question.is_about_project() {
             question.project = self.server.project(Path::new(&question.at.path), &self.root);
             question.needs_preparation = match self.server {
                 Server::TypeScript | Server::RustAnalyzer => true,
@@ -681,7 +690,8 @@ impl Session {
                 Some(time) => Instant::now() >= time,
                 None => !question.waits_for_project(self.server),
             };
-            let ready = may_be_early || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            question.is_early = !self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            let ready = may_be_early || !question.is_early;
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
                 question.needs_preparation = false;
@@ -754,10 +764,16 @@ impl Session {
         }
         // The answer can also be from before, and come only after the news that the project is loaded.
         let was_loaded = self.loading.finished == Some(true) && self.loading.times == question.loaded_times;
-        match self.read_answer(&question, answer) {
+        let response = self.read_answer(&question, answer);
+        let found_nothing = match &response {
+            Ok(Response::Locations(found)) => found.is_empty(),
+            Ok(Response::Uses { files, left_out, .. }) => files.is_empty() && left_out.is_empty(),
+            _ => false,
+        };
+        match response {
             // rust-analyzer finds nothing until it has loaded the project, and does not say that this is why.
-            Ok(Response::Locations(found))
-                if found.is_empty() && self.server == Server::RustAnalyzer && !was_loaded =>
+            Ok(Response::Locations(_) | Response::Uses { .. })
+                if found_nothing && self.server == Server::RustAnalyzer && !was_loaded =>
             {
                 question.ask_again_at = Some(Instant::now() + PAUSE);
                 self.waiting.push(question);
@@ -786,10 +802,10 @@ impl Session {
             return Err(Failure::Stale.into());
         }
         let warning = question
-            .is_rename()
+            .is_about_project()
             .then(|| {
-                let file = Path::new(&question.at.path);
-                self.server.warning(&self.loading, file, question.project.as_deref(), &self.root)
+                let (file, project) = (Path::new(&question.at.path), question.project.as_deref());
+                self.server.warning(&self.loading, file, project, &self.root, question.is_rename())
             })
             .flatten();
         let answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
@@ -802,6 +818,10 @@ impl Session {
         if let Response::Rename { files, warning: shown } = &mut response {
             self.check_files(files)?;
             *shown = warning;
+        } else if let Response::Uses { warning: shown, .. } = &mut response {
+            let name = self.server.name();
+            let is_early = || format!("Some uses may be missing, because {name} is still loading the project.");
+            *shown = question.is_early.then(is_early).or(warning);
         }
         Ok(response)
     }
@@ -1145,10 +1165,15 @@ impl Question {
         matches!(self.ask, LanguageAsk::Rename { .. })
     }
 
+    /// Whether the answer is complete only if the server sees the whole project.
+    fn is_about_project(&self) -> bool {
+        self.is_rename() || self.ask == LanguageAsk::Uses
+    }
+
     /// Whether the answer would be wrong as long as the server loads the project. Until then, rust-analyzer does not know the edition of
     /// the code, and rustfmt refuses what is new in it.
     fn waits_for_project(&self, server: Server) -> bool {
-        self.is_rename()
+        self.is_about_project()
             || (server == Server::RustAnalyzer
                 && matches!(self.ask, LanguageAsk::Format { .. } | LanguageAsk::RustTests))
     }
@@ -1169,6 +1194,10 @@ impl Question {
         let method = match &self.ask {
             LanguageAsk::Complete => "textDocument/completion",
             LanguageAsk::Definition => "textDocument/definition",
+            LanguageAsk::Uses => {
+                params["context"] = json!({ "includeDeclaration": true });
+                "textDocument/references"
+            }
             LanguageAsk::RustTests => {
                 params["position"] = Value::Null;
                 "experimental/runnables"

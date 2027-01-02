@@ -206,7 +206,7 @@ pub enum Request {
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
+pub enum LanguageAsk { Complete, Definition, Uses, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -234,6 +234,7 @@ pub enum Response {
     Searched { left_out: Vec<(String, u32)>, unread: u32, more: bool }, // files not searched for each reason, and folders not read
     File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
+    Uses { files: Vec<FileMatches>, left_out: Vec<(String, u32)>, more: bool, warning: Option<String> }, // with whole paths, and the definition too
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
     CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
@@ -391,6 +392,9 @@ impl Repo {
   | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
   | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if `build.zig` has several modules, as `zig init` makes it: ZLS searches only one module of the file, not those that import it |
 
+  The uses of a name wait in the same way, but only ten seconds. Then the list says that some may be missing, because nothing is lost by that.
+  clangd and ZLS are restarted for them only if a file was closed or changed on disk since they started. Measured: after a tab was closed without saving, clangd named
+  a line that was gone, and ZLS left the file out.
   A definition is asked for at once. While rust-analyzer loads, it finds none and does not say why, so an empty answer is held back and asked for again: each second, and when the project is loaded.
   If the project covers only a part of the open folder, such as `lib` next to `app` with a `tsconfig.json` each, all but ty and rust-analyzer look no further.
   A warning then names that part. It also comes where nothing is missed, such as with `references` between the two.

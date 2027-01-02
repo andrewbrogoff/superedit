@@ -163,6 +163,7 @@ fn ruff_hears_what_happens_and_is_asked_only_to_reformat() {
         (LanguageAsk::Complete, "completion"),
         (LanguageAsk::Definition, "definition"),
         (LanguageAsk::Hover, "hover"),
+        (LanguageAsk::Uses, "references"),
         (rename(), "rename"),
     ] {
         editor.request("a.py", ask);
@@ -632,6 +633,45 @@ fn a_rename_gets_a_new_clangd_which_knows_the_newest_texts() {
     assert_eq!(editor.end().len(), 2);
 }
 
+/// clangd would name places that are gone, and ZLS would leave the file out. The others, and an open document, need no new server.
+#[test]
+fn uses_get_a_new_server_only_if_it_has_lost_track_of_a_file() {
+    for (server, file, other, loses_track) in
+        [("clangd", "a.c", "b.c", true), ("zls", "a.zig", "b.zig", true), ("ty", "a.py", "b.py", false)]
+    {
+        let mut editor = Editor::start("uses", &[server]);
+        editor.write(file, "a");
+        editor.write(other, "b");
+        editor.interface.open(&editor.folder.clone(), true);
+        editor.sync(file, 1, "a");
+        let mut first = editor.server(server);
+        first.expect("textDocument/didOpen");
+        for is_open in [true, false] {
+            editor.write(if is_open { file } else { other }, "changed");
+            first.expect(NEWS);
+            let id = editor.request(file, LanguageAsk::Uses);
+            if !is_open && loses_track {
+                first.expect("shutdown");
+                drop(std::mem::replace(&mut first, editor.server(server)));
+                first.expect("textDocument/didOpen");
+            }
+            let documents = json!({ "uri": address(&editor.path(file)), "diagnostics": [] });
+            first.notify("textDocument/publishDiagnostics", documents);
+            let question = first.expect("textDocument/references");
+            first.reply(&question, Value::Null);
+            assert!(matches!(editor.interface.answer(id), Ok(Response::Uses { .. })));
+        }
+        // A new server knows all files, until a tab is closed.
+        editor.sync(other, 1, "b");
+        first.expect("textDocument/didOpen");
+        editor.close(other);
+        first.expect("textDocument/didClose");
+        editor.request(file, LanguageAsk::Uses);
+        first.expect(if loses_track { "shutdown" } else { "textDocument/references" });
+        drop(first);
+    }
+}
+
 /// Everything that happens while a server is being stopped comes at once afterwards. The order must still be right.
 #[test]
 fn a_document_that_is_closed_and_opened_again_while_nobody_listens_is_a_new_one() {
@@ -686,9 +726,10 @@ fn stopping_a_server_does_not_hold_up_the_other_languages() {
     assert!(was_free);
 }
 
-/// Renames in a project that covers only a part of the open folder, once ZLS has said how loading it went. Returns the warning.
-fn rename_in_a_part(editor: &mut Editor, outcome: &str) -> Option<String> {
-    let id = editor.request("part/a.zig", rename());
+/// Asks in a project that covers only a part of the open folder, once ZLS has said how loading it went. Returns the warning.
+fn ask_in_a_part(editor: &mut Editor, ask: LanguageAsk, outcome: &str) -> Option<String> {
+    let is_rename = ask != LanguageAsk::Uses;
+    let id = editor.request("part/a.zig", ask);
     let mut zls = editor.server("zls");
     zls.expect("textDocument/didOpen");
     zls.expect("textDocument/didOpen");
@@ -696,10 +737,17 @@ fn rename_in_a_part(editor: &mut Editor, outcome: &str) -> Option<String> {
     zls.expect("textDocument/didClose");
     zls.reply(&question, Value::Null);
     zls.notify("$/progress", json!({ "token": 1, "value": { "kind": "end", "message": outcome } }));
-    let question = zls.expect("textDocument/rename");
-    zls.reply_with_edit(&question);
+    if is_rename {
+        let question = zls.expect("textDocument/rename");
+        zls.reply_with_edit(&question);
+    } else {
+        let question = zls.expect("textDocument/references");
+        zls.reply(&question, Value::Null);
+    }
     let answer = editor.interface.answer(id);
-    let Ok(Response::Rename { warning, .. }) = answer else { panic!("{answer:?}") };
+    let Ok(Response::Rename { warning, .. } | Response::Uses { warning, .. }) = answer else { panic!("{answer:?}") };
+    drop(zls);
+    editor.wait_for_end_of("zls");
     warning
 }
 
@@ -718,13 +766,17 @@ fn the_note_about_other_parts_of_the_folder_comes_only_once() {
         editor.interface.open(folder, true);
         editor.sync("part/a.zig", 1, "text");
         drop(editor.server("zls"));
-        let warnings = ["Failed", "Failed"].map(|outcome| rename_in_a_part(&mut editor, outcome).unwrap());
-        assert_eq!(rename_in_a_part(&mut editor, "Success"), None);
+        editor.wait_for_end_of("zls");
+        for ask in [rename(), LanguageAsk::Uses] {
+            let mut warning = |outcome| ask_in_a_part(&mut editor, ask.clone(), outcome);
+            let warnings = ["Failed", "Failed"].map(|outcome| warning(outcome).unwrap());
+            assert_eq!(warning("Success"), None);
+            // That the project could not be loaded can be different each time, so it is always said.
+            assert!(warnings.iter().all(|warning| warning.contains("could not load build.zig")), "{warnings:?}");
+            let noted: Vec<_> = warnings.iter().map(|warning| warning.contains("Files outside `part`")).collect();
+            assert_eq!(noted, [is_new, false], "{warnings:?}");
+        }
         editor.close("part/a.zig");
-        // That the project could not be loaded can be different each time, so it is always said.
-        assert!(warnings.iter().all(|warning| warning.contains("could not load build.zig")), "{warnings:?}");
-        let noted: Vec<_> = warnings.iter().map(|warning| warning.contains("Files outside `part`")).collect();
-        assert_eq!(noted, [is_new, false], "{warnings:?}");
     }
 }
 

@@ -56,6 +56,8 @@ type ShownNotes = Arc<Mutex<HashSet<(PathBuf, String)>>>;
 /// A server that was started.
 struct Running {
     client: Client,
+    /// Whether a file changed or was closed that it does not have as a document. Some servers lose track of those.
+    has_other_files: bool,
     /// What it was started with.
     environment: Environment,
     health: Arc<Health>,
@@ -175,7 +177,9 @@ impl Server {
             Some(files) => Arc::make_mut(files).update(&news.changed),
             None => Vec::new(),
         };
-        if let Some(Running { client, .. }) = &self.running {
+        if let Some(Running { client, has_other_files, .. }) = &mut self.running {
+            let is_open = |path: &String| self.documents.contains_key(path) || news.texts.contains_key(path);
+            *has_other_files |= !news.closed.is_empty() || !changed.iter().all(is_open);
             news.closed.iter().for_each(|path| client.close(path));
             // An agent needs imports before the question. A window announces its own save before the disk change.
             if self.agent && !changed.is_empty() {
@@ -213,6 +217,11 @@ impl Server {
                 if matches!(ask, LanguageAsk::Rename { .. }) {
                     self.prepare_rename(id);
                 } else {
+                    let knows_too_little =
+                        |running: &Running| running.has_other_files && running.client.must_restart_before_rename();
+                    if ask == LanguageAsk::Uses && self.alive().is_some_and(knows_too_little) {
+                        self.stop();
+                    }
                     self.start_if_needed();
                 }
                 failed = self.running.is_none();
@@ -352,7 +361,7 @@ impl Server {
             let (shown, folder) = ((!self.agent).then(|| Arc::clone(&self.shown_notes)), folder.to_owned());
             move || thread::scope(|scope| pass_on(scope, messages, &send, &health, shown.as_ref(), &folder))
         });
-        Ok(Running { client, environment, health, messages })
+        Ok(Running { client, has_other_files: false, environment, health, messages })
     }
 
     /// Stops the server and waits until it is gone and everything it said was passed on. So the next one cannot be overtaken by it.
@@ -417,7 +426,9 @@ fn pass_on<'scope>(
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
                 health.has_ended.store(true, Relaxed);
             }
-            ToUi::Response { result: Ok(Response::Rename { warning, .. }), .. } => {
+            ToUi::Response {
+                result: Ok(Response::Rename { warning, .. } | Response::Uses { warning, .. }), ..
+            } => {
                 if let Some(shown) = shown {
                     *warning = warning.take().and_then(|warning| without_repeated_note(warning, shown, folder));
                 }

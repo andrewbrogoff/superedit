@@ -554,6 +554,7 @@ impl Workspace {
         editor.update(cx, |editor, _| editor.breakpoints = breakpoints);
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
+            workspace.keep_place_of_uses(&editor, &change.edits);
             workspace.look_for_return(&editor, cx);
             workspace.look_at_edit(&editor, cx);
             workspace.search_saw_edit(&editor, cx);

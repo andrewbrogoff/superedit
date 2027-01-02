@@ -8,15 +8,15 @@ mod folder;
 use folder::Folder;
 use lsp::Client;
 use protocol::{
-    Base, Completion, Event, Failure, FileEdits, LanguageAsk, Place, Response, Snapshot, Stamp, TextEdit, ToUi,
-    ToolCommand,
+    Base, Completion, Event, Failure, FileEdits, FileMatches, LanguageAsk, Place, Response, Snapshot, Stamp, TextEdit,
+    ToUi, ToolCommand,
 };
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
-use text::Point;
+use text::{Match, Point};
 
 /// Only so that a broken server fails the test instead of hanging it.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -84,13 +84,19 @@ impl Editor {
         self.client().changed_on_disk(&[self.folder.path(name)]);
     }
 
-    /// Asks about the start of `word` in an open document.
-    fn ask(&mut self, name: &str, word: &str, ask: LanguageAsk) -> Result<Response, Failure> {
-        if matches!(ask, LanguageAsk::Rename { .. }) && self.client().must_restart_before_rename() {
+    fn start_again_if_it_must(&mut self) {
+        if self.client().must_restart_before_rename() {
             self.client.take().unwrap().stop();
             let client = start(&self.name, &self.command, &self.folder, &self.send);
             self.open.values().for_each(|snapshot| client.sync(snapshot));
             self.client = Some(client);
+        }
+    }
+
+    /// Asks about the start of `word` in an open document.
+    fn ask(&mut self, name: &str, word: &str, ask: LanguageAsk) -> Result<Response, Failure> {
+        if matches!(ask, LanguageAsk::Rename { .. }) {
+            self.start_again_if_it_must();
         }
         self.last_request += 1;
         let Snapshot { path, version, text } = &self.open[name];
@@ -104,6 +110,32 @@ impl Editor {
                 ToUi::Event(_) => {}
             }
         }
+    }
+
+    /// Asks where `word` is used. Returns what is marked in each line, behind the file and the number of the line, and the warning.
+    fn uses(&mut self, name: &str, word: &str) -> (Vec<String>, Option<String>) {
+        let end = Instant::now() + LIMIT;
+        let (files, left_out, warning) = loop {
+            let answer = self.ask(name, word, LanguageAsk::Uses);
+            let Ok(Response::Uses { files, left_out, more: false, warning }) = answer else { panic!("{answer:?}") };
+            // On a busy computer a list can come before the project is loaded.
+            if Instant::now() > end || !warning.as_ref().is_some_and(|warning| warning.contains("still loading")) {
+                break (files, left_out, warning);
+            }
+        };
+        assert_eq!(left_out, []);
+        let root = self.folder.root().to_str().unwrap();
+        let mut found = vec![];
+        for FileMatches { path, lines } in files {
+            let name = path.strip_prefix(root).map_or(path.clone(), |name| name[1..].replace('\\', "/"));
+            for Match { start, end, text, cut } in lines {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let marked =
+                    String::from_utf16(&units[(start.utf16 - cut) as usize..(end.utf16 - cut) as usize]).unwrap();
+                found.push(format!("{name}:{}:{marked}", start.line));
+            }
+        }
+        (found, warning)
     }
 
     /// Renames, applies all edits to their files, and returns those files with the warning.
@@ -461,6 +493,40 @@ fn large_project(language: &Language) {
     language.rename_changes(&mut editor, "bar", 0..100);
 }
 
+/// Uses are found in files that were never opened, in unsaved text, and after changes that a server can lose track of.
+fn uses(language: &Language) {
+    let mut editor = language.start(3);
+    let (user, definition) = (language.user, language.definition);
+    editor.open(&[definition]);
+    // Each place as it is in the text now. TypeScript and others also name the imports.
+    let check = |editor: &mut Editor, name: &str, word: &str, users: &[usize]| {
+        let mut files: Vec<_> =
+            users.iter().map(|n| user(*n)).chain(language.also.iter().map(ToString::to_string)).collect();
+        files.push(definition.into());
+        files.sort();
+        let mut expected = vec![];
+        for file in files {
+            let on_disk = || fs::read_to_string(editor.folder.path(&file)).unwrap();
+            let text = editor.open.get(&file).map_or_else(on_disk, |open| open.text.clone());
+            let lines = text.lines().enumerate().filter(|(_, line)| line.contains("foo"));
+            expected.extend(lines.map(|(number, _)| format!("{file}:{number}:foo")));
+        }
+        assert_eq!(editor.uses(name, word), (expected, None));
+    };
+    check(&mut editor, definition, "foo", &[0, 1, 2]);
+    editor.type_text(&user(0), &format!("\n{}", (language.user_text)(0, true)));
+    check(&mut editor, definition, "foo", &[0, 1, 2]);
+    let text = editor.open[&user(0)].text.clone();
+    check(&mut editor, &user(0), &text[text.rfind("foo()").unwrap()..], &[0, 1, 2]);
+
+    // The tab is closed without saving, and another program changes a file.
+    editor.close(&user(0));
+    editor.change_on_disk(&user(1), Some(&format!("\n{}", (language.user_text)(1, true))));
+    editor.change_on_disk(&user(2), Some(&(language.user_text)(2, false)));
+    editor.start_again_if_it_must();
+    check(&mut editor, definition, "foo", &[0, 1]);
+}
+
 /// What a function of the user's own is for stands in a comment above it, or in its first line.
 fn documentation(language: &Language) {
     const DOCSTRING: &str = "Counts the *sheep*.\n---------------------------------------------\nAnd their lambs.";
@@ -506,7 +572,7 @@ macro_rules! for_all_servers {
         }
     )* };
 }
-for_all_servers!(script documentation changes_on_disk many_changes_at_once unsaved_tabs large_project);
+for_all_servers!(script uses documentation changes_on_disk many_changes_at_once unsaved_tabs large_project);
 
 /// The user need not know that rust-analyzer is still loading the project.
 #[test]

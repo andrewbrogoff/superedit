@@ -4,6 +4,8 @@
 //! the user has chosen stays where it is. A document with unsaved text is searched here, with the same [`Pattern`], because only the
 //! window has that text: the backend names it where its lines belong. Each search is known by the number of its request, and lines
 //! with another number are dropped.
+//!
+//! The same panel lists the uses of a name. `uses.rs` asks for them.
 
 use crate::backend::Asked;
 use crate::button::{button, line_id, tooltip};
@@ -14,9 +16,10 @@ use crate::find::{MOST_LOOKED_FOR, field, render_field, switch_button, with_comm
 use crate::font::with_keycaps;
 use crate::keys::{
     self, HidePanel, LeavePanel, MatchCase, OpenSelected, PreviousMatch, RegularExpression, SearchFiles, SelectAbove,
-    SelectBelow, WholeWords,
+    SelectBelow, ShowUses, WholeWords,
 };
 use crate::theme::theme;
+use crate::uses::Uses;
 use crate::workspace::{Goal, Workspace};
 use futures::channel::oneshot;
 use gpui::{
@@ -39,22 +42,24 @@ pub(crate) struct SearchPanel {
     field: Entity<Editor>,
     only: Entity<Editor>,
     query: Query,
-    list: List,
+    /// If the rows are the uses of a name. Then the fields are not shown, and what is in them waits for the next search.
+    pub uses: Option<Uses>,
+    pub list: List,
     /// A row for each file with lines, and below it one for each of these lines.
     rows: Vec<Row>,
-    chosen: usize,
+    pub chosen: usize,
     /// The files with rows, to know when one of them changes.
     files: HashSet<Rc<str>>,
     /// The bytes of the paths and lines in the rows. They have a limit like the number of lines.
     bytes: usize,
-    state: State,
+    pub state: State,
     /// The number of the request that is under way. Lines of any other search are dropped.
     id: Option<u64>,
     /// Whether the rows are still those of the search before. They go when the next one has lines or has ended, so the list is
     /// never empty for a moment after each letter.
     are_old: bool,
     /// Whether the list has all the lines that it takes. The backend goes on to its own limit, and then says what it left out.
-    is_full: bool,
+    pub is_full: bool,
     /// The documents with unsaved text as they were when the search began, by their paths from the folder on.
     texts: HashMap<String, Text>,
     /// The folders above those files, so that a change of one of them is known as fast.
@@ -64,7 +69,7 @@ pub(crate) struct SearchPanel {
     /// Whether changes of files were missed since then, so any of them may have changed.
     missed: bool,
     /// Waits for the user to stop typing, and then for the answer.
-    task: Task<()>,
+    pub task: Task<()>,
     /// Adds what was found to the list, one message after the other. In between, it waits for the search of an unsaved text.
     adding: Task<()>,
     /// Without this, the search of an unsaved text stops at the next line.
@@ -74,8 +79,8 @@ pub(crate) struct SearchPanel {
 /// Gives the text of a document, on whichever thread.
 type Text = Box<dyn FnOnce() -> String + Send>;
 
-enum State {
-    /// Nothing is looked for.
+pub(crate) enum State {
+    /// Nothing is looked for, or the user has cancelled it.
     Idle,
     Searching,
     /// How many files were left out for which reason, how many folders were not read, and whether there are more lines than the
@@ -103,6 +108,7 @@ impl SearchPanel {
             field: field("Search", "", cx),
             only: field("Only in", "", cx),
             query: Query::default(),
+            uses: None,
             list: List::new(cx),
             rows: Vec::new(),
             chosen: 0,
@@ -136,6 +142,17 @@ impl SearchPanel {
             (self.bytes, self.chosen, self.is_full) = (0, 0, false);
             self.list.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
+    }
+
+    /// Shows that the uses of a name are looked for, and nothing of what was found before.
+    pub fn begin_uses(&mut self, uses: Uses) {
+        self.forget_old();
+        (self.is_shown, self.uses, self.missed) = (true, Some(uses), false);
+        self.changed.clear();
+    }
+
+    pub fn has_rows(&self) -> bool {
+        !self.rows.is_empty()
     }
 
     /// Whether a file with rows is not what was searched any more.
@@ -175,12 +192,19 @@ impl Workspace {
         if self.search_panel.focus.contains_focused(window, cx) {
             return self.hide_search(&HidePanel, window, cx);
         }
+        if self.search_panel.uses.is_some() {
+            self.clear_place_below(window, cx);
+            self.search_panel.is_shown = true;
+            self.focus_panel(&self.search_panel.list.focus.clone(), window, cx);
+            return cx.notify();
+        }
         let is_empty = self.search_panel.query.text.is_empty();
         let looked_for = self.looked_for(window, cx).filter(|_| is_empty);
         self.show_search(looked_for, None, window, cx);
     }
 
-    /// Shows the panel with the keyboard in its field, and searches if there is something else to look for than before.
+    /// Shows the panel with the keyboard in its field, and searches if there is something else to look for than before, or if the rows
+    /// are the uses of a name.
     pub(crate) fn show_search(
         &mut self,
         query: Option<Query>,
@@ -196,6 +220,7 @@ impl Workspace {
         // An empty find bar brings nothing along, by its button or by the key.
         let query = query.filter(|query| !query.text.is_empty());
         let is_new = query.as_ref().is_some_and(|query| *query != self.search_panel.query) || only.is_some();
+        let shows_uses = self.search_panel.uses.take().is_some();
         if let Some(query) = query {
             self.search_panel.query = query;
         }
@@ -204,8 +229,11 @@ impl Workspace {
         }
         self.search_panel.field = field("Search", &self.search_panel.query.text.clone(), cx);
         self.focus_panel(&self.search_panel.field.read(cx).focus.clone(), window, cx);
-        if is_new {
+        if is_new || shows_uses {
             self.search_all(Duration::ZERO, cx);
+        }
+        if shows_uses {
+            self.search_panel.forget_old(); // They are no lines of any search.
         }
         cx.notify();
     }
@@ -253,8 +281,8 @@ impl Workspace {
         self.search_all(Duration::ZERO, cx);
     }
 
-    /// Starts a search that takes the place of the last one, after some time in which the user may type on.
-    fn search_all(&mut self, delay: Duration, cx: &mut Context<Self>) {
+    /// Ends whatever still adds rows. Those that are there stay until the next ones come.
+    pub(crate) fn end_search(&mut self, cx: &mut Context<Self>) {
         // The backend ends the one before at once. Later, nobody would know that it still runs.
         if self.search_panel.id.take().is_some() {
             let nothing =
@@ -262,15 +290,20 @@ impl Workspace {
             self.ask(nothing, Asked::Once(oneshot::channel().0), cx);
         }
         let panel = &mut self.search_panel;
-        panel.query.text = panel.field.read(cx).document.text();
-        (panel.wanted, panel.adding) = (Arc::default(), Task::ready(()));
+        (panel.wanted, panel.adding, panel.task) = (Arc::default(), Task::ready(()), Task::ready(()));
         panel.are_old = true;
         panel.state = State::Searching;
         cx.notify();
+    }
+
+    /// Starts a search that takes the place of the last one, after some time in which the user may type on.
+    fn search_all(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.end_search(cx);
+        let panel = &mut self.search_panel;
+        panel.query.text = panel.field.read(cx).document.text();
         if panel.query.text.is_empty() {
             panel.forget_old();
             panel.state = State::Idle;
-            panel.task = Task::ready(());
             return;
         }
         panel.task = cx.spawn(async move |workspace, cx| {
@@ -346,7 +379,7 @@ impl Workspace {
     }
 
     /// Adds the rows of one file, as long as they fit.
-    fn add_found(&mut self, inside: &str, lines: Vec<Match>, cx: &mut Context<Self>) {
+    pub(crate) fn add_found(&mut self, inside: &str, lines: Vec<Match>, cx: &mut Context<Self>) {
         let panel = &mut self.search_panel;
         panel.forget_old();
         cx.notify();
@@ -429,6 +462,7 @@ impl Workspace {
     fn found_above(&mut self, _: &SelectAbove, window: &mut Window, cx: &mut Context<Self>) {
         match self.search_panel.chosen.checked_sub(1) {
             Some(above) => self.choose_found(above, cx),
+            None if self.search_panel.uses.is_some() => {} // There is no field.
             None => window.focus(&self.search_panel.field.read(cx).focus.clone(), cx),
         }
     }
@@ -447,7 +481,12 @@ impl Workspace {
     /// Opens the file of the chosen row, with the caret at what was found.
     fn open_found(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Row { path, line }) = self.search_panel.rows.get(self.search_panel.chosen).cloned() {
-            self.open_file(path.to_string(), line.map(|line| Goal::Point(line.start)), window, cx);
+            let goal = line.map(|line| Goal::Point(line.start));
+            match self.search_panel.uses {
+                // The user comes from the code that they asked about.
+                Some(_) => self.leave_for(path.to_string(), goal, window, cx),
+                None => self.open_file(path.to_string(), goal, window, cx),
+            }
         }
     }
 }
@@ -502,7 +541,11 @@ impl Workspace {
         let (lines, files) = (panel.line_count(), panel.files.len());
         let found = format!("{} in {}", counted(lines, "line"), counted(files, "file"));
         let says = match &panel.state {
+            State::Idle if panel.uses.is_some() => "Cancelled".into(),
             State::Idle | State::Failed(_) => String::new(),
+            State::Searching if let Some(uses) = &panel.uses => format!("Asking {}…", uses.tool),
+            State::Done { more: false, .. } if lines == 0 && panel.uses.is_some() => "No uses were found".into(),
+            State::Done { more: true, .. } if panel.uses.is_some() => format!("{found}. There are more"),
             State::Searching if panel.are_old => "Searching…".into(),
             State::Searching if !panel.is_full => format!("Searching… {found}"),
             State::Done { more: false, .. } if lines == 0 => {
@@ -517,7 +560,8 @@ impl Workspace {
         let faint = || div().min_w_0().truncate().text_color(rgb(theme.faint_text));
         let left_out = match &panel.state {
             State::Done { left_out, .. } if !left_out.is_empty() => {
-                let says = were_not(left_out.iter().map(|(_, count)| *count as usize).sum(), "file", "searched");
+                let done = if panel.uses.is_some() { "shown" } else { "searched" };
+                let says = were_not(left_out.iter().map(|(_, count)| *count as usize).sum(), "file", done);
                 let reasons: Vec<_> = left_out.iter().map(|(reason, count)| format!("{count} {reason}")).collect();
                 let reasons = reasons.join(", ");
                 let words = faint().id("left out").debug_selector(|| format!("left out:{says}:{reasons}"));
@@ -534,18 +578,34 @@ impl Workspace {
             _ => None,
         };
         let changed = panel.has_changed().then(|| {
-            let again = button("search again", "Search again", cx)
-                .flex_none()
-                .on_click(cx.listener(|workspace, _, _, cx| workspace.search_all(Duration::ZERO, cx)));
             let words = faint().debug_selector(|| "files have changed".into());
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap_2()
-                .child(words.child("Some of these files have changed"))
-                .child(again)
+            words.child("Some of these files have changed")
         });
+        // More can be there as soon as the server has read more, and nobody says when that is.
+        let can_ask_again = !matches!(panel.state, State::Searching) && self.place_of_uses().is_some();
+        let again = (can_ask_again || changed.is_some() && panel.uses.is_none()).then(|| {
+            button("search again", "Search again", cx).flex_none().on_click(cx.listener(|workspace, _, window, cx| {
+                match workspace.search_panel.uses {
+                    Some(_) => workspace.show_uses_again(window, cx),
+                    None => workspace.search_all(Duration::ZERO, cx),
+                }
+            }))
+        });
+        // GNOME keeps the key for itself.
+        let uses = (panel.uses.is_none() && self.editor().is_some()).then(|| {
+            let hint = format!("Where the name at the caret is used ({})", keys::shortcut(&ShowUses, cx));
+            button("find uses", "Find uses", cx).tooltip(move |_, cx| tooltip(hint.clone(), cx)).on_click(cx.listener(
+                |workspace, _, window, cx| {
+                    workspace.focus_document(window, cx);
+                    workspace.show_uses(&ShowUses, window, cx);
+                },
+            ))
+        });
+        let back = panel.uses.is_some().then(|| {
+            button("back to the search", "Back to the search", cx)
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.show_search(None, None, window, cx)))
+        });
+        let name = panel.uses.as_ref().map_or("Search".into(), |uses| format!("Uses of {}", uses.name));
         let title = div()
             .flex()
             .flex_1()
@@ -553,11 +613,23 @@ impl Workspace {
             .items_center()
             .gap_3()
             .pr(px(10.0))
-            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Search"))
+            .child(
+                div()
+                    .debug_selector(|| format!("title:{name}"))
+                    .max_w_1_2()
+                    .flex_none()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
             .child(faint().debug_selector(|| format!("search says:{says}")).child(says))
             .children(left_out)
             .children(unread)
-            .children(changed);
+            .children(changed)
+            .child(div().flex_1())
+            .children(again)
+            .children(uses)
+            .children(back);
 
         let turn = |switch: fn(&mut Query) -> &mut bool| {
             cx.listener(move |workspace, _: &gpui::ClickEvent, _, cx| workspace.turn_search_switch(switch, cx))
@@ -599,6 +671,10 @@ impl Workspace {
             .child(render_field(&panel.field, window, cx))
             .children(switches)
             .child(render_field(&panel.only, window, cx));
+        let fields = panel.uses.is_none().then_some(fields);
+        let warning = panel.uses.as_ref().and_then(|uses| uses.warning.clone()).map(|warning| {
+            div().debug_selector(|| format!("warning:{warning}")).text_color(rgb(theme.warning)).child(warning)
+        });
         let mistake = match &panel.state {
             State::Failed(reason) => {
                 let words = div().debug_selector(|| format!("mistake:{reason}")).text_color(rgb(theme.error));
@@ -626,7 +702,17 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().flex_none().flex().flex_col().gap_1().px(px(18.0)).child(fields).children(mistake))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px(px(18.0))
+                    .children(fields)
+                    .children(warning)
+                    .children(mistake),
+            )
             .child(div().flex_1().min_h_0().flex().px(px(10.0)).child(list));
         self.render_lower_panel(title, content, window, cx)
     }

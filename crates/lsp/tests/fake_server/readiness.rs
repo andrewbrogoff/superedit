@@ -371,6 +371,82 @@ fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
     assert!(!is_found(fake.answer_to(3)));
 }
 
+/// Unlike after a rename, nothing is lost if the list lacks some. So it says that, and does not wait as long.
+#[test]
+fn uses_wait_for_the_project_but_not_for_ever() {
+    let folder = Folder::with(&[("a.rs", "old")]);
+    let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
+    let mut fake = Fake::start("rust-analyzer", &folder);
+    let quiet = |fake: &mut Fake, quiet: bool| {
+        fake.notify("experimental/serverStatus", json!({ "quiescent": quiet, "health": "ok" }));
+    };
+    let place = json!([{ "uri": address, "range": range(0, 0, 3) }]);
+    let warning = |answer: Result<Response, Failure>, lines: usize| match answer {
+        Ok(Response::Uses { files, warning, .. }) if files.len() == lines => warning,
+        other => panic!("{other:?}"),
+    };
+    fake.open(&path, 1, "old");
+    quiet(&mut fake, false);
+    fake.ask(1, &path, (0, 0), LanguageAsk::Uses);
+    assert!(is_silent(&mut fake));
+    let start = Instant::now();
+    fake.catch_up(&address);
+    assert!(start.elapsed() > Duration::from_secs(5), "{:?}", start.elapsed());
+    let question = fake.expect("textDocument/references");
+    fake.reply(&question, place.clone());
+    let early = warning(fake.answer_to(1), 1).unwrap();
+    assert!(early.contains("rust-analyzer is still loading the project"), "{early}");
+
+    // That it finds nothing then means nothing, so it is asked again.
+    fake.ask(2, &path, (0, 0), LanguageAsk::Uses);
+    fake.catch_up(&address);
+    let question = fake.expect("textDocument/references");
+    fake.reply(&question, json!([]));
+    let question = fake.expect("textDocument/references");
+    quiet(&mut fake, true);
+    fake.reply(&question, json!([]));
+    let question = fake.expect("textDocument/references");
+    fake.reply(&question, place.clone());
+    assert_eq!(warning(fake.answer_to(2), 1), None);
+
+    fake.ask(3, &path, (0, 0), LanguageAsk::Uses);
+    fake.catch_up(&address);
+    let question = fake.expect("textDocument/references");
+    fake.reply(&question, json!([]));
+    assert_eq!(warning(fake.answer_to(3), 0), None);
+}
+
+/// The reasons are those of a rename. But there is no old name to look for, and nothing that `zig build` could show.
+#[test]
+fn uses_come_with_a_warning_if_the_server_sees_only_a_part() {
+    let folder = Folder::with(&[("part/build.zig", ".imports"), ("part/a.zig", "old")]);
+    let (path, address) = (folder.path("part/a.zig"), folder.address("part/a.zig"));
+    let mut fake = Fake::start("zls", &folder);
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), LanguageAsk::Uses);
+    let (_, question) = fake.expect_made_up_file("textDocument/references", &address);
+    fake.reply(&question, json!([]));
+    progress(&mut fake, "end", "Success".into());
+    let question = fake.expect("textDocument/references");
+    assert_eq!(question["params"]["textDocument"]["uri"], address);
+    fake.reply(&question, Value::Null);
+    let answer = fake.answer_to(1);
+    let Ok(Response::Uses { warning: Some(warning), .. }) = &answer else { panic!("{answer:?}") };
+    assert!(warning.contains("Files in other modules") && warning.contains("Files outside `part`"), "{warning}");
+    assert!(!warning.contains("old name") && !warning.contains("zig build"), "{warning}");
+
+    let mut fake = Fake::start("tsc", &folder);
+    fake.open(&folder.path("a.js"), 1, "old");
+    fake.ask(1, &folder.path("a.js"), (0, 0), LanguageAsk::Uses);
+    let question = fake.expect("custom/projectInfo");
+    fake.reply(&question, json!({ "configFilePath": "" }));
+    let question = fake.expect("textDocument/references");
+    fake.reply(&question, Value::Null);
+    let answer = fake.answer_to(1);
+    let Ok(Response::Uses { warning: Some(warning), .. }) = &answer else { panic!("{answer:?}") };
+    assert!(warning.contains("jsconfig.json"), "{warning}");
+}
+
 #[test]
 fn clangd_must_have_checked_every_open_document_and_read_the_project() {
     let folder = Folder::with(&[("a.c", "old")]);

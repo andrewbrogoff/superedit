@@ -63,7 +63,8 @@ fn check(text: &str, caret: Point, answer: Value) {
         assert!(found.len() < 70_000);
     }
     let (rename, format) = (LanguageAsk::Rename { name: "new".into() }, LanguageAsk::Format { tab: 4, spaces: true });
-    for ask in [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::RustTests, rename, format] {
+    let asks = [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::Uses, LanguageAsk::RustTests, rename, format];
+    for ask in asks {
         let edits = match read(&ask, &at, answer.clone(), &find) {
             Ok(Response::RustTests(tests)) => {
                 assert!(tests.iter().all(|test| exists(text, test.at)));
@@ -71,6 +72,18 @@ fn check(text: &str, caret: Point, answer: Value) {
             }
             Ok(Response::Locations(found)) => {
                 assert!(found.iter().all(|place| exists(text, place.start) && exists(text, place.end)));
+                continue;
+            }
+            Ok(Response::Uses { files, .. }) => {
+                for lines in files.iter().map(|file| &file.lines) {
+                    assert!(lines.windows(2).all(|pair| pair[0].start.line < pair[1].start.line));
+                    for line in lines {
+                        assert!(exists(text, line.start) && exists(text, line.end) && line.start <= line.end);
+                        // What the window marks must be in the text of the row.
+                        let shown = line.cut..=line.cut + line.text.encode_utf16().count() as u32;
+                        assert!(shown.contains(&line.start.utf16) && line.start.line == line.end.line);
+                    }
+                }
                 continue;
             }
             Ok(Response::Completions(found)) => found.into_iter().map(|completion| completion.edits).collect(),
