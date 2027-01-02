@@ -8,6 +8,7 @@
 //! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read_near_carets`] first.
 
 use crate::editor::{clip, range_of};
+use crate::first_line::program;
 use crate::walk::Walk;
 use crate::yaml_depth::is_too_deep;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -139,11 +140,7 @@ impl Language {
             return None;
         }
         let line: String = buffer.characters_after(0).take(LINE).take_while(|sign| *sign != '\n').collect();
-        let mut words = line.strip_prefix("#!")?.split_whitespace().filter(|word| !word.starts_with('-'));
-        let name_of = |word: &'_ str| word.rsplit('/').next().unwrap_or_default().to_owned();
-        let program = words.next().map(name_of).filter(|name| name != "env").or_else(|| words.next().map(name_of))?;
-        // Such as `python3.12`.
-        Some(match program.trim_end_matches(|sign: char| sign.is_ascii_digit() || sign == '.') {
+        Some(match program(&line)? {
             "sh" | "bash" | "zsh" | "dash" | "ksh" => Self::Shell,
             "python" => Self::Python,
             "node" => Self::JavaScript,

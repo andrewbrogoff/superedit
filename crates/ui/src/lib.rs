@@ -28,6 +28,7 @@ mod editor;
 mod environments;
 mod file_commands;
 mod find;
+mod first_line;
 mod fit;
 mod folders;
 mod font;
