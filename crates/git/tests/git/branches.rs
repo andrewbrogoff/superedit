@@ -24,7 +24,10 @@ fn switch(sandbox: &Sandbox, to: SwitchTo) -> (bool, String) {
 
 fn told(answer: Result<Response, Failure>) -> (bool, String) {
     match answer {
-        Ok(Response::Switched { switched, said, .. }) => (switched, said),
+        Ok(Response::Switched { switched, has_begun, said }) => {
+            assert!(has_begun || !switched);
+            (switched, said)
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -247,7 +250,7 @@ fn before_the_first_commit_there_are_no_branches_and_the_name_can_change() {
 fn what_the_hook_after_a_switch_says_is_told() {
     isolated("", &[], |sandbox| {
         two_branches(&sandbox);
-        sandbox.hook("post-checkout", "echo run the installer; exit 3");
+        sandbox.hook("post-checkout", "echo run the installer; exit 1");
         assert_eq!(switch(&sandbox, local("other")), (true, "run the installer".into()));
         for ignores in ["", "trap '' INT; "] {
             sandbox.hook("post-checkout", &format!("{ignores}{HANGS}"));

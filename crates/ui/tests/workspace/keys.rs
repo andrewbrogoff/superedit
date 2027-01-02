@@ -35,7 +35,7 @@ const SHORTCUTS: &[Shortcut] = &[
     ),
     ("go to the last file", &["ctrl-e enter"], &["cmd-e enter"], "tree, a b [c]: !c"),
     ("go to a line", &["ctrl-g 3 enter"], &["cmd-l 3 enter"], "tree, a [b] c: 1/2/!3"),
-    ("close the branches", &["ctrl-~ escape"], &["ctrl-~ escape"], BEFORE),
+    ("close the branches", &["ctrl-~ x escape"], &["ctrl-~ x escape"], BEFORE),
     ("redo", &["ctrl-shift-z"], &["cmd-shift-z"], "tree, a [b] c: 1/x!2/3"),
     ("new file", &["alt-insert"], &["cmd-n"], "tree, a b c [Untitled]: !"),
     ("caret above", &["+ctrl -ctrl +ctrl ctrl-up -ctrl"], &["+alt -alt +alt alt-up -alt"], "tree, a [b] c: !1/!2/3"),

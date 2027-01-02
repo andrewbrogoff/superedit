@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle, Scope};
 
@@ -351,7 +351,7 @@ fn pass_on<'scope>(
     folder: &'scope Path,
 ) {
     // Once one event has to wait for a look at the settings, all later ones go the same way, so that they stay in order.
-    let mut settling: Option<Sender<Event>> = None;
+    let mut settling: Option<SyncSender<Event>> = None;
     for mut message in messages {
         if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
             &message
@@ -377,7 +377,7 @@ fn pass_on<'scope>(
                     *unchecked_types = Some(project);
                 }
                 if settling.is_none() && matches!(unchecked_types, Some(UncheckedTypes::Unresolved { .. })) {
-                    let (sender, events) = channel();
+                    let (sender, events) = sync_channel(WAITING_MESSAGES);
                     scope.spawn(move || settle_types(events, send, health, folder));
                     settling = Some(sender);
                 }

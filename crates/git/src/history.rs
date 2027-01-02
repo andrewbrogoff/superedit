@@ -133,7 +133,9 @@ impl History {
         let allowed = self.allowed()?;
         let known = names(&self.git(&["ls-files", "-z"], b"")?);
         // Before Git reads any file: what is ignored by now may hold a secret.
-        self.update(&["--force-remove"], known.difference(&allowed).filter(|name| !self.is_out_of_sight(name)))?;
+        let left_out = self.names_left_out()?;
+        let must_go = |name: &&String| is_in(name, &left_out) || !self.is_out_of_sight(name);
+        self.update(&["--force-remove"], known.difference(&allowed).filter(must_go))?;
         self.recheck(paths, &known)?;
         let changed = names(&self.git(&["diff", "--name-only", "-z"], b"")?);
         let is_news = |name: &&String| !known.contains(*name) || changed.contains(*name);
