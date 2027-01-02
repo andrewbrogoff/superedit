@@ -14,11 +14,13 @@
 //! 1. **Give paths without links**, for the folder and for each file. Some servers answer with the real path,
 //!    and then an open document would be taken for a different file.
 //! 2. **Start servers with the right arguments:** `ty server`, `ruff server`, `tsc --lsp --stdio`, `rust-analyzer`,
-//!    `clangd --background-index --rename-file-limit=0` and `zls`. Without `--rename-file-limit=0`, clangd refuses renames
-//!    in many files. ZLS needs Zig on PATH or in `zig_exe_path` in the first message. Without it a rename may miss files and comes with a warning.
+//!    `clangd --background-index --rename-file-limit=0 --limit-references=0` and `zls`. Without the limits of 0, clangd refuses
+//!    renames in many files, and names only 1,000 uses without a word. ZLS needs Zig on PATH or in `zig_exe_path` in the first
+//!    message. Without it a rename may miss files and comes with a warning.
 //! 3. **Report changes on disk at once** with [`Client::changed_on_disk`], including new and deleted files.
 //! 4. **Before each rename, ask [`Client::must_restart_before_rename`].** clangd and ZLS lose track of changed and closed files,
-//!    but a new server reads them all. The backend keeps the newest snapshot of each open document for this:
+//!    but a new server reads them all. Before [`LanguageAsk::Uses`] it is enough to do that if there were such files.
+//!    The backend keeps the newest snapshot of each open document for this:
 //!
 //!    ```ignore
 //!    if client.must_restart_before_rename() {
@@ -128,6 +130,11 @@ impl Client {
     /// Asks about a place in a document. Exactly one answer with this `id` follows, whatever happens to the server.
     pub fn request(&self, id: u64, at: Place, ask: LanguageAsk) {
         self.pass_on(Input::Request { id, at, ask });
+    }
+
+    /// Answers this question with `Stale` if it is still open, and tells the server that nobody waits for its answer.
+    pub fn cancel(&self, id: u64) {
+        self.pass_on(Input::Cancel(id));
     }
 
     /// Stops the server and waits until it is gone. That takes two seconds if the server does not cooperate,

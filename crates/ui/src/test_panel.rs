@@ -7,13 +7,16 @@ use crate::button::{DoubleClick, line_id, sign_button};
 use crate::debug_panel::{LINE, List, line, note, render_notes};
 use crate::debugger::{Debugger, State};
 use crate::font::with_keycaps;
-use crate::icon::{CHECK, CROSS, Icon, MINUS, RUN, TESTS, WARNING, icon};
+use crate::icon::{CHECK, CROSS, Icon, MINUS, RUN, START, TESTS, WARNING, icon};
 use crate::keys::{
-    self, HidePanel, LeavePanel, OpenSelected, RunAllTests, RunTest, SelectAbove, SelectBelow, TestPanel as ShowPanel,
+    self, DebugTest, HidePanel, LeavePanel, OpenSelected, RunAllTests, RunTest, SelectAbove, SelectBelow,
+    TestPanel as ShowPanel,
 };
 use crate::printout::Printout;
 use crate::test_results::{Row, TestResults, in_words, is_failure};
-use crate::test_run::{NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, TestSelection, time_in_words};
+use crate::test_run::{
+    NO_TEST, NOT_OF_NODE, NOT_READ, ONLY_ONE, ONLY_PYTHON, REPLACED, SEVERAL, TestRun, TestSelection, time_in_words,
+};
 use crate::theme::{Theme, theme};
 use crate::workspace::{Goal, Workspace};
 use gpui::{
@@ -116,6 +119,9 @@ fn sign_of_all(tests: &TestRun, theme: &Theme) -> Option<Sign> {
     if tests.results.has_failures() {
         return Some(sign_of(TestOutcome::Failed, theme));
     }
+    if tests.results.count_with(TestOutcome::NotRun) > 0 {
+        return Some(sign_of(TestOutcome::NotRun, theme));
+    }
     let is_over = !tests.how.is_empty();
     let unclear = ("warning", WARNING, theme.warning);
     is_over.then_some(if tests.has_passed() { sign_of(TestOutcome::Passed, theme) } else { unclear })
@@ -175,8 +181,36 @@ impl Workspace {
     /// Must be called when other tests take the place of the last ones.
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
-        self.messages
-            .retain(|message| ![NO_PLACE, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, DOCS].contains(&message.as_str()));
+        let old = [NO_PLACE, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, DOCS, ONLY_ONE, ONLY_PYTHON, SEVERAL];
+        self.messages.retain(|message| !old.contains(&message.as_str()));
+    }
+
+    /// Shows the tests that a name stands for, so that the user can choose one to debug. Returns whether several are known.
+    fn offer_tests(&mut self, scope: &TestScope, window: &Window, cx: &mut Context<Self>) -> bool {
+        let (TestScope::Named { path, name }, Some(tests)) = (scope, &self.debugger.tests) else { return false };
+        let Some(row) = tests.row_to_debug(path, name) else { return false };
+        self.show_test_panel(window, cx);
+        self.choose_test(row, cx);
+        self.tell(SEVERAL.into(), cx);
+        true
+    }
+
+    /// Does this before the start, if the last run knows all of them.
+    pub(crate) fn offer_known_tests(&mut self, scope: &TestScope, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let are_known = self.debugger.tests.as_ref().is_some_and(|tests| tests.knows_all(scope));
+        let is_offered = are_known && self.offer_tests(scope, window, cx);
+        if is_offered {
+            self.focus_tests(window, cx);
+        }
+        is_offered
+    }
+
+    /// Does this after the end, if several were found where one was to be debugged. The user may be typing, so the keyboard stays there.
+    pub(crate) fn offer_found_tests(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let debugged = self.debugger.current_tests().filter(|tests| tests.selected.is_debugged);
+        if let Some(scope) = debugged.map(|tests| tests.selected.scope.clone()) {
+            self.offer_tests(&scope, window, cx);
+        }
     }
 
     /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
@@ -288,8 +322,9 @@ impl Workspace {
             }
             return Some(TestScope::Cargo { group: target, names, features: tests.features.clone() }.into());
         }
-        if results.unknown_caller || group.is_helper() {
-            return Some(tests.selected.clone()); // The source can be a helper that registers nothing on its own.
+        // The source can be a helper that registers nothing on its own, and the line for tests that an old Node leaves out has no file.
+        if results.unknown_caller || group.is_helper() || !Path::new(&group.name).is_absolute() {
+            return Some(tests.selected.clone());
         }
         let path = group.name.clone();
         let Some(test) =
@@ -325,13 +360,16 @@ impl Workspace {
         let scope = TestScope::Named { path, name: test.name.clone() };
         // A repaired suite reports its children, with no result at the suite's own line.
         let place = test.place.as_ref().filter(|_| !test.is_suite).map(|(path, line)| (path.clone(), Some(*line)));
-        Some(TestSelection { scope, is_module: false, around: test.around.clone(), place, replaced: None })
+        Some(TestSelection { around: test.around.clone(), place, ..scope.into() })
     }
 
-    pub(crate) fn run_chosen_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_chosen_tests(&mut self, is_debugged: bool, window: &mut Window, cx: &mut Context<Self>) {
         match (self.debugger.tests.as_ref(), self.chosen_tests(cx)) {
+            (Some(tests), _) if is_debugged && tests.runner != TestRunner::Pytest => self.tell(ONLY_PYTHON.into(), cx),
+            (None, _) if is_debugged => self.tell(ONLY_ONE.into(), cx),
             (None, _) => self.run_all_tests(&RunAllTests, window, cx),
             (Some(tests), Some(mut selection)) => {
+                selection.is_debugged = is_debugged;
                 if let Some((path, line)) = &mut selection.place {
                     if !self.test_panel.follow_moves(path) {
                         *line = None;
@@ -375,7 +413,7 @@ impl Workspace {
         let (printout, is_searched) = self.render_printout(self.test_panel.shown_printout(), window, cx);
         let notes = match &self.debugger.tests {
             Some(tests) => tests.notes(),
-            None => vec!["No tests have run yet. Shift+F10 runs all of them.".into()],
+            None => vec!["No tests have run yet. Alt+Shift+F10 runs all of them.".into()],
         };
         // The command belongs to the whole output. There, it takes no room from the list.
         let command = self.debugger.tests.as_ref().and_then(|tests| tests.command.clone());
@@ -402,7 +440,8 @@ impl Workspace {
                 .rounded_md()
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         // Elsewhere, the key is for the test at the caret.
-        let key = self.test_panel.focus.contains_focused(window, cx).then_some(&RunTest as &dyn Action);
+        let has_keys = self.test_panel.focus.contains_focused(window, cx);
+        let key = has_keys.then_some(&RunTest as &dyn Action);
         let again = self.debugger.tests.as_ref().map(|tests| {
             let what = if self.test_panel.chosen == Row::All && !matches!(tests.selected.scope, TestScope::File(_)) {
                 // A file's label follows renames. Reuse the others without copying thousands of Cargo test names.
@@ -420,10 +459,24 @@ impl Workspace {
                 .size(LINE)
                 .rounded_md()
                 .when(what.is_none(), |button| button.opacity(0.4))
-                .on_click(cx.listener(|workspace, _, window, cx| workspace.run_chosen_tests(window, cx)))
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.run_chosen_tests(false, window, cx)))
+        });
+        let debug = self.debugger.tests.as_ref().map(|tests| {
+            let chosen = (tests.runner == TestRunner::Pytest).then(|| self.chosen_tests(cx)).flatten();
+            let (can_debug, name) = match chosen.map(|chosen| chosen.scope) {
+                Some(TestScope::Named { name, .. }) => (true, format!("Debug: {name}")),
+                Some(_) => (false, ONLY_ONE.into()),
+                None => (false, ONLY_PYTHON.into()),
+            };
+            let key = has_keys.then_some(&DebugTest as &dyn Action);
+            sign_button("debug test", name, key, icon(START, px(16.0), theme.accent), false, cx)
+                .size(LINE)
+                .rounded_md()
+                .when(!can_debug, |button| button.opacity(0.4))
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.run_chosen_tests(true, window, cx)))
         });
         let stop = self.debugger.is_testing.then(|| self.stop_button("stop tests", cx));
-        let buttons = div().flex_none().flex().child(run).children(again).children(stop);
+        let buttons = div().flex_none().flex().child(run).children(again).children(debug).children(stop);
         let sign = self.debugger.tests.as_ref().and_then(|tests| sign_of_all(tests, theme));
         let mut why = self.debugger.tests_doing();
         if is_outdated {

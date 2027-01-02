@@ -1,5 +1,6 @@
 //! A few plain stories with the real backend, real files and real pipes.
 
+use crate::folders::root;
 use crate::screen::{Screen, empty_folder};
 use futures::{SinkExt, channel::mpsc, executor::block_on};
 use gpui::{ScrollDelta, ScrollEvent, point, px};
@@ -107,13 +108,17 @@ impl Story {
         self.until(name, |screen| screen.sees(name))
     }
 
-    /// The file can open before the watcher starts. A run in that gap is marked out of date.
     fn run_from_sign(&mut self, name: &str) {
         let button = format!("button:Run {name}");
-        self.sees(&button);
+        self.sees(&button).is_watched().screen.click(&button);
+    }
+
+    /// The file can open before the watcher starts. A run in that gap is marked out of date.
+    pub fn is_watched(&mut self) -> &mut Self {
         let opening = self.last.lock().unwrap().as_ref().unwrap().opening.clone();
         self.until("the file watcher to start", |_| opening.lock().unwrap().is_empty());
-        self.screen.wait(0).click(&button); // Let the window handle the queued answers first.
+        self.screen.wait(0); // Let the window handle the queued answers first.
+        self
     }
 
     #[track_caller]
@@ -207,6 +212,24 @@ fn a_file_that_was_made_just_now_is_gone_to() {
     story.screen.press("ctrl-e").type_text("new");
     story.sees("chosen:new.rs:src").screen.press("enter");
     story.shows("new");
+    story.end();
+}
+
+#[test]
+fn a_new_project_opens_with_its_main_file() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.press("alt-shift-o").type_text("new project").press("enter");
+    let name = format!("{}-new", story.folder.file_name().unwrap().display());
+    story.folder.set_file_name(&name);
+    let _ = fs::remove_dir_all(&story.folder);
+    // The tests of the backend also make a repository, with settings for Git that are not those of the user.
+    story.screen.click("button:JavaScript").click("tick:Create a Git repository:true");
+    story.screen.type_text(&name).press("enter");
+    story.sees(&format!("folder:{name}")).sees("button:Do not trust");
+    story.screen.workspace = root(&mut story.screen);
+    story.screen.click("button:Do not trust");
+    story.sees("front:main.js").sees("tree:package.json");
+    assert!(story.screen.text().contains("greeting") && !story.folder.join(".git").exists());
     story.end();
 }
 
@@ -591,7 +614,7 @@ fn the_tests_of_cargo_are_listed() {
     let code = "#[test]\nfn right() {}\n#[test]\nfn wrong() {\n    assert_eq!(1 + 1, 3);\n}\n";
     write("src/lib.rs", code);
     let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
-    story.sees("tree:Cargo.toml").screen.press("shift-f10");
+    story.sees("tree:Cargo.toml").screen.press("alt-shift-f10");
     // The cross is there while the others still run.
     // News of the files above can come so late that it counts as a change during the run.
     let running = ["1 failed", "1 failed, 1 passed", "1 failed, 2 passed"]
@@ -608,7 +631,7 @@ fn the_tests_of_cargo_are_listed() {
         assert!(story.screen.sees(row), "{row}");
     }
     write("src/lib.rs", &code.replace("3", "2"));
-    story.screen.press("shift-f10");
+    story.screen.press("alt-shift-f10");
     story.sees("tick before all");
     assert!(story.screen.sees("test:first · lib first: 2 passed"));
     story.end();

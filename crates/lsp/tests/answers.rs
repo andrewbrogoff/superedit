@@ -3,10 +3,11 @@
 use lsp::address::{HERE, from_path};
 use lsp::answer::{Refusal, Source, read};
 use proptest::prelude::*;
-use protocol::{Base, Completion, Failure, LanguageAsk, Location, Place, Response, Stamp, TextEdit};
+use protocol::{Base, Completion, Failure, FileMatches, LanguageAsk, Location, MOST_FOUND_BYTES, MOST_FOUND_LINES};
+use protocol::{Place, Response, Stamp, TextEdit};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use text::Point;
+use text::{Match, Point};
 
 const FILE: &str = if cfg!(windows) { r"C:\project\a.py" } else { "/project/a.py" };
 const OPEN: Base = Base::Version(1);
@@ -15,7 +16,7 @@ const FORMAT: LanguageAsk = LanguageAsk::Format { tab: 4, spaces: true };
 fn read_with(ask: &LanguageAsk, caret: Point, answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
     let at = Place { path: FILE.into(), version: 1, point: caret };
     let number = matches!(base, Base::Version(_)).then_some(7); // Not the interface's own number.
-    read(ask, &at, answer, &|path| Ok(Source { path: path.into(), text: text.into(), base, number }))
+    read(ask, &at, answer, &|path| Ok(Source { path: path.into(), text: text.into(), base, number, has_mark: false }))
 }
 
 fn rename_with(answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
@@ -207,12 +208,104 @@ fn definitions_come_as_one_place_or_many() {
     }
 }
 
+/// Reads uses in these files. One without a text fails for its own reason.
+fn uses_in(files: &[(&str, Result<&str, Failure>)], places: &[(&str, Value)]) -> Result<Response, Refusal> {
+    let path = |name: &str| FILE.replace("a.py", name);
+    let places =
+        places.iter().map(|(name, range)| json!({ "uri": from_path(&path(name), HERE).unwrap(), "range": range }));
+    let at = Place { path: FILE.into(), version: 1, point: point(0, 0) };
+    read(&LanguageAsk::Uses, &at, places.collect(), &|wanted| {
+        let (_, text) = files.iter().find(|(name, _)| path(name) == wanted).unwrap();
+        text.clone().map(|text| Source {
+            path: wanted.into(),
+            text: text.into(),
+            base: OPEN,
+            number: None,
+            has_mark: false,
+        })
+    })
+}
+
+#[test]
+fn uses_come_as_lines_each_once_and_in_order() {
+    let on = |line, start, end| range(point(line, start), point(line, end));
+    let places = [
+        ("b.py", on(1, 9, 12)),
+        ("b.py", on(1, 3, 6)),
+        ("b.py", on(1, 3, 6)),
+        ("b.py", on(0, 0, 3)),
+        ("a.py", on(0, 4, 7)),
+        ("a.py", range(point(1, 2), point(2, 1))), // Only one line of it can be shown.
+        ("a.py", on(2, 5, 9)),                     // Behind the end of the line, which means the end.
+    ];
+    let files = [("a.py", Ok("def foo():\r\n  two\r\nend")), ("b.py", Ok("foo\n😀 foo + foo"))];
+    let found = |line, start, end, text: &str| Match {
+        start: point(line, start),
+        end: point(line, end),
+        text: text.into(),
+        cut: 0,
+    };
+    let a = vec![found(0, 4, 7, "def foo():"), found(1, 2, 5, "  two"), found(2, 3, 3, "end")];
+    let b = vec![found(0, 0, 3, "foo"), found(1, 3, 6, "😀 foo + foo")];
+    let files_found =
+        [("a.py", a), ("b.py", b)].map(|(name, lines)| FileMatches { path: FILE.replace("a.py", name), lines });
+    let expected = Response::Uses { files: files_found.into(), left_out: vec![], more: false, warning: None };
+    assert_eq!(uses_in(&files, &places), Ok(expected));
+
+    let made_up = json!([{ "uri": "bundled:///lib.d.ts", "range": on(0, 0, 1) }]);
+    for answer in [Value::Null, json!([]), made_up] {
+        let none = Response::Uses { files: vec![], left_out: vec![], more: false, warning: None };
+        assert_eq!(read_with(&LanguageAsk::Uses, point(0, 0), answer, "abc", OPEN), Ok(none));
+    }
+}
+
+/// The others are still worth reading.
+#[test]
+fn a_file_whose_uses_cannot_be_shown_is_counted() {
+    let places = ["a.py", "b.py", "c.py", "d.py", "e.py"].map(|name| (name, range(point(0, 0), point(0, 2))));
+    let files = [
+        ("a.py", Err(Failure::TooLarge)),
+        ("b.py", Ok("foo")),
+        ("c.py", Err(Failure::Stale)),
+        ("d.py", Err(Failure::Failed("no permission".into()))),
+        ("e.py", Ok("x😀")), // The server knew another text.
+    ];
+    let Ok(Response::Uses { files, left_out, .. }) = uses_in(&files, &places) else { panic!("refused") };
+    assert_eq!(files.iter().map(|file| &file.path).collect::<Vec<_>>(), [&FILE.replace("a.py", "b.py")]);
+    let reasons = [("changed in the meantime", 2), ("could not be read", 1), ("larger than 8 MiB", 1)];
+    assert_eq!(left_out, reasons.map(|(reason, count)| (reason.to_string(), count)));
+}
+
+#[test]
+fn a_list_of_uses_has_an_end() {
+    // With lines of this length, only the path of the file makes the list too long for one more.
+    let mut lengths = (1..=250).rev().map(|count| "😀".repeat(count));
+    let long = lengths.find(|line| MOST_FOUND_BYTES % line.len() < FILE.len()).unwrap();
+    let most_long = MOST_FOUND_BYTES / long.len() - 1;
+    for (line, most) in [("x", MOST_FOUND_LINES), (&long, most_long)] {
+        for count in [most, most + 1] {
+            let text = format!("{line}\n").repeat(count);
+            let places = (0..count as u32).map(|line| ("a.py", range(point(line, 0), point(line, 0))));
+            let mut places: Vec<_> = places.collect();
+            let files = [("a.py", Ok(&*text)), ("b.py", Ok(&*long))];
+            let Ok(Response::Uses { files: found, more, .. }) = uses_in(&files, &places) else { panic!("refused") };
+            assert_eq!((found[0].lines.len(), more), (most, count > most));
+            // A file without any line that still fits is not named.
+            places.push(("b.py", range(point(0, 0), point(0, 0))));
+            let Ok(Response::Uses { files: found, more, .. }) = uses_in(&files, &places) else { panic!("refused") };
+            assert!(found.len() == 1 && more);
+        }
+    }
+}
+
 #[test]
 fn a_backwards_or_unreadable_answer_breaks_the_protocol() {
     let backwards = json!({ "uri": address(), "range": range(point(0, 2), point(0, 1)) });
     for (ask, answer) in [
-        (LanguageAsk::Definition, backwards),
+        (LanguageAsk::Definition, backwards.clone()),
         (LanguageAsk::Definition, json!("a.py")),
+        (LanguageAsk::Uses, json!([backwards])),
+        (LanguageAsk::Uses, backwards.clone()),
         (LanguageAsk::Complete, json!([{ "name": "label is missing" }])),
         (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": [] })),
         (FORMAT, json!([{ "newText": "range is missing" }])),

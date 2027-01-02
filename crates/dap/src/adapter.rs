@@ -14,6 +14,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::slice::from_ref;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,6 +50,8 @@ pub enum Adapter {
     /// For Python: `python -P -m debugpy.adapter`, which must be 3.11 or later. The program runs in the Python named second, which
     /// needs no debugpy, or else in the same one.
     ///
+    /// What to debug is a file that ends in `.py`, or a module such as `pytest`, which runs as with `python -m pytest`.
+    ///
     /// Without `-P`, debugpy would run a `json.py` or `types.py` in our own working folder instead of Python's.
     Debugpy(ToolCommand, Option<Python>),
     /// For JavaScript: `node path/to/dapDebugServer.js`.
@@ -79,8 +82,9 @@ impl Adapter {
         let Launch { program, args, cwd, .. } = launch;
         match self {
             Self::Debugpy(tool, python) => {
+                let kind = if program.ends_with(".py") { "program" } else { "module" };
                 let mut configuration = json!({
-                    "program": program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
+                    kind: program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
                 });
                 // Without these, the program runs in debugpy's own Python.
                 let Some(python) = python else { return configuration };
@@ -96,10 +100,16 @@ impl Adapter {
                 configuration
             }
             // Without `outputCapture`, js-debug passes on `console.log` but not `process.stdout.write`.
-            Self::JsDebug(_) => json!({
-                "type": "pwa-node", "request": "launch", "program": program, "args": args, "cwd": cwd,
-                "outputCapture": "std", "autoAttachChildProcesses": false,
-            }),
+            Self::JsDebug(_) => {
+                // It leaves out an empty argument in `args`. In `runtimeArgs`, where the program can stand too, it only leaves out
+                // `--inspect-brk`. So that one gets lost only before an empty one.
+                let last_empty = args.iter().rposition(String::is_empty);
+                let (start, rest) = args.split_at(last_empty.map_or(0, |index| index + 1));
+                json!({
+                    "type": "pwa-node", "request": "launch", "cwd": cwd, "outputCapture": "std", "autoAttachChildProcesses": false,
+                    "runtimeArgs": ([from_ref(program), start].concat()), "args": rest,
+                })
+            }
             Self::Lldb(_) => json!({ "program": program, "args": args, "cwd": cwd }),
         }
     }

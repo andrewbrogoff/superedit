@@ -27,6 +27,8 @@ pub(crate) const NEW_NAME: &str = "NewName";
 // The box at the top with a field and a list.
 pub(crate) const PICKER: &str = "Picker";
 pub(crate) const HOME: &str = "Home";
+// The whole window has this name instead while the box for a new project is open. So no other shortcut of the window works meanwhile.
+pub(crate) const NEW_PROJECT: &str = "NewProject";
 // Around the bar that finds and replaces.
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
@@ -44,17 +46,30 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, RunTest, DebugPanel, TestPanel]);
+actions!(
+    debugger,
+    [
+        ToggleBreakpoint,
+        StartDebugging,
+        RunProgram,
+        StopDebugging,
+        RunAllTests,
+        RunTest,
+        DebugTest,
+        DebugPanel,
+        TestPanel
+    ]
+);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools, RecentFolders]);
-actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
+actions!(language, [Complete, GoToDefinition, ShowUses, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, OpenAside, RemoveSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash, LeaveOut]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
 actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
-actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit, ChooseBranch]);
+actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit, ChooseBranch, Pull, Push]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, ShowDocumentation, CopyDocumentation]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
@@ -144,6 +159,14 @@ pub fn bind_keys(cx: &mut App) {
     // There, the list is not a box that goes away, and these keys must lead to the buttons around it.
     bind_in(&format!("{HOME} > {EDITOR}"), "tab", NextButton, cx);
     bind_in(&format!("{HOME} > {EDITOR}"), "shift-tab", PreviousButton, cx);
+
+    let in_name = format!("{NEW_PROJECT} > {EDITOR}");
+    bind_in(&in_name, "enter", OpenSelected, cx);
+    for context in [NEW_PROJECT, &in_name] {
+        bind_in(context, "tab", NextButton, cx);
+        bind_in(context, "shift-tab", PreviousButton, cx);
+        bind_in(context, "escape", LeavePanel, cx);
+    }
 
     // From a field of the panel to its list. A field has no line below.
     bind_in(&format!("{SEARCH} > {EDITOR}"), "down", SelectBelow, cx);
@@ -287,6 +310,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("escape", KeepOneCaret, cx);
     bind("ctrl-space", Complete, cx);
     bind("secondary-b", GoToDefinition, cx);
+    bind("alt-f7", ShowUses, cx);
     bind("shift-f6", Rename, cx);
     bind("secondary-f8", ToggleBreakpoint, cx);
 
@@ -329,7 +353,9 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-,", ChooseTools, cx);
         bind_in(WORKSPACE, "ctrl-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
+        bind_in(WORKSPACE, "ctrl-r", RunProgram, cx);
         bind_in(WORKSPACE, "ctrl-shift-r", RunTest, cx);
+        bind_in(WORKSPACE, "ctrl-shift-d", DebugTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
         bind_in(WORKSPACE, "cmd-shift-g", PreviousMatch, cx);
     } else {
@@ -346,7 +372,9 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-alt-s", ChooseTools, cx);
         bind_in(WORKSPACE, "alt-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
+        bind_in(WORKSPACE, "shift-f10", RunProgram, cx);
         bind_in(WORKSPACE, "ctrl-shift-f10", RunTest, cx);
+        bind_in(WORKSPACE, "ctrl-shift-f9", DebugTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
     }
@@ -376,7 +404,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(TERMINAL, "ctrl-c", CopyDocumentation, cx);
     }
     bind_in(TERMINAL, "shift-escape", HidePanel, cx);
-    bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
+    bind_in(WORKSPACE, "alt-shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
     if !cx.platform_info().is_mac() {
         // KDE keeps Ctrl+F2 for itself.
@@ -397,6 +425,8 @@ fn bind_workspace_keys(cx: &mut App) {
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
+    bind_in(WORKSPACE, "secondary-t", Pull, cx);
+    bind_in(WORKSPACE, "secondary-shift-k", Push, cx);
     // Ctrl+Shift+` on the keyboards that have the two signs on one key, also on a Mac. Every system sends the sign that Shift makes.
     bind_in(WORKSPACE, "ctrl-~", ChooseBranch, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);

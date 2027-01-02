@@ -22,11 +22,12 @@ use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::environments::Environments;
 use crate::find::Find;
 use crate::folders::{Next, Recent};
-use crate::git::Git;
+use crate::git::{Git, Job, Work};
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
 use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
+use crate::new_project::NewProject;
 use crate::notice::show_questions;
 use crate::output::Output;
 use crate::paused::Paused;
@@ -44,7 +45,7 @@ use crate::text_size::set_text_size;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
-use crate::{Link, real_folder, state_file, trust};
+use crate::{Link, real_folder, state_file, trust, wrap};
 use futures::channel::oneshot;
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Subscription,
@@ -80,7 +81,11 @@ pub struct Workspace {
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
+    /// Whether the next folder is a project that was just made. Whatever the disk says about trust is then about another folder.
+    pub(crate) opens_new: bool,
     pub(crate) tree: Tree,
+    /// The view in front and its file, once the backend was asked how to indent that. `None` has it asked again.
+    pub(crate) indented: Option<(EntityId, String)>,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
     pub(crate) changes: Changes,
@@ -133,6 +138,7 @@ pub struct Workspace {
     pub(crate) files: Files,
     /// The box for going to a file or a line, or for choosing tools or a branch.
     pub(crate) picking: Option<Picking>,
+    pub(crate) new_project: Option<NewProject>,
     pub(crate) environments: Environments,
     pub(crate) branches: Branches,
     /// What went wrong and was not dismissed yet.
@@ -183,6 +189,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
+        cx.set_global::<wrap::Chosen>(state_file::read(&state_dir, wrap::FILE).unwrap_or_default());
         let workspace = Self::with(Rc::new(connect), state_dir, window, cx);
         set_text_size(workspace.place.text_size(), cx);
         workspace
@@ -241,7 +248,9 @@ impl Workspace {
             place,
             store: None,
             trusted: None,
+            opens_new: false,
             tree: Tree::new(panel_width, cx),
+            indented: None,
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
@@ -277,6 +286,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            new_project: None,
             environments: Environments::default(),
             branches: Branches::default(),
             messages: Vec::new(),
@@ -297,18 +307,29 @@ impl Workspace {
 
     /// Lets the user pick the folder to open, in a new window if `aside`.
     pub fn choose_folder(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder(window, cx, move |workspace, folder, window, cx| match folder {
+            Ok(folder) => workspace.go_to_folder(folder, aside, window, cx),
+            Err(problem) => workspace.tell(problem, cx),
+        });
+    }
+
+    /// Lets the user pick a folder in the dialog of the system. `then` hears of it, or why there is no dialog, unless they pick none.
+    pub(crate) fn pick_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<PathBuf, String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |workspace, cx| {
             let Ok(chosen) = chosen.await else { return };
-            let _ = workspace.update_in(cx, |workspace, window, cx| match chosen {
-                Ok(paths) => {
-                    if let Some(folder) = paths.into_iter().flatten().next() {
-                        workspace.go_to_folder(folder, aside, window, cx);
-                    }
-                }
-                Err(error) => workspace.tell(format!("No folder can be chosen here: {error}"), cx),
-            });
+            let picked = match chosen {
+                Ok(paths) => paths.into_iter().flatten().next().map(Ok),
+                Err(error) => Some(Err(format!("No folder can be chosen here: {error}"))),
+            };
+            let Some(picked) = picked else { return };
+            let _ = workspace.update_in(cx, |workspace, window, cx| then(workspace, picked, window, cx));
         })
         .detach();
     }
@@ -335,6 +356,9 @@ impl Workspace {
             // answer a question. The button "Trust…" stays for that.
             self.wanted = None;
             window.focus(&open.view.read(cx).field.read(cx).focus.clone(), cx);
+        } else if self.new_project.is_some() {
+            self.wanted = None;
+            self.focus_document(window, cx); // To the box.
         } else if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
@@ -357,8 +381,15 @@ impl Workspace {
         self.show_tree(window, cx);
         self.recover(store, window, cx);
 
-        self.trusted = trust::remembered(&self.state_dir, &folder);
+        if mem::take(&mut self.opens_new) {
+            self.trusted = None;
+            let lost = "An answer about an earlier folder at this place could not be taken back";
+            self.keep(lost, move |state_dir| state_file::forget_folder(state_dir, trust::FILE, &folder), cx);
+        } else {
+            self.trusted = trust::remembered(&self.state_dir, &folder);
+        }
         self.recall_environments(cx);
+        self.recall_arguments(cx);
         self.start_backend(window, cx);
     }
 
@@ -394,7 +425,7 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, terminals, language servers, Git, debuggers and tests can run code from it. \
+            "If you do, terminals, language servers, Git, debuggers, tests and programs can run code from it. \
             superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
             Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
@@ -554,6 +585,7 @@ impl Workspace {
         editor.update(cx, |editor, _| editor.breakpoints = breakpoints);
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
+            workspace.keep_place_of_uses(&editor, &change.edits);
             workspace.look_for_return(&editor, cx);
             workspace.look_at_edit(&editor, cx);
             workspace.search_saw_edit(&editor, cx);
@@ -1026,6 +1058,7 @@ impl Workspace {
     pub(crate) fn look_at_everything(&mut self, cx: &mut Context<Self>) {
         self.git_changed(cx);
         self.list_folders(cx);
+        self.forget_indentation(cx);
         for editor in self.editors.clone() {
             self.look(&editor, cx);
         }
@@ -1099,7 +1132,10 @@ impl Workspace {
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         self.keep_breakpoints(editor, cx);
-        editor.update(cx, |editor, _| editor.document.discard());
+        editor.update(cx, |editor, _| {
+            editor.document.discard();
+            editor.reformatting = None;
+        });
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -1160,16 +1196,26 @@ impl Workspace {
     pub(crate) fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
-        let Some(work) = &self.git.work else {
-            return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
+        // A fetch may be lost: it can be done again.
+        let remote = self.git.remote.as_ref().filter(|work| !matches!(work.job, Job::Fetch));
+        let work = self.git.work.as_ref().or(remote);
+        let removes_clone = work.is_some() && self.is_cloning();
+        let (question, may_be) = match work.map(|work| &work.job) {
+            Some(Job::Commit) => ("A commit is still running", "there may be no commit"),
+            Some(Job::Switch(_)) => {
+                ("Git is still switching to another branch", "only some files may be those of that branch")
+            }
+            Some(Job::Push) => ("A push is still running", "the remote may not have your commits"),
+            Some(_) => ("A pull is still running", "only some files may be the new ones"),
+            None if self.is_cloning() => ("A repository is still being cloned", "what was downloaded is removed"),
+            None => return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx),
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
-        let (question, may_be) = match &work.branch {
-            None => ("A commit is still running", "there may be no commit"),
-            Some(_) => ("Git is still switching to another branch", "only some files may be those of that branch"),
-        };
         self.stop_closing();
-        let detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
+        let mut detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
+        if removes_clone {
+            detail += " The repository that is being cloned is removed too.";
+        }
         let keep = format!("Keep the {what} open");
         let hold = self.hold_requests();
         self.ask_user(question, &detail, &[&keep, "Close"], window, cx, move |workspace, answer, window, cx| {
@@ -1242,10 +1288,13 @@ impl Workspace {
         }
     }
 
-    /// What is saved before the window closes waits for it, and it may hang. The user has just said that it can be stopped.
+    /// What is saved before the window closes waits for a switch or a pull, and it may hang. The user has just said that it can be stopped.
     fn stop_switch(&mut self, cx: &mut Context<Self>) {
-        if self.git.work.as_ref().is_some_and(|work| work.branch.is_some() && !work.is_stopping) {
-            self.stop_git(cx);
+        if matches!(self.git.work, Some(Work { job: Job::Switch(_), .. })) {
+            self.stop_git(false, cx);
+        }
+        if matches!(self.git.remote, Some(Work { job: Job::Pull, .. })) {
+            self.stop_git(true, cx);
         }
     }
 

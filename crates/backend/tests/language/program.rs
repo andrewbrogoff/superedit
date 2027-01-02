@@ -35,7 +35,7 @@ fn main() {
                 return;
             }
             if arguments == ["which", "rust-analyzer"] {
-                if Path::new("../missing-component").exists() {
+                if component_is_missing() {
                     eprintln!("error: unknown binary 'rust-analyzer' in toolchain '{channel}'\nmore details");
                     std::process::exit(1);
                 }
@@ -71,7 +71,7 @@ fn main() {
             println!("{channel} ({reason})");
             return;
         }
-        "rust-analyzer" if Path::new("../missing-component").exists() => {
+        "rust-analyzer" if component_is_missing() => {
             eprintln!("error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.");
             std::process::exit(1);
         }
@@ -116,6 +116,12 @@ fn main() {
     content_length::write_frame(&mut to_test, &hello).unwrap();
     thread::spawn(move || forward(&mut io::stdin(), &mut to_test));
     let _ = forward(&mut from_test, &mut io::stdout());
+}
+
+/// Each look adds a letter to the file, so that a test can count them.
+fn component_is_missing() -> bool {
+    let file = fs::OpenOptions::new().append(true).open("../missing-component");
+    file.is_ok_and(|mut file| file.write_all(b"x").is_ok())
 }
 
 /// Copies bytes as they come. `io::copy` would hold some back, because standard output waits for the end of a line.

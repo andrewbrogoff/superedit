@@ -7,6 +7,7 @@ use crate::Link;
 use crate::debugger::DebugAsk;
 use crate::document::explain;
 use crate::terminal::End;
+use crate::tools::Awaited;
 use crate::workspace::Workspace;
 use futures::{FutureExt, StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
@@ -142,6 +143,8 @@ pub(crate) enum Asked {
     Terminal,
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
+    /// The same for the user, who can see what takes so long.
+    Awaited(Awaited),
 }
 
 impl Asked {
@@ -170,7 +173,8 @@ impl Asked {
                 | DebugAsk::Inside { .. }
                 | DebugAsk::Stop,
             )
-            | Self::Once(_) => None,
+            | Self::Once(_)
+            | Self::Awaited(_) => None,
         }
     }
 }
@@ -330,6 +334,7 @@ impl Workspace {
             }
             Asked::Move | Asked::CheckMove => (), // Checked when the next backend starts.
             Asked::Files => self.no_files_come(),
+            Asked::Awaited(question) => question.answer(Err(Failure::Failed("the backend ended".into()))),
             Asked::Debug(DebugAsk::Launch { run }) => {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
@@ -356,6 +361,7 @@ impl Workspace {
             ToUi::Event(Event::FileChanged { path, stamp }) => {
                 self.look_at_tests(&path, stamp, cx);
                 self.look_at_rules(&path, cx);
+                self.look_at_indentation(&path, cx);
                 self.file_changed(&path, stamp, cx);
             }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
@@ -377,7 +383,7 @@ impl Workspace {
             ToUi::Event(Event::TerminalEnded { id, code, reason }) => {
                 self.terminal_has_ended(id, End::Exited { code, reason }, cx);
             }
-            ToUi::Event(event) => self.debugger_said(event, cx),
+            ToUi::Event(event) => self.debugger_said(event, window, cx),
         }
     }
 
@@ -487,6 +493,7 @@ impl Workspace {
             Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),
             Asked::Terminal => self.terminal_was_started(id, result, cx),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
+            Asked::Awaited(question) => question.answer(result),
         }
     }
 }

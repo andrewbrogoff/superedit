@@ -141,6 +141,10 @@ impl Workspace {
         } else {
             ("History", self.render_history(cx))
         };
+        let (remote, distance) = match self.changes.is_shown {
+            true => (self.render_remote_buttons(cx), self.render_distance(cx)),
+            false => (None, None),
+        };
         let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title);
         let head = div().h(px(36.0)).flex_none().flex().items_center().pl(px(14.0)).pr(px(8.0));
         let edge = div()
@@ -170,12 +174,14 @@ impl Workspace {
             // As high as there is room. Only the documents say how much they need.
             .h_0()
             .min_h_full()
+            .overflow_hidden() // Or in a low window, it would be drawn over what is below it.
             .flex_none()
             .flex()
             .flex_col()
             .border_r_1()
             .border_color(rgb(theme.border))
-            .child(head.child(title).children(new_file))
+            .child(head.child(title).children(new_file).children(remote))
+            .children(distance)
             .child(content)
             .children(commit)
             .child(edge);

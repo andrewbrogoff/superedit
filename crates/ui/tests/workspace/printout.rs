@@ -254,3 +254,42 @@ fn news_without_end_leave_time_for_the_user() {
     screen.wait(1);
     assert_eq!(taken_in.get(), 4);
 }
+
+/// Its end stays in view until the user scrolls away, with the scrollbar too, and what is typed still goes where it went.
+#[test]
+fn output_can_be_scrolled_with_its_scrollbar_while_more_comes() {
+    let (fake, mut screen) = running();
+    let thumb = |screen: &mut Screen| {
+        let area = screen.cx.debug_bounds("printout").unwrap();
+        let (quads, scale) = screen.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        let mut places = quads.into_iter().map(|quad| quad.bounds.map(|side| px(side.as_f32() / scale)));
+        places.find(|place| place.size.width == px(6.0) && area.contains(&place.origin))
+    };
+    assert_eq!(thumb(&mut screen), None);
+    print(&fake, &mut screen, &"line\n".repeat(30));
+    let (area, end) = (screen.cx.debug_bounds("printout").unwrap(), thumb(&mut screen).unwrap());
+    assert!((end.bottom() - area.bottom()).abs() < px(1.0));
+    screen.press("escape");
+    let top = point(end.center().x, area.top());
+    screen.cx.simulate_mouse_down(end.center(), MouseButton::Left, Modifiers::none());
+    screen.cx.simulate_mouse_move(top, MouseButton::Left, Modifiers::none());
+    let start = thumb(&mut screen).unwrap();
+    assert!(start.top() < area.top() + px(6.0), "{start:?}");
+    // What comes while the thumb is held waits, or the text would move under the mouse.
+    print(&fake, &mut screen, &"more\n".repeat(200));
+    assert_eq!(thumb(&mut screen), Some(start));
+    screen.cx.simulate_mouse_up(top, MouseButton::Left, Modifiers::none());
+    screen.wait(PAUSE);
+    let shorter = thumb(&mut screen).unwrap();
+    assert!(shorter.top() == start.top() && shorter.size.height < start.size.height, "{shorter:?}");
+    screen.type_text("x").shows("xprint()\n");
+
+    // If the panel is hidden meanwhile, nobody holds the thumb any more.
+    let held = thumb(&mut screen).unwrap().center();
+    screen.cx.simulate_mouse_down(held, MouseButton::Left, Modifiers::none());
+    screen.press("alt-5 alt-5");
+    assert!(!screen.sees("printout"));
+    screen.press("alt-5");
+    print(&fake, &mut screen, "last");
+    assert!(copied(&mut screen, "ctrl-a").ends_with("more\nlast"));
+}

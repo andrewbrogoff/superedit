@@ -57,10 +57,8 @@ impl Workspace {
     ) {
         let (grid, pointer) = (self.terminals.grid, event.position);
         let Some(tab) = self.front().filter(|tab| tab.id == id) else { return };
-        let thumb = grid.thumb(picture);
-        let held = match thumb.filter(|thumb| pointer.x >= thumb.left()) {
-            Some(thumb) if thumb.contains(&pointer) => Held::Thumb(pointer.y - thumb.top()),
-            Some(thumb) => Held::Thumb(thumb.size.height / 2.0),
+        let held = match grid.scrollbar(picture).press(pointer) {
+            Some(held) => Held::Thumb(held),
             None => {
                 let (place, clicks, extends) = (grid.place_at(pointer), event.click_count, event.modifiers.shift);
                 let picture = picture.clone();
@@ -92,14 +90,10 @@ impl Workspace {
                 let (place, picture) = (grid.place_at(pointer), picture.clone());
                 self.change_front(move |screen| screen.drag(&picture, place));
             }
-            Held::Thumb(grabbed) => {
-                let Some(thumb) = grid.thumb(picture) else { return };
-                let travel = grid.area.size.height - thumb.size.height;
-                if travel <= px(0.0) {
-                    return;
-                }
-                let down = (pointer.y - grabbed - grid.area.top()) / travel;
-                let back = (picture.history as f32 * (1.0 - down.clamp(0.0, 1.0))).round() as usize;
+            Held::Thumb(held) => {
+                let Some(above) = grid.scrollbar(picture).drag(pointer, held) else { return };
+                let above = above * (picture.rows.len() + picture.history) as f64;
+                let back = picture.history.saturating_sub(above.round() as usize);
                 self.change_front(move |screen| screen.scroll_to(back));
             }
         }

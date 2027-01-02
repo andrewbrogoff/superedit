@@ -35,6 +35,17 @@ pub(crate) const WARNING: Icon = &[
 ];
 pub(crate) const BRANCH: Icon =
     &[&[(5.0, 2.5), (5.0, 13.5)], &[(11.0, 2.5), (11.0, 5.5), (5.0, 9.5)], &[(9.0, 4.5), (11.0, 2.5), (13.0, 4.5)]];
+/// Around in a circle: it asks the remote again and takes nothing.
+#[rustfmt::skip]
+pub(crate) const FETCH: Icon = &[
+    &[(12.9, 10.0), (11.5, 12.1), (8.0, 13.5), (4.1, 11.9), (2.5, 8.0), (4.1, 4.1), (8.0, 2.5), (11.5, 3.9), (13.0, 6.2)],
+    &[(13.4, 2.6), (13.1, 6.4), (9.4, 5.9)],
+];
+/// An arrow down to a line, and one up from it.
+pub(crate) const PULL: Icon =
+    &[&[(8.0, 2.5), (8.0, 10.0)], &[(4.5, 6.6), (8.0, 10.1), (11.5, 6.6)], &[(3.5, 13.5), (12.5, 13.5)]];
+pub(crate) const PUSH: Icon =
+    &[&[(8.0, 10.5), (8.0, 2.5)], &[(4.5, 5.9), (8.0, 2.4), (11.5, 5.9)], &[(3.5, 13.5), (12.5, 13.5)]];
 pub(crate) const BACK: Icon = &[&[(3.0, 8.0), (13.0, 8.0)], &[(7.0, 4.0), (3.0, 8.0), (7.0, 12.0)]];
 /// A triangle with a dot. Without the dot it would mean that something is resumed.
 pub(crate) const START: Icon = &[

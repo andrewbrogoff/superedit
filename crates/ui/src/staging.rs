@@ -12,7 +12,7 @@
 use crate::compared::{rows, too_much};
 use crate::differences::{Content, Differences, Wish};
 use crate::document::{explain, name_of};
-use crate::git::Status;
+use crate::git::{Job, Status};
 use crate::history::Earlier;
 use crate::two_texts::OnDisk;
 use crate::workspace::{Goal, Workspace};
@@ -87,8 +87,8 @@ impl Workspace {
     pub(crate) fn open_difference(&mut self, path: String, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let is_it = |open: &Difference| open.path == path && open.git().is_some_and(|git| git.side == side);
         if !self.difference.as_ref().is_some_and(is_it) {
-            let instead = match &self.git.work {
-                Some(work) if work.branch.is_some() => "Git is still switching. The changes are shown after that.",
+            let instead = match self.git.work.as_ref().map(|work| &work.job) {
+                Some(Job::Switch(_)) => "Git is still switching. The changes are shown after that.",
                 Some(_) => "Git is still making the commit. The changes are shown after that.",
                 None => "Asking Git…",
             };

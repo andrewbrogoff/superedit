@@ -8,15 +8,15 @@ mod folder;
 use folder::Folder;
 use lsp::Client;
 use protocol::{
-    Base, Completion, Event, Failure, FileEdits, LanguageAsk, Place, Response, Snapshot, Stamp, TextEdit, ToUi,
-    ToolCommand,
+    Base, Completion, Event, Failure, FileEdits, FileMatches, LanguageAsk, Place, Response, Snapshot, Stamp, TextEdit,
+    ToUi, ToolCommand,
 };
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
-use text::Point;
+use text::{Match, Point};
 
 /// Only so that a broken server fails the test instead of hanging it.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -84,13 +84,19 @@ impl Editor {
         self.client().changed_on_disk(&[self.folder.path(name)]);
     }
 
-    /// Asks about the start of `word` in an open document.
-    fn ask(&mut self, name: &str, word: &str, ask: LanguageAsk) -> Result<Response, Failure> {
-        if matches!(ask, LanguageAsk::Rename { .. }) && self.client().must_restart_before_rename() {
+    fn start_again_if_it_must(&mut self) {
+        if self.client().must_restart_before_rename() {
             self.client.take().unwrap().stop();
             let client = start(&self.name, &self.command, &self.folder, &self.send);
             self.open.values().for_each(|snapshot| client.sync(snapshot));
             self.client = Some(client);
+        }
+    }
+
+    /// Asks about the start of `word` in an open document.
+    fn ask(&mut self, name: &str, word: &str, ask: LanguageAsk) -> Result<Response, Failure> {
+        if matches!(ask, LanguageAsk::Rename { .. }) {
+            self.start_again_if_it_must();
         }
         self.last_request += 1;
         let Snapshot { path, version, text } = &self.open[name];
@@ -104,6 +110,32 @@ impl Editor {
                 ToUi::Event(_) => {}
             }
         }
+    }
+
+    /// Asks where `word` is used. Returns what is marked in each line, behind the file and the number of the line, and the warning.
+    fn uses(&mut self, name: &str, word: &str) -> (Vec<String>, Option<String>) {
+        let end = Instant::now() + LIMIT;
+        let (files, left_out, warning) = loop {
+            let answer = self.ask(name, word, LanguageAsk::Uses);
+            let Ok(Response::Uses { files, left_out, more: false, warning }) = answer else { panic!("{answer:?}") };
+            // On a busy computer a list can come before the project is loaded.
+            if Instant::now() > end || !warning.as_ref().is_some_and(|warning| warning.contains("still loading")) {
+                break (files, left_out, warning);
+            }
+        };
+        assert_eq!(left_out, []);
+        let root = self.folder.root().to_str().unwrap();
+        let mut found = vec![];
+        for FileMatches { path, lines } in files {
+            let name = path.strip_prefix(root).map_or(path.clone(), |name| name[1..].replace('\\', "/"));
+            for Match { start, end, text, cut } in lines {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let marked =
+                    String::from_utf16(&units[(start.utf16 - cut) as usize..(end.utf16 - cut) as usize]).unwrap();
+                found.push(format!("{name}:{}:{marked}", start.line));
+            }
+        }
+        (found, warning)
     }
 
     /// Renames, applies all edits to their files, and returns those files with the warning.
@@ -208,7 +240,7 @@ struct Language {
     wrong: (&'static str, &'static str),
 }
 
-const CLANGD: &str = "clangd --background-index --rename-file-limit=0";
+const CLANGD: &str = "clangd --background-index --rename-file-limit=0 --limit-references=0";
 
 const PYTHON: Language = Language {
     command: "ty server",
@@ -234,6 +266,24 @@ const JAVASCRIPT: Language = Language {
         format!("/* 😀 */ import {{ foo }} from \"./{}.js\";\nfoo();\n", if right { "a" } else { "other" })
     },
     wrong: ("/** @type {string} */\nexport let x = 1;\n", "assignable"),
+};
+
+const TYPESCRIPT: Language = Language {
+    command: "tsc --lsp --stdio",
+    project: &[(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "module": "esnext", "allowImportingTsExtensions": true, "noEmit": true } }"#,
+    )],
+    definition: "a.ts",
+    definition_text: "export function foo(): number { return 1 }\n",
+    also: &[],
+    other: "other.ts",
+    // Files with and without tags belong to the same project.
+    user: |n| format!("b{n}.ts{}", if n % 2 == 0 { "" } else { "x" }),
+    user_text: |_, right| {
+        format!("/* 😀 */ import {{ foo }} from \"./{}.ts\";\nfoo();\n", if right { "a" } else { "other" })
+    },
+    wrong: ("export let x: string = 1;\n", "assignable"),
 };
 
 const RUST: Language = Language {
@@ -461,6 +511,42 @@ fn large_project(language: &Language) {
     language.rename_changes(&mut editor, "bar", 0..100);
 }
 
+/// Uses are found in files that were never opened, in unsaved text, and after changes that a server can lose track of.
+fn uses(language: &Language) {
+    let mut editor = language.start(3);
+    let (user, definition) = (language.user, language.definition);
+    editor.open(&[definition]);
+    // Each place as it is in the text now. TypeScript and others also name the imports.
+    let check = |editor: &mut Editor, name: &str, word: &str, users: &[usize]| {
+        let mut files: Vec<_> =
+            users.iter().map(|n| user(*n)).chain(language.also.iter().map(ToString::to_string)).collect();
+        files.push(definition.into());
+        files.sort();
+        let mut expected = vec![];
+        for file in files {
+            let on_disk = || fs::read_to_string(editor.folder.path(&file)).unwrap();
+            let text = editor.open.get(&file).map_or_else(on_disk, |open| open.text.clone());
+            let lines = text.lines().enumerate().filter(|(_, line)| line.contains("foo"));
+            expected.extend(lines.map(|(number, _)| format!("{file}:{number}:foo")));
+        }
+        assert_eq!(editor.uses(name, word), (expected, None));
+    };
+    check(&mut editor, definition, "foo", &[0, 1, 2]);
+    for lines in ["\n", "\n\n\n"] {
+        editor.type_text(&user(0), &format!("{lines}{}", (language.user_text)(0, true)));
+        check(&mut editor, definition, "foo", &[0, 1, 2]);
+    }
+    let text = editor.open[&user(0)].text.clone();
+    check(&mut editor, &user(0), &text[text.rfind("foo()").unwrap()..], &[0, 1, 2]);
+
+    // The tab is closed without saving, and another program changes a file.
+    editor.close(&user(0));
+    editor.change_on_disk(&user(1), Some(&format!("\n{}", (language.user_text)(1, true))));
+    editor.change_on_disk(&user(2), Some(&(language.user_text)(2, false)));
+    editor.start_again_if_it_must();
+    check(&mut editor, definition, "foo", &[0, 1]);
+}
+
 /// What a function of the user's own is for stands in a comment above it, or in its first line.
 fn documentation(language: &Language) {
     const DOCSTRING: &str = "Counts the *sheep*.\n---------------------------------------------\nAnd their lambs.";
@@ -499,14 +585,15 @@ macro_rules! for_all_servers {
     ($($check:ident)*) => { $(
         mod $check {
             #[test] fn ty() { super::$check(&super::PYTHON) }
-            #[test] fn typescript() { super::$check(&super::JAVASCRIPT) }
+            #[test] fn javascript() { super::$check(&super::JAVASCRIPT) }
+            #[test] fn typescript() { super::$check(&super::TYPESCRIPT) }
             #[test] fn rust_analyzer() { super::$check(&super::RUST) }
             #[test] fn clangd() { super::$check(&super::CPP) }
             #[test] fn zls() { super::$check(&super::ZIG) }
         }
     )* };
 }
-for_all_servers!(script documentation changes_on_disk many_changes_at_once unsaved_tabs large_project);
+for_all_servers!(script uses documentation changes_on_disk many_changes_at_once unsaved_tabs large_project);
 
 /// The user need not know that rust-analyzer is still loading the project.
 #[test]
@@ -605,6 +692,8 @@ fn a_byte_order_mark_never_puts_an_edit_in_the_wrong_place() {
     editor.open(&["a.js"]);
     let refused = editor.ask("a.js", "foo", LanguageAsk::Rename { name: "bar".into() });
     assert!(matches!(&refused, Err(Failure::Failed(reason)) if reason.contains("b.js")), "{refused:?}");
+    let places = ["a.js:0:foo", "b.js:0:foo", "b.js:1:foo"].map(String::from).to_vec();
+    assert_eq!(editor.uses("a.js", "foo"), (places, None));
     editor.open(&["b.js"]);
     editor.rename_everywhere("a.js", "foo", "bar", &["a.js", "b.js"]);
 
@@ -612,6 +701,23 @@ fn a_byte_order_mark_never_puts_an_edit_in_the_wrong_place() {
     let mut editor = Editor::start(PYTHON.command, &[PYTHON.project[0], ("a.py", "def foo(): pass\n"), ("b.py", b)]);
     editor.open(&["a.py"]);
     editor.rename_everywhere("a.py", "foo", "bar", &["a.py", "b.py"]);
+}
+
+/// Both languages have the same server, so a name is known in all files of the folder.
+#[test]
+fn a_name_is_renamed_in_javascript_and_typescript_together() {
+    let configuration = r#"{ "compilerOptions": { "module": "esnext", "allowJs": true } }"#;
+    let use_it = "import { foo } from \"./a.js\";\nfoo();\n";
+    let files = [
+        ("tsconfig.json", configuration),
+        ("a.js", JAVASCRIPT.definition_text),
+        ("b.ts", use_it),
+        ("c.tsx", use_it),
+        ("d.js", use_it),
+    ];
+    let mut editor = Editor::start(JAVASCRIPT.command, &files);
+    editor.open(&["a.js", "b.ts"]);
+    editor.rename_everywhere("a.js", "foo", "bar", &["a.js", "b.ts", "c.tsx", "d.js"]);
 }
 
 /// Renames where the server cannot see the whole project. It must answer without waiting, and say what is missing.
@@ -632,6 +738,10 @@ fn javascript_without_a_configuration_warns() {
         editor.open(&["a.js"]);
         rename_with_warning(&mut editor, "a.js", "jsconfig.json", &["a.js"]);
     }
+    let files = [("a.ts", TYPESCRIPT.definition_text), ("b.ts", &(TYPESCRIPT.user_text)(0, true))];
+    let mut editor = Editor::start(TYPESCRIPT.command, &files);
+    editor.open(&["a.ts"]);
+    rename_with_warning(&mut editor, "a.ts", "Add a tsconfig.json", &["a.ts"]);
 }
 
 #[test]

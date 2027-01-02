@@ -88,7 +88,7 @@ fn close_project_asks_about_text_and_cancel_leaves_all_as_it_was() {
     let mut screen = fake.open(&state);
     screen.double_click("tree:a");
     fake.work(&mut screen);
-    screen.type_text("1").press("alt-shift-o down enter");
+    screen.type_text("1").press("alt-shift-o down down down enter");
     assert!(screen.sees("question:Save the changes in a?"));
     screen.click("button:Cancel");
     assert!(screen.sees("folder:project") && screen.text() == "1a" && fake.state().starts == 1);
@@ -109,7 +109,7 @@ fn home_lists_the_folders_once_the_disk_has_everything_about_the_last_one() {
     lock.lock().unwrap();
     screen.press("alt-shift-o");
     wait_at_once(&mut screen, &row(&second));
-    screen.press("down down down").press(REMOVE).press("escape");
+    screen.press("down down down down down").press(REMOVE).press("escape");
     close_project(&mut screen);
     thread::sleep(Duration::from_millis(50));
     screen.type_text("s").press("enter"); // Nothing is there to be chosen, and the window hears the user meanwhile.
@@ -152,9 +152,9 @@ fn home_works_with_the_keyboard_alone_and_a_click_beside_the_list_changes_nothin
     assert_eq!(typed(&mut screen).unwrap(), "gone");
     assert!(screen.sees(&format!("notice:{} cannot be opened: it is not there any more", gone.display())));
     // To the button and back. Alt+Shift+O leads back too, and so does a button that goes away.
-    screen.press("shift-tab").press_button();
+    screen.press("shift-tab shift-tab shift-tab").press_button();
     screen.cx.simulate_path_prompt_response(|_| None);
-    screen.press("tab").type_text("!");
+    screen.press("tab tab tab").type_text("!");
     assert_eq!(typed(&mut screen).unwrap(), "gone!");
     assert!(screen.sees("news:No folder fits."));
     screen.press("shift-tab alt-shift-o backspace");
@@ -518,6 +518,11 @@ fn a_notice_with_the_keyboard_stays_in_view_when_the_window_gets_lower() {
 #[test]
 fn home_keeps_the_size_of_the_letters_before_it_closes() {
     let (_fake, mut screen, state) = start(&[]);
-    screen.press("alt->").wait(3000);
-    wait_for_file(&state.join(WINDOW), r#""text_size":14"#);
+    screen.press("alt->");
+    let start = Instant::now();
+    while !fs::read_to_string(state.join(WINDOW)).unwrap().contains(r#""text_size":14"#) {
+        assert!(start.elapsed().as_secs() < 60, "the size was never kept");
+        screen.wait(2000); // While the disk is busy with the last write, the window leaves one out.
+        thread::sleep(Duration::from_millis(5));
+    }
 }

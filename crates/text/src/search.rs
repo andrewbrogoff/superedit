@@ -50,6 +50,24 @@ pub struct Match {
     pub cut: u32,
 }
 
+impl Match {
+    /// What was `found` in this line, which has no ending.
+    pub fn new(number: u32, line: &str, found: Range<usize>) -> Self {
+        let units = |part: &str| part.encode_utf16().count() as u32;
+        let is_long = line.char_indices().nth(MOST_SHOWN).is_some();
+        let before = line[..found.start].char_indices().rev().nth(SHOWN_BEFORE - 1).filter(|_| is_long);
+        let from = before.map_or(0, |(place, _)| place);
+        let shown = line[from..].char_indices().nth(MOST_SHOWN).map_or(line.len(), |(length, _)| from + length);
+        let column = units(&line[..found.start]);
+        Self {
+            start: Point { line: number, utf16: column },
+            end: Point { line: number, utf16: column + units(&line[found]) },
+            text: line[from..shown].into(),
+            cut: units(&line[..from]),
+        }
+    }
+}
+
 /// A [`Query`] that is ready to be used.
 pub struct Pattern {
     regex: Regex,
@@ -95,19 +113,7 @@ impl Pattern {
             // The empty line between CR and LF is none.
             let own = number;
             number += u32::from(!(line.is_empty() && text[..start].ends_with('\r') && text[start..].starts_with('\n')));
-            let found = moved(found?.range(), after - start);
-            let units = |part: &str| part.encode_utf16().count() as u32;
-            let is_long = line.char_indices().nth(MOST_SHOWN).is_some();
-            let before = line[..found.start].char_indices().rev().nth(SHOWN_BEFORE - 1).filter(|_| is_long);
-            let from = before.map_or(0, |(place, _)| place);
-            let shown = line[from..].char_indices().nth(MOST_SHOWN).map_or(line.len(), |(length, _)| from + length);
-            let column = units(&line[..found.start]);
-            Some(Match {
-                start: Point { line: own, utf16: column },
-                end: Point { line: own, utf16: column + units(&line[found]) },
-                text: line[from..shown].into(),
-                cut: units(&line[..from]),
-            })
+            Some(Match::new(own, line, moved(found?.range(), after - start)))
         })
     }
 

@@ -4,7 +4,6 @@
 
 use crate::completion::is_in_name;
 use crate::document::difference;
-use crate::drawing::{CUT_OFF, DRAWN_CHARACTERS};
 use crate::editor::clip;
 use crate::highlight::{Highlighter, Language, Syntax};
 use protocol::{Hunk, LineKind, MOST_SHOWN_LINES};
@@ -13,6 +12,12 @@ use text::{Buffer, Edit};
 
 /// More code than this gets no colours, because the user would have to wait for them.
 const MOST_COLOURED: usize = 1 << 20;
+
+/// Of a longer line, only so many characters are shown.
+const DRAWN_CHARACTERS: usize = 10_000;
+
+/// Shown after such a line.
+const CUT_OFF: &str = " … this line is too long to show in full";
 
 /// One line of the view.
 pub(crate) struct Row {

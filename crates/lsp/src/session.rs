@@ -12,7 +12,7 @@ use crate::change;
 use crate::message::{DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
 use crate::process::Process;
 use crate::server::{Loading, Server};
-use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
+use protocol::{Base, Diagnostic, Dialect, Event, Failure, FileEdits, LanguageAsk, Place};
 use protocol::{RealPlace, Response, Snapshot, Stamp, ToUi, ToolState, UncheckedTypes};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -29,6 +29,9 @@ const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 
 /// How long a question may wait for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long the uses of a name wait for the project. After that, a list that may lack some is better than none.
+const PATIENCE_FOR_USES: Duration = Duration::from_secs(10);
 
 /// How long to wait before a definition is asked for again that was not found while the project loads. rust-analyzer can find many long
 /// before it says that it has finished.
@@ -52,6 +55,7 @@ pub(crate) enum Input {
         at: Place,
         ask: LanguageAsk,
     },
+    Cancel(u64),
     Stop,
     // From the server.
     Message(Message),
@@ -147,8 +151,10 @@ struct Question {
     since: Instant,
     /// The same, by the count of changes.
     clock: u64,
-    /// When it is asked again, if the project is not loaded before.
+    /// When it is asked even if the project is not loaded yet: uses for the first time, and whatever was not found once more.
     ask_again_at: Option<Instant>,
+    /// Whether it was asked before the server had loaded the project.
+    is_early: bool,
     /// How often the server had loaded the project when this was asked. See [`Loading::times`].
     loaded_times: u64,
     /// Whether the server must first be asked something else. See [`Session::prepare`].
@@ -237,7 +243,8 @@ impl Session {
     fn next_input(&self) -> Option<Input> {
         let calls = self.calls.values().filter_map(|call| call.deadline);
         let questions = self.waiting.iter().map(Question::deadline);
-        let pauses = self.waiting.iter().filter_map(|question| question.ask_again_at);
+        // Before the server has started nothing can be asked, and a time that has passed would keep us from hearing that it has.
+        let pauses = self.waiting.iter().filter(|_| self.initialized).filter_map(|question| question.ask_again_at);
         let received = match calls.chain(questions).chain(pauses).min() {
             Some(deadline) => self.inputs.recv_timeout(deadline.checked_duration_since(Instant::now())?),
             None => self.inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -264,6 +271,7 @@ impl Session {
             Input::ChangedOnDisk(paths) => self.changed_on_disk(&paths),
             Input::Close(path) => self.close(&path),
             Input::Request { id, at, ask } => self.request(id, at, ask),
+            Input::Cancel(id) => self.cancel(id),
             Input::Written => process.written(),
             Input::Message(message) => self.receive(message)?,
             Input::Ended(reason) => return Err(reason),
@@ -344,7 +352,7 @@ impl Session {
         let params = json!({
             "textDocument": {
                 "uri": address,
-                "languageId": self.server.language(),
+                "languageId": self.server.language(address),
                 "version": number,
                 "text": text,
             },
@@ -442,11 +450,15 @@ impl Session {
             since: Instant::now(),
             clock: self.clock,
             ask_again_at: None,
+            is_early: false,
             loaded_times: 0,
             needs_preparation: false,
             project: None,
         };
-        if question.is_rename() {
+        if question.ask == LanguageAsk::Uses {
+            question.ask_again_at = Some(question.since + PATIENCE_FOR_USES);
+        }
+        if question.is_about_project() {
             question.project = self.server.project(Path::new(&question.at.path), &self.root);
             question.needs_preparation = match self.server {
                 Server::TypeScript | Server::RustAnalyzer => true,
@@ -455,6 +467,20 @@ impl Session {
             };
         }
         self.waiting.push(question);
+    }
+
+    /// Gives up a question that is still open. Some servers go on and answer it all the same, which is then ignored.
+    fn cancel(&mut self, id: u64) {
+        let is_meant = |call: &Call| matches!(&call.purpose, Purpose::Prepare(question) | Purpose::Answer(question) if question.id == id);
+        let number = self.calls.iter().find(|(_, call)| is_meant(call)).map(|(number, _)| *number);
+        if let Some(number) = number {
+            self.calls.remove(&number);
+            self.abandoned.insert(number);
+            self.notify("$/cancelRequest", json!({ "id": number }));
+        }
+        if number.is_some() || self.waiting.extract_if(.., |question| question.id == id).next().is_some() {
+            self.answer(id, Err(Failure::Stale));
+        }
     }
 
     /// Ends the server in an orderly way: "shutdown", then "exit", then by force.
@@ -604,8 +630,8 @@ impl Session {
             Purpose::Answer(question) => return self.finish(question, answer),
             Purpose::Problems(address) => {
                 let document = &self.documents[&address];
-                let extension = Path::new(&document.path).extension().and_then(|s| s.to_str());
-                let javascript = self.typescript && matches!(extension, Some("js" | "mjs" | "cjs" | "jsx"));
+                // TypeScript needs no permission to check its own files.
+                let javascript = self.typescript && !Dialect::of(&document.path).is_some_and(Dialect::is_typed);
                 match answer {
                     Ok(report) if javascript && !document.ask_again => {
                         let params = json!({ "textDocument": { "uri": address } });
@@ -659,13 +685,14 @@ impl Session {
         if !self.initialized {
             return;
         }
-        let all_checked = self.documents.values().all(|document| document.checked);
+        let all_checked = self.documents.values().all(|document| document.reported == Some(document.version));
         for mut question in std::mem::take(&mut self.waiting) {
             let may_be_early = match question.ask_again_at {
                 Some(time) => Instant::now() >= time,
                 None => !question.waits_for_project(self.server),
             };
-            let ready = may_be_early || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            question.is_early = !self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            let ready = may_be_early || !question.is_early;
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
                 question.needs_preparation = false;
@@ -738,10 +765,16 @@ impl Session {
         }
         // The answer can also be from before, and come only after the news that the project is loaded.
         let was_loaded = self.loading.finished == Some(true) && self.loading.times == question.loaded_times;
-        match self.read_answer(&question, answer) {
+        let response = self.read_answer(&question, answer);
+        let found_nothing = match &response {
+            Ok(Response::Locations(found)) => found.is_empty(),
+            Ok(Response::Uses { files, left_out, .. }) => files.is_empty() && left_out.is_empty(),
+            _ => false,
+        };
+        match response {
             // rust-analyzer finds nothing until it has loaded the project, and does not say that this is why.
-            Ok(Response::Locations(found))
-                if found.is_empty() && self.server == Server::RustAnalyzer && !was_loaded =>
+            Ok(Response::Locations(_) | Response::Uses { .. })
+                if found_nothing && self.server == Server::RustAnalyzer && !was_loaded =>
             {
                 question.ask_again_at = Some(Instant::now() + PAUSE);
                 self.waiting.push(question);
@@ -770,7 +803,7 @@ impl Session {
             return Err(Failure::Stale.into());
         }
         let warning = question
-            .is_rename()
+            .is_about_project()
             .then(|| {
                 let file = Path::new(&question.at.path);
                 self.server.warning(&self.loading, file, question.project.as_deref(), &self.root)
@@ -786,6 +819,10 @@ impl Session {
         if let Response::Rename { files, warning: shown } = &mut response {
             self.check_files(files)?;
             *shown = warning;
+        } else if let Response::Uses { warning: shown, .. } = &mut response {
+            let name = self.server.name();
+            let is_early = || format!("Some uses may be missing, because {name} is still loading the project.");
+            *shown = question.is_early.then(is_early).or(warning);
         }
         Ok(response)
     }
@@ -798,11 +835,12 @@ impl Session {
         let address = address::from_path(path, HERE).unwrap_or_default();
         if let Some(Document { path, version, number, text, .. }) = self.documents.get(&address) {
             let base = Base::Version(*version);
-            return Ok(Source { path: path.clone(), text: text.clone(), base, number: Some(*number) });
+            return Ok(Source { path: path.clone(), text: text.clone(), base, number: Some(*number), has_mark: false });
         }
-        let source = read_file(path)?;
+        let mut source = read_file(path)?;
         // TypeScript does not count this invisible first character in files it reads itself, so its edits would be off by one.
-        if self.server == Server::TypeScript && question.is_rename() && source.text.starts_with('\u{feff}') {
+        source.has_mark = self.server == Server::TypeScript && source.text.starts_with('\u{feff}');
+        if source.has_mark && question.is_rename() {
             return Err(Failure::Failed(format!(
                 "{path} starts with a byte order mark. Open that file, then rename again."
             )));
@@ -1129,10 +1167,15 @@ impl Question {
         matches!(self.ask, LanguageAsk::Rename { .. })
     }
 
+    /// Whether the answer is complete only if the server sees the whole project.
+    fn is_about_project(&self) -> bool {
+        self.is_rename() || self.ask == LanguageAsk::Uses
+    }
+
     /// Whether the answer would be wrong as long as the server loads the project. Until then, rust-analyzer does not know the edition of
     /// the code, and rustfmt refuses what is new in it.
     fn waits_for_project(&self, server: Server) -> bool {
-        self.is_rename()
+        self.is_about_project()
             || (server == Server::RustAnalyzer
                 && matches!(self.ask, LanguageAsk::Format { .. } | LanguageAsk::RustTests))
     }
@@ -1153,6 +1196,10 @@ impl Question {
         let method = match &self.ask {
             LanguageAsk::Complete => "textDocument/completion",
             LanguageAsk::Definition => "textDocument/definition",
+            LanguageAsk::Uses => {
+                params["context"] = json!({ "includeDeclaration": true });
+                "textDocument/references"
+            }
             LanguageAsk::RustTests => {
                 params["position"] = Value::Null;
                 "experimental/runnables"
@@ -1243,7 +1290,7 @@ fn read_file(path: &str) -> Result<Source, Failure> {
     }
     let base = Base::Disk(Stamp::of_file(&place, &bytes));
     let text = String::from_utf8(bytes).map_err(|_| Failure::Failed(format!("{path} is not UTF-8 text.")))?;
-    Ok(Source { path: path.to_owned(), text, base, number: None })
+    Ok(Source { path: path.to_owned(), text, base, number: None, has_mark: false })
 }
 
 /// The text of a file as it is on the disk, if it can be read.

@@ -3,6 +3,7 @@
 //! Cargo runs this file as a plain program. Its first argument can make it the backend or a debugger. Otherwise it is the test, also
 //! with a filter such as `debugger` that Cargo passes on.
 
+mod clone;
 mod debug;
 #[path = "../../dap/tests/support/fake_adapter.rs"]
 mod fake_debugger;
@@ -12,6 +13,8 @@ mod fake_server;
 mod git;
 mod history;
 mod ignored;
+mod new_project;
+mod program_run;
 mod support;
 mod test_run;
 mod together;
@@ -40,11 +43,12 @@ fn main() {
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
         // `--run` is a program that the debugger starts.
         [role, ..] if role == "--debugger" || role.starts_with("--run") => fake_debugger::main(),
-        _ => run_tests(),
+        names => run_tests(names),
     }
 }
 
-fn run_tests() {
+/// Runs all tests, or those whose name has one of these parts in it. Options are for the usual test programs, and here they change nothing.
+fn run_tests(names: &[String]) {
     let mut tests: Vec<(&str, fn())> = vec![
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
@@ -54,7 +58,8 @@ fn run_tests() {
         ("a_stuck_debugger_holds_up_nothing_else_and_can_be_stopped", debug::stuck_debuggers),
         ("the_end_of_the_backend_ends_the_debugged_program", debug::end_of_the_backend),
         ("a_missing_debugger_is_explained", debug::missing_debuggers),
-        ("a_breakpoint_stops_in_all_six_languages", debug::all_six_languages),
+        ("a_node_that_cannot_run_a_file_is_explained", debug::node_without_types),
+        ("a_breakpoint_stops_in_all_seven_languages", debug::all_seven_languages),
         ("a_python_program_runs_in_the_environment_of_the_folder", debug::python_environments),
         ("a_javascript_program_ends_even_if_its_debugger_is_lost", debug::lost_js_debug),
         ("tools_are_refused_until_the_open_folder_is_trusted", tools_need_trust),
@@ -67,7 +72,14 @@ fn run_tests() {
     #[cfg(unix)]
     tests.extend(history::ONLY_ON_UNIX);
     tests.extend(test_run::TESTS);
+    tests.extend(program_run::TESTS);
     tests.extend(ignored::TESTS);
+    tests.extend(new_project::TESTS);
+    #[cfg(unix)]
+    tests.extend(new_project::ONLY_ON_UNIX);
+    tests.extend(clone::TESTS);
+    #[cfg(unix)]
+    tests.extend(clone::ONLY_ON_UNIX);
     #[cfg(unix)]
     tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     #[cfg(unix)]
@@ -86,6 +98,9 @@ fn run_tests() {
     tests.push(("what_went_to_the_trash_is_listed_as_deleted_and_can_be_put_back", history::trashed));
     #[cfg(target_os = "linux")]
     tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
+    if names.iter().all(|part| !part.starts_with('-')) {
+        tests.retain(|(name, _)| names.is_empty() || names.iter().any(|part| name.contains(part)));
+    }
     // All at once. A failure ends the program with an error when the scope ends.
     thread::scope(|scope| {
         for (name, test) in tests {

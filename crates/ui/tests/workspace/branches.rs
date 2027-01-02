@@ -16,7 +16,7 @@ fn branch(name: &str) -> Branch {
     Branch { name: name.into(), is_remote: false, is_current: false, elsewhere: None }
 }
 
-fn repo() -> Repo {
+pub fn repo() -> Repo {
     let branches = vec![
         Branch { is_current: true, ..branch("main") },
         branch("fix-login"),
@@ -282,8 +282,9 @@ fn it_is_said_if_files_of_the_other_branch_can_be_left() {
     let on_the_way = |said: &str| Ok(Response::Switched { switched: false, has_begun: true, said: said.into() });
     let (fake, mut screen) = begin_switch("a");
     fake.end_switch(on_the_way("the filter failed"), &mut screen);
-    assert!(screen.sees("output:The branch was not switched. Some files may be those of the other branch already"));
-    assert!(screen.sees("output says:the filter failed"));
+    assert!(screen.sees("output:The branch was not switched"));
+    let left = "Some files may be those of the other branch already.";
+    assert!(screen.sees(&format!("output says:{left}\n\nthe filter failed")));
 
     // Also after the box for a new name.
     let (fake, mut screen) = list();
@@ -291,7 +292,7 @@ fn it_is_said_if_files_of_the_other_branch_can_be_left() {
     screen.press("enter").type_text("new").press("enter").wait(2000);
     screen.click("button:Stop the switch");
     fake.end_switch(on_the_way(""), &mut screen);
-    assert!(screen.sees("output:The switch was stopped. Some files may be those of the other branch already"));
+    assert!(screen.sees("output:The switch was stopped") && screen.sees(&format!("output says:{left}")));
 }
 
 #[test]
@@ -394,6 +395,21 @@ fn a_save_during_a_switch_has_the_text_of_that_moment() {
         screen.shows("mine later a").press("ctrl-s");
         assert_eq!(screen.sees("button:Save mine"), theirs.is_some());
     }
+}
+
+/// ruff still works on the old text then, and its answer is of no use. Nobody waits for a definition any more.
+#[test]
+fn a_switch_that_changes_the_text_leaves_only_lines_that_are_true() {
+    let (fake, mut screen) = begin_switch("a.py");
+    let lines = ["notice:ruff is still reformatting a.py", "notice:ty is still looking for the definition"];
+    screen.press("ctrl-alt-l ctrl-b").wait(2_000);
+    assert_eq!(lines.map(|line| screen.sees(line)), [true, true]);
+    fake.write("a.py", Some("theirs"));
+    fake.end_switch(answer(true, ""), &mut screen);
+    assert_eq!(lines.map(|line| screen.shows("theirs").sees(line)), [true, false]);
+    fake.answer(Ok(Response::Edits(vec![])), &mut screen);
+    assert!(!screen.sees(lines[0]));
+    assert!(screen.sees("notice:a.py was not reformatted: a text was changed in the meantime"));
 }
 
 #[test]

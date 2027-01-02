@@ -2,10 +2,10 @@
 
 use crate::fake::{Editor, Fake};
 use crate::{failure_text, project, report};
-use protocol::{Event, LanguageAsk, ToolState};
+use protocol::{Event, LanguageAsk, ToBackend, ToolState};
 use serde_json::json;
 use std::time::{Duration, Instant};
-use std::{env, fs};
+use std::{env, fs, thread};
 
 pub(super) fn configure(editor: &Editor, tools: serde_json::Value) {
     let settings = editor.program("zls").with_file_name(".config/superedit");
@@ -59,7 +59,13 @@ fn rust_explains_a_missing_component() {
             let reason = failure_text(editor.ask("main.rs", LanguageAsk::Complete));
             assert!(reason.contains("rustup component add rust-analyzer") && reason.contains("stable"), "{reason}");
         }
-        fs::remove_file(editor.place.join("missing-component")).unwrap();
+        // All servers hear of every question that is not wanted any more. That is no reason to try again.
+        let file = editor.place.join("missing-component");
+        let looks = fs::read(&file).unwrap();
+        editor.interface.send(&ToBackend::Cancel { id: 0 });
+        thread::sleep(Duration::from_millis(200));
+        assert!(!looks.is_empty() && fs::read(&file).unwrap() == looks, "{name}");
+        fs::remove_file(&file).unwrap();
         editor.sync("main.rs", 5, "fixed");
         let mut server = editor.server("rust-analyzer");
         assert_eq!(server.expect_text("textDocument/didOpen").1, "fixed");

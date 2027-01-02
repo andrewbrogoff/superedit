@@ -18,13 +18,14 @@ use gpui::{
     AnyWindowHandle, HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, point, px, size,
 };
 use protocol::{
-    ChangeKind, DebugRequest, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, TestNews,
-    TestOutcome, TestResult, TestRunner, TestScope, ToBackend,
+    ChangeKind, DebugRequest, Diagnostic, Event, FileStatus, GitRequest, LineChange, MOST_SHOWN_LINES, Request,
+    Response, Severity, Side, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToBackend,
 };
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fs, iter, thread};
+use text::Point;
 use ui::Workspace;
 
 /// Most screens show 60 pictures in a second, which leaves this long for each.
@@ -74,6 +75,12 @@ fn time_of(keys: &[&str], fake: &Fake, (cx, window): &mut (HeadlessAppContext, A
     cx.advance_clock(Duration::from_millis(60)); // Long enough for the text to be sent.
     fake.work_with(|| cx.run_until_parked());
     time
+}
+
+fn click_into_text((cx, window): &mut (HeadlessAppContext, AnyWindowHandle)) {
+    let (position, button) = (point(px(1000.0), px(600.0)), MouseButton::Left);
+    let click = MouseDownEvent { position, button, modifiers: Modifiers::none(), click_count: 1, first_mouse: false };
+    cx.update_window(*window, |_, window, cx| window.dispatch_event(click.to_platform_input(), cx)).unwrap();
 }
 
 /// Types and saves many times. Returns the time that 95% of the keys did not exceed, and the longest one. If `is_stuck`, the disk takes
@@ -187,14 +194,61 @@ fn finding_text_holds_up_no_key_in_the_largest_document() {
         let workspace = window.downcast::<Workspace>().unwrap();
         let now = cx.update(|cx| workspace.read(cx).unwrap().editor().unwrap().read(cx).buffer().text());
         assert_eq!(now != text, is_edited, "the keys have gone elsewhere");
-        // Then a click into the text.
-        let (position, button, modifiers, click_count) =
-            (point(px(1000.0), px(600.0)), MouseButton::Left, Modifiers::none(), 1);
-        let click = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
-        cx.update_window(*window, |_, window, cx| window.dispatch_event(click.to_platform_input(), cx)).unwrap();
+        click_into_text(&mut opened);
     };
     check("field", &["l", "e", "t", ".", "*", "f3", "shift-f3", "backspace", "backspace", "enter"], false);
     check("text", &["x", "y", "f3", "z", "backspace", "shift-f3"], true);
+}
+
+/// The scrollbar has a mark for each of them, wherever it is in the file.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn ten_thousand_problems_changes_and_finds_hold_up_no_key_in_a_million_lines() {
+    let places = (0..1_000_000).step_by(100);
+    let fake = Fake::with_files(&[("big.txt", &format!("{}y = 1\n", "x = 1\n".repeat(99)).repeat(places.len()))]);
+    let changes = places.clone().map(|start| LineChange { start, added: 1, removed: 1 }).collect();
+    fake.state().repo.get_or_insert_default().changed_lines.insert(path("big.txt"), changes);
+    let mut opened = open(&fake, &empty_folder("speed"));
+    for key in ["down", "enter"] {
+        time_of(&[key], &fake, &mut opened);
+    }
+    let problem = |line| Diagnostic {
+        start: Point { line, utf16: 0 },
+        end: Point { line, utf16: 1 },
+        severity: Severity::Warning,
+        message: "x".into(),
+        source: "ty".into(),
+        code: None,
+    };
+    let (mut slow, rounds) = (Vec::new(), [&["pagedown", "pageup", "ctrl-end", "ctrl-home"][..], &["x", "enter"]]);
+    for what in ["changes", "changes and problems", "changes, problems and finds"] {
+        match what {
+            "changes" => {}
+            "changes and problems" => fake.send(Event::Diagnostics {
+                unchecked_types: None,
+                tool: "ty".into(),
+                path: path("big.txt"),
+                version: None,
+                items: places.clone().map(problem).collect(),
+            }),
+            _ => {
+                time_of(&["ctrl-f", "y"], &fake, &mut opened);
+                click_into_text(&mut opened);
+            }
+        }
+        fake.work_with(|| opened.0.run_until_parked());
+        for keys in rounds {
+            let mut times: Vec<_> = (0..20).flat_map(|_| keys).map(|key| time_of(&[key], &fake, &mut opened)).collect();
+            times.sort();
+            let (middle, most) = (times[times.len() / 2], times[times.len() * 95 / 100]);
+            println!("{what}, {}: middle {middle:?}, 95% within {most:?}", keys.join(" "));
+            if most > FRAME {
+                slow.push((what, keys));
+            }
+        }
+        time_of(&["ctrl-s"], &fake, &mut opened);
+    }
+    assert!(slow.is_empty(), "{slow:?}");
 }
 
 /// Another program has written the file anew, and every breakpoint looks for its line.
@@ -297,7 +351,7 @@ fn a_program_that_prints_without_end_does_not_slow_typing_down() {
 fn twenty_thousand_results_do_not_slow_a_key_down() {
     let fake = Fake::with_files(&[("test_a.py", "pass\n")]);
     let mut opened = open(&fake, &empty_folder("speed"));
-    for key in ["down", "enter", "shift-f10"] {
+    for key in ["down", "enter", "alt-shift-f10"] {
         time_of(&[key], &fake, &mut opened);
     }
     fake.send(Event::DebugStarted { pid: None });
@@ -397,7 +451,7 @@ fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
     ] {
         let fake = Fake::with_files(&[(project, ""), (file, &text)]);
         let mut opened = open(&fake, &empty_folder("speed"));
-        for key in ["down", "down", "enter", "shift-f10"] {
+        for key in ["down", "down", "enter", "alt-shift-f10"] {
             time_of(&[key], &fake, &mut opened);
         }
         let (runner, command, count) = if file == "test_a.py" {

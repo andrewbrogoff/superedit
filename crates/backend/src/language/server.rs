@@ -7,9 +7,9 @@ use super::known_files::KnownFiles;
 use super::{Inbox, NEVER_POISONED, News, Tool};
 use crate::environment::{self, Chosen, Environment};
 use crate::tools::find_tool;
-use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
-use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState, UncheckedTypes};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use lsp::{Client, NOTE_ABOUT_OTHER_PARTS, answer::CHANGED};
+use protocol::{Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState, UncheckedTypes};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -40,10 +40,14 @@ pub struct Server {
     files: Option<Arc<KnownFiles>>,
     /// This stays here when the server has ended, because it then answers each question with the reason.
     running: Option<Running>,
+    /// Questions about uses that need another server, but this one is still busy with a change to the user's text.
+    postponed: Vec<(u64, Place, LanguageAsk)>,
     /// How many servers in a row ended before they answered anything.
     failures: u32,
     /// Why no server could be started, once the user was told.
     missing: Option<Failure>,
+    /// Whether the user was told that a server starts, although the one before it had not stopped yet.
+    is_announced: bool,
     shown_notes: ShownNotes,
     environment_warning: Option<String>,
 }
@@ -54,6 +58,8 @@ type ShownNotes = Arc<Mutex<HashSet<(PathBuf, String)>>>;
 /// A server that was started.
 struct Running {
     client: Client,
+    /// Whether a file that it reads changed or was closed, and is no open document. Some servers lose track of those.
+    has_other_files: bool,
     /// What it was started with.
     environment: Environment,
     health: Arc<Health>,
@@ -68,8 +74,18 @@ struct Health {
     has_answered: AtomicBool,
     /// Whether it ended by itself.
     has_ended: AtomicBool,
-    /// The files as they were just before each rename was asked, by the number of the question.
-    renames: Mutex<HashMap<u64, Arc<KnownFiles>>>,
+    /// The questions without an answer about more than what is on the screen, by their numbers.
+    open: Mutex<HashMap<u64, Open>>,
+}
+
+/// What an answer is compared with, because files can change before it comes.
+struct Open {
+    /// The files as they were just before the question was asked.
+    files: Arc<KnownFiles>,
+    /// The documents that were open. Their text does not come from the disk.
+    documents: BTreeSet<String>,
+    /// Whether the answer changes the user's text. Then no other question may take it away by a restart.
+    can_edit: bool,
 }
 
 impl Server {
@@ -84,8 +100,10 @@ impl Server {
             documents: BTreeMap::new(),
             files: None,
             running: None,
+            postponed: Vec::new(),
             failures: 0,
             missing: None,
+            is_announced: false,
             shown_notes: ShownNotes::default(),
             environment_warning: None,
         }
@@ -100,6 +118,20 @@ impl Server {
     }
 
     fn handle(&mut self, mut news: News) {
+        news.questions.splice(..0, std::mem::take(&mut self.postponed));
+        news.is_edit_over = false;
+        // Before anything that looks whether there are questions. Otherwise a start could be left to one that is not asked any more.
+        let cancelled = std::mem::take(&mut news.cancelled);
+        for (id, ..) in news.questions.extract_if(.., |(id, ..)| cancelled.contains(id)) {
+            self.tell(ToUi::Response { id, result: Err(Failure::Stale) });
+        }
+        if let Some(Running { client, .. }) = &self.running {
+            cancelled.iter().for_each(|id| client.cancel(*id));
+        }
+        // All servers hear of every cancelled question, and that is no reason to try one again that could not start.
+        if news == News::default() {
+            return;
+        }
         let was_opened = news.folder.is_some();
         if let Some(chosen) = news.chosen {
             self.chosen = Arc::new(Mutex::new(chosen));
@@ -112,7 +144,14 @@ impl Server {
             self.files = None;
             self.failures = 0;
         }
-        if news.chose {
+        if news.restart {
+            // One that hangs needs two seconds to stop, and the user must see at once that something happens. But if the last document was
+            // closed in the same moment, no other server starts.
+            if self.documents.keys().any(|path| !news.closed.contains(path)) {
+                self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state: ToolState::Starting }));
+                self.is_announced = true;
+            }
+            self.missing = None; // So whatever keeps the next one from starting is told, also if it is the same again.
             self.stop();
             self.failures = 0;
         }
@@ -153,7 +192,10 @@ impl Server {
             Some(files) => Arc::make_mut(files).update(&news.changed),
             None => Vec::new(),
         };
-        if let Some(Running { client, .. }) = &self.running {
+        if let Some(Running { client, has_other_files, .. }) = &mut self.running {
+            let is_open = |path: &String| self.documents.contains_key(path) || news.texts.contains_key(path);
+            *has_other_files |=
+                !news.closed.is_empty() || changed.iter().any(|path| self.tool.reads(path) && !is_open(path));
             news.closed.iter().for_each(|path| client.close(path));
             // An agent needs imports before the question. A window announces its own save before the disk change.
             if self.agent && !changed.is_empty() {
@@ -181,7 +223,7 @@ impl Server {
         };
         // What the user just chose is tried at once, so that they hear at once if it cannot be used.
         let may_start =
-            || was_opened || news.chose || self.running.is_none() && !self.inbox.wants_another_start() && ready();
+            || was_opened || news.restart || self.running.is_none() && !self.inbox.wants_another_start() && ready();
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
@@ -189,8 +231,19 @@ impl Server {
         for (id, at, ask) in news.questions {
             if !failed {
                 if matches!(ask, LanguageAsk::Rename { .. }) {
-                    self.prepare_rename(id);
+                    self.prepare_rename();
                 } else {
+                    let knows_too_little =
+                        |running: &&Running| running.has_other_files && running.client.must_restart_before_rename();
+                    if ask == LanguageAsk::Uses
+                        && let Some(running) = self.alive().filter(knows_too_little)
+                    {
+                        if running.health.open.lock().expect(NEVER_POISONED).values().any(|open| open.can_edit) {
+                            self.postponed.push((id, at, ask));
+                            continue;
+                        }
+                        self.stop();
+                    }
                     self.start_if_needed();
                 }
                 failed = self.running.is_none();
@@ -211,7 +264,7 @@ impl Server {
 
     /// Makes sure that the server knows every file as it is on disk now. The watcher tells of a change only after a moment, and until
     /// then a rename would be answered from the old text. A file that changes after this is noticed by [`pass_on`].
-    fn prepare_rename(&mut self, id: u64) {
+    fn prepare_rename(&mut self) {
         if self.alive().is_some_and(|running| running.client.must_restart_before_rename()) {
             self.stop();
         }
@@ -224,15 +277,20 @@ impl Server {
             _ => Vec::new(),
         };
         self.start_if_needed();
-        if let (Some(Running { client, health, .. }), Some(files)) = (&self.running, &self.files) {
+        if let Some(Running { client, .. }) = &self.running {
             client.changed_on_disk(&changed);
-            health.renames.lock().expect(NEVER_POISONED).insert(id, Arc::clone(files));
         }
     }
 
     fn ask(&self, id: u64, at: Place, ask: LanguageAsk) {
-        if let Some(running) = &self.running {
-            return running.client.request(id, at, ask);
+        if let Some(Running { client, health, .. }) = &self.running {
+            let can_edit = matches!(ask, LanguageAsk::Rename { .. } | LanguageAsk::Format { .. });
+            if let Some(files) = self.files.as_ref().filter(|_| can_edit || ask == LanguageAsk::Uses) {
+                let documents = self.documents.keys().cloned().collect();
+                let open = Open { files: Arc::clone(files), documents, can_edit };
+                health.open.lock().expect(NEVER_POISONED).insert(id, open);
+            }
+            return client.request(id, at, ask);
         }
         // If none is missing, there is no document to ask about, or the folder was closed.
         let failure = self.missing.clone().unwrap_or(Failure::Stale);
@@ -258,9 +316,16 @@ impl Server {
             }
             self.stop();
         }
-        let Some(folder) = self.folder.clone().filter(|_| !self.documents.is_empty()) else { return };
+        let Some(folder) = self.folder.clone().filter(|_| !self.documents.is_empty()) else {
+            // The last document was closed, or the folder left, while the one before was being stopped.
+            if std::mem::take(&mut self.is_announced) {
+                self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state: ToolState::Ready }));
+            }
+            return;
+        };
         let (failure, state) = match self.start(&folder) {
             Ok(running) => {
+                self.is_announced = false; // It says by itself how it is doing.
                 self.documents.values().for_each(|snapshot| running.client.sync(snapshot));
                 self.running = Some(running);
                 self.missing = None;
@@ -276,6 +341,7 @@ impl Server {
             // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
+        self.is_announced = false;
         // Questions that arrived during this start get its answer too, unless they belong to another folder or to other tools.
         let waiting = {
             let mut news = self.inbox.news.lock().expect(NEVER_POISONED);
@@ -318,11 +384,11 @@ impl Server {
             Client::start(self.tool.name, &command, folder, &environment.variables, options, send, self.agent)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
-            let (send, health) = (self.send.clone(), Arc::clone(&health));
+            let (send, health, inbox) = (self.send.clone(), Arc::clone(&health), Arc::clone(&self.inbox));
             let (shown, folder) = ((!self.agent).then(|| Arc::clone(&self.shown_notes)), folder.to_owned());
-            move || thread::scope(|scope| pass_on(scope, messages, &send, &health, shown.as_ref(), &folder))
+            move || thread::scope(|scope| pass_on(scope, messages, &send, &health, &inbox, shown.as_ref(), &folder))
         });
-        Ok(Running { client, environment, health, messages })
+        Ok(Running { client, has_other_files: false, environment, health, messages })
     }
 
     /// Stops the server and waits until it is gone and everything it said was passed on. So the next one cannot be overtaken by it.
@@ -349,6 +415,7 @@ fn pass_on<'scope>(
     messages: Receiver<ToUi>,
     send: &'scope SyncSender<ToUi>,
     health: &'scope Health,
+    inbox: &Inbox,
     shown: Option<&ShownNotes>,
     folder: &'scope Path,
 ) {
@@ -362,14 +429,27 @@ fn pass_on<'scope>(
             health.has_answered.store(true, Relaxed);
         }
         if let ToUi::Response { id, result } = &mut message
-            && let Some(files) = health.renames.lock().expect(NEVER_POISONED).remove(id)
-            && let Ok(Response::Rename { files: edited, .. }) = result
-            && edited
-                .iter()
-                .any(|edits| matches!(edits.base, Base::Disk(_)) && files.has_changed(Path::new(&edits.path)))
+            && let Some(open) = health.open.lock().expect(NEVER_POISONED).remove(id)
         {
-            // Nobody can say whether the server read the file before or after it changed.
-            *result = Err(Failure::Stale);
+            // Nobody can say whether the server read such a file before or after it changed.
+            let has_changed = |path: &String| !open.documents.contains(path) && open.files.has_changed(Path::new(path));
+            match result {
+                Ok(Response::Rename { files, .. }) if files.iter().any(|edits| has_changed(&edits.path)) => {
+                    *result = Err(Failure::Stale);
+                }
+                Ok(Response::Uses { files, left_out, .. }) => {
+                    let changed = files.extract_if(.., |file| has_changed(&file.path)).map(|_| 1);
+                    let known = left_out.extract_if(.., |(reason, _)| reason == CHANGED).map(|(_, count)| count);
+                    let count = changed.chain(known).sum();
+                    if count > 0 {
+                        left_out.push((CHANGED.into(), count));
+                    }
+                }
+                _ => {}
+            }
+            if open.can_edit {
+                inbox.put(|news| news.is_edit_over = true);
+            }
         }
         match &mut message {
             ToUi::Event(Event::Diagnostics { path, unchecked_types, .. }) => {

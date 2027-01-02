@@ -5,7 +5,7 @@ use crate::debug::{PYTHON, accept, expect_end, failed, launch, stack, start_back
 use crate::end;
 use crate::support::{Interface, empty_folder, saved, text_of};
 use protocol::{
-    DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope,
+    DebugRequest, Event, Failure, Request, Response, Step, TestNews, TestOutcome, TestResult, TestRunner, TestScope,
 };
 use serde_json::json;
 use std::io::Write;
@@ -14,16 +14,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 25] = [
+pub const TESTS: [(&str, fn()); 30] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("node_keeps_the_users_options_and_reporter", node_options),
     ("node_keeps_the_usual_reporter_for_each_version", node_reporters),
+    ("a_node_that_passes_over_typescript_gets_no_tick", node_passes_over_types),
     ("node_checks_both_summaries_and_drains_even_if_it_cannot_write", node_summaries),
     ("a_lost_or_repeated_result_never_counts_as_a_whole_report", node_faults),
     ("a_stopped_version_check_never_starts_the_tests", stop_node_check),
     ("pytest_tells_what_became_of_each_test", each_outcome),
     ("pytest_runs_exactly_what_was_asked_for", parts_of_the_tests),
+    ("a_test_ends_the_same_way_with_and_without_the_debugger", debugged_tests),
+    ("one_test_runs_alone_whatever_the_settings_of_the_project_say", only_what_was_asked_for),
+    ("a_debugged_test_is_ended_like_a_program_and_only_its_report_counts", debugged_like_a_program),
+    ("a_debugged_test_without_pytest_is_explained", debugged_without_pytest),
     ("tools_that_look_at_code_or_places_do_not_trip_over_the_plugin", other_plugins),
     ("more_tests_of_cargo_than_there_is_room_for_are_no_whole_report", too_many_of_cargo),
     ("a_test_that_runs_more_than_once_is_told_as_often_as_it_counts", more_than_once),
@@ -303,6 +308,41 @@ console.log(process.argv.includes('--version') ? process.argv[2] : reporter || '
         let path = if version == "v20.19.0" { "./[id].test.cjs" } else { "./[[]id].test.cjs" };
         assert!(command.ends_with(path), "{version}: {command}");
         assert_eq!(result(&mut interface).1, Some(0));
+        end(child, interface);
+    }
+}
+
+/// An older Node runs the tests in JavaScript and says nothing about those in TypeScript.
+fn node_passes_over_types() {
+    let home = crate::git::Home::new("node-passes-over-types", "");
+    let project = home.0.join("project");
+    let old = "console.log(process.argv.includes('--print') ? 'v20.19.0 undefined' : 'v20.19.0');";
+    let passes = "require('node:test')('one', () => {});";
+    let hidden = ("node_modules/a/b.test.ts", "");
+    write(&project, &[("old.cjs", old), ("a.test.cjs", passes), hidden, (".b/b.test.ts", ""), (".gitignore", "part")]);
+    let old = json!({ "node": ["node", "old.cjs"] });
+    for (tools, options, can) in
+        [(&old, "", false), (&json!({}), "--no-experimental-strip-types", false), (&json!({}), "", true)]
+    {
+        home.set_tools(tools);
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", options));
+        interface.open(&project, true);
+        let typed = project.join("part/b.test.cts");
+        for has_typed in [false, true] {
+            write(&project, if has_typed { &[("part/b.test.cts", "throw 1 as number;")] } else { &[] });
+            start(&mut interface, TestRunner::Node);
+            let (output, news, exit) = everything(&mut interface);
+            assert_eq!(exit, Some((has_typed && can).into()), "{output}");
+            let uncounted: Vec<_> = results(&news).filter(|test| test.outcome == TestOutcome::NotCounted).collect();
+            assert_eq!(uncounted.len(), usize::from(has_typed && !can), "{news:?}");
+            assert!(uncounted.iter().all(|test| test.group == "TypeScript" && test.message.contains("22.18")));
+            let end = news.iter().position(|news| matches!(news, TestNews::End));
+            assert!(end.is_none_or(|end| end == news.len() - 1), "{news:?}");
+        }
+        let one = TestScope::File(text_of(&typed));
+        let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, one)));
+        assert_eq!(answer.is_ok(), can, "{answer:?}");
+        fs::remove_file(typed).unwrap();
         end(child, interface);
     }
 }
@@ -669,6 +709,274 @@ fn parts_of_the_tests() {
     end(child, interface);
 }
 
+/// Starts one test under the debugger, which is to stop in these lines.
+pub fn debug_test(file: &Path, name: &str, breakpoints: &[(&Path, &[u32])]) -> Request {
+    let scope = TestScope::Named { path: text_of(file), name: name.into() };
+    let breakpoints = breakpoints.iter().map(|(path, lines)| (text_of(path), lines.to_vec())).collect();
+    Request::Debug(DebugRequest::DebugTest { runner: TestRunner::Pytest, scope, breakpoints })
+}
+
+/// Why a test stopped, and in which file and line.
+type Stop = (String, String, u32);
+
+/// Goes from stop to stop until the test has ended. Returns the stops, what was told and the exit code.
+fn go_through(interface: &mut Interface) -> (Vec<Stop>, Vec<TestNews>, Option<i32>) {
+    let (mut stops, mut told) = (Vec::new(), Vec::new());
+    loop {
+        match interface.next_news() {
+            Event::Tests(news) => told.extend(news),
+            Event::DebugEnded { exit } => return (stops, told, exit),
+            Event::Stopped { thread, reason } => {
+                let frames = interface.ask(Request::Debug(DebugRequest::Stack { thread }));
+                let Ok(Response::Frames(frames)) = frames else { panic!("{frames:?}") };
+                let (path, line) = frames[0].place.clone().unwrap();
+                stops.push((reason.lines().next().unwrap().into(), name_of(&path), line));
+                let step = DebugRequest::Step { thread, step: Step::Continue };
+                assert_eq!(interface.ask(Request::Debug(step)), Ok(Response::Done));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn name_of(path: &str) -> String {
+    Path::new(path).file_name().unwrap().to_str().unwrap().into()
+}
+
+/// In the comment is why the debugger pauses in that line, except for the breakpoints. Of the errors, only those count that end a test.
+const DEBUGGED: &str = r#"import pytest, sys, time
+def price(count):
+    if count < 0: raise ValueError("less than none")  # ValueError: less than none
+    return count * 2
+def test_right(stock):
+    print("said by it")
+    assert price(stock) == 6
+def test_wrong(stock):
+    assert price(stock) == 7  # AssertionError: assert 6 == 7
+def test_deep(): price(-1)
+def test_caught():
+    with pytest.raises(ValueError): price(-1)
+    pytest.raises(ValueError, price, -1)
+def test_skipped(): pytest.skip("later")
+@pytest.mark.xfail
+def test_known(): assert price(1) == 3
+@pytest.fixture
+def broken(): raise ValueError("no database")  # ValueError: no database
+def test_unprepared(broken): pass
+@pytest.mark.parametrize("a", [1, 2])
+def test_cases(a): assert a
+def test_exit(): sys.exit(3)
+"#;
+
+fn debugged_tests() {
+    if !has("pytest") || !has("debugpy") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("tests-debugged", &json!({}), None);
+    // Whatever a project does to the variables, this stays a debugged test.
+    // Only SYSTEMROOT stays, because without it nobody can open a socket on Windows, and pytest-rerunfailures does.
+    let conftest = "import os, pytest; [os.environ.pop(name) for name in list(os.environ) if name != 'SYSTEMROOT']\n\
+        @pytest.fixture\ndef stock():\n    yield 3\n    print('tidy')\n";
+    write(&project, &[("part/test_shop.py", DEBUGGED), ("conftest.py", conftest)]);
+    // The debugger would see nothing of what these do in other processes, or in its own place, and time goes on while the user looks.
+    let options = [
+        ("xdist", " -n 2 --dist loadfile --looponfail"),
+        ("pytest_cov", " --cov=. --cov-fail-under=99"),
+        ("pytest_forked", " --forked"),
+    ];
+    let options: String = options.iter().filter(|(module, _)| has(module)).map(|(_, option)| *option).collect();
+    let options = options + " --trace --pdb";
+    write(&project, &[("pytest.ini", &format!("[pytest]\naddopts ={options}\n"))]);
+    let (file, conftest) = (project.join("part").join("test_shop.py"), project.join("conftest.py"));
+    let line_of = |text: &str| DEBUGGED.lines().position(|line| line.contains(text)).unwrap() as u32;
+    let body = line_of("said by it");
+    let mut debug = |name: &str, breakpoints: &[(&Path, &[u32])]| {
+        let answer = interface.ask(debug_test(&file, name, breakpoints));
+        let Ok(Response::TestsStarted { command }) = answer else { panic!("{answer:?}") };
+        assert!(command.ends_with(&format!("test_shop.py::{name}")), "{command}");
+        let (stops, told, exit) = go_through(&mut interface);
+        // Without the debugger, the project's own settings count.
+        write(&project, &[("pytest.ini", "[pytest]\n")]);
+        let scope = TestScope::Named { path: text_of(&file), name: name.into() };
+        let run = Request::Debug(DebugRequest::RunTests(TestRunner::Pytest, scope));
+        assert!(matches!(interface.ask(run), Ok(Response::TestsStarted { command: same }) if same == command));
+        let same = report(&mut interface);
+        write(&project, &[("pytest.ini", &format!("[pytest]\naddopts ={options}\n"))]);
+        let of_each = |told: &[TestNews]| {
+            results(told).map(|result| TestResult { microseconds: 0, ..result.clone() }).collect::<Vec<_>>()
+        };
+        if name != "test_cases" {
+            assert_eq!((of_each(&told), told.last(), exit), (of_each(&same.0), same.0.last(), same.1), "{name}");
+        }
+        (stops, of_each(&told), exit)
+    };
+
+    let (stops, results, exit) = debug("test_right", &[(&conftest, &[3, 4]), (&file, &[body])]);
+    let breakpoint = |file: &str, line| ("breakpoint".to_owned(), file.to_owned(), line);
+    assert_eq!(stops, [breakpoint("conftest.py", 3), breakpoint("test_shop.py", body), breakpoint("conftest.py", 4)]);
+    assert_eq!((results[0].outcome, exit), (TestOutcome::Passed, Some(0)));
+    for name in ["test_wrong", "test_deep", "test_unprepared", "test_caught", "test_skipped", "test_known"] {
+        let (stops, results, _) = debug(name, &[]);
+        let words = results[0].message.lines().next().unwrap_or_default();
+        let why = DEBUGGED.lines().zip(0..).filter_map(|(text, line)| Some((text.split_once("  # ")?.1, line)));
+        let why = why
+            .filter(|(why, _)| ["test_wrong", "test_deep", "test_unprepared"].contains(&name) && why.ends_with(words));
+        let why: Vec<_> = why.map(|(why, line)| (why.to_owned(), "test_shop.py".to_owned(), line)).collect();
+        assert_eq!(stops, why, "{name}");
+    }
+    assert_eq!(debug("test_cases[2]", &[]).1[0].outcome, TestOutcome::Passed);
+    // Nobody wants to go through all of them, so they are only named.
+    let (stops, results, exit) = debug("test_cases", &[(&file, &[line_of("def test_cases")])]);
+    assert!(stops.iter().all(|(_, _, line)| *line == line_of("def test_cases")) && exit == Some(5));
+    let cases: Vec<_> = results.iter().map(|case| (case.name.as_str(), case.outcome)).collect();
+    assert_eq!(cases, [("test_cases[1]", TestOutcome::NotRun), ("test_cases[2]", TestOutcome::NotRun)]);
+    end(child, interface);
+}
+
+/// What the project's settings name besides, a time that is over and other cases never come between the user and the test.
+fn only_what_was_asked_for() {
+    if !has("pytest") || !has("debugpy") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("tests-only-one", &json!({}), None);
+    let tests = "import pytest, time\n@pytest.mark.slow\ndef test_slow(): time.sleep(0.6)\ndef test_other(): pass\ndef test_wrong(): assert False\n\
+        @pytest.mark.parametrize('a', [1, 2])\ndef test_cases(a): pass\n";
+    // A project can use the debugger for itself. That makes no debugged run out of an ordinary one.
+    let conftest = "import sys, types\nsys.modules.setdefault('debugpy', types.SimpleNamespace(is_client_connected=lambda: True))\n";
+    let import = "raise ValueError('while it is read')\ndef test_a(): pass\n";
+    let generate =
+        "def pytest_generate_tests(metafunc): raise ValueError('while its cases are made')\ndef test_a(a): pass\n";
+    let files = [("test_shop.py", tests), ("conftest.py", conftest), ("test_i.py", import), ("test_g.py", generate)];
+    write(&project, &files);
+    let named = |file: &str, name: &str| TestScope::Named { path: text_of(&project.join(file)), name: name.into() };
+    let timeout = if has("pytest_timeout") { "--timeout=0.2 --timeout-disable-debugger-detection" } else { "" };
+    let short =
+        format!("{timeout}\nsession_timeout = 0.2\nfaulthandler_timeout = 0.2\nfaulthandler_exit_on_timeout = true");
+    use TestOutcome::{Failed, NotRun, Passed, Unreadable};
+    let check = |interface: &mut Interface,
+                 options: &str,
+                 scope: &TestScope,
+                 is_debugged: bool,
+                 expected: &[TestOutcome],
+                 code: i32| {
+        write(&project, &[("pytest.ini", &format!("[pytest]\nmarkers = slow\naddopts = {options}\n"))]);
+        let runner = TestRunner::Pytest;
+        let request = if is_debugged {
+            DebugRequest::DebugTest { runner, scope: scope.clone(), breakpoints: Vec::new() }
+        } else {
+            DebugRequest::RunTests(runner, scope.clone())
+        };
+        assert!(matches!(interface.ask(Request::Debug(request)), Ok(Response::TestsStarted { .. })));
+        let (stops, told, exit) = go_through(interface);
+        let found: Vec<_> = results(&told).map(|result| result.outcome).collect();
+        let what = format!("{options}, {scope:?}, {is_debugged}: {told:?}");
+        assert_eq!(
+            (stops, &found[..], told.last(), exit),
+            (vec![], expected, Some(&TestNews::End), Some(code)),
+            "{what}"
+        );
+    };
+    for is_debugged in [false, true] {
+        check(&mut interface, ". -m 'not slow'", &named("test_shop.py", "test_slow"), is_debugged, &[], 5);
+        check(&mut interface, ".", &named("test_shop.py", "test_other"), is_debugged, &[Passed], 0);
+        check(&mut interface, "", &named("test_i.py", "test_a"), is_debugged, &[Unreadable], 4);
+        check(&mut interface, "", &named("test_g.py", "test_a"), is_debugged, &[Unreadable], 4);
+    }
+    check(&mut interface, "", &named("test_shop.py", "test_cases"), false, &[Passed, Passed], 0);
+    check(&mut interface, "", &named("test_shop.py", "test_cases"), true, &[NotRun, NotRun], 5);
+    check(&mut interface, &short, &named("test_shop.py", "test_slow"), true, &[Passed], 0);
+    // Whoever asks for all tests gets those that the project names.
+    check(&mut interface, "test_i.py test_g.py", &TestScope::All, false, &[Unreadable, Unreadable], 2);
+    // If the debugger cannot pause, the test goes on to its end.
+    let conftest = "import debugpy\ndef broken(error): raise OSError\ndebugpy.trigger_exception_handler = broken\n";
+    write(&project, &[("conftest.py", conftest)]);
+    check(&mut interface, "--pdb", &named("test_shop.py", "test_wrong"), true, &[Failed], 1);
+    let conftest = "def pytest_configure(config): config.args.append('test_shop.py::test_wrong')\n";
+    write(&project, &[("conftest.py", conftest)]);
+    for is_debugged in [false, true] {
+        check(&mut interface, "", &named("test_shop.py", "test_other"), is_debugged, &[Passed], 0);
+    }
+    end(child, interface);
+}
+
+fn debugged_like_a_program() {
+    if !has("debugpy") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("tests-debugged-pretend", &json!({}), None);
+    let listener = listen();
+    let file = project.join("test_a.py");
+    let private = format!("superedit-tests-{}-", child.id());
+    let private_folders = || {
+        let names = fs::read_dir(env::temp_dir()).unwrap().map(|entry| entry.unwrap().file_name());
+        names.filter(|name| name.to_string_lossy().starts_with(&private)).count()
+    };
+    let debug = |interface: &mut Interface| {
+        assert!(matches!(interface.ask(debug_test(&file, "test_a", &[])), Ok(Response::TestsStarted { .. })));
+    };
+    // The report has a pass, but the end of it is missing. So the exit code alone says nothing.
+    // Only a Python that says nothing else has no pytest.
+    let test = tell_test("'one'", "''");
+    let says = |text| format!("sys.stdout.write('{text}')\nsys.stdout.flush()\n");
+    let (first, second) = (says("first"), says("\\nx: No module named pytest"));
+    pretend(&project, &listener, &format!("{REPORT}{test}{first}{WAITS}\n{second}"));
+    debug(&mut interface);
+    let mut friend = accept(&listener);
+    interface.wait_for(|event| *event == Event::Output { text: "first".into() });
+    assert_eq!(private_folders(), 1);
+    assert_eq!(interface.ask(run_tests(TestRunner::Pytest)), failed("a program is already being debugged"));
+    assert_eq!(interface.ask(debug_test(&file, "test_a", &[])), failed("a program is already being debugged"));
+    friend.write_all(b"x").unwrap();
+    let (output, told, exit) = everything(&mut interface);
+    assert_eq!(output, "\nx: No module named pytest");
+    assert_eq!((results(&told).count(), told.contains(&TestNews::End), exit), (1, false, Some(0)));
+    assert_eq!(private_folders(), 0, "the report has been read");
+
+    // It has started another program. A start right after the stop does not overtake the end, though there is much to tell before that.
+    let much = tell_test("'one'", "'much' * 200");
+    let family = format!("start({WAITS:?})\n{REPORT}for _ in range(5_000): {much}{WAITS}");
+    pretend(&project, &listener, &family);
+    debug(&mut interface);
+    let friends = [accept(&listener), accept(&listener)];
+    let again = [stop(), run_tests(TestRunner::Pytest)].map(|request| interface.request(request));
+    assert_eq!(interface.answer(again[0]), Ok(Response::Done));
+    friends.into_iter().for_each(expect_end);
+    assert!(matches!(interface.answer(again[1]), Ok(Response::TestsStarted { .. })));
+    interface.wait_for(|event| matches!(event, Event::DebugStarted { .. }));
+    let next = interface.wait_for(|event| matches!(event, Event::DebugStarted { .. } | Event::DebugEnded { .. }));
+    assert_eq!(next, Event::DebugEnded { exit: None });
+    assert_eq!(interface.ask(debug_test(&file, "test_a", &[])), failed("the tests are still running"));
+    let friends = [accept(&listener), accept(&listener)];
+    assert_eq!(interface.ask(stop()), Ok(Response::Done));
+    friends.into_iter().for_each(expect_end);
+    end(child, interface);
+}
+
+fn debugged_without_pytest() {
+    let (child, mut interface, project) =
+        start_backend("debugged-no-debugpy", &json!({ PYTHON: [PYTHON, "-c", ""] }), None);
+    let file = project.join("test_a.py");
+    let answer = interface.ask(debug_test(&file, "test_a", &[]));
+    assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("-m pip install debugpy")), "{answer:?}");
+    let cargo = DebugRequest::DebugTest { runner: TestRunner::Cargo, scope: TestScope::All, breakpoints: Vec::new() };
+    assert_eq!(interface.ask(Request::Debug(cargo)), failed("only tests of Python can be debugged so far"));
+    end(child, interface);
+
+    if !has("debugpy") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("debugged-no-pytest", &json!({}), None);
+    let mut python = Command::new(PYTHON);
+    let made = python.args(["-m", "venv", "--without-pip", ".venv"]).current_dir(&project).status().unwrap();
+    assert!(made.success());
+    let file = project.join("test_a.py");
+    assert!(matches!(interface.ask(debug_test(&file, "test_a", &[])), Ok(Response::TestsStarted { .. })));
+    let (output, told, exit) = everything(&mut interface);
+    assert!(output.contains("pytest is missing in the Python that was used:\n"), "{output}");
+    assert_eq!((told, exit), (vec![], Some(1)));
+    end(child, interface);
+}
+
 fn other_plugins() {
     if !has("pytest") {
         return;
@@ -769,7 +1077,7 @@ fn more_than_once() {
 /// The tests of the user must run as if we did not listen, also if the disk is full or somebody has removed our file.
 #[cfg(unix)]
 pub fn unwritable_reports() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-unwritable-report", &json!({}), None);
@@ -789,6 +1097,14 @@ pub fn unwritable_reports() {
         let (told, exit) = report(&mut interface);
         assert_eq!((told, exit), (expected, Some(0)), "{test}");
     }
+    // Under the debugger, no case runs, also if nobody can be told of them.
+    let nothing_fits = "import resource\ndef pytest_collection_modifyitems():\n    resource.setrlimit(resource.RLIMIT_FSIZE, (5, 5))\n";
+    let cases = "import pytest\n@pytest.mark.parametrize('a', [1, 2])\ndef test_a(a): pass\n";
+    write(&project, &[("conftest.py", nothing_fits), ("test_a.py", cases)]);
+    let answer = interface.ask(debug_test(&project.join("test_a.py"), "test_a", &[]));
+    assert!(matches!(answer, Ok(Response::TestsStarted { .. })));
+    let (_, told, exit) = go_through(&mut interface);
+    assert_eq!((told, exit), (vec![], Some(5)));
     end(child, interface);
 }
 
@@ -997,9 +1313,12 @@ fn pretend(project: &Path, listener: &TcpListener, script: &str) {
     let helpers = format!(
         "import os, signal, socket, subprocess, sys, time\n\
          def meet():\n    return socket.create_connection((\"127.0.0.1\", {port}))\n\
+         def wait(friend):\n    friend.settimeout(0.1)\n    while True:\n        \
+             try: return friend.recv(1)\n        except socket.timeout: pass\n\
          def start(script, **how):\n    \
              return subprocess.Popen([sys.executable, \"-c\", \"from pytest import *\\n\" + script], **how)\n"
     );
+    // Python misses a signal that comes just before `recv`, and would then wait for ever. So it waits again and again.
     // Whoever takes only the helpers from here has another name.
     let script = script.replace('\n', "\n    ");
     write(project, &[("pytest.py", &format!("{helpers}if __name__ == \"__main__\":\n    {script}\n"))]);
@@ -1010,7 +1329,7 @@ fn listen() -> TcpListener {
 }
 
 /// Goes on until somebody ends it, but not for longer than the test is there.
-const WAITS: &str = "friend = meet()\nfriend.recv(1)";
+const WAITS: &str = "friend = meet()\nwait(friend)";
 
 fn one_at_a_time() {
     let (child, mut interface, project) = start_backend("tests-one-at-a-time", &json!({}), None);
@@ -1052,7 +1371,7 @@ fn nothing_is_left() {
         let family = format!("start({:?})", format!("{ignore}start({:?})\n{WAITS}", format!("{ignore}{WAITS}")));
         // Like Node when an interrupted worker exits first, the reporter still writes during shutdown.
         let script = format!(
-            "{REPORT}{family}\ntry:\n    meet().recv(1)\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
+            "{REPORT}{family}\ntry:\n    wait(meet())\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
         );
         pretend(&project, &listener, &script);
         start(&mut interface, TestRunner::Pytest);

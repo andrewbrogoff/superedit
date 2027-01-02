@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
 pub const HERE: &str = "ctrl-shift-f10";
-const NO_TEST: &str = "notice:There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. Shift+F10 runs all tests.";
+const NO_TEST: &str = "notice:There is no test of Python, JavaScript or TypeScript here. The names of Python’s files with tests are like test_prices.py. Alt+Shift+F10 runs all tests.";
 
 const TESTS: &str = "\
 import pytest
@@ -276,7 +276,7 @@ fn a_part_of_the_tests_is_started_like_all_of_them() {
 fn a_sign_shows_what_became_of_its_test() {
     use TestOutcome::*;
     let (fake, mut screen) = open("test_a.py", TESTS);
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     // What is over cannot change any more, but of some cases the next one can still fail.
     tell(&fake, &mut screen, vec![TestNews::Found(7), passed("TestBasket::test_empty"), passed("test_total[1]")]);
@@ -435,7 +435,7 @@ class TestD(TestB): pass
 class TestE(Elsewhere): pass
 ";
     let (fake, mut screen) = open("test_a.py", text);
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     asked(&fake, &mut screen);
     let TestNews::Result(of_another_file) = result("test_a.py", "TestE::test_f", TestOutcome::Skipped, "") else {
         unreachable!()
@@ -484,7 +484,7 @@ fn one_test_that_has_passed_is_not_taken_for_all() {
         ),
     ] {
         // Everything has a line in the list, from which it can run again.
-        screen.press("alt-4").press("shift-f10");
+        screen.press("alt-4").press("alt-shift-f10");
         asked(&fake, &mut screen);
         ends(&fake, &mut screen, ["test_total[1]", "test_total[2]", "TestBasket::test_empty"].map(passed).to_vec());
         match &scope {
@@ -604,7 +604,7 @@ fn the_panel_runs_again_what_is_chosen() {
         ("test:All of it: could not be read, 12 ms", "test_b.py", second),
         ("test:test_total[a b]: failed, 12 ms", "test_total[a b]", named("test_total[a b]")),
     ] {
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), all);
         let unreadable = result("test_b.py", "", TestOutcome::Unreadable, "");
         ends(&fake, &mut screen, vec![ran("test_total[a b]", TestOutcome::Failed), unreadable]);
@@ -643,7 +643,7 @@ fn has_result(screen: &mut Screen) -> bool {
 #[test]
 fn a_result_goes_when_its_file_changes_and_fades_when_another_one_does() {
     let run = |fake: &Fake, screen: &mut Screen| {
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         if screen.sees("button:Run saved files") {
             screen.click("button:Run saved files");
         }
@@ -674,7 +674,7 @@ fn a_result_goes_when_its_file_changes_and_fades_when_another_one_does() {
     let (fake, mut screen) = open("test_a.py", TESTS);
     screen.double_click("tree:other.py");
     fake.work(&mut screen);
-    screen.type_text("x").press("alt-left").press("shift-f10").click("button:Save all and run");
+    screen.type_text("x").press("alt-left").press("alt-shift-f10").click("button:Save all and run");
     fake.say(Event::FileChanged { path: path("test_a.py"), stamp: Some(stamp(TESTS)) }, &mut screen);
     asked(&fake, &mut screen);
     ends(&fake, &mut screen, vec![passed("test_total")]);
@@ -973,7 +973,7 @@ fn a_rust_test_does_not_take_the_result_of_another_package() {
     let mut screen = fake.open(&empty_folder("test-signs"));
     screen.double_click("tree:tax.rs");
     fake.work(&mut screen);
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.work(&mut screen);
     fake.answer(Ok(rust_cases()), &mut screen);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
@@ -1281,7 +1281,7 @@ fn a_module_checks_failures_that_only_cargo_knows_about() {
         let mut screen = fake.open(&empty_folder("test-signs"));
         screen.double_click("tree:lib.rs");
         fake.work(&mut screen);
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         let inside = rust_result("parse::inside", TestOutcome::Passed);
         let hidden = rust_result("parse::hidden", TestOutcome::Failed);
         let cases = [("parse::inside".into(), visible.lines().count() as u32)];
@@ -1297,7 +1297,7 @@ fn a_module_shows_a_failure_even_when_another_target_has_not_reported() {
     let mut screen = fake.open(&empty_folder("test-signs"));
     screen.double_click("tree:lib.rs");
     fake.work(&mut screen);
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.work(&mut screen);
     let Response::RustTests(mut cases) = rust_answer(&[("tests::one".into(), 1), ("tests::two".into(), 2)]) else {
         unreachable!()
@@ -1375,7 +1375,7 @@ fn a_function_never_takes_a_failure_from_a_module_of_the_same_name() {
     let mut screen = fake.open(&empty_folder("test-signs"));
     screen.double_click("tree:lib.rs");
     fake.work(&mut screen);
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.work(&mut screen);
     fake.answer(Ok(rust_answer(&[("parse".into(), 1)])), &mut screen);
     fake.say(Event::DebugStarted { pid: Some(1) }, &mut screen);
@@ -1547,7 +1547,7 @@ fn opening_a_file_while_a_question_is_pending_does_not_ask_twice() {
     fake.work(&mut screen);
     screen.double_click("tree:tax.rs");
     fake.work(&mut screen);
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.work(&mut screen);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
@@ -1564,7 +1564,7 @@ fn a_late_rust_answer_belongs_only_to_the_report_that_asked_for_it() {
         screen.double_click("tree:lib.rs");
         fake.work(&mut screen);
         let run = |screen: &mut Screen| {
-            screen.press("shift-f10");
+            screen.press("alt-shift-f10");
             fake.work(screen);
             fake.say(Event::DebugStarted { pid: Some(7) }, screen);
             fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), screen);
@@ -1593,7 +1593,7 @@ fn a_loading_server_gets_one_more_chance_to_match_a_finished_cargo_run() {
         let mut screen = fake.open(&empty_folder("test-signs"));
         screen.double_click("tree:tax.rs");
         fake.work(&mut screen);
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         fake.work(&mut screen);
         fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
         fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);

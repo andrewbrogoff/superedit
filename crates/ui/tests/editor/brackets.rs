@@ -5,7 +5,7 @@ use gpui::{EntityInputHandler, px, size};
 use ui::Language::{self, *};
 
 /// Without Markdown and YAML, where nothing is closed.
-const ALL: [Language; 11] = [Python, JavaScript, Html, Css, Rust, C, Cpp, Zig, Json, Toml, Shell];
+const ALL: [Language; 13] = [Python, JavaScript, TypeScript, Tsx, Html, Css, Rust, C, Cpp, Zig, Json, Toml, Shell];
 
 fn open(language: Language, marked: &str) -> Screen {
     Screen::with(marked, Some(language), size(px(800.0), px(10.0 * LINE)))
@@ -23,7 +23,7 @@ fn check(language: Language, keys: &str, before: &str, after: &str) {
 #[test]
 fn enter_goes_a_level_deeper_after_an_opening_bracket() {
     for language in ALL.into_iter().filter(|language| *language != Html) {
-        let unit = if matches!(language, JavaScript | Css | Json) { "  " } else { "    " };
+        let unit = if matches!(language, JavaScript | TypeScript | Tsx | Css | Json) { "  " } else { "    " };
         for bracket in ["(", "‹", "{"] {
             check(language, "enter", &format!(" a{bracket}|b"), &format!(" a{bracket}\n {unit}|b"));
         }
@@ -46,6 +46,7 @@ fn enter_between_two_brackets_gives_the_closing_one_its_own_line() {
     check(Rust, "enter", "a(|}\n", "a(\n    |}\n");
     check(Html, "enter", "<p>|</p>\n", "<p>\n  |\n</p>\n");
     check(JavaScript, "enter", "a = <p>|</p>;\n", "a = <p>\n  |\n</p>;\n");
+    check(Tsx, "enter", "a = <p>|</p>;\n", "a = <p>\n  |\n</p>;\n");
     check(Html, "enter", "<p>|<br>", "<p>\n|<br>");
     check(Cpp, "enter", "a >|</ b", "a >\n|</ b");
 }
@@ -134,9 +135,15 @@ fn a_bracket_or_a_quote_is_closed_at_once() {
         }
         let quote = if matches!(language, Rust | Json) { "a = '|\n" } else { "a = '|'\n" };
         check(language, "'", "a = |\n", quote);
-        let backtick = if language == JavaScript { "a = `|`\n" } else { "a = `|\n" };
+        let backtick = if matches!(language, JavaScript | TypeScript | Tsx) { "a = `|`\n" } else { "a = `|\n" };
         check(language, "`", "a = |\n", backtick);
     }
+    // The word `string` is a type and no string.
+    check(TypeScript, "(", "let a: string = |;\n", "let a: string = (|);\n");
+    check(TypeScript, "{", "f(a: string) |\n", "f(a: string) {|}\n");
+    check(TypeScript, "}", "type A = `a${B|};\n", "type A = `a${B}|};\n");
+    check(TypeScript, "(", "type A = `a${|}`;\n", "type A = `a${(|)}`;\n");
+    check(TypeScript, "[", "let a: string|;\n", "let a: string‹|›;\n");
     check(Shell, "\"", "ls /* |\n", "ls /* \"|\"\n"); // No comment begins there.
     // Several carets, each with its own.
     check(Rust, "( )", "a|\nb|;\n", "a()|\nb()|;\n");
@@ -280,6 +287,7 @@ fn nothing_is_closed_in_a_text() {
     check(JavaScript, "(", "a = \\|;\n", "a = \\(|;\n");
     // A `/` begins a regular expression, divides, or ends a tag.
     check(JavaScript, "(", "a = /|;\n", "a = /(|;\n");
+    check(TypeScript, "(", "a = /|;\n", "a = /(|;\n");
     check(JavaScript, "(", "a = (/b |;\n", "a = (/b (|;\n");
     for code in
         ["a = b / |;\n", "a = b/|;\n", "a = (b)/|;\n", "a = b / c + |;\n", "a = ‹<br />, |›;\n", "a = ‹<p>b</p>, |›;\n"]
