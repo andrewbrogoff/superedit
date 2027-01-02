@@ -10,6 +10,7 @@ use crate::records::{LOCAL, Settings};
 use crate::{Repo, failed, git};
 use protocol::{Event, Failure, Followed, Outcome, Response};
 use std::env;
+use std::mem;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -101,41 +102,51 @@ impl Repo {
         command
     }
 
-    /// The user's own SSH command, which also gives up instead of asking. Without this, SSH would ask on the terminal that superedit was
-    /// started from. `None` if it is a program of their own, whose options nobody knows.
+    /// The user's own SSH command, which also gives up instead of asking.
     fn ssh(&self) -> Option<String> {
         let setting = || self.git(&["config", "--get", "core.sshCommand"], b"").ok();
         let setting = || Some(String::from_utf8(setting()?).ok()?.trim_end().to_owned());
         // This one is a program and not a command, so a space belongs to its path.
         let program = || Some(format!("'{}'", env::var("GIT_SSH").ok()?.replace('\'', r"'\''")));
         let command = env::var("GIT_SSH_COMMAND").ok().or_else(setting).or_else(program).unwrap_or("ssh".into());
-        let mut start = command.len() - command.trim_start().len();
-        // A command can begin with variables, such as `SSH_AUTH_SOCK=… ssh`.
-        let (program, rest) = loop {
-            let (word, rest) = first_word(&command[start..]);
-            let is_name = |name: &str| name.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_');
-            if !word.split_once('=').is_some_and(|(name, _)| is_name(name)) || rest.is_empty() {
-                break (word, rest);
-            }
-            start = command.len() - rest.trim_start().len();
-        };
-        let name = program.trim_matches(['"', '\'']).rsplit(['/', '\\']).next()?.to_lowercase();
-        let option = match name.trim_end_matches(".exe") {
-            "ssh" => "-o BatchMode=yes",
-            "plink" => "-batch",
-            _ => return None,
-        };
-        // First of all, because SSH takes the first value of an option.
-        Some(format!("{} {option}{rest}", &command[..command.len() - rest.len()]))
+        ssh_that_never_asks(&command)
     }
 }
 
-/// Cuts after the first word of a command. A space in quotes does not end it.
+/// Adds the option with which SSH gives up instead of asking. Without it, SSH would ask on the terminal that superedit was started from.
+/// `None` if the command runs a program of the user's own, whose options nobody knows.
+pub fn ssh_that_never_asks(command: &str) -> Option<String> {
+    let mut start = command.len() - command.trim_start().len();
+    // A command can begin with variables, such as `SSH_AUTH_SOCK=… ssh`.
+    let (program, rest) = loop {
+        let (word, rest) = first_word(&command[start..]);
+        let is_name = |name: &str| name.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_');
+        if !word.split_once('=').is_some_and(|(name, _)| is_name(name)) || rest.is_empty() {
+            break (word, rest);
+        }
+        start = command.len() - rest.trim_start().len();
+    };
+    let name = program.trim_matches(['"', '\'']).rsplit(['/', '\\']).next()?.to_lowercase();
+    let option = match name.trim_end_matches(".exe") {
+        "ssh" => "-o BatchMode=yes",
+        "plink" => "-batch",
+        _ => return None,
+    };
+    // First of all, because SSH takes the first value of an option.
+    Some(format!("{} {option}{rest}", &command[..command.len() - rest.len()]))
+}
+
+/// Cuts after the first word of a command. A space in quotes or behind a backslash does not end it.
 fn first_word(command: &str) -> (&str, &str) {
-    let mut quote = None;
+    let (mut quote, mut is_plain) = (None, false);
     let is_end = |sign: char| {
+        if mem::take(&mut is_plain) {
+            return false;
+        }
         match quote {
             Some(open) if sign == open => quote = None,
+            // Between single quotes it is a sign like any other.
+            None | Some('"') if sign == '\\' => is_plain = true,
             None if ['"', '\''].contains(&sign) => quote = Some(sign),
             _ => return quote.is_none() && sign.is_whitespace(),
         }
