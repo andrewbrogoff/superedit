@@ -217,3 +217,12 @@ fn backspace_goes_back_a_level_where_only_blanks_are_before_the_caret() {
         assert_eq!(write(&buffer), after, "{before:?} by {unit:?}");
     }
 }
+
+/// A random session found this. What the second caret takes away must not hold the first one.
+#[test]
+fn a_caret_that_has_gone_over_a_sign_stays_where_the_text_is() {
+    let mut buffer = read("|)a|)");
+    let typed = [None, Some(0)].map(|indentation_of| Typed { companion: Companion::Itself, indentation_of });
+    buffer.type_sign(')', &typed, Group::New).unwrap();
+    assert_eq!(write(&buffer), ")|)|");
+}

@@ -120,7 +120,7 @@ impl Render for Workspace {
             None if self.terminals.takes_keys(window) => keys::TERMINAL,
             None => keys::WORKSPACE,
         });
-        if self.looks_paused() {
+        if self.looks_paused() && self.new_project.is_none() {
             context.add(keys::PAUSED);
         }
         div()
