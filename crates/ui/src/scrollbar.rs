@@ -217,7 +217,8 @@ impl Editor {
         groups.starts.iter().enumerate().filter_map(|(group, start)| {
             let goal = self.found.get(self.found.partition_point(|found| found.start < *start))?.start;
             let left = (groups.strip.size.width - FOUND) / 2.0;
-            (groups.of(goal) == group).then(|| groups.mark(group, left, FOUND, theme.caret, goal))
+            let mark = || Mark { is_found: true, ..groups.mark(group, left, FOUND, theme.caret, goal) };
+            (groups.of(goal) == group).then(mark)
         })
     }
 }
@@ -260,6 +261,6 @@ impl Groups {
 
     fn mark(&self, group: usize, left: Pixels, width: Pixels, colour: u32, goal: usize) -> Mark {
         let place = Bounds::new(self.strip.origin + point(left, self.top(group)), size(width, MARK));
-        Mark { place, colour, goal, is_found: width == FOUND }
+        Mark { place, colour, goal, is_found: false }
     }
 }

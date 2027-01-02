@@ -177,7 +177,8 @@ fn a_press_finds_the_first_of_the_lines_that_share_a_mark() {
     report(&fake, &mut screen, "ty", "file", problems.map(|(kind, line)| problem(kind, line as u32)).to_vec());
     screen.press("ctrl-f").type_text(&format!("a{first}"));
     let places = |screen: &mut Screen, width| painted(screen, width).into_iter().map(|(place, _)| place).next_back();
-    // Later the thumb lies on it.
+    // The search has gone there, so the thumb lies on it.
+    screen.click("text").press("ctrl-home");
     let found = places(&mut screen, FOUND).unwrap();
     assert_eq!(press(&mut screen, found.center()), first);
     let (warning, error) = (places(&mut screen, WARNING).unwrap(), places(&mut screen, ERROR).unwrap());
