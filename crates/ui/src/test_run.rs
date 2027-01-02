@@ -27,13 +27,16 @@ mod html_report;
 const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Cargo, "Rust: cargo test"),
     (TestRunner::Pytest, "Python: pytest"),
-    (TestRunner::Node, "JavaScript: node --test"),
+    (TestRunner::Node, "JavaScript and TypeScript: node --test"),
 ];
 
-pub(crate) const NO_TEST: &str = "There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. \
-     Shift+F10 runs all tests.";
+pub(crate) const NO_TEST: &str = "There is no test of Python, JavaScript or TypeScript here. The names of Python’s files with tests are like test_prices.py. \
+     Alt+Shift+F10 runs all tests.";
 
 pub(crate) const NOT_OF_NODE: &str = "This file does not import node:test. superedit runs only Node’s own test runner.";
+
+pub(crate) const HAS_TAGS: &str =
+    "Node cannot run .jsx and .tsx files, and superedit runs only Node’s own test runner.";
 
 pub(crate) const NOT_READ: &str = "This file is still being read. Try again.";
 
@@ -401,8 +404,7 @@ impl TestRun {
         let file = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
         // These tools also write data and a `README.md`, but no code.
         let cache = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools)
-            && !Language::of(file).is_some_and(Language::is_code)
-            && !matches!(path.extension().and_then(OsStr::to_str), Some("ts" | "tsx" | "cts" | "mts"));
+            && !Language::of(file).is_some_and(Language::is_code);
         was_never_there || is_from_cargo || is_temporary || cache || html_report::contains(path)
     }
 }

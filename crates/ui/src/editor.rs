@@ -17,6 +17,7 @@ use crate::keys::{self, Delete, Move};
 use crate::long_line::Widths;
 use crate::mouse::Drag;
 use crate::problems::Mark;
+use crate::scrollbar::HeldThumb;
 use crate::text_size::{size_wheel, sized};
 use crate::theme::theme;
 use crate::workspace::Goal;
@@ -26,7 +27,7 @@ use gpui::{
     ModifiersChangedEvent, MouseButton, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window, div,
     prelude::*, px, rgb,
 };
-use protocol::{Failure, Response};
+use protocol::{Failure, Indentation, Response};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -71,6 +72,8 @@ pub struct Editor {
     /// How far the text is scrolled sideways, in pixels. In a very long line, that is more than [`Pixels`](gpui::Pixels) are precise for.
     pub(crate) left: f64,
     pub(crate) widths: Widths,
+    /// What the project says, as far as that is known.
+    pub(crate) indentation: Indentation,
     /// Whether a line that is too long for the window is always shown in several rows. Otherwise the user chooses, see `wrap`.
     pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
@@ -80,6 +83,7 @@ pub struct Editor {
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
+    pub(crate) held_thumb: Option<HeldThumb>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
     /// The places with the text that the user looks for, from top to bottom.
@@ -167,11 +171,13 @@ impl Editor {
             top: 0.0,
             left: 0.0,
             widths: Widths::default(),
+            indentation: Indentation::default(),
             wraps: false,
             reveal: false,
             jumps: false,
             screen: Screen::default(),
             drag: None,
+            held_thumb: None,
             marks: Vec::new(),
             found: Vec::new(),
             found_since: None,
@@ -699,6 +705,8 @@ impl Render for Editor {
             .debug_selector(|| "text".into())
             .when_some(self.name, |field, name| {
                 let field = field.role(role).aria_label(name);
+                let reason = self.document.read_only().map(str::to_owned);
+                let field = field.when_some(reason, |field, reason| field.aria_description(reason));
                 field.when(window.is_a11y_active(), |field| field.aria_value(self.document.text()))
             })
             .size_full()

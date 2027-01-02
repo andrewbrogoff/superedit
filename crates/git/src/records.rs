@@ -63,6 +63,14 @@ pub(crate) fn changes(listing: &[u8]) -> impl Iterator<Item = Change<'_>> {
     })
 }
 
+/// The commits that the last fetch has brought for the current branch, from the file `FETCH_HEAD`. Their lines have nothing between the two
+/// tabs. All others have `not-for-merge` there.
+pub(crate) fn for_merging(listing: &str) -> impl Iterator<Item = &str> {
+    let commit =
+        |line| str::split_once(line, '\t').filter(|(_, rest)| rest.starts_with('\t')).map(|(commit, _)| commit);
+    listing.lines().filter_map(commit)
+}
+
 /// Git's settings, which `git config --null --list` prints: the files of the computer first, and those of the repository last.
 pub(crate) struct Settings<'a>(Vec<(&'a str, &'a str)>);
 
@@ -73,9 +81,14 @@ impl<'a> Settings<'a> {
         Self(listing.split_terminator('\0').map(setting).collect())
     }
 
-    /// The last one counts. The section and the last part of the name must be in small letters.
-    fn get(&self, name: &str) -> Option<&'a str> {
-        self.0.iter().rfind(|(its_name, _)| *its_name == name).map(|(_, value)| *value)
+    /// The section and the last part of the name must be in small letters.
+    pub fn all(&self, name: &str) -> impl DoubleEndedIterator<Item = &'a str> {
+        self.0.iter().filter(move |(its_name, _)| *its_name == name).map(|(_, value)| *value)
+    }
+
+    /// The last one counts.
+    pub fn get(&self, name: &str) -> Option<&'a str> {
+        self.all(name).next_back()
     }
 
     /// The remote of this branch, which it can also have without following a branch there. It is `.` for this repository itself.

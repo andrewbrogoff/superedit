@@ -150,6 +150,23 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
 }
 
 #[test]
+fn a_program_gets_its_arguments_as_they_are() {
+    let sources = [
+        ("words.py", "import sys\nprint(*map('[{}]'.format, sys.argv[1:]), sep='')\n"),
+        ("words.js", "console.log(process.argv.slice(2).map(word => `[${word}]`).join(''));\n"),
+        ("words.c", "#include <stdio.h>\nint main(int n, char **a) { while (*++a) printf(\"[%s]\", *a); }\n"),
+    ];
+    for ((name, text), adapter) in sources.into_iter().zip([debugpy(), js_debug(), lldb()]) {
+        let source = folder().join(name);
+        fs::write(&source, text).unwrap();
+        let program = if name.ends_with(".c") { build(&source) } else { source.to_str().unwrap().into() };
+        let mut user = launch(adapter, &program, &["--name", "", "two words", "--inspect-brk=9"], vec![]);
+        user.wait_for_end();
+        assert!(user.output().contains("[--name][][two words][--inspect-brk=9]"), "{name}: {:?}", user.output());
+    }
+}
+
+#[test]
 fn python() {
     let source = source("story.py");
     story(debugpy(), &source, source.to_str().unwrap());
@@ -158,6 +175,13 @@ fn python() {
 #[test]
 fn javascript() {
     let source = source("story.js");
+    story(js_debug(), &source, source.to_str().unwrap());
+}
+
+/// Node puts blanks in the place of the types, so each line stays where it is.
+#[test]
+fn typescript() {
+    let source = source("story.ts");
     story(js_debug(), &source, source.to_str().unwrap());
 }
 

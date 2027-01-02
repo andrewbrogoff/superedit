@@ -74,6 +74,11 @@ impl Buffer {
         self.slice(self.text.line_to_byte(index)..line_end(&self.text, index))
     }
 
+    /// Where a line starts, or `None` past the last line. Of thousands of lines, [`Buffer::offset`] would take longer than a key may.
+    pub fn line_start(&self, index: usize) -> Option<usize> {
+        (index < self.line_count()).then(|| self.text.line_to_byte(index))
+    }
+
     /// The whole text.
     pub fn text(&self) -> String {
         self.text.to_string()

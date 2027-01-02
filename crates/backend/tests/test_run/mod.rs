@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 29] = [
+pub const TESTS: [(&str, fn()); 30] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("node_keeps_the_users_options_and_reporter", node_options),
     ("node_keeps_the_usual_reporter_for_each_version", node_reporters),
+    ("a_node_that_passes_over_typescript_gets_no_tick", node_passes_over_types),
     ("node_checks_both_summaries_and_drains_even_if_it_cannot_write", node_summaries),
     ("a_lost_or_repeated_result_never_counts_as_a_whole_report", node_faults),
     ("a_stopped_version_check_never_starts_the_tests", stop_node_check),
@@ -307,6 +308,41 @@ console.log(process.argv.includes('--version') ? process.argv[2] : reporter || '
         let path = if version == "v20.19.0" { "./[id].test.cjs" } else { "./[[]id].test.cjs" };
         assert!(command.ends_with(path), "{version}: {command}");
         assert_eq!(result(&mut interface).1, Some(0));
+        end(child, interface);
+    }
+}
+
+/// An older Node runs the tests in JavaScript and says nothing about those in TypeScript.
+fn node_passes_over_types() {
+    let home = crate::git::Home::new("node-passes-over-types", "");
+    let project = home.0.join("project");
+    let old = "console.log(process.argv.includes('--print') ? 'v20.19.0 undefined' : 'v20.19.0');";
+    let passes = "require('node:test')('one', () => {});";
+    let hidden = ("node_modules/a/b.test.ts", "");
+    write(&project, &[("old.cjs", old), ("a.test.cjs", passes), hidden, (".b/b.test.ts", ""), (".gitignore", "part")]);
+    let old = json!({ "node": ["node", "old.cjs"] });
+    for (tools, options, can) in
+        [(&old, "", false), (&json!({}), "--no-experimental-strip-types", false), (&json!({}), "", true)]
+    {
+        home.set_tools(tools);
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", options));
+        interface.open(&project, true);
+        let typed = project.join("part/b.test.cts");
+        for has_typed in [false, true] {
+            write(&project, if has_typed { &[("part/b.test.cts", "throw 1 as number;")] } else { &[] });
+            start(&mut interface, TestRunner::Node);
+            let (output, news, exit) = everything(&mut interface);
+            assert_eq!(exit, Some((has_typed && can).into()), "{output}");
+            let uncounted: Vec<_> = results(&news).filter(|test| test.outcome == TestOutcome::NotCounted).collect();
+            assert_eq!(uncounted.len(), usize::from(has_typed && !can), "{news:?}");
+            assert!(uncounted.iter().all(|test| test.group == "TypeScript" && test.message.contains("22.18")));
+            let end = news.iter().position(|news| matches!(news, TestNews::End));
+            assert!(end.is_none_or(|end| end == news.len() - 1), "{news:?}");
+        }
+        let one = TestScope::File(text_of(&typed));
+        let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, one)));
+        assert_eq!(answer.is_ok(), can, "{answer:?}");
+        fs::remove_file(typed).unwrap();
         end(child, interface);
     }
 }
@@ -733,7 +769,7 @@ def test_exit(): sys.exit(3)
 "#;
 
 fn debugged_tests() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-debugged", &json!({}), None);
@@ -799,7 +835,7 @@ fn debugged_tests() {
 
 /// What the project's settings name besides, a time that is over and other cases never come between the user and the test.
 fn only_what_was_asked_for() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-only-one", &json!({}), None);
@@ -882,7 +918,7 @@ fn debugged_like_a_program() {
     // Only a Python that says nothing else has no pytest.
     let test = tell_test("'one'", "''");
     let says = |text| format!("sys.stdout.write('{text}')\nsys.stdout.flush()\n");
-    let (first, second) = (says("first"), says("x: No module named pytest"));
+    let (first, second) = (says("first"), says("\\nx: No module named pytest"));
     pretend(&project, &listener, &format!("{REPORT}{test}{first}{WAITS}\n{second}"));
     debug(&mut interface);
     let mut friend = accept(&listener);
@@ -892,7 +928,7 @@ fn debugged_like_a_program() {
     assert_eq!(interface.ask(debug_test(&file, "test_a", &[])), failed("a program is already being debugged"));
     friend.write_all(b"x").unwrap();
     let (output, told, exit) = everything(&mut interface);
-    assert_eq!(output, "x: No module named pytest");
+    assert_eq!(output, "\nx: No module named pytest");
     assert_eq!((results(&told).count(), told.contains(&TestNews::End), exit), (1, false, Some(0)));
     assert_eq!(private_folders(), 0, "the report has been read");
 
@@ -1041,7 +1077,7 @@ fn more_than_once() {
 /// The tests of the user must run as if we did not listen, also if the disk is full or somebody has removed our file.
 #[cfg(unix)]
 pub fn unwritable_reports() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-unwritable-report", &json!({}), None);
@@ -1277,9 +1313,12 @@ fn pretend(project: &Path, listener: &TcpListener, script: &str) {
     let helpers = format!(
         "import os, signal, socket, subprocess, sys, time\n\
          def meet():\n    return socket.create_connection((\"127.0.0.1\", {port}))\n\
+         def wait(friend):\n    friend.settimeout(0.1)\n    while True:\n        \
+             try: return friend.recv(1)\n        except socket.timeout: pass\n\
          def start(script, **how):\n    \
              return subprocess.Popen([sys.executable, \"-c\", \"from pytest import *\\n\" + script], **how)\n"
     );
+    // Python misses a signal that comes just before `recv`, and would then wait for ever. So it waits again and again.
     // Whoever takes only the helpers from here has another name.
     let script = script.replace('\n', "\n    ");
     write(project, &[("pytest.py", &format!("{helpers}if __name__ == \"__main__\":\n    {script}\n"))]);
@@ -1290,7 +1329,7 @@ fn listen() -> TcpListener {
 }
 
 /// Goes on until somebody ends it, but not for longer than the test is there.
-const WAITS: &str = "friend = meet()\nfriend.recv(1)";
+const WAITS: &str = "friend = meet()\nwait(friend)";
 
 fn one_at_a_time() {
     let (child, mut interface, project) = start_backend("tests-one-at-a-time", &json!({}), None);
@@ -1332,7 +1371,7 @@ fn nothing_is_left() {
         let family = format!("start({:?})", format!("{ignore}start({:?})\n{WAITS}", format!("{ignore}{WAITS}")));
         // Like Node when an interrupted worker exits first, the reporter still writes during shutdown.
         let script = format!(
-            "{REPORT}{family}\ntry:\n    meet().recv(1)\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
+            "{REPORT}{family}\ntry:\n    wait(meet())\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
         );
         pretend(&project, &listener, &script);
         start(&mut interface, TestRunner::Pytest);

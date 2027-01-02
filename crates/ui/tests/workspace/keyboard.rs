@@ -6,12 +6,12 @@ use crate::screen::empty_folder;
 use gpui::{ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
 use protocol::{
-    Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileStatus, Frame, LanguageAsk,
-    Location, Place, Response, Severity, Side, TestNews, TestOutcome, TestResult, TextEdit, Variable,
+    Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileMatches, FileStatus, Frame,
+    LanguageAsk, Location, Place, Response, Severity, Side, TestNews, TestOutcome, TestResult, TextEdit, Variable,
 };
-use text::Point;
+use text::{Match, Point};
 
-const KEYS: [&str; 39] = [
+const KEYS: [&str; 41] = [
     "ctrl-f",
     "ctrl-r",
     "f3",
@@ -34,6 +34,7 @@ const KEYS: [&str; 39] = [
     "ctrl-z",
     "ctrl-s",
     "alt-1",
+    "alt-3",
     "alt-6",
     "alt-5",
     "alt-4",
@@ -41,6 +42,7 @@ const KEYS: [&str; 39] = [
     "alt-7",
     "f8",
     "ctrl-f2",
+    "shift-f10",
     "shift-escape",
     "ctrl-tab",
     "ctrl-f4",
@@ -53,7 +55,7 @@ const KEYS: [&str; 39] = [
     "escape",
 ];
 
-const PLACES: [&str; 39] = [
+const PLACES: [&str; 44] = [
     "button:Close search",
     "button:Replace",
     "button:Replace all",
@@ -72,6 +74,9 @@ const PLACES: [&str; 39] = [
     "choice:other:",
     "choice:b.py:91:",
     "new name",
+    "button:Find uses",
+    "button:Search again",
+    "button:Back to the search",
     "button:Files",
     "button:Problems",
     "button:Debug panel",
@@ -84,6 +89,8 @@ const PLACES: [&str; 39] = [
     "terminal behind:bash",
     "button:Step into",
     "button:Resume",
+    "program:a.py",
+    "button:Arguments of a.py…",
     "stack",
     "variables",
     "printout",
@@ -170,7 +177,7 @@ fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&["a.py", "b.py"][..]);
     prop_oneof![
         12 => prop::sample::select(&KEYS[..]).prop_map(Step::Press),
-        6 => prop::sample::select(&["ctrl-space", "ctrl-b", "shift-f6", "shift-f6 x enter", "ctrl-alt-l"][..]).prop_map(Step::Press),
+        6 => prop::sample::select(&["ctrl-space", "ctrl-b", "shift-f6", "alt-f7", "shift-f6 x enter", "ctrl-alt-l"][..]).prop_map(Step::Press),
         4 => Just(Step::Press("escape")),
         5 => prop::sample::select(&PLACES[..]).prop_map(Step::Click),
         2 => Just(Step::Scroll),
@@ -204,6 +211,14 @@ fn answer(fake: &Fake, (at, ask): &(Place, LanguageAsk), which: usize) -> Result
         LanguageAsk::Complete => {
             let one = |label: &str| Completion { label: label.into(), detail: None, edits: vec![edit(label)] };
             Response::Completions([vec![one("xx"), one("other")], vec![one("x")], vec![]][which].clone())
+        }
+        LanguageAsk::Uses => {
+            let line = |name: &str| FileMatches {
+                path: path(name),
+                lines: vec![Match { start, end: start, text: "name".into(), cut: 0 }],
+            };
+            let files = [vec![line("a.py"), line("b.py")], vec![line("b.py")], vec![]][which].clone();
+            Response::Uses { files, left_out: vec![], more: false, warning: None }
         }
         LanguageAsk::Hover => Response::Documentation([&"word ".repeat(300), "a", ""][which].into()),
         LanguageAsk::Format { .. } => Response::Edits([vec![edit("new")], vec![], vec![]][which].clone()),
@@ -254,7 +269,7 @@ proptest! {
                     fake.say(event, &mut screen);
                 }
                 Step::Test(event) => {
-                    screen.press("shift-f10").press("escape");
+                    screen.press("alt-shift-f10").press("escape");
                     fake.say(event, &mut screen);
                 }
                 Step::Tell => {

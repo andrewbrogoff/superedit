@@ -6,10 +6,10 @@ use gpui::{Bounds, Decorations, Modifiers, MouseButton, Pixels, Tiling, VisualCo
 
 const TITLE: &str = "title:project - superedit";
 const CLOSE: &str = "window:Close";
-const FREE: Decorations =
+pub const FREE: Decorations =
     Decorations::Client { tiling: Tiling { top: false, left: false, right: false, bottom: false } };
 
-fn decorate(screen: &mut Screen, decorations: Decorations) {
+pub fn decorate(screen: &mut Screen, decorations: Decorations) {
     let window = screen.cx.window_handle();
     screen.cx.simulate_window_decorations_change(window, decorations);
     screen.cx.run_until_parked();

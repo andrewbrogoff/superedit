@@ -36,6 +36,8 @@ exclude_re = [
     # Only a disk that does not tell capitals apart, as on macOS, gets past the last of these conditions.
     'in Place::change_case$',
     'Place::listed',
+    # Only disks such as one over SSH cannot promise to replace nothing.
+    'delete match arm .*OPNOTSUPP in rename_folder$',
     # The system trash is only built on Windows and macOS. Linux tests on_the_same_disk::move_to_trash.
     'backend/src/trash\.rs:\d+:5: replace move_to_trash -> io::Result<\(\)> with Ok\(\(\)\)$',
     'backend/src/trash\.rs:\d+:9: delete match arm trash::Error::Os.* in move_to_trash$',
@@ -58,8 +60,6 @@ exclude_re = [
     'replace < with <= in outermost$',
     # Then plain characters and short words are measured like all others, which is only slower too.
     "(delete match arm (' '|\\.\\.= LONGEST_WORD)|replace match guard .* with false).* in Widths::(end_of|width_of)$",
-    # Then two texts are compared byte by byte, which only takes longer.
-    'ui/src/wrap\.rs:\d+:(88|90): replace == with != in in_common$',
     # Then the line above is asked for its rows too, and the place is the same.
     'replace < with <= in Editor::below$',
     # Then the window's thread takes the last trees apart. That takes longer, but nothing goes wrong.
@@ -67,7 +67,8 @@ exclude_re = [
     # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.
     'terminal/unix\.rs.*replace watch ->',
     # Linux does not compile these either.
-    'git/src/branches\.rs:(70|79|80):\d+: (delete !|replace && with \|\|) in Repo::switch$',
+    '(delete !|replace && with \|\|) in Repo::move_head$',
+    'program_run\.rs.*replace start_built ->',
     'terminal/(process|session)\.rs.* ps( |$)',
     'replace == with != in Session::record$',
     'terminal/session\.rs:\d+:51: replace == with != in inspect$',
@@ -88,4 +89,10 @@ exclude_re = [
     'delete match arm 2 in Workspace::render_title_bar$',
     # Then more reports may wait for a look at the settings. Only the memory for them grows.
     'replace - with \+ in settle_types$',
+    # Two problems of the same kind at the same place give the same mark.
+    'replace < with <= in Editor::marks_of_problems$',
+    # Then a change whose place is taken gets a mark without any height. Nobody sees it, and a click finds the mark above it first.
+    'replace < with <= in Editor::marks_of_changes$',
+    # Then more of what a debugged test prints is kept. Only the memory for it grows.
+    'replace (< with <=|match guard first_words.* with true) in pass_on$',
 ]

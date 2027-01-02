@@ -6,11 +6,12 @@
 use crate::address::{HERE, to_path};
 use crate::message::{self, CompletionItem, Completions, Content, Contents, DocumentChange, Edit, Hover};
 use crate::message::{Locations, TextDocument, WorkspaceEdit};
-use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
+use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, FileMatches, LanguageAsk, Location};
+use protocol::{MOST_FOUND_BYTES, MOST_FOUND_LINES, Place, Response, TextEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use text::Point;
+use text::{Match, Point};
 use unicode_ident::is_xid_continue;
 
 /// More bytes of a documentation are not passed on. Nobody reads that much in a small window.
@@ -26,7 +27,12 @@ pub struct Source {
     pub base: Base,
     /// The number that the server knows this text by, if the file is open.
     pub number: Option<i64>,
+    /// Whether the text starts with a byte order mark that the server does not count.
+    pub has_mark: bool,
 }
+
+/// Why uses in a file are not shown if it is not what the server has read.
+pub const CHANGED: &str = "changed in the meantime";
 
 /// Why an answer is not passed on.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +59,7 @@ pub fn read(
     match ask {
         LanguageAsk::Complete => completions(answer, at.point, &find(&at.path)?),
         LanguageAsk::Definition => locations(answer, find),
+        LanguageAsk::Uses => uses(answer, find),
         LanguageAsk::RustTests => rust_tests(answer, &find(&at.path)?),
         LanguageAsk::Rename { .. } => rename(answer, find),
         LanguageAsk::Format { .. } => format(answer, &find(&at.path)?),
@@ -141,6 +148,81 @@ fn locations(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> R
         found.push(Location { path: source.path, start, end });
     }
     Ok(Response::Locations(found))
+}
+
+/// A file that cannot be shown is left out, because the others are still worth reading.
+fn uses(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result<Response, Refusal> {
+    let mut places: BTreeMap<_, Vec<(Point, Point)>> = BTreeMap::new();
+    for message::Location { uri, range } in parse::<Vec<_>>(answer)?.unwrap_or_default() {
+        let (start, end) = (range.start.into(), range.end.into());
+        check_order(start, end)?;
+        if let Some(path) = to_path(&uri, HERE) {
+            places.entry(path).or_default().push((start, end));
+        }
+    }
+    let (mut files, mut left_out, mut more) = (Vec::new(), BTreeMap::<_, u32>::new(), false);
+    let (mut count, mut size) = (0, 0);
+    for (path, mut places) in places {
+        let lines = find(&path).and_then(|source| {
+            let points = places.iter_mut().flat_map(|(start, end)| [start, end]);
+            let moved = points.filter(|point| source.has_mark && point.line == 0);
+            moved.for_each(|point| point.utf16 = point.utf16.saturating_add(1));
+            Ok((source.path, used_lines(&source.text, places)?))
+        });
+        match lines {
+            Ok((path, mut lines)) => {
+                size += path.len();
+                let fits = |line: &&Match| {
+                    count += 1;
+                    size += line.text.len();
+                    count <= MOST_FOUND_LINES && size <= MOST_FOUND_BYTES
+                };
+                let fitting = lines.iter().take_while(fits).count();
+                more = fitting < lines.len();
+                lines.truncate(fitting);
+                if !lines.is_empty() {
+                    files.push(FileMatches { path, lines });
+                }
+            }
+            Err(failure) => {
+                let reason = match failure {
+                    Failure::Stale => CHANGED,
+                    Failure::TooLarge => "larger than 8 MiB",
+                    _ => "could not be read",
+                };
+                *left_out.entry(reason).or_default() += 1;
+            }
+        }
+        if more {
+            break;
+        }
+    }
+    let left_out = left_out.into_iter().map(|(reason, count)| (reason.into(), count)).collect();
+    Ok(Response::Uses { files, left_out, more, warning: None })
+}
+
+/// The lines with these places, each with the first place in it.
+fn used_lines(text: &str, mut places: Vec<(Point, Point)>) -> Result<Vec<Match>, Failure> {
+    check_points(text, places.iter().flat_map(|(start, end)| [*start, *end]))?;
+    places.sort_unstable();
+    places.dedup_by_key(|(start, _)| start.line);
+    let mut lines = lines(text).enumerate();
+    let places = places.into_iter().map(|(start, end)| {
+        let (_, line) = lines.find(|(number, _)| *number == start.line as usize).expect("it was checked");
+        let end = if end.line == start.line { byte(line, end.utf16) } else { line.len() };
+        Match::new(start.line, line, byte(line, start.utf16)..end)
+    });
+    Ok(places.collect())
+}
+
+/// Where a column is in its line. One behind the end is the end.
+fn byte(line: &str, utf16: u32) -> usize {
+    let mut column = 0;
+    let is_there = |character: char| {
+        column += character.len_utf16() as u32;
+        column > utf16
+    };
+    line.find(is_there).unwrap_or(line.len())
 }
 
 /// Only exact tests belong here. A module, a doc test and a build have no exact libtest name.

@@ -7,7 +7,7 @@ use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
-const RUN: &str = "shift-f10";
+const RUN: &str = "alt-shift-f10";
 const NOT_ALL: &str = "note:These are not all results. The output may say why.";
 const OTHER_PACKAGES: &str = "note:Tests with the same names in other packages run too. Only the chosen target counts.";
 
@@ -70,7 +70,7 @@ pub fn beside(screen: &mut Screen) -> String {
 fn the_list_fills_while_the_tests_run() {
     let (fake, mut screen) = open();
     screen.press("alt-4");
-    assert!(screen.sees("note:No tests have run yet. Shift+F10 runs all of them."));
+    assert!(screen.sees("note:No tests have run yet. Alt+Shift+F10 runs all of them."));
     screen.press(RUN);
     assert_eq!(fake.debugging().len(), 1);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
@@ -403,7 +403,7 @@ fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
     tell(&fake, &mut screen, vec![TestNews::Found(1), passed("test")]);
     fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
-    screen.click("chosen test:All tests").press(RUN).click("button:JavaScript: node --test");
+    screen.click("chosen test:All tests").press(RUN).click("button:JavaScript and TypeScript: node --test");
     fake.work(&mut screen);
     fake.say(Event::DebugStarted { pid: Some(8) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "node --test".into() }), &mut screen);

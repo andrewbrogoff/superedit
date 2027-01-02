@@ -4,8 +4,8 @@
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, history, start, this_program};
 use protocol::{
-    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, Outcome, Request, Response, Side,
-    SwitchTo, Version,
+    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, NewEnvironment, Outcome,
+    ProjectKind, PushTo, Request, Response, Side, SwitchTo, Version,
 };
 use std::hash::{BuildHasher, RandomState};
 use std::net::TcpListener;
@@ -26,7 +26,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_switch_and_what_writes_files_take_turns", turns),
     ("a_save_that_waits_for_a_switch_is_finished_when_the_backend_ends", end_during_switch),
     ("a_server_that_hangs_holds_up_only_the_network", silent_server),
+    ("only_the_half_of_a_pull_that_writes_files_holds_up_a_save", pull),
     ("a_fetch_ends_with_the_trust", fetch_without_trust),
+    ("a_push_ends_with_the_trust", push_without_trust),
     ("a_missing_git_is_explained", missing_git),
     #[cfg(unix)]
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
@@ -95,9 +97,12 @@ impl Home {
 
     /// Lets a program see only this folder's settings. The tests are inside superedit's own repository, which must not be found.
     pub fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
-        // Git sets some for its hooks. If the tests are started by one, these would lead them into the user's repository.
-        for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
-            command.env_remove(name);
+        // Git sets some for its hooks. If the tests are started by one, these would lead them into the user's repository. Those for pip
+        // are the user's own settings.
+        for (name, _) in env::vars_os() {
+            if ["GIT_", "PIP_"].iter().any(|start| name.to_string_lossy().starts_with(start)) {
+                command.env_remove(name);
+            }
         }
         command
             .env("HOME", &self.0)
@@ -430,7 +435,7 @@ fn untrusted_repository() {
     interface.open(&folder, false);
     home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=second"]);
     assert!(!settle(&mut interface, &folder, "after the commit"));
-    for request in [GitRequest::Branches, GitRequest::Switch(SwitchTo::New("other".into())), GitRequest::Fetch] {
+    for request in [GitRequest::Branches, GitRequest::Switch(SwitchTo::New("other".into())), FETCH] {
         assert_eq!(interface.ask(Request::Git(request)), Err(Failure::Untrusted));
     }
     end(child, interface);
@@ -519,8 +524,8 @@ fn stopped_switch() {
     interface.open(&folder, true);
     let status = interface.request(Request::Git(GitRequest::Status));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
-    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
-    let commit = interface.request(Request::Git(commit));
+    let to_commit = Request::Git(GitRequest::Commit { message: "none".into(), seen: stamp("") });
+    let commit = interface.request(to_commit.clone());
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let stopped = Response::CommitStopped { made: Some(false), said: String::new() };
     assert_eq!(interface.answer(commit), Ok(stopped));
@@ -530,8 +535,25 @@ fn stopped_switch() {
     assert_eq!(interface.answer(save), saved("mine\n"));
     let stopped = Response::Switched { switched: false, has_begun: false, said: String::new() };
     assert_eq!(interface.answer(switch), Ok(stopped));
+    // Only the last one is stopped, also if that is a new project.
+    let commit = interface.request(to_commit);
+    let path = text_of(&home.0.join("new"));
+    let project = Request::CreateProject {
+        path,
+        kind: ProjectKind::Empty,
+        parent: false,
+        repository: true,
+        environment: NewEnvironment::No,
+    };
+    let project = interface.request(project);
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     assert!(!interface.is_answered(status));
     fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.answer(commit), Err(Failure::Stale));
+    let stopped = Some(Failure::Failed("Git was stopped".into()));
+    let made =
+        Response::ProjectCreated { without_repository: stopped, without_environment: None, without_pytest: None };
+    assert_eq!(interface.answer(project), Ok(made));
     // Neither is done later, and a second answer would end this test.
     let Ok(Response::Branches(branches)) = interface.ask(Request::Git(GitRequest::Branches)) else { panic!() };
     assert_eq!(branches.len(), 1);
@@ -625,7 +647,8 @@ fn turns() {
 
 /// The end stops the switch, as for a commit.
 fn end_during_switch() {
-    let home = Home::new("git-end-switch", "");
+    // Not on a disk that all the other tests use at the same time: the save has only three seconds.
+    let home = Home::isolated("git-end-switch");
     let folder = home.repository("project");
     make_slow(&folder, "post-checkout");
     let (child, mut interface) = home.backend();
@@ -640,8 +663,10 @@ fn end_during_switch() {
     assert_eq!(fs::read_to_string(folder.join("made/note")).unwrap(), "text");
 }
 
+const FETCH: GitRequest = GitRequest::Fetch { branch: None };
+
 fn not_begun() -> Result<Response, Failure> {
-    Ok(Response::Remote { outcome: Outcome::NotDone { was_stopped: true }, said: String::new() })
+    Ok(Response::Remote { outcome: Outcome::NotDone { has_begun: false, was_stopped: true }, said: String::new() })
 }
 
 /// A folder that is trusted no more, or another folder.
@@ -653,7 +678,7 @@ fn fetch_without_trust() {
     let (child, mut interface) = home.backend();
     for (next, trusted) in [(&*folder, false), (folder.parent().unwrap(), true)] {
         interface.open(&folder, true);
-        let fetch = interface.request(Request::Git(GitRequest::Fetch));
+        let fetch = interface.request(Request::Git(FETCH));
         let _connection = server.accept().unwrap();
         // The same again changes nothing.
         interface.open(&folder, true);
@@ -662,6 +687,28 @@ fn fetch_without_trust() {
         assert_eq!(interface.answer(fetch), not_begun());
     }
     end(child, interface);
+}
+
+/// The hook still runs, and nothing has gone to the server.
+fn push_without_trust() {
+    let home = Home::new("git-trust-push", "");
+    let folder = home.repository("project");
+    home.git(&folder, &["clone", "--quiet", "--bare", ".", "../server"]);
+    home.git(&folder, &["remote", "add", "origin", "../server"]);
+    home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=mine"]);
+    make_slow(&folder, "pre-push");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    let agreed = Some(PushTo { remote: "origin".into(), branch: "main".into() });
+    let push = interface.request(Request::Git(GitRequest::Push { branch: "main".into(), agreed }));
+    interface
+        .wait_for(|event| matches!(event, Event::FileChanged { path, stamp: Some(_) } if path.ends_with("started")));
+    interface.open(&folder, false);
+    let Ok(Response::Remote { outcome, .. }) = interface.answer(push) else { panic!("no answer") };
+    assert_eq!(outcome, Outcome::NotDone { has_begun: true, was_stopped: true });
+    end(child, interface);
+    let commits = |folder: &Path| home.output(folder, &["rev-parse", "main"]);
+    assert_ne!(commits(&folder), commits(&home.0.join("server")));
 }
 
 /// The server takes the connection and never says a word.
@@ -674,7 +721,7 @@ fn silent_server() {
     home.git(&folder, &["remote", "add", "origin", &format!("http://{}/project", server.local_addr().unwrap())]);
     let (child, mut interface) = home.backend();
     interface.open(&folder, true);
-    let fetch = interface.request(Request::Git(GitRequest::Fetch));
+    let fetch = interface.request(Request::Git(FETCH));
     let connection = server.accept().unwrap();
 
     // All of this would wait for the server if Git did one thing at a time.
@@ -692,6 +739,53 @@ fn silent_server() {
     assert_eq!(interface.answer(fetch), not_begun());
     drop(connection);
     end(child, interface);
+}
+
+fn pull() {
+    let home = Home::new("git-pull", "");
+    let folder = home.repository("project");
+    home.git(&folder, &["clone", "--quiet", ".", "../server"]);
+    home.git(&folder, &["remote", "add", "origin", "../server"]);
+    home.git(&folder, &["fetch", "--quiet"]);
+    home.git(&folder, &["branch", "--quiet", "--set-upstream-to=origin/main"]);
+    fs::write(home.0.join("server/file"), "theirs\n").unwrap();
+    home.git(&home.0.join("server"), &["commit", "--quiet", "--all", "--message=theirs"]);
+    make_slow(&folder, "pre-commit");
+    make_slow(&folder, "post-merge");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    let done = Ok(Response::Remote { outcome: Outcome::Done, said: String::new() });
+    assert_eq!(interface.ask(Request::Git(FETCH)), done);
+    let has_started = |interface: &mut Interface| {
+        let is_it =
+            |event: &Event| matches!(event, Event::FileChanged { path, stamp: Some(_) } if path.ends_with("started"));
+        interface.wait_for(is_it);
+    };
+    let save = |name: &str| save_request(&folder.join(name), "mine\n", None);
+
+    // The pull waits for a commit, and the save does not wait for either.
+    let commit = commit_request(&mut interface);
+    let commit = interface.request(commit);
+    has_started(&mut interface);
+    let forward = || Request::Git(GitRequest::FastForward { branch: "main".into() });
+    let stopped = interface.request(forward());
+    assert_eq!(interface.ask(save("first")), saved("mine\n"));
+    assert_eq!(interface.ask(Request::StopRemote), Ok(Response::Done));
+    assert_eq!(interface.answer(stopped), not_begun());
+    let forward = interface.request(forward());
+    fs::remove_file(folder.join("started")).unwrap();
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    assert!(matches!(interface.answer(commit), Ok(Response::CommitStopped { made: Some(false), .. })));
+
+    // Now Git writes files, and is not finished before the hook is.
+    has_started(&mut interface);
+    let second = interface.request(save("second"));
+    thread::sleep(Duration::from_millis(300));
+    assert!(!interface.is_answered(forward) && !interface.is_answered(second));
+    // The end stops the pull, and then saves.
+    end(child, interface);
+    assert_eq!(fs::read_to_string(folder.join("second")).unwrap(), "mine\n");
+    assert_eq!(fs::read_to_string(folder.join("file")).unwrap(), "theirs\n");
 }
 
 fn missing_git() {

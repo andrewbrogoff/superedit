@@ -10,9 +10,10 @@
 //! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back. `lines` adds commands on whole lines,
 //! and `typing` what comes with a typed bracket.
 //!
-//! Three parts stand apart: [`Printed`] makes plain text of what a program prints, [`Pattern`] finds words in any text, and
-//! [`split_place`] reads places such as `main.rs:12`.
+//! Four parts stand apart: [`Printed`] makes plain text of what a program prints, [`Pattern`] finds words in any text,
+//! [`split_place`] reads places such as `main.rs:12`, and [`split_arguments`] reads the arguments of a program.
 
+mod arguments;
 mod buffer;
 mod history;
 mod lines;
@@ -23,6 +24,7 @@ mod search;
 mod selection;
 mod typing;
 
+pub use arguments::split_arguments;
 pub use buffer::Buffer;
 pub use lines::{CommentSigns, LineBreak};
 pub use place::{place, split_place};

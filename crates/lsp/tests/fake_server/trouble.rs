@@ -229,7 +229,7 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             fake.ask(1, &path, (0, 0), rename());
             thread::sleep(Duration::from_secs(10));
             let address = folder.address("a.py");
-            fake.notify("textDocument/publishDiagnostics", json!({ "uri": address, "diagnostics": [] }));
+            fake.notify("textDocument/publishDiagnostics", json!({ "uri": address, "version": 1, "diagnostics": [] }));
             let question = fake.expect("textDocument/rename");
             thread::sleep(Duration::from_secs(21));
             fake.reply(&question, json!({ "changes": { address: [edit(0, 0, 3)] } }));

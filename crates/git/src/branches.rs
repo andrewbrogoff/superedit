@@ -5,14 +5,20 @@
 //!
 //! A switch runs a hook of the user and maybe filters. So it can hang, and is stopped like a commit, see `commit.rs`.
 
-use crate::commit::run;
+use crate::commit::{End, run};
 use crate::records::{LOCAL, ListedBranch, REMOTE, last_used, listed_branches};
-use crate::{Repo, failed, git};
+use crate::{Head, Repo, failed, git, not_started};
 use protocol::{Branch, Event, Failure, Response, SwitchTo};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// How many of the last moves of `HEAD` say which branches were used last. Each commit is a move too.
 const MOST_MOVES: &str = "--max-count=1000";
+
+/// What every switch gets. Git would explain in a terminal how its advice is turned off. And in submodules it would overwrite what it ignores
+/// all the same, and what nobody has added.
+pub(crate) const SWITCH: [&str; 6] =
+    ["-c", "advice.refSyntax=false", "switch", "--quiet", "--no-overwrite-ignore", "--no-recurse-submodules"];
 
 impl Repo {
     pub(crate) fn branches(&self) -> Result<Response, Failure> {
@@ -55,33 +61,42 @@ impl Repo {
             return Ok(Response::Switched { switched: false, has_begun: false, said: String::new() });
         }
         let mut command = git(&self.root);
-        // Git would explain in a terminal how its advice is turned off.
-        command.args(["-c", "advice.refSyntax=false", "switch", "--quiet", "--no-overwrite-ignore"]);
-        // In those it would overwrite what it ignores all the same, and what nobody has added.
-        command.arg("--no-recurse-submodules");
+        command.args(SWITCH);
         // No name can be taken for an option like this.
         match to {
             SwitchTo::Local(name) => command.args(["--no-guess", "--", name]),
             SwitchTo::Remote(name) => command.args(["--track", "--", &format!("{REMOTE}{name}")]),
             SwitchTo::New(name) => command.arg(format!("--create={name}")),
         };
+        let (switched, end) = self.move_head(command, |(now, _)| now != before, stop, tell)?;
+        // Without a switch, 1 says that Git has refused before it touched a file. With any other number it can have been on the way.
+        let has_begun = switched || end.was_stopped || end.status.code() != Some(1);
+        Ok(Response::Switched { switched, has_begun, said: end.said })
+    }
+
+    /// Runs a command that writes the files of another commit and then moves `HEAD` to it. Also says whether `HEAD` has moved.
+    pub(crate) fn move_head(
+        &self,
+        command: Command,
+        has_moved: impl Fn(Head) -> bool,
+        stop: &AtomicBool,
+        tell: &dyn Fn(Event),
+    ) -> Result<(bool, End), Failure> {
         // One that is there already belongs to another Git, such as a commit that waits for its message.
         #[cfg(windows)]
         let lock = self.git_folder().ok().map(|folder| folder.join("index.lock")).filter(|lock| !lock.exists());
-        let end = run(command, "", stop, tell)?;
-        // The hook after a switch can fail or hang too.
-        let switched = end.status.success() || self.head().is_ok_and(|(now, _)| now != before);
-        // Without a switch, 1 says that Git has refused before it touched a file. With any other number it can have been on the way.
-        let has_begun = switched || end.was_stopped || end.status.code() != Some(1);
+        let end = run(command, "", stop, tell).map_err(not_started)?;
+        // The hook after it can fail or hang too.
+        let has_moved = end.status.success() || self.head().is_ok_and(has_moved);
         // Windows cannot ask Git to end, so it leaves its lock behind, and every later Git would refuse.
         #[cfg(windows)]
         if end.was_stopped
-            && !switched
+            && !has_moved
             && let Some(lock) = lock
         {
             let _ = std::fs::remove_file(lock);
         }
-        Ok(Response::Switched { switched, has_begun, said: end.said })
+        Ok((has_moved, end))
     }
 
     /// Whether a rebase or the like is not finished. Git then refuses every switch, also to a new branch, and says what helps.

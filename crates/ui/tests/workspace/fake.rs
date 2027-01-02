@@ -141,7 +141,7 @@ struct Running {
     /// What the debugger was asked, until the test answers it.
     debugging: VecDeque<(u64, DebugRequest)>,
     git_work: VecDeque<(u64, GitRequest)>,
-    /// What goes over the network, until the test answers it.
+    /// What goes over the network, and the second half of a pull, until the test answers it.
     remote_work: VecDeque<(u64, GitRequest)>,
     history_work: VecDeque<(u64, HistoryRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
@@ -261,12 +261,22 @@ impl Fake {
                 } else if matches!(body, Request::Ignored { .. }) {
                     let result = Ok(Response::Ignored(ignored.clone()));
                     running.from_watcher.push_back(ToUi::Response { id: *id, result });
+                } else if let Request::Indentation { path: file } = body {
+                    // Only the rules in the open folder itself.
+                    let rules = disk.get(&path(".editorconfig")).map_or("", String::as_str);
+                    let below = file[FOLDER.len() + 1..].replace(MAIN_SEPARATOR_STR, "/");
+                    let found = backend::indentation([(rules, below.as_str())].into_iter());
+                    let result = Ok(Response::Indentation(found));
+                    running.from_watcher.push_back(ToUi::Response { id: *id, result });
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
-                    let is_remote = *request == GitRequest::Fetch;
+                    let is_remote = matches!(
+                        request,
+                        GitRequest::Fetch { .. } | GitRequest::FastForward { .. } | GitRequest::Push { .. }
+                    );
                     let work = if is_remote { &mut running.remote_work } else { &mut running.git_work };
                     work.push_back((*id, request.clone()));
                 } else if let Request::History(request) = body {
@@ -465,7 +475,7 @@ impl Fake {
         self.settle(screen);
     }
 
-    /// Answers a fetch.
+    /// Answers a fetch, a push or the second half of a pull.
     #[track_caller]
     pub fn end_remote(&self, asked: GitRequest, result: Result<Response, Failure>, screen: &mut Screen) {
         self.work(screen);

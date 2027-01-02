@@ -321,6 +321,14 @@ impl Fake {
         self.write(json!({ "method": method, "params": params }));
     }
 
+    /// Reports on the first text of each of these documents, which this server was told in this order.
+    pub fn find_no_problems(&mut self, documents: &[String]) {
+        for (path, number) in documents.iter().zip(1..) {
+            let report = json!({ "uri": address(path), "version": number, "diagnostics": [] });
+            self.notify("textDocument/publishDiagnostics", report);
+        }
+    }
+
     /// Whether the program runs and has nothing new to read.
     pub fn is_waiting(&self) -> bool {
         self.output.set_nonblocking(true).unwrap();

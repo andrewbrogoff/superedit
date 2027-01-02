@@ -300,6 +300,24 @@ pub fn node_reporter(
     (reporter, version.major >= 21)
 }
 
+/// Refuses a Node that cannot leave out types, which it would only call an unknown ending. Newer ones do that by themselves and some older
+/// ones with an option, so Node itself is asked. If it gives no clear answer, it may try.
+pub fn node_runs_typescript(
+    folder: &Path,
+    node: &ToolCommand,
+    cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(Event),
+) -> Result<(), Failure> {
+    let check = Check { folder, cancelled, tell, toolchain: None };
+    let answer = check.run(node, &["--print", "process.version + ' ' + process.features.typescript"]);
+    match answer.as_deref().unwrap_or_default().split_once(' ') {
+        Some((version, "false" | "undefined")) => Err(Failure::Failed(format!(
+            "Node {version} cannot run TypeScript. Install Node 22.18, 23.6 or newer, which can"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The first word after the exact prefix must start with an ASCII digit. Python can add a distribution name after it.
 pub fn tool_version<'a>(answer: &'a str, prefix: &str) -> Option<&'a str> {
     let word = answer.strip_prefix(prefix)?.split_whitespace().next()?;
@@ -406,6 +424,10 @@ fn python_offers(check: &Check<'_>, chosen: &Chosen) -> (&'static str, Result<St
     (rule, used, found)
 }
 
+/// A file in an environment that superedit still makes. If the computer goes off meanwhile, it stays. Without it, the half of an
+/// environment would look whole.
+pub const UNFINISHED: &str = "superedit-unfinished";
+
 fn python_at(place: PathBuf) -> Result<Environment, Failure> {
     // conda has no pyvenv.cfg, and ty refuses a VIRTUAL_ENV without one.
     let is_from_conda = place.join("conda-meta").is_dir();
@@ -421,7 +443,8 @@ fn python_at(place: PathBuf) -> Result<Environment, Failure> {
     let python = programs[0].join(if cfg!(windows) { "python.exe" } else { "python" });
     let read = || read_start(&place.join("pyvenv.cfg")).ok().filter(|settings| has_home(settings));
     let settings = if is_from_conda { Some(Vec::new()) } else { read() };
-    let settings = settings.filter(|_| python.is_file()).ok_or_else(|| {
+    let is_whole = python.is_file() && !place.join(UNFINISHED).exists();
+    let settings = settings.filter(|_| is_whole).ok_or_else(|| {
         Failure::Failed(format!(
             "The Python environment {} is broken: a part of it is missing, or the Python that it was made from. \
              Delete it, and make it again if you need it.",
@@ -447,7 +470,7 @@ fn path_with(programs: Vec<PathBuf>) -> Option<OsString> {
 }
 
 /// The libraries are in `Lib/site-packages` on Windows, and elsewhere in a folder like `lib/python3.14/site-packages`.
-fn libraries(place: &Path) -> BTreeSet<PathBuf> {
+pub fn libraries(place: &Path) -> BTreeSet<PathBuf> {
     let folders = if cfg!(windows) {
         vec![place.join("Lib")]
     } else {

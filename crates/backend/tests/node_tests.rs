@@ -237,7 +237,7 @@ fn typescript_as_far_as_node_can_run_it() {
     let folder = empty_folder("node-typescript");
     fs::write(
         folder.join("check.test.mts"),
-        "import {test} from 'node:test';\nconst a: number = 1;\ntest('one', () => a);",
+        "import {test} from 'node:test';\nconst a: number = 1;\ntest('one', () => a);\ntest('two', () => a as never);",
     )
     .unwrap();
     let plain = Command::new("node").arg("--test").current_dir(&folder).output().unwrap();
@@ -245,11 +245,17 @@ fn typescript_as_far_as_node_can_run_it() {
     interface.open(&folder, true);
     let (results, _) = run(&mut interface, 0);
     if String::from_utf8_lossy(&plain.stdout).contains("one") {
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].name, "one");
-        assert_eq!(results[0].outcome, Passed);
+        assert_eq!(
+            results.iter().map(|case| (&*case.name, case.outcome)).collect::<Vec<_>>(),
+            [("one", Passed), ("two", Passed)]
+        );
+        let two = run_part(&mut interface, named(&folder.join("check.test.mts"), "two"), 0);
+        assert_eq!(two, [("two".to_owned(), Passed)]);
     } else {
-        assert!(results.is_empty());
+        assert_eq!(
+            results.iter().map(|case| (&*case.group, case.outcome)).collect::<Vec<_>>(),
+            [("TypeScript", NotCounted)]
+        );
     }
     interface.end(end);
 }

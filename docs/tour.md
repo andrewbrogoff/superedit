@@ -75,7 +75,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Opening another folder
 
 1. A click on the folder's name in the [`bar`](../crates/ui/src/bar.rs), or its key, calls `recent_folders` in [`folders`](../crates/ui/src/folders.rs).
-   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
+   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…", "New project…", "Clone…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
    Then `look_at` starts a thread for each folder, where [`working_copy`](../crates/ui/src/working_copy.rs) reads the start of `.git`, `HEAD` and `commondir`, if they are files.
    Each answer goes into its line as it comes, so a folder that never answers only stays without a branch. While it has not answered, a list that is opened again
    waits for the same thread. `show_folders` puts the working copies of a repository together.
@@ -104,6 +104,34 @@ They talk through two pipes, one for each direction. The interface does everythi
    window and does not float. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
 3. "Close project" in the list calls `close_project`. It goes the way of another folder, through `end_for`, `may_leave` and `leave`, with `Next::Home` in place of a folder. The new `Workspace` has `is_closed` written by
    `note_closed`, and its list waits for what the old folder still had to write. The first write of a folder that opens takes the flag back. `write_frame` keeps it as it is on the disk, because other windows write the same file.
+
+## Making a new project
+
+1. The button on Home and the line "New project…" in the list call `ask_for_project` in [`new_project`](../crates/ui/src/new_project.rs). While its box is open, the window has the keys of `NEW_PROJECT` in place of its
+   own, and `go_round` keeps Tab inside. `project_name` in [`protocol`](../crates/protocol/src/lib.rs) says whether the typed name is one name and not a path, and the backend asks it again.
+2. Create calls `create_project`, and `make` does the steps one after the other. On another thread, `find_place` finds the real path and looks that nothing is there. Then `forget` takes the answers about trust
+   and the chosen tools for that path and all below it out of their files, because an earlier folder may have had that path. If that fails, nothing is made.
+3. `ask_to_create` starts a backend of its own with the same `connect` as for a folder, and sends one `CreateProject`. Dropping `Making` ends that backend, whether it was done, given up, or went with the window.
+   That backend cannot take turns with a switch of the branch, so nothing is made while this window runs one: the working copy can be larger than the open folder.
+4. `create` in the backend's [`new_project`](../crates/backend/src/new_project.rs) makes the folder, which fails if anything is there, and the starter files. Then `init` in [`commit`](../crates/git/src/commit.rs) runs
+   `git init` in a `Group`, because a template of the user can bring hooks. `StopGit` ends it as it ends a commit. Without Git, the project is whole all the same, and the answer says why it has no repository.
+   No folder is open in this backend, so nobody is asked for trust, and no file of the project runs.
+5. For Python, `make` in [`new_environment`](../crates/backend/src/new_environment.rs) then makes `.venv` with the first Python on `PATH`, and adds pip and pytest with the Python in it. Each step goes through the `run` of `git init`, so `StopGit`
+   ends it and each one after it. They start with `-I` and at the root of the disk, so nothing in or around the project has a say. Until all is done, the file `UNFINISHED` lies in `.venv`, and `python_at` in
+   [`environment`](../crates/backend/src/environment.rs) calls such an environment broken. What fails is removed: the whole environment, or only what pip had put there. `what_helps` turns the usual reasons into advice.
+   The window hears `MakingEnvironment` and `AddingPytest`, and `choose_environment` keeps the new one in `environments.json` before the project opens, because a `VIRTUAL_ENV` from the start of superedit would win otherwise.
+6. `project_was_made` goes the way of another folder, with `Next::Project`. `open_made` gives the main file to `open_at`, which opens it once the question about trust has an answer, as for a file from the command line.
+   `opens_new` has that question asked, whatever the disk says: another window can have answered its own about the earlier folder meanwhile.
+
+## Cloning a repository
+
+1. `ask_for_clone` in [`clone`](../crates/ui/src/clone.rs) opens the box of a new project with a `Source`, the address. `follow_address` takes the name from it. `clone_address` in
+   [`protocol`](../crates/protocol/src/clone.rs) says which addresses are taken, and the backend asks it again, because Git would run a program for some others.
+2. "Clone" goes the way of "Create" up to the backend of its own, which gets one `Clone`. `download` in the backend's [`clone`](../crates/backend/src/clone.rs) makes a private folder beside the place.
+3. `clone` in [`git`](../crates/git/src/clone.rs) runs Git there as for a fetch, without questions and with its advice. `run_heard` in [`commit`](../crates/git/src/commit.rs) gives the end of what Git prints to `progress`, which makes an
+   event `Cloning` of it. `StopGit` and a window that closes kill Git at once, and `download` removes the private folder if it is still the same one.
+4. `rename_folder` in [`names`](../crates/backend/src/names.rs) gives the clone its name in one step that replaces nothing. If that fails, the answer says where the clone is, the box keeps that in `finished`, and the next `Clone` only moves it.
+5. `project_was_made` opens it like a new project, and the question about trust comes.
 
 ## Opening a file
 
@@ -297,6 +325,11 @@ together with the deleted sign, and `Buffer::backspace` does it.
 
 Tab and the commands on lines take the same way too, only with other edits. The next section follows one of them.
 
+How deep Tab and Enter go is what `indent_unit` in [`commands`](../crates/ui/src/commands.rs) returns, and the project has the first word. `follow_indentation` in
+[`indentation`](../crates/ui/src/indentation.rs) runs before each drawing. If another file, or another view of the same one, has come to the front, it asks the backend, where the
+[file of the same name](../crates/backend/src/indentation.rs) reads each `.editorconfig` from the folder of the file upwards. The answer goes to the `Editor`, and how wide a tab is
+also to the view of changes. When an `.editorconfig` changes, or everything is read again, `forget_indentation` has the file in front asked about once more.
+
 With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
 underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.
 
@@ -330,6 +363,11 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+5. [`scrollbar`](../crates/ui/src/scrollbar.rs) draws the thumb and the marks, for documents and for the output of programs. The terminal shares the thumb.
+   `lay_out` says which part is in view, in lines. For the marks, `Groups` puts so many lines together that each group has room for one.
+   Only where the groups start is looked up in the text, so 10,000 problems in a million lines cost little. `press_scrollbar` finds out what a click was meant for,
+   and until the button is up, `drag_thumb` scrolls with the scrollbar as it was at the press.
 
 ## Wrapping long lines
 
@@ -413,6 +451,12 @@ Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks i
 calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the
 small window lists them. Each edit moves the places on the way back along with their text, in `keep_way_back`.
 
+Looking for the uses of a name, in [`uses`](../crates/ui/src/uses.rs), asks in this way too, but for the Search panel. `look_for_uses` ends what runs
+there, and its task waits for the answer, so whatever takes the place of that task cancels the question. In `lsp`, `uses` of
+[`answer`](../crates/lsp/src/answer.rs) makes the lines from the text of each file, the unsaved one if it is open. `uses_came` hands them to `add_found`, like those of a search.
+If a file that clangd or ZLS reads was closed or has changed on the disk since it started, the backend first starts a new one, as before each rename.
+A rename that is still open comes first: until then the question waits in `postponed`.
+
 ## Going to a file
 
 1. When a folder is opened, and each time the box opens, `list_files` in [`go_to`](../crates/ui/src/go_to.rs) asks the backend for all files.
@@ -472,7 +516,7 @@ small window lists them. Each edit moves the places on the way back along with t
 
 1. Ctrl+Alt+L calls `reformat` in [`format`](../crates/ui/src/format.rs). `formatter` in `protocol` names the tool for this kind of file. All five are language servers, so
    the question goes the same way as that for a definition. Each tool follows the settings of the project. TypeScript's alone wants to be told
-   how the code is indented, so the question says how the lines around the caret are. rust-analyzer is asked only once it has loaded the project, because before that it does not know the edition.
+   how the code is indented, so the question says what Tab would do. rust-analyzer is asked only once it has loaded the project, because before that it does not know the edition.
 2. The answer is a list of edits, or none. ruff, rust-analyzer and zls also answer with none if they cannot read the code, and do not say so. So the note names the reasons that it can have.
 3. If the text is another one by now, nothing happens and a line says so. The same goes if a rename or a list of choices has come up meanwhile, because new text
    would close it, and the next key would go into the text. Otherwise `check` in `rename` makes the edits in a copy.
@@ -482,7 +526,8 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Colouring code
 
-`Language::of` in [`highlight`](../crates/ui/src/highlight.rs) tells the language by the ending of the file's name or by a well known name. For
+`Language::of` in [`highlight`](../crates/ui/src/highlight.rs) tells the language by the ending of the file's name or by a well known name. `Dialect` in
+[`servers`](../crates/protocol/src/servers.rs) knows the endings of JavaScript and TypeScript for all crates. For
 a name without an ending, `Language::of_first_line` reads which program the first line names. `Language::is_code` tells programs from data and text,
 for which nobody has suggestions.
 
@@ -656,13 +701,16 @@ and the interface hears `GitChanged` and asks again.
 6. `switch_is_over` shows what Git said, if it said anything. A save that has waited finds another file than it expects, and the user chooses which text counts. Open files, marks and the list of
    changes follow without more code: the backend [notices](#noticing-changes-by-other-programs) the files and the branch as after a switch in a terminal.
 
-## Fetching
+## Fetching, pulling and pushing
 
-1. The button of the panel "Changes" calls `fetch` in [`remote`](../crates/ui/src/remote.rs). It sends the request and notes the `Work` in `git.remote`, beside
+1. The buttons of the panel "Changes", or the keys, call `fetch` or `pull` in [`remote`](../crates/ui/src/remote.rs), or `push` in [`push`](../crates/ui/src/push.rs). `use_network` sends the request and notes the `Work` in `git.remote`, beside
    the commit or switch in `git.work`. So both go on, and each has its own "Stop": here it sends `StopRemote`.
-2. In the backend, `git_request` gives `Fetch` to the worker `network`. All else from Git has answers meanwhile.
-3. [`remote.rs`](../crates/git/src/remote.rs) of the `git` crate runs Git. `Settings` says which branch of which remote this one follows. `over_network` makes sure that Git asks nobody for a password, and `not_done` says what to do if it wanted one.
-4. `network_is_done` says what became of it. The line with the numbers comes with each `Status`.
+2. In the backend, `git_request` gives `Fetch` and `Push` to the worker `network`. All else from Git has answers meanwhile.
+3. [`remote.rs`](../crates/git/src/remote.rs) of the `git` crate runs Git. `Settings` says which branch of which remote this one follows. `over_network` makes sure that Git and SSH ask nobody for a password, and `not_done` says what to do if it wanted one.
+4. For a pull, `use_network` sends `FastForward` once the fetch has worked. That goes to the worker for Git and takes a [`Turn`](../crates/backend/src/turns.rs) like a switch, because now files are written.
+   `fast_forward` counts the commits of both sides, and has Git go on only if this one has none of its own.
+5. For a push, `target` in [`push.rs`](../crates/git/src/push.rs) works out where Git would push to. If the branch does not follow that one yet, the answer is `AskFirst`, and after a yes the window sends the same place back as `agreed`.
+6. `network_is_done` says what became of it. The line with the numbers comes with each `Status`.
 
 ## Keeping earlier versions
 
@@ -758,8 +806,8 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
 
 1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs
    [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
-   program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
-   says how to get it. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
+   program that does the real debugging: debugpy for Python, js-debug for JavaScript and TypeScript, lldb-dap for the rest. If it is not there, the answer
+   says how to get it. For a TypeScript file, `node_runs_typescript` first asks Node whether it can run one, here and before a test. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
    [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty and the tests ask there too.
    If another program is being debugged, or the tests run, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
@@ -776,6 +824,17 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
    js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
 
+## Running a program without the debugger
+
+Shift+F10 calls `run_program` in [`starting`](../crates/ui/src/starting.rs) and goes the same way as Shift+F9, but `launch` sends `DebugRequest::Run` without breakpoints.
+The debugger's thread in the backend calls `start` in [`program_run`](../crates/backend/src/program_run.rs). It starts Python, Node or the built program itself in a group of its own,
+and takes no debug adapter, because js-debug and lldb-dap stay attached even if they are told not to debug. The output, the end and Stop use the code of
+[`test_run`](../crates/backend/src/test_run.rs). A built program prints into a terminal of its own on Unix, because into a pipe it would lose its last words in a crash.
+`Debugger::is_plain` makes the panel leave out all that is about a debugger.
+
+[`arguments`](../crates/ui/src/arguments.rs) keeps what the user has typed for each program in `arguments.json` of the state folder, which only the user can read.
+`launch` turns it into single arguments with [`split_arguments`](../crates/text/src/arguments.rs), for both ways of starting. If a quote is open, nothing starts.
+
 ## From a click on a line number to variables on the screen
 
 The section above tells what the backend does. This is the same program, seen from the window. It is one of several that
@@ -786,7 +845,7 @@ The section above tells what the backend does. This is the same program, seen fr
    really is, or that it cannot stop there. Then its dot is only an outline. Undo brings back a breakpoint that an edit has taken away, because
    `breakpoints_follow` remembers those from before each undo step. The debugger counts the lines of the text at the start. When Undo has led back to
    that text, `look_for_return` sends the breakpoints again, and gives the paused line its colour back. The same happens when a tab is closed without saving.
-2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python or JavaScript file is run as it is. For any other language the user
+2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python, JavaScript or TypeScript file is run as it is. For any other language the user
    chooses the built program, once. `save_and_start` saves everything first, because the debugger reads the files on disk, and reads the files again that have breakpoints
    but no tab. `go_on_starting` waits for both. If the file in front is newer than
    the built program, the user is asked what to do. Then `launch` sends `DebugRequest::Launch` with all breakpoints, and the panel opens. `Started` keeps the stamps of the files, so the panel can
@@ -812,7 +871,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 The tests take the place of a debugged program, in the window and in the backend. So there is one Stop, one output, and one of the two at a time.
 
 1. A `TestScope` says which tests are to run: all, those of a file, or what has a name in a file.
-   Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
+   Alt+Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with a `TestSelection` from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
@@ -828,7 +887,7 @@ The tests take the place of a debugged program, in the window and in the backend
    based on only one file. Stop cancels a pending launch. For a whole workspace, rust-analyzer only matches signs to results.
    A late answer can still fill a stopped report. `RustTests::Waiting` records which run asked, so a newer report never gets the old answer.
    For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
-2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
+2. The debugger's thread in the backend calls `Run::start_tests` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`. It refuses paths outside
    the open folder and paths containing `[` or `::`, since pytest would read those as part of a test selection.
@@ -889,7 +948,7 @@ The tests take the place of a debugged program, in the window and in the backend
    If a different file takes the old name, `TestPanel::still_here` keeps the old result out of the new file, even before the watcher reports the move.
    For Python and Node, `TestRun::became` looks each up by its file and name. `became` knows nothing about a file in `changed`. It calls
    a single test good at once, and a class, a suite or a test with several cases only if all of it was asked for and the tool came to its end. `can_be` compares the lines that the tool tells, because a file can have several tests of one name. A single test of Node must have run in its own place.
-   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript.
+   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript and TypeScript.
    [`plain_text`](../crates/ui/src/test_signs/node_name.rs) reads a literal Node test name from the syntax tree. If it cannot tell the name,
    `offer_file` asks about running the whole file. The same goes for a suite whose full name exceeds 1000 UTF-16 units,
    including the separators, and for everything inside it. Calls that give a variable its value can also register a test.
@@ -1034,7 +1093,7 @@ grown below the old picture. Only text already selected there can stay, because 
 The thread supplies the selected text.
 A new copy or cut cancels the pending clipboard task, even across views.
 The Linux primary selection has its own task. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
-Switching or closing the active terminal ends the drag. A scrollbar thumb that fills its track stays still.
+Switching or closing the active terminal ends the drag. The thumb of its scrollbar is in [`scrollbar`](../crates/ui/src/scrollbar.rs). One that fills its strip stays still.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
@@ -1061,7 +1120,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 ## Closing a tab or the window while a program runs in a terminal
 
 1. "×" on a tab calls `end` in [`ending`](../crates/ui/src/terminal_panel/ending.rs) with `Ending::Tab`. When the window should close, `may_close` in
-   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last.
+   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit, a switch, a pull or a push that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last.
    If a new check starts while the question is open, "Discard" leaves the text alone until the window can ask again.
    If a shell starts while a question is open, `has_new_shell` makes "Save", "Discard", "End" and "End anyway" check again before closing.
 2. `may_end` lets both close at once if no shell runs there. Otherwise it sends `Running` and waits for two seconds at most. The backend looks for programs in the session of each shell, without

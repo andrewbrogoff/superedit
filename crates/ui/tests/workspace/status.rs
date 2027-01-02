@@ -295,7 +295,7 @@ fn a_question_fits_into_the_smallest_window() {
         screen.cx.simulate_resize(ui::LEAST_SIZE);
         parts(&mut screen, &["words", "question:Do you trust this folder?", "button:Do not trust", "button:Trust"]);
         let detail = format!(
-            "detail:If you do, terminals, language servers, Git, debuggers and tests can run code from it. \
+            "detail:If you do, terminals, language servers, Git, debuggers, tests and programs can run code from it. \
             superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
             Otherwise all this is off, and you can still read, edit and save files.\n\n{folder}"
         );
@@ -341,7 +341,7 @@ fn everything_at_once_has_room_in_both_bars() {
         "folder:project",
         &format!("branch:{branch}"),
         "program is:Running",
-        &format!("button:What to debug: {name}"),
+        &format!("button:Program: {name}"),
         "button:Debug",
         "button:Stop",
     ];

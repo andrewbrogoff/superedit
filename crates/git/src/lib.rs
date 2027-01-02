@@ -1,23 +1,28 @@
 //! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, committing,
-//! switching to another branch and fetching.
+//! switching to another branch, and fetching, pulling and pushing.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
-//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit, which can be stopped.
-//! `branches.rs` lists the branches and switches to one. `remote.rs` is the only part that uses the network.
+//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit or, with [`init`],
+//! a repository. Both can be stopped. `branches.rs` lists the branches and switches to one. Only `remote.rs`, `push.rs` and
+//! `clone.rs` use the network.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
 mod branches;
+mod clone;
 mod commit;
 mod group;
 mod history;
 pub mod patch;
+mod push;
 mod records;
 mod remote;
 
+pub use clone::{clone, progress};
+pub use commit::{End, init, run};
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
 pub use remote::{ssh_that_never_asks, without_logins};
@@ -129,7 +134,7 @@ impl Repo {
         }
     }
 
-    /// Carries out one request and waits for it. A commit or a switch waits for the user's hooks, and a fetch for the network, so
+    /// Carries out one request and waits for it. A commit or a switch waits for the user's hooks, and a fetch or a push for the network, so
     /// it can take long. It also waits for programs that a hook leaves running, unless the hook sends their output elsewhere.
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
     ///
@@ -174,7 +179,9 @@ impl Repo {
             GitRequest::Commit { message, seen } => self.commit(&message, seen, stop, tell),
             GitRequest::Branches => self.branches(),
             GitRequest::Switch(to) => self.switch(&to, stop, tell),
-            GitRequest::Fetch => self.fetch(stop, tell),
+            GitRequest::Fetch { branch } => self.fetch(branch.as_deref(), stop, tell),
+            GitRequest::FastForward { branch } => self.fast_forward(&branch, stop, tell),
+            GitRequest::Push { branch, agreed } => self.push(&branch, agreed.as_ref(), stop, tell),
         }
     }
 
@@ -592,10 +599,10 @@ fn first_line(printed: &[u8]) -> Result<String, Failure> {
     str::from_utf8(line).map(String::from).map_err(refused)
 }
 
-/// Reads how many commits two branches are apart, such as `+2 -3`.
+/// Reads how many commits two branches are apart: `+2 -3`, or `2` and `3` with a tab between them.
 fn apart(counts: &str) -> Option<Apart> {
-    let (ahead, behind) = counts.split_once(' ')?;
-    Some(Apart { ahead: ahead.parse().ok()?, behind: behind.strip_prefix('-')?.parse().ok()? })
+    let (ahead, behind) = counts.split_once([' ', '\t'])?;
+    Some(Apart { ahead: ahead.parse().ok()?, behind: behind.trim_start_matches('-').parse().ok()? })
 }
 
 fn change_kind(letter: u8) -> Option<ChangeKind> {

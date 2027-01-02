@@ -44,7 +44,7 @@ impl Workspace {
     /// Shows a tab, and gives it the keyboard.
     pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor() {
-            editor.update(cx, |editor, _| editor.drag = None); // Or it would go on scrolling out of sight.
+            editor.update(cx, |editor, cx| editor.let_go(cx)); // Or it would go on scrolling out of sight.
         }
         if let Some(difference) = self.difference_in_front() {
             difference.view.update(cx, |view, _| view.end_drag()); // The same, and no button is heard there.
@@ -58,10 +58,13 @@ impl Workspace {
     }
 
     /// Gives the keyboard to the document in front. If there is none, the panel beside it gets it, or else the window itself.
-    /// A question keeps it as long as it is open.
+    /// A question keeps it as long as it is open, and so does the box for a new project.
     pub(crate) fn focus_document(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !window.has_active_prompt() {
             let focus = match self.editor() {
+                _ if let Some(field) = self.new_project.as_ref().and_then(|new| new.fields().next()) => {
+                    field.read(cx).focus.clone()
+                }
                 Some(editor) => editor.focus_handle(cx),
                 None if let Some(difference) = self.difference_in_front() => difference.view.focus_handle(cx),
                 None if let Some(field) = self.home_field(cx) => field,
@@ -95,8 +98,10 @@ impl Render for Workspace {
         self.forget_unwanted_questions(window, cx);
         self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
+        self.follow_keyboard_in_project(window, cx);
         self.note_front(cx);
         self.follow_front(window, cx);
+        self.follow_indentation(cx);
         self.note_environment(cx);
         self.keep_searching(window, cx);
         self.keep_history_fresh(cx);
@@ -110,8 +115,12 @@ impl Render for Workspace {
         if !are_terminals_seen {
             self.terminals.drag = None;
         }
-        context.add(if self.terminals.takes_keys(window) { keys::TERMINAL } else { keys::WORKSPACE });
-        if self.looks_paused() {
+        context.add(match self.new_project {
+            Some(_) => keys::NEW_PROJECT,
+            None if self.terminals.takes_keys(window) => keys::TERMINAL,
+            None => keys::WORKSPACE,
+        });
+        if self.looks_paused() && self.new_project.is_none() {
             context.add(keys::PAUSED);
         }
         div()
@@ -178,12 +187,15 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::show_uses))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::choose_tools))
             .on_action(cx.listener(Self::choose_branch))
+            .on_action(cx.listener(Self::pull))
+            .on_action(cx.listener(Self::push))
             .on_action(cx.listener(Self::recent_folders))
             .on_action(cx.listener(Self::forget_folder))
             .on_action(cx.listener(Self::start_rename))
@@ -196,6 +208,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::search_panel))
             .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
+            .on_action(cx.listener(Self::run_program))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::run_all_tests))
             .on_action(cx.listener(Self::run_test))
@@ -259,6 +272,7 @@ impl Render for Workspace {
             .child(self.render_status(cx))
             .children(self.picking.as_ref().filter(|_| !self.is_home()).map(|open| open.view.clone()))
             .children(self.file_menu(cx))
+            .children(self.render_new_project(window, cx))
             .children(resize_edges(window))
     }
 }
