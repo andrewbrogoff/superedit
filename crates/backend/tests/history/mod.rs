@@ -400,6 +400,23 @@ fn trust_taken_back() {
     assert!(matches!(interface.answer(question), Ok(Response::Versions(versions)) if versions.is_empty()));
     assert!(home.0.join("failed").exists());
     end(child, interface);
+
+    // What comes while it still looks for the files, or reads them, is from after the trust.
+    for stuck_at in ["*--others*", "*update-index*--add*"] {
+        let home = Home::new("history-trust-reading", "");
+        let project = home.repository("project");
+        let state = self::state(&home);
+        let (child, mut interface) = backend_with(&home, &STUCK.replace("*project*write-tree*", stuck_at));
+        open(&mut interface, &project, true, &state);
+        wait_until_stuck(&home);
+        let file = text_of(&project.join("file"));
+        let question = interface.request(Request::History(HistoryRequest::Versions { path: file, text: None }));
+        open(&mut interface, &project, false, &state);
+        fs::write(home.0.join("go"), "").unwrap();
+        let answer = interface.answer(question);
+        assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.is_empty()), "{stuck_at} {answer:?}");
+        end(child, interface);
+    }
 }
 
 #[cfg(unix)]

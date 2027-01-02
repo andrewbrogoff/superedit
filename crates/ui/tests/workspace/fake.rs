@@ -43,8 +43,8 @@ pub struct State {
     /// The text of each file, by its path.
     pub disk: BTreeMap<String, String>,
     pub moved: Option<String>,
-    /// The running backend.
-    running: Option<Running>,
+    /// The running backend. A test that takes it away before the interface starts another one can still speak for the old one.
+    pub running: Option<Running>,
     /// How often the interface started a backend.
     pub starts: usize,
     /// Makes every start fail.
@@ -134,7 +134,7 @@ pub fn hunk(old_start: u32, new_start: u32, text: &str) -> Hunk {
     Hunk { old_start, new_start, lines }
 }
 
-struct Running {
+pub struct Running {
     outbox: Arc<Outbox>,
     send: Sender<ToUi>,
     /// What the file worker has to do.

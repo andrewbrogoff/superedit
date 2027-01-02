@@ -281,6 +281,14 @@ impl Workspace {
         self.search_all(Duration::ZERO, cx);
     }
 
+    /// Must be called when another backend has taken the place of one that may still have been searching.
+    pub(crate) fn search_again(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.search_panel.state, State::Searching) && self.search_panel.uses.is_none() {
+            self.search_panel.id = None;
+            self.search_all(Duration::ZERO, cx);
+        }
+    }
+
     /// Ends whatever still adds rows. Those that are there stay until the next ones come.
     pub(crate) fn end_search(&mut self, cx: &mut Context<Self>) {
         // The backend ends the one before at once. Later, nobody would know that it still runs.

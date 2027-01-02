@@ -148,7 +148,8 @@ impl Recorder {
 
     fn try_to_record(&mut self) -> Result<(), Failure> {
         let changes = self.changes.take().unwrap_or_default();
-        self.history()?.record_changes(&changes)?;
+        let handle = self.handle.clone();
+        self.history()?.record_changes(&changes, &|| handle.strong_count() > 0)?;
         self.changes = Some(Vec::new());
         Ok(())
     }

@@ -109,8 +109,8 @@ impl Workspace {
                 return;
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                // Whoever has gone on since would answer a question that they do not expect.
-                if workspace.acts == acts {
+                // Whoever has gone on since would answer a question that they do not expect. Another window can end the trust.
+                if workspace.acts == acts && workspace.trusted == Some(true) {
                     workspace.ask_about_undo(path, seen, kept, window, cx);
                 }
             });
@@ -187,7 +187,7 @@ impl Workspace {
                 return;
             }
             let request = Request::UndoFile { path: path.clone(), seen: Some(seen) };
-            let Ok(answer) = workspace.update(cx, |workspace, cx| workspace.request(request, cx)) else { return };
+            let Ok(answer) = workspace.update(cx, |workspace, cx| workspace.request_work(request, cx)) else { return };
             let answer = answer.await;
             let _ = workspace.update(cx, |workspace, cx| {
                 match answer {

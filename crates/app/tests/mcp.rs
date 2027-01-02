@@ -57,7 +57,7 @@ impl Project {
         screen.click("button:Trust");
         // Let the window handle the answer before closing it, even if the disk is busy.
         let start = Instant::now();
-        while !ui::is_trusted(&self.state(), &self.folder) {
+        while ui::is_trusted(&self.state(), &self.folder) != Some(true) {
             screen.wait(0);
             assert!(start.elapsed() < LIMIT, "the answer was not written");
             thread::sleep(Duration::from_millis(10));

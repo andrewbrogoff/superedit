@@ -22,6 +22,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("git_does_not_run_in_a_folder_that_is_not_trusted", untrusted_repository),
     ("a_slow_hook_holds_up_only_git", slow_hook),
     ("a_commit_can_be_stopped_while_git_is_busy_with_it", stopped_commit),
+    ("git_begins_with_nothing_more_once_the_trust_is_gone", waiting_without_trust),
     ("a_switch_can_be_stopped_while_git_is_busy_with_it", stopped_switch),
     ("a_switch_and_what_writes_files_take_turns", turns),
     ("a_save_that_waits_for_a_switch_is_finished_when_the_backend_ends", end_during_switch),
@@ -515,19 +516,71 @@ fn stopped_commit() {
     end(child, interface);
 }
 
-/// Also while Git is busy with something else, such as a status that a filter of the user holds up. Neither the answer nor what is saved
-/// then waits for that. The same goes for a commit.
-fn stopped_switch() {
-    let home = Home::new("git-stop-switch", "");
+/// Here Git is busy with a status until there is a file `go`, because a filter of the user holds it up.
+fn slow_status(name: &str) -> (Home, PathBuf) {
+    let home = Home::new(name, "");
     let folder = home.repository("project");
     let slow = "touch started; for i in $(seq 600); do [ -e go ] && break; sleep 0.1; done; cat";
     home.git(&folder, &["config", "filter.slow.clean", slow]);
     fs::write(folder.join(".git/info/attributes"), "file filter=slow\n").unwrap();
     fs::write(folder.join("file"), "a\nb\nd\n").unwrap();
-    let (child, mut interface) = home.backend();
-    interface.open(&folder, true);
+    (home, folder)
+}
+
+fn ask_slowly(interface: &mut Interface, folder: &Path) -> u64 {
+    interface.open(folder, true);
     let status = interface.request(Request::Git(GitRequest::Status));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    status
+}
+
+/// What was asked for with trust can still wait behind something else when that is taken back.
+fn waiting_without_trust() {
+    let (home, folder) = slow_status("git-waiting");
+    let (child, mut interface) = home.backend();
+    ask_slowly(&mut interface, &folder);
+    let paths = vec![text_of(&folder.join("file"))];
+    let staging =
+        interface.request(Request::Git(GitRequest::ApplyFiles { paths, side: Side::Unstaged, solved: false }));
+    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
+    let commit = interface.request(Request::Git(commit));
+    let switch = interface.request(switch_request(SwitchTo::New("other".into())));
+    // It waits for the switch, like everything that writes files.
+    let [file, path] = ["a.js", "jsconfig.json"].map(|name| text_of(&folder.join(name)));
+    let check = interface.request(Request::CheckJavaScript { file, path });
+    interface.open(&folder, false);
+    fs::write(folder.join("go"), "").unwrap();
+    for request in [staging, commit, switch, check] {
+        assert_eq!(interface.answer(request), Err(Failure::Untrusted));
+    }
+    assert_eq!(home.output(&folder, &["diff", "--cached", "--name-only"]), "");
+    interface.open(&folder, true);
+    stage(&mut interface, &folder.join("file"));
+    end(child, interface);
+
+    // The window can end the backend before it says that the trust is gone.
+    let (home, folder) = slow_status("git-waiting-at-the-end");
+    let (child, mut interface) = home.backend();
+    ask_slowly(&mut interface, &folder);
+    let paths = vec![text_of(&folder.join("file"))];
+    let staging =
+        interface.request(Request::Git(GitRequest::ApplyFiles { paths, side: Side::Unstaged, solved: false }));
+    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
+    let commit = interface.request(Request::Git(commit));
+    interface.close();
+    // This one is answered as soon as the backend begins to end.
+    assert!(matches!(interface.answer(commit), Ok(Response::CommitStopped { .. })));
+    fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.answer(staging), Err(Failure::Untrusted));
+    end(child, interface);
+}
+
+/// Also while Git is busy with something else, such as a status that a filter of the user holds up. Neither the answer nor what is saved
+/// then waits for that. The same goes for a commit.
+fn stopped_switch() {
+    let (home, folder) = slow_status("git-stop-switch");
+    let (child, mut interface) = home.backend();
+    let status = ask_slowly(&mut interface, &folder);
     let to_commit = Request::Git(GitRequest::Commit { message: "none".into(), seen: stamp("") });
     let commit = interface.request(to_commit.clone());
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));

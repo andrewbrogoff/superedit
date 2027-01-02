@@ -14,6 +14,8 @@ mod shell;
 mod superedit;
 #[cfg(unix)]
 mod terminals;
+#[cfg(unix)]
+mod trust;
 mod typist;
 
 use protocol::{Event, GitRequest, Request, Response, Side as Staged, ToBackend, ToUi, frame};
@@ -49,6 +51,8 @@ fn main() {
         ["typist"] => typist::typist(),
         #[cfg(unix)]
         ["user of a shell"] => shell::user(),
+        #[cfg(unix)]
+        ["user who stops trusting"] => trust::user(),
         ["tool", name] => roles::tool(name),
         ["asks for a window"] => ::superedit::new_window(Path::new("folder")).unwrap(),
         // What `new_window` has started. It ends here whatever it was given, because the tests would start it again.
@@ -103,6 +107,8 @@ fn run_tests() {
     tests.push(("terminal_sessions_are_guarded", terminals::test));
     #[cfg(unix)]
     tests.push(("a_real_shell_runs_a_command_in_the_window", shell::test));
+    #[cfg(unix)]
+    tests.push(("nothing_is_left_when_the_user_stops_trusting_the_folder", trust::test));
     #[cfg(unix)]
     tests.push(("a_hook_can_tidy_up_when_the_interface_leaves", hook_that_tidies_up_at_the_end));
     #[cfg(unix)]

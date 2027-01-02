@@ -276,5 +276,17 @@ fn nothing_of_a_folder_runs_until_the_user_trusts_it() {
     window.sees("change:Changes:file:M");
     assert!(ran.exists(), "this test would not notice anything");
     window.until("the local history", |_| history.exists());
+
+    // The same once the user has taken their trust back.
+    window.0.press("alt-shift-o").type_text("stop tru").press("enter").click("button:Stop trusting").press("alt-1");
+    for name in ["much-later", "still-later", "last"] {
+        fs::write(project.folder.join(name), "").unwrap();
+        window.sees(&format!("tree:{name}"));
+        if name == "much-later" {
+            let _ = fs::remove_file(&ran); // The backend from before may have used it until now.
+        }
+    }
+    window.0.press("alt-0");
+    assert!(window.0.sees("changes say:Git is off until you trust this folder.") && !ran.exists());
     window.0.kill();
 }

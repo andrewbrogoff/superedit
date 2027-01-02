@@ -72,6 +72,9 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
+            (DebugRequest::Launch(_) | DebugRequest::Run { .. }, None) if wanted.strong_count() == 0 => {
+                Err(Failure::Failed("the program was stopped".into()))
+            }
             (_, Some(Running::Plain(_))) if is_start => Err(Failure::Failed("a program is still running".into())),
             (DebugRequest::Run { program, args }, None) => {
                 program_run::start(&folder, &program, &args, python.as_deref(), &runs_types, &send).map(|run| {
