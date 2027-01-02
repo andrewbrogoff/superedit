@@ -51,6 +51,12 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
     check(&text, caret, json!(locations));
     check(&text, caret, json!(edits));
     check(&text, caret, json!({ "changes": { &uri: edits } }));
+    let edit = json!({ "documentChanges": [{ "textDocument": { "uri": uri, "version": 1 }, "edits": edits }] });
+    check(
+        &text,
+        caret,
+        json!([{ "title": text, "kind": "quickfix", "edit": edit }, { "title": text, "edit": { "changes": { &uri: edits } } }]),
+    );
     check(&text, caret, json!({ "contents": [text, { "language": text, "value": text }] }));
 });
 
@@ -66,7 +72,16 @@ fn check(text: &str, caret: Point, answer: Value) {
         assert!(found.len() < 70_000);
     }
     let (rename, format) = (LanguageAsk::Rename { name: "new".into() }, LanguageAsk::Format { tab: 4, spaces: true });
-    let asks = [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::Uses, LanguageAsk::RustTests, rename, format];
+    let fixes = LanguageAsk::Fixes { server: "ty".into() };
+    let asks = [
+        LanguageAsk::Complete,
+        LanguageAsk::Definition,
+        LanguageAsk::Uses,
+        LanguageAsk::RustTests,
+        rename,
+        format,
+        fixes,
+    ];
     for ask in asks {
         let edits = match read(&ask, &at, answer.clone(), &find) {
             Ok(Response::RustTests(tests)) => {
@@ -92,6 +107,12 @@ fn check(text: &str, caret: Point, answer: Value) {
             Ok(Response::Completions(found)) => found.into_iter().map(|completion| completion.edits).collect(),
             Ok(Response::Rename { files, .. }) => files.into_iter().map(|file| file.edits).collect::<Vec<_>>(),
             Ok(Response::Edits(edits)) => vec![edits],
+            Ok(Response::Fixes(fixes)) => {
+                // The window shows each title in one line.
+                let is_short = |title: &str| title.chars().count() <= 200 && !title.contains(char::is_control);
+                assert!(fixes.len() <= 100 && fixes.iter().all(|fix| is_short(&fix.title)));
+                fixes.into_iter().flat_map(|fix| fix.files).map(|file| file.edits).collect()
+            }
             _ => continue,
         };
         for edits in edits {

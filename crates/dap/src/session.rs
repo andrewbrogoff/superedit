@@ -166,7 +166,7 @@ struct Debugger {
     /// An error of JavaScript that the interface was not told yet: the number of our question which one it is, the thread, and what
     /// to say if that is refused.
     unexplained: Option<(i64, i64, String)>,
-    /// The number of elements of each array that is too long to show, by its reference.
+    /// The number of elements of each array that is too long to show, by its reference. `u64::MAX` if nobody knows it.
     long_arrays: HashMap<i64, u64>,
     /// Whether the interface was told that the program runs, so that it must also be told of the end.
     started: bool,
@@ -286,6 +286,8 @@ impl Debugger {
                 replies::scopes(self.ask("scopes", json!({ "frameId": frame }))?).map(Response::Variables)
             }
             DebugRequest::Variables { reference } => self.variables(reference),
+            DebugRequest::Evaluate { frame, expression } => self.work_out_typed(frame, &expression),
+            DebugRequest::Value { frame, names } => self.value(frame, &names),
             DebugRequest::Stop => {
                 self.shut_down();
                 Ok(Response::Done)
@@ -336,6 +338,67 @@ impl Debugger {
         Ok(())
     }
 
+    fn work_out_typed(&mut self, frame: i64, expression: &str) -> Result<Response, Failure> {
+        if let Adapter::Lldb(_) = self.adapter {
+            let names: Vec<_> = expression.trim().split('.').map(String::from).collect();
+            if let Ok(value) = self.value(frame, &names) {
+                return Ok(value);
+            }
+            if replies::has_part_of_tuple(expression) {
+                return Err(failed("lldb cannot read a part of a tuple such as .0 in here. Write .__0 for it"));
+            }
+        }
+        let start = Instant::now();
+        // Not "repl", and not without a word: then lldb takes commands of its own too, such as `platform shell`.
+        self.work_out(frame, expression, expression, "watch").map_err(|failure| match self.over {
+            None if start.elapsed() >= PATIENCE => {
+                let limit = PATIENCE.as_secs();
+                failed(format!(
+                    "This takes longer than {limit} seconds. The program cannot go on before it ends. Stop ends both."
+                ))
+            }
+            _ => failure,
+        })
+    }
+
+    fn value(&mut self, frame: i64, names: &[String]) -> Result<Response, Failure> {
+        let is_name = |name: &String| {
+            !name.is_empty() && name.chars().all(|sign| sign.is_alphanumeric() || matches!(sign, '_' | '$' | '#'))
+        };
+        let Some((first, inside)) = names.split_first().filter(|_| names.iter().all(is_name)) else {
+            return Err(failed("only names can be looked up"));
+        };
+        let name = names.join(".");
+        let mut path = name.clone();
+        if let Adapter::Lldb(_) = self.adapter {
+            // lldb wants `->` after a pointer, in Rust and Zig too, and calls the parts of a tuple `__0` and `__1`.
+            path = first.clone();
+            for name in inside {
+                let part = if name.starts_with(|sign: char| sign.is_ascii_digit()) { "__" } else { "" };
+                let direct = format!("{path}.{part}{name}");
+                let is_there = self.work_out(frame, &direct, &direct, "hover").is_ok();
+                path = if is_there { direct } else { format!("{path}->{part}{name}") };
+            }
+        }
+        // For lldb, this word forbids everything but a path to a variable. The other two work out whatever they get.
+        self.work_out(frame, &path, &name, "hover")
+    }
+
+    fn work_out(&mut self, frame: i64, expression: &str, name: &str, context: &str) -> Result<Response, Failure> {
+        let arguments = json!({ "expression": expression, "frameId": frame, "context": context });
+        let (variable, elements) = replies::evaluated(self.ask("evaluate", arguments)?, name)?;
+        // lldb-dap does not say it here, and then it can be any number.
+        let unknown = if let Adapter::Lldb(_) = self.adapter { u64::MAX } else { 0 };
+        self.note_length(&variable, elements.unwrap_or(unknown));
+        Ok(Response::Variables(vec![variable]))
+    }
+
+    fn note_length(&mut self, variable: &protocol::Variable, elements: u64) {
+        if elements > MAX_ELEMENTS {
+            self.long_arrays.insert(variable.reference, elements);
+        }
+    }
+
     fn variables(&mut self, reference: i64) -> Result<Response, Failure> {
         let length = self.long_arrays.get(&reference).copied();
         let arguments = match length {
@@ -346,13 +409,14 @@ impl Debugger {
         };
         let mut variables = Vec::new();
         for (variable, elements) in replies::variables(self.ask("variables", arguments)?)? {
-            if elements > MAX_ELEMENTS {
-                self.long_arrays.insert(variable.reference, elements);
-            }
+            self.note_length(&variable, elements);
             variables.push(variable);
         }
-        if let Some(length) = length {
-            let value = format!("only the first {MAX_ELEMENTS} of {length} are shown");
+        if let Some(length) = length.filter(|_| variables.len() as u64 >= MAX_ELEMENTS) {
+            let value = match length {
+                u64::MAX => format!("no more than {MAX_ELEMENTS} are shown"),
+                _ => format!("only the first {MAX_ELEMENTS} of {length} are shown"),
+            };
             variables.push(protocol::Variable { name: "…".into(), value, reference: 0 });
         }
         Ok(Response::Variables(variables))

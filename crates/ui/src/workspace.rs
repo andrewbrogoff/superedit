@@ -20,13 +20,14 @@ use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::documentation::Asking;
 use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::environments::Environments;
+use crate::evaluate::Expressions;
 use crate::find::Find;
 use crate::folders::{Next, Recent};
 use crate::git::{Git, Job, Work};
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
-use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
+use crate::keys::{CloseTab, NewFile, Save, ShowFixes};
 use crate::new_project::NewProject;
 use crate::notice::show_questions;
 use crate::output::Output;
@@ -55,7 +56,7 @@ use gpui::{
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
 use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
-use text::{Buffer, Point};
+use text::{Buffer, Match, Point, Twins};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
@@ -86,6 +87,10 @@ pub struct Workspace {
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
     pub(crate) unwritten_trust: Unwritten,
+    /// The repository that the open folder is a working copy of, once somebody had to know it for the question of trust.
+    pub(crate) repository: Option<String>,
+    /// Looks for that before the user is asked.
+    pub(crate) asking_trust: Option<Task<()>>,
     /// Writes a "no" that the disk does not have before the window closes.
     pub(crate) keeping_no: Option<Task<()>>,
     /// Whether the next folder is a project that was just made. Whatever the disk says about trust is then about another folder.
@@ -105,6 +110,7 @@ pub struct Workspace {
     pub(crate) debugger: Debugger,
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
+    pub(crate) expressions: Expressions,
     pub(crate) test_panel: TestPanel,
     pub(crate) search_panel: SearchPanel,
     pub(crate) terminals: TerminalPanel,
@@ -132,13 +138,15 @@ pub struct Workspace {
     pub(crate) wishes: Wishes,
     /// The files and places from which the user went to a definition. The last one is the newest.
     pub(crate) way_back: Vec<(String, usize)>,
-    /// The name that is being changed, while the answer is awaited.
+    /// What a rename or a fix is doing, such as `Renaming area`, until all texts are changed.
     pub(crate) renaming: Option<String>,
+    /// What the last change of several texts was: a rename or a fix.
+    pub(crate) last_change: &'static str,
     /// The documents that were closed meanwhile. The server may have known what the user typed there.
     pub(crate) closed_while_renaming: Vec<Entity<Editor>>,
-    /// The documents that a rename changed, until they are saved.
+    /// The documents that a rename or a fix changed, until they are saved.
     pub(crate) renamed: Vec<EntityId>,
-    /// All documents that the last rename changed.
+    /// All documents that the last one changed.
     pub(crate) last_rename: Vec<LastRename>,
     /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
     pub(crate) presses: u8,
@@ -177,9 +185,13 @@ pub struct Workspace {
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Goal {
     Point(Point),
+    /// The same, and then what can be done about the problem there.
+    Problem(Point),
+    /// A line of the Search panel, wherever it is by now.
+    Found(Match, Twins),
     Offset(usize),
     /// As the status bar shows it: both count from one, and a column is a character.
     Shown {
@@ -260,6 +272,8 @@ impl Workspace {
             store: None,
             trusted: None,
             unwritten_trust: Unwritten::default(),
+            repository: None,
+            asking_trust: None,
             keeping_no: None,
             opens_new: false,
             tree: Tree::new(panel_width, cx),
@@ -274,6 +288,7 @@ impl Workspace {
             debugger: Debugger::new(),
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
+            expressions: Expressions::new(cx),
             test_panel: TestPanel::new(cx),
             search_panel: SearchPanel::new(cx),
             terminals: TerminalPanel::new(cx),
@@ -293,6 +308,7 @@ impl Workspace {
             wishes: Wishes::default(),
             way_back: Vec::new(),
             renaming: None,
+            last_change: "rename",
             closed_while_renaming: Vec::new(),
             renamed: Vec::new(),
             last_rename: Vec::new(),
@@ -395,12 +411,12 @@ impl Workspace {
         self.show_tree(window, cx);
         self.recover(store, window, cx);
 
-        if mem::take(&mut self.opens_new) {
+        if self.opens_new {
             self.trusted = None;
             let lost = "An answer about an earlier folder at this place could not be taken back";
             self.keep(lost, move |state_dir| state_file::forget_folder(state_dir, trust::FILE, &folder), cx);
         } else {
-            self.trusted = self.unwritten_trust.or_remembered(&self.state_dir, &folder);
+            self.trusted = self.unwritten_trust.about_folder(&self.state_dir, &folder);
         }
         self.recall_environments(cx);
         self.recall_arguments(cx);
@@ -436,29 +452,6 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let question = "Do you trust this folder?";
-        let detail = format!(
-            "If you do, terminals, language servers, Git, debuggers, tests and programs can run code from it. \
-            superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
-            Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
-            self.tree.root
-        );
-        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, window, cx| {
-            let wants_terminal = mem::take(&mut workspace.terminals.is_wanted);
-            let trusted = match answer {
-                0 => false,
-                1 => true,
-                _ => return,
-            };
-            workspace.set_trust(trusted, cx);
-            workspace.tell_folder(cx);
-            if trusted && wants_terminal {
-                workspace.new_terminal(&NewTerminal, window, cx);
-            }
-        });
-    }
-
     /// Must be called for every key, click, typed text and question. Whatever the user waited for, they have gone on.
     pub(crate) fn user_acted(&mut self, cx: &mut Context<Self>) {
         self.acts += 1;
@@ -482,14 +475,19 @@ impl Workspace {
             return self.tell(self.wait_for_move(), cx);
         }
         self.place.stop_waiting_for(&path);
-        self.wanted = Some((path.clone(), place));
+        self.wanted = Some((path.clone(), place.clone()));
         let Some(index) = self.position(&path, cx) else {
             return self.read_for_tab(path, cx);
         };
         self.keep_open(index);
         self.activate(index, window, cx);
         if let Some(place) = place {
+            let is_problem = matches!(place, Goal::Problem(_));
             self.editors[index].update(cx, |editor, cx| editor.go_to_place(place, cx));
+            self.step_arrived(cx);
+            if is_problem {
+                self.show_fixes(&ShowFixes, window, cx);
+            }
         }
     }
 

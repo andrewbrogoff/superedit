@@ -17,10 +17,10 @@ use crate::workspace::Workspace;
 use crate::wrap::Wrap;
 use futures::future::{Either, select};
 use gpui::{
-    AnyElement, App, AsyncWindowContext, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Size, Task, Window, div,
-    prelude::*, px, rgb, size,
+    AnyElement, App, AsyncWindowContext, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Role, Size, Task, Window,
+    div, prelude::*, px, rgb, size,
 };
-use protocol::{Diagnostic, LanguageAsk, Response, TAB_COLUMNS, language_servers};
+use protocol::{Diagnostic, LanguageAsk, Response, TAB_COLUMNS, Variable, language_servers};
 use std::{ops::Range, rc::Rc, time::Duration};
 use unicode_width::UnicodeWidthStr;
 
@@ -28,16 +28,24 @@ use unicode_width::UnicodeWidthStr;
 const REST: Duration = Duration::from_millis(500);
 
 /// So long a key waits for the answer before the window says that it is on its way.
-const SHORT: Duration = Duration::from_millis(500);
+pub(crate) const SHORT: Duration = Duration::from_millis(500);
 
 /// The largest width of the window, and what its edges take of its width and of its height.
 const WIDTH: Pixels = px(560.0);
 const EDGES: Pixels = px(18.0);
 const EDGES_ABOVE_AND_BELOW: Pixels = px(10.0);
 
+/// The height of the button that asks for fixes, with the gap above it.
+const BUTTON: Pixels = px(34.0);
+
+/// A value has at most this many characters there. The panel "Debug" has the rest.
+const MOST_OF_VALUE: usize = 2_000;
+
 /// What the small window says about a place.
 pub(crate) struct Known {
     pub problems: Vec<Rc<Diagnostic>>,
+    /// What a paused program has there, and the [`Paused::number`](crate::paused::Paused::number) of the stop at which it had that.
+    pub value: Option<(u64, Variable)>,
     /// The documentation, or why it is not there. `None` if it was not asked for, or if there is nothing to say about that.
     pub documentation: Option<Result<Entity<Editor>, String>>,
     /// Whether the mouse has asked, and not a key. Then the window does not need the keyboard to be in the text.
@@ -133,6 +141,7 @@ impl Workspace {
         if !is_kept {
             self.show_known(spot, at, mouse, None, window, cx);
         }
+        self.look_up(spot, at, mouse.is_some(), cx);
         let path = self.editor()?.read(cx).document.path().unwrap_or_default();
         let tool = language_servers(path).first().copied().unwrap_or("the backend");
         let (work, wanted) = match mouse {
@@ -195,7 +204,7 @@ impl Workspace {
 
     /// Whether an answer for the mouse about the name at `at` can be shown. If the user has done something since, `close_old_popup` closes
     /// the window before it is drawn.
-    fn mouse_waits(&self, at: usize, window: &Window, cx: &App) -> bool {
+    pub(crate) fn mouse_waits(&self, at: usize, window: &Window, cx: &App) -> bool {
         match &self.popup {
             // The window with the problems there. The mouse may be in it by now.
             Some(Popup { at: shown, content: Content::Known(known), .. }) => known.by_mouse && *shown == at,
@@ -220,6 +229,10 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let value = match &mut self.popup {
+            Some(Popup { at: shown, content: Content::Known(known), .. }) if *shown == at => known.value.take(),
+            _ => None,
+        };
         let Some(editor) = self.editor().map(|editor| editor.read(cx)) else { return };
         let problems = match mouse {
             Some(place) => editor.under_mouse(place, window).map_or(vec![], |(_, problems)| problems),
@@ -230,9 +243,28 @@ impl Workspace {
             Some(Err(reason)) if mouse.is_none() && !self.tools.is_told(&reason) => Some(Err(reason)),
             _ => None,
         };
-        let is_empty = problems.is_empty() && documentation.is_none();
-        let known = Known { problems, documentation, by_mouse: mouse.is_some() };
+        let is_empty = value.is_none() && problems.is_empty() && documentation.is_none();
+        let known = Known { value, problems, documentation, by_mouse: mouse.is_some() };
         self.popup = (!is_empty).then(|| Popup::new(spot, at, Content::Known(known)));
+        cx.notify();
+    }
+
+    /// Shows what the program has under the name at `at`, with what else is known about that by now.
+    pub(crate) fn show_value(
+        &mut self,
+        spot: Spot,
+        at: usize,
+        by_mouse: bool,
+        value: (u64, Variable),
+        cx: &mut Context<Self>,
+    ) {
+        match &mut self.popup {
+            Some(Popup { content: Content::Known(known), .. }) => known.value = Some(value),
+            popup => {
+                let known = Known { value: Some(value), problems: Vec::new(), documentation: None, by_mouse };
+                *popup = Some(Popup::new(spot, at, Content::Known(known)));
+            }
+        }
         cx.notify();
     }
 
@@ -326,7 +358,19 @@ impl Known {
         let view = window.viewport_size();
         let width = WIDTH.min(view.width);
         let room = room.min(view.height / 2.0);
-        let inside = room - EDGES_ABOVE_AND_BELOW;
+        let has_button = !self.problems.is_empty();
+        let mut inside = room - EDGES_ABOVE_AND_BELOW - if has_button { BUTTON } else { px(0.0) };
+        let value = self.value.as_ref().map(|(_, Variable { name, value, .. })| {
+            let most = inside / 3.0;
+            inside -= most;
+            let plain = |sign: char| if sign.is_control() && sign != '\n' { ' ' } else { sign };
+            let end = if value.chars().nth(MOST_OF_VALUE).is_some() { "…" } else { "" };
+            let shown: String = value.chars().take(MOST_OF_VALUE).map(plain).collect();
+            let text = format!("{name} = {shown}{end}");
+            let line = div().id("value").debug_selector(|| format!("value:{text}")).role(Role::Status);
+            let line = line.aria_label(text.clone()).flex_none().max_h(most).overflow_y_scroll();
+            line.font(code_font()).text_size(px(13.0)).child(text)
+        });
         let mut height = px(0.0);
         let documentation = self.documentation.as_ref().map(|documentation| match documentation {
             Ok(editor) => {
@@ -345,6 +389,7 @@ impl Known {
         let frame = frame.max_w(width).max_h(room).flex().flex_col();
         // That is what an editor has behind its text.
         let frame = frame.bg(rgb(theme(cx).background));
-        frame.children(problems).children(documentation).into_any_element()
+        let fix = has_button.then(|| div().flex().flex_none().pt_1().child(Workspace::fix_button(cx)));
+        frame.children(value).children(problems).children(documentation).children(fix).into_any_element()
     }
 }

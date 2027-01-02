@@ -662,7 +662,7 @@ pub(crate) fn switch_button(
     })
 }
 
-fn bar_button(name: &'static str, shortcut: &dyn Action, sign: impl IntoElement, cx: &App) -> Stateful<Div> {
+pub(crate) fn bar_button(name: &'static str, shortcut: &dyn Action, sign: impl IntoElement, cx: &App) -> Stateful<Div> {
     sign_button(name, name, Some(shortcut), sign, false, cx).size(px(26.0)).rounded_md()
 }
 

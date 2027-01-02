@@ -74,10 +74,11 @@ pub fn formatter(path: &str) -> Option<&'static str> {
     language_servers(path).last().copied()
 }
 
-/// Returns the name of the language server that answers this question about a file: the first of them, except for reformatting.
+/// Returns the name of the language server that answers this question about a file: the first of them, except for reformatting and for fixes.
 pub fn asked_server(path: &str, ask: &LanguageAsk) -> Option<&'static str> {
     match ask {
         LanguageAsk::Format { .. } => formatter(path),
+        LanguageAsk::Fixes { server } => language_servers(path).iter().find(|name| *name == server).copied(),
         _ => language_servers(path).first().copied(),
     }
 }

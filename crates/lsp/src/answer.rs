@@ -4,6 +4,7 @@
 //! This module does no work of its own on files: the caller hands it the text of each file the answer names.
 
 use crate::address::{HERE, to_path};
+use crate::fixes;
 use crate::message::{self, CompletionItem, Completions, Content, Contents, DocumentChange, Edit, Hover};
 use crate::message::{Locations, TextDocument, WorkspaceEdit};
 use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, FileMatches, LanguageAsk, Location};
@@ -64,6 +65,7 @@ pub fn read(
         LanguageAsk::Rename { .. } => rename(answer, find),
         LanguageAsk::Format { .. } => format(answer, &find(&at.path)?),
         LanguageAsk::Hover => documentation(answer),
+        LanguageAsk::Fixes { .. } => Ok(Response::Fixes(fixes::read(answer, find)?)),
     }
 }
 
@@ -279,7 +281,19 @@ fn rust_tests(answer: Value, source: &Source) -> Result<Response, Refusal> {
 }
 
 fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result<Response, Refusal> {
-    let answer: WorkspaceEdit = parse(answer)?.unwrap_or_default();
+    let files = file_edits(parse(answer)?.unwrap_or_default(), "rename", find)?;
+    if files.iter().all(|file| file.edits.is_empty()) {
+        return Err(failed("There is nothing to rename here.".into()));
+    }
+    Ok(Response::Rename { files, warning: None })
+}
+
+/// The edits of a rename or a fix, file by file. `what` is its name for the user.
+pub(crate) fn file_edits(
+    answer: WorkspaceEdit,
+    what: &str,
+    find: &dyn Fn(&str) -> Result<Source, Failure>,
+) -> Result<Vec<FileEdits>, Refusal> {
     let mut edits_by_document: BTreeMap<_, Vec<Edit>> =
         answer.changes.into_iter().map(|(address, edits)| ((address, None), edits)).collect();
     for change in answer.document_changes {
@@ -288,14 +302,14 @@ fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Resu
                 edits_by_document.entry((uri, version)).or_default().extend(edits);
             }
             DocumentChange::File { kind } => {
-                return Err(failed(format!("This rename would also {kind} a file, which superedit does not do.")));
+                return Err(failed(format!("This {what} would also {kind} a file, which superedit does not do.")));
             }
         }
     }
 
     let mut files: BTreeMap<String, FileEdits> = BTreeMap::new();
     for ((address, version), edits) in edits_by_document {
-        let path = to_path(&address, HERE).ok_or_else(|| failed(format!("This rename would change {address}.")))?;
+        let path = to_path(&address, HERE).ok_or_else(|| failed(format!("This {what} would change {address}.")))?;
         let source = find(&path)?;
         if version.is_some() && version != source.number {
             return Err(Failure::Stale.into());
@@ -307,10 +321,7 @@ fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Resu
             return Err(Refusal::Broken(format!("it listed {} twice", twice.path)));
         }
     }
-    if files.values().all(|file| file.edits.is_empty()) {
-        return Err(failed("There is nothing to rename here.".into()));
-    }
-    Ok(Response::Rename { files: files.into_values().collect(), warning: None })
+    Ok(files.into_values().collect())
 }
 
 fn format(answer: Value, source: &Source) -> Result<Response, Refusal> {
@@ -619,7 +630,7 @@ fn failed(reason: String) -> Refusal {
 }
 
 /// Reads an answer. Servers answer `null` when they found nothing.
-fn parse<T: DeserializeOwned>(answer: Value) -> Result<Option<T>, Refusal> {
+pub(crate) fn parse<T: DeserializeOwned>(answer: Value) -> Result<Option<T>, Refusal> {
     serde_json::from_value(answer).map_err(|error| Refusal::Broken(unreadable(&error)))
 }
 
@@ -691,7 +702,7 @@ fn middles_of_characters(line: &str) -> Vec<u32> {
 }
 
 /// Splits text into lines the way the protocol does: after `\n`, `\r\n` or `\r`.
-fn lines(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
     std::iter::from_fn(move || {
         let text = rest?;

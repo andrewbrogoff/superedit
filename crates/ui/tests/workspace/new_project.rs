@@ -357,7 +357,15 @@ fn the_new_folder_asks_about_trust_whatever_was_answered_meanwhile() {
         create(&maker, &mut screen);
         let (path, ..) = maker.is_asked(&mut screen);
         fs::create_dir(&path).unwrap();
-        fs::write(state.join(TRUSTED), serde_json::json!({ path: true }).to_string()).unwrap();
+        // The earlier one had a repository too, and the user trusted all its worktrees.
+        let git = Path::new(&path).join(".git");
+        let answers = serde_json::json!({ path: true, format!("{}/", git.display()): true });
+        fs::write(state.join(TRUSTED), answers.to_string()).unwrap();
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        // The disk still says so when the folder is there.
+        let lock = fs::File::create(state.join(format!("{TRUSTED}.lock"))).unwrap();
+        lock.lock().unwrap();
         maker.answers(answer.clone(), &mut screen);
         if answer.is_err() {
             screen.wait_until_sees("button:Open it", true);
@@ -365,6 +373,7 @@ fn the_new_folder_asks_about_trust_whatever_was_answered_meanwhile() {
         }
         screen.wait_until_sees("folder:shop", true);
         assert!(screen.sees(TRUST));
+        lock.unlock().unwrap();
         wait_for_file(&state.join(TRUSTED), "{}"); // For the next start, and for agents.
     }
 }

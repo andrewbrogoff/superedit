@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, MouseButton, point, px};
+use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
 use protocol::{Failure, LanguageAsk, Location, Response};
 use text::Point;
 
@@ -165,6 +165,27 @@ fn nobody_is_taken_away_after_going_on() {
         fake.answer(places(&[("a.py", 1, 0)]), &mut screen);
         assert!(!screen.sees("button:Go back"), "{gone_on}");
     }
+}
+
+/// The key is for the list that can come, and not for the text. The answer still counts, also if the caret was scrolled out of view.
+#[test]
+fn enter_before_the_answer_does_not_go_into_the_text() {
+    let (fake, mut screen) = open();
+    screen.press("ctrl-b");
+    fake.answer(places(&[("src/b.py", 9, 0)]), &mut screen);
+    fake.work(&mut screen);
+    let text = screen.text();
+    screen.press("ctrl-b enter tab").shows(&text);
+    fake.answer(places(&[("a.py", 1, 0), ("a.py", 0, 1)]), &mut screen);
+    screen.press("down enter");
+    assert!(screen.sees("front:a.py") && screen.sees("caret:1:2"));
+
+    screen.press("ctrl-alt-left ctrl-b");
+    let place = screen.place("text").unwrap();
+    let delta = ScrollDelta::Lines(point(0.0, -100.0));
+    screen.cx.simulate_event(ScrollEvent { position: place, delta, ..ScrollEvent::default() });
+    fake.answer(places(&[("a.py", 1, 2)]), &mut screen);
+    assert!(screen.sees("front:a.py") && screen.sees("caret:2:3"));
 }
 
 /// The definition cannot be opened, so the first way back leads to where the user is already.

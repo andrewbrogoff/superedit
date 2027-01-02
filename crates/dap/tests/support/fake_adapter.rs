@@ -140,7 +140,10 @@ fn answer(command: &str, arguments: &Value) -> Value {
             json!({ "breakpoints": places.collect::<Vec<_>>() })
         }
         // Until version 20, lldb repeats the command first.
-        "evaluate" => json!({ "result": "(lldb) breakpoint set …\nBreakpoint 9: where = a`rust_panic at a.rs:1\n" }),
+        "evaluate" => {
+            let said = "(lldb) breakpoint set …\nBreakpoint 9: where = a`rust_panic at a.rs:1\n";
+            json!({ "result": said, "variablesReference": 0 })
+        }
         "stackTrace" => json!({ "stackFrames": [{ "id": 1, "name": "main", "line": 0, "source": { "path": "/a" } }] }),
         "scopes" => json!({ "scopes": [{ "name": "Locals", "variablesReference": 1 }] }),
         "variables" => json!({ "variables": [{ "name": "x", "value": "1", "variablesReference": 0 }] }),

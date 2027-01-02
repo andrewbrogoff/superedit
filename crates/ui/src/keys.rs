@@ -37,6 +37,8 @@ pub(crate) const NEW_PROJECT: &str = "NewProject";
 // Around the bar that finds and replaces.
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
+// Around the field for an expression, in that panel.
+pub(crate) const EXPRESSION: &str = "Expression";
 pub(crate) const TESTS: &str = "Tests";
 pub(crate) const SEARCH: &str = "Search";
 // What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
@@ -75,10 +77,11 @@ actions!(workspace, [NextButton, PreviousButton, AllCommands, Hide, Quit]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit, ChooseBranch, Pull, Push]);
-actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, ShowDocumentation, CopyDocumentation]);
+actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, ShowFixes]);
+actions!(problems, [ShowDocumentation, CopyDocumentation]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
-actions!(find, [SearchFiles, SearchPanel]);
+actions!(find, [SearchFiles, SearchPanel, NextFound, PreviousFound]);
 actions!(text_size, [LargerText, SmallerText, NormalText]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -184,6 +187,13 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(panel, "shift-escape", HidePanel, cx);
     }
     // These come after the keys of the editor, so they win. The small window lets those through that it does not need.
+    let in_expression = format!("{EXPRESSION} > {EDITOR}");
+    bind_in(&in_expression, "up", SelectAbove, cx);
+    bind_in(&in_expression, "down", SelectBelow, cx);
+    bind_in(&in_expression, "enter", OpenSelected, cx);
+    bind_in(&in_expression, "tab", NextButton, cx);
+    bind_in(&in_expression, "shift-tab", PreviousButton, cx);
+    bind_in(&in_expression, "escape", LeavePanel, cx);
     for list in [POPUP, PICKER, NEW_NAME].map(|list| format!("{list} > {EDITOR}")) {
         bind_in(&list, "up", SelectAbove, cx);
         bind_in(&list, "down", SelectBelow, cx);
@@ -406,6 +416,9 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-shift-d", DebugTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
         bind_in(WORKSPACE, "cmd-shift-g", PreviousMatch, cx);
+        // Not with Ctrl+Option, which VoiceOver keeps for itself.
+        bind_in(WORKSPACE, "cmd-alt-down", NextFound, cx);
+        bind_in(WORKSPACE, "cmd-alt-up", PreviousFound, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
         // KDE keeps Ctrl+F4 for itself.
@@ -425,6 +438,11 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-shift-f9", DebugTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
+        bind_in(WORKSPACE, "ctrl-alt-down", NextFound, cx);
+        bind_in(WORKSPACE, "ctrl-alt-up", PreviousFound, cx);
+        // GNOME keeps those two for itself, also with Shift.
+        bind_in(WORKSPACE, "ctrl-alt-pagedown", NextFound, cx);
+        bind_in(WORKSPACE, "ctrl-alt-pageup", PreviousFound, cx);
     }
     // Everything else that is pressed in a terminal goes to its program.
     let held = if cx.platform_info().is_mac() { "cmd" } else { "alt" };
@@ -484,6 +502,7 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
+    bind_in(WORKSPACE, "alt-enter", ShowFixes, cx);
     bind_in(WORKSPACE, if cx.platform_info().is_mac() { "f1" } else { "ctrl-q" }, ShowDocumentation, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
     bind_in(WORKSPACE, "tab", NextButton, cx);

@@ -134,6 +134,7 @@ From top to bottom:
   the source. Shift+Tab goes from the list to the button. A file that the new one would leave out gets no button but the advice to start with `// @ts-check`, such as one in `dist` or `build`, a hidden or a minified one, or `a.js` beside `a.ts`. A file of an installed package gets neither.
   The list can then also show what is no mistake: a package without type declarations (`npm i --save-dev @types/node` brings those of Node), and names that only the HTML page supplies, such as those of a library that it loads.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
+  While a program is paused, the field above the variables works out an expression in the chosen function, and its answer can be opened like a variable.
   In a narrow window, a button changes between the variables and the output.
   A program can also run without the debugger. No breakpoint stops it, and the same panel is called "Run" then and has only its output and "Stop".
   Without the debugger, a program that is ended by a signal says so in its last line. A program gets no input either way, so one that waits for a key, such as a pager, waits until "Stop".
@@ -226,7 +227,10 @@ What the next start finds again:
   for what the last folder had to write. The panels stay as wide as they were. While the list is open again, no question about trust comes: the button "Trust…" is there for it. Choosing a folder in the dialog of the system does the same.
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - "Close project" asks the same and ends the folder in the same way, and then the window shows Home. The next start without a folder shows Home too, until a folder is opened in any window.
+- For a working copy of a repository, the question of trust has a box, off at first: "Also trust the other worktrees of this repository, and later ones". It counts with "Trust" only. Tab goes from the last answer to the box and on to the first, and Space or Enter ticks it.
+  After that, no worktree of the repository asks any more, also not an agent's. A "no" for one of them still counts there. A folder that only says that it belongs to the repository asks without the box, and so do a submodule and a worktree that was moved by hand.
 - While the open folder is trusted, the list ends with "Stop trusting this folder". It asks once and says what ends: terminals, language servers, a debugged program, tests and the work of Git.
+  If all worktrees of the repository are trusted, the question says so, and the answers are "Only this folder" and "All worktrees". The second also counts for those that the user has trusted one by one, and a later one asks again.
   Then the folder is as if it had never been trusted, with the line that has "Trust…", and the next start does not ask. Unsaved text and the local history stay, and a save that has begun is finished.
   It counts in every window with the folder and for agents within about two seconds. A yes in one window starts nothing in another.
   If the answer is not on the disk when the window closes, superedit tries once more, for five seconds. If that fails, it says that the next start, other windows and agents may still trust the folder, and asks whether to close anyway. Unsaved text is asked about after that.
@@ -271,16 +275,23 @@ Rules for all of it:
 - A message says in plain words what happened, and then the technical name.
 - A file that is not text in UTF-8 gets no tab, and a line says why. Of one larger than 8 MiB, the first 8 MiB are shown. A line says so as long as its tab is in
   front. Keys that change text do nothing there and say why at the caret.
-- What is known about a name is in one small window, for Ctrl+Q and for a mouse that rests on the name for half a second: first what is wrong there, then what the
-  language server says. The keyboard stays in the text. The window can be scrolled, selected and copied, and goes away on Escape, on typing and when the text is scrolled.
+- What is known about a name is in one small window, for Ctrl+Q and for a mouse that rests on the name for half a second: first the value, if a program is paused, then what is wrong there and what the
+  language server says. The keyboard stays in the text. The window can be scrolled, selected and copied, except for the value, which the panel Debug can copy. It goes away on Escape, on typing and when the text is scrolled.
   One that the mouse has opened also goes when the mouse leaves the program, or on a Mac when another program comes to the front, unless something is selected in it. The window opens where there is more room for the documentation,
   so it stays on that side when the answer comes. After half a second without one, Ctrl+Q shows "Asking ty…".
   Only the mouse scrolls it, because Up, Down, Page Up and Page Down stay with the text.
   Marks such as `**` stay as the server writes them, but not the lines around code, nor signs like `&lt;` for `<`. Code and plain text stay as the user wrote them. A link is text like the rest. If there is nothing
   to say, Ctrl+Q says so in one line, and the mouse says nothing.
+- Alt+Enter lists what the tools can do about the problem at the caret, such as adding an import: first what a tool recommends, then the other fixes, then other changes that are possible there.
+  Each line names its tool, and also the place if two have the same title. All tools of the file are asked. After half a second the list opens with what is there, and what a slow tool adds later comes below. The rows that are there keep their place.
+  Enter before the list is there waits for it and does not go into the text. Ctrl+B does the same for a list of definitions.
+  "Fix…" does the same in the title of Problems and in the small window that says what is wrong. Enter makes the chosen fix, as one step for Undo. One that changes several files gets the same line as a rename, with "Undo in 2 files" and "Save all".
+  A fix only changes texts. One that would run a command of the tool, make or move a file, or reach outside the open folder is not listed.
+  Nor is what a tool can always do with the whole file, such as adding all missing imports. Sorting the imports is listed where Ruff reports that as a problem.
+  If there is nothing, a line says so or gives the reason. What rustc suggests is listed only while the text is as it was saved, because it is about that text. If that was all, a line says to save the file first.
 - If a language server takes longer than two seconds for something that the user waits for, a line says what it does, such as "ty is still looking for the uses of total".
   It has "Cancel" and "Start ty again". Escape in the text cancels too, and does nothing else then. An open list of suggestions takes Escape first. Without such a line, Escape does what it always does. After "Cancel", "Start ty again" or this Escape, a late answer changes nothing.
-  Going on, for example by typing, also ends the wait for a definition or for documentation, but not for uses, for a rename, for reformatting or for the tests of a Rust file. The mouse and suggestions get no line.
+  Going on, for example by typing, also ends the wait for a definition or for documentation, but not for uses, for a rename, for reformatting or for the tests of a Rust file. The list of fixes waits for its tools until it is closed. The mouse and suggestions get no line.
   "Start ty again" is also in the title of the Problems panel, for each tool of the file in front. Shift+Tab goes there from the list, after "Check types…" if that is there.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
@@ -313,12 +324,14 @@ Rules for all of it:
 | Copy what is selected in the terminal | Ctrl+Shift+C | Cmd+C | terminal |
 | Scroll in the terminal by a page, to the oldest and to the newest row | Shift+PageUp, Shift+PageDown, Shift+Home, Shift+End | the same | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
+| Next, previous found line of the panel Search | Ctrl+Alt+Down, Ctrl+Alt+Up, or Ctrl+Alt+PageDown, Ctrl+Alt+PageUp | Cmd+Option+Down, Cmd+Option+Up | search |
 | Where the name at the caret is used | Alt+F7 | Option+F7 | search |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
 | Reformat the whole file, as its project wants it | Ctrl+Alt+L, Ctrl+Alt+Shift+L | Cmd+Option+L | panels |
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
 | What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
+| What the tools can do about the problem at the caret, or about the chosen one in Problems | Alt+Enter | Option+Enter | fixes |
 | Documentation at the caret, and what is wrong there | Ctrl+Q | F1 | documentation |
 | Switch to another branch, or make one | Ctrl+Shift+\` | Ctrl+Shift+\` | branches |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
@@ -379,6 +392,11 @@ Rules for all of it:
   A tab that begins in the last cell of a row, or right after it, is not copied.
   A selection that begins more than 100 rows above the screen can go when the panel gets another width, or when a program erases text after the selection.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
+- In the field of the panel Debug, Enter works out an expression, and Up and Down bring back earlier ones. It can change the program, as the user wants it to. An error is shown as the debugger says it.
+  An expression that does not end holds up the program. After 20 seconds the panel gives up waiting, and Stop ends both. lldb gives up by itself after half a second.
+  Known limits: `pair.0` of Rust works alone, but inside a longer expression lldb wants `pair.__0`. debugpy never answers `sys.exit(4)`, so there the panel also says that it takes longer than 20 seconds.
+- The mouse and Ctrl+Q show the value of a name such as `self.items` while a program is paused. They never ask for a call or an index, a string or a comment, nor for a name in another function than the
+  paused line or in a text that was changed since the start, where it could mean something else. Known limit: a property in Python and a getter in JavaScript are code, and looking at one runs it, as does `__repr__`.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
   the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
   stays where it is.
@@ -400,7 +418,7 @@ Rules for all of it:
   For Rust, the file itself must be saved. Indentation belongs to the test on its right. A module and a test of the same name on different lines have separate signs.
   On the same line, the sign and the chooser label the module.
   The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
-  For a module with a child in another file or an `include!`, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign.
+  For a module with a child in another file or an `include!`, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign. Nor has a file with more than 20,000 declarations, which only a program writes.
   In a doc comment or `#[doc]` above a test, the key runs that test. In other Rust documentation it starts nothing. Run all tests to include documentation tests.
   When rust-analyzer requests features, the command selects that package and enables those features. Otherwise it keeps `--workspace`. Tests with the same names in other packages can run too. Only the chosen target counts,
   but failures elsewhere still affect the exit code. A missing test never makes a run pass.
@@ -566,7 +584,16 @@ Rules for all of it:
 - A document with unsaved text is searched as it is in the window when the search begins, not as it is on disk. When a file of the list or a folder above it changes after that,
   also before its lines are there, or a tab is closed without saving its text, the lines stay as they are, and the head says "Some of these files have changed"
   with a button "Search again". In a narrow window the words of the head are cut short, and the button stays in sight.
-  Known limits: there is no replacing in all files, and no key that goes from the text to the next found line. "Only in" still walks the whole folder.
+- Ctrl+Alt+Down and Ctrl+Alt+Up go to the next and the previous line of the list from wherever the keyboard is, also while the panel is hidden. But a terminal has these keys for its program, except on a Mac.
+  A chosen line to which the user has not gone yet is the first one in either direction. After the last line comes the first one, as with F2 and F3. The text gets the keyboard, and the status bar says "3 of 41"
+  until the next key or click. A screen reader also hears the file and the line. While a search runs, a step past the end stays where it is, and the status bar says "Still searching".
+  A file that cannot be opened says so in a line, and the next step goes on behind it. Uses are stepped through in the same way, and "Go back" leads to where the user was before the steps.
+  GNOME switches workspaces with these keys, and some graphics drivers on Windows turn the screen. So Ctrl+Alt+PageDown and Ctrl+Alt+PageUp do the same, and so do the two buttons in the head of the panel.
+  On a Mac, it is Cmd and not Ctrl, because VoiceOver keeps Ctrl+Option.
+- A step, Enter or a click looks for the line in the text as it is then, and goes to the one with the same words. So it does not matter what was added above it, by whom, or whether that was undone.
+  If several lines have the same words, it counts them from the side to which the user has not been yet, so that each is reached once, also by somebody who deletes or copies them on the way.
+  Known limits: if the line itself was changed, the caret goes to its old number, or to another line with the same words. If the list does not have all lines with these words, such as a list of uses or one that was cut short,
+  a step after a change can lead to one that is not in the list, or twice to the same one. There is no replacing in all files. "Only in" still walks the whole folder.
   A document whose file is gone or ignored is not searched, and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
   A pattern without `/` at its start, such as `link/lib.rs`, finds nothing behind a link to a folder and does not say why. And with `src/*.rs`,
   a folder beside `src` that cannot be read is counted too.

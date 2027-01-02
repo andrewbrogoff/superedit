@@ -2,7 +2,7 @@
 //!
 //! Each language server has a [`Server`](server::Server) with a thread of its own, because it can need two seconds to stop, and
 //! the others must not wait for that. Python has two of them: ty is asked questions, and Ruff reformats. Both look for
-//! problems. What a thread has not taken yet stands in its [`Inbox`]. Putting something there never waits.
+//! problems and offer fixes. What a thread has not taken yet stands in its [`Inbox`]. Putting something there never waits.
 
 mod known_files;
 mod server;

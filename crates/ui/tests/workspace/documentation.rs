@@ -679,7 +679,8 @@ fn a_long_text_leaves_half_of_the_window_free() {
     page.answer(&"line\n".repeat(200));
     let (window, text) = (page.bounds("popup"), page.bounds("documentation"));
     assert_eq!(window.size.height, px(300.0));
-    assert!(text.size.height == px(145.0) && text.bottom() <= window.bottom() && text.top() > window.top());
+    // Half of what the button for fixes leaves.
+    assert!(text.size.height == px(128.0) && text.bottom() < window.bottom() && text.top() > window.top());
 }
 
 /// Nothing that a server writes is more than text, and it changes nothing else.

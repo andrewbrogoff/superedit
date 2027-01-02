@@ -6,12 +6,13 @@ use crate::screen::empty_folder;
 use gpui::{ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
 use protocol::{
-    Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileMatches, FileStatus, Frame,
-    LanguageAsk, Location, Place, Response, Severity, Side, TestNews, TestOutcome, TestResult, TextEdit, Variable,
+    Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileMatches, FileStatus, Fix,
+    FixKind, Frame, LanguageAsk, Location, Place, Response, Severity, Side, TestNews, TestOutcome, TestResult,
+    TextEdit, Variable,
 };
 use text::{Match, Point};
 
-const KEYS: [&str; 41] = [
+const KEYS: [&str; 42] = [
     "ctrl-f",
     "ctrl-r",
     "f3",
@@ -31,6 +32,7 @@ const KEYS: [&str; 41] = [
     "f2",
     "ctrl-f1",
     "ctrl-q",
+    "alt-enter",
     "ctrl-z",
     "ctrl-s",
     "alt-1",
@@ -55,7 +57,7 @@ const KEYS: [&str; 41] = [
     "escape",
 ];
 
-const PLACES: [&str; 44] = [
+const PLACES: [&str; 45] = [
     "button:Close search",
     "button:Replace",
     "button:Replace all",
@@ -100,6 +102,7 @@ const PLACES: [&str; 44] = [
     "button:Cancel",
     "button:Rename",
     "place of a problem",
+    "hint:Work out an expression",
 ];
 
 #[derive(Clone, Debug)]
@@ -169,6 +172,7 @@ fn tell(request: &DebugRequest) -> Response {
         DebugRequest::Stack { .. } => Response::Frames(vec![frame(1, "a.py"), frame(2, "b.py")]),
         DebugRequest::Scopes { .. } => Response::Variables(vec![variable("Locals", 1)]),
         DebugRequest::Variables { .. } => Response::Variables(vec![variable("x", 0), variable("y", 2)]),
+        DebugRequest::Evaluate { .. } | DebugRequest::Value { .. } => Response::Variables(vec![variable("name", 3)]),
         _ => Response::Done,
     }
 }
@@ -222,6 +226,12 @@ fn answer(fake: &Fake, (at, ask): &(Place, LanguageAsk), which: usize) -> Result
         }
         LanguageAsk::Hover => Response::Documentation([&"word ".repeat(300), "a", ""][which].into()),
         LanguageAsk::Format { .. } => Response::Edits([vec![edit("new")], vec![], vec![]][which].clone()),
+        LanguageAsk::Fixes { .. } => {
+            let files =
+                vec![FileEdits { path: at.path.clone(), base: Base::Version(at.version), edits: vec![edit("new")] }];
+            let fix = |title: &str| Fix { title: title.into(), kind: FixKind::Quick, files: files.clone() };
+            Response::Fixes([vec![fix("one"), fix("two")], vec![fix("one")], vec![]][which].clone())
+        }
         LanguageAsk::Rename { .. } => {
             let here = FileEdits { path: at.path.clone(), base: Base::Version(at.version), edits: vec![edit("new")] };
             let there = fake.read("b.py").filter(|_| at.path != path("b.py")).map(|text| {

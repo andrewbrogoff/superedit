@@ -25,7 +25,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    in the middle of the chosen screen. Wayland names no main screen and chooses the place by itself.
    If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
-   backend, and asks once whether the user trusts the folder. Without a folder, `open_last_folder` takes the one that was open last, and
+   backend, and asks once whether the user trusts the folder. Before that, `ask_for_trust` in [`trust`](../crates/ui/src/trust.rs) has another thread look whether they trust all working copies of its repository.
+   `repository_of` in [`working_copy`](../crates/ui/src/working_copy.rs) finds the repository, and only if that names the folder too. After two seconds without an answer, the question comes without the box for the other worktrees. Without a folder, `open_last_folder` takes the one that was open last, and
    asks for one if that is gone. `bring_back` opens the tabs of the last time, the one in front first. Before the first of them is shown,
    each window locks a small file for the folder and writes "opening". It clears its own mark when all the tabs are there in colour.
    A start that finds a mark without a lock leaves the tabs closed, because one of them may have ended the program.
@@ -97,11 +98,11 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Taking trust back
 
 1. `take_folder` in [`folders`](../crates/ui/src/folders.rs) calls `ask_to_stop_trusting` in [`trust`](../crates/ui/src/trust.rs). After a yes, `set_trust` notes the answer in `Unwritten` and gives
-   it to the thread that writes. Until the disk has it, `Unwritten` counts more than the disk. `leave` hands it to the next view. `keeps_no` holds up a window that closes, before the question about unsaved text, so that whoever keeps the window open there has given up no text.
+   it to the thread that writes. For all worktrees, that thread looks for them with `copies_of`, and those with a yes of their own get a "no" in the same change of the file. Until the disk has it, `Unwritten` counts more than the disk. `leave` hands it to the next view. `keeps_no` holds up a window that closes, before the question about unsaved text, so that whoever keeps the window open there has given up no text.
 2. `end_trust` in [`backend`](../crates/ui/src/backend.rs) takes away what the tools have shown, tells the old backend to stop Git and that the trust is gone, and starts another one.
    The old one begins with nothing more that needs trust: `still_trusted` in [`lib.rs`](../crates/backend/src/lib.rs) is asked when waiting work begins. Only answers to saves, files that are created or moved, and a commit or a switch of the branch are still taken from it, also if the new one ends meanwhile (`last_before`). `end_backend` waits for them for at most seven seconds and closes the way to it.
    Then the guard in [`connection`](../crates/app/src/connection.rs) ends it with all it has started. A save that got no answer goes to the new one.
-3. `watch_trust` looks at the disk every two seconds while the folder is trusted, unless `Unwritten` has a newer answer of this window, and calls `end_trust` if another window has said no.
+3. `watch_trust` looks at the disk every two seconds while the folder is trusted, unless `Unwritten` has a newer answer of this window, and calls `end_trust` if another window has said no to the folder, or to the repository if only that is trusted.
 
 ## Home, a window without a folder
 
@@ -443,7 +444,9 @@ After confirmation `CheckJavaScript` looks for the place again, writes `JSCONFIG
    While the server still loads the project, no answer means that it does not know yet.
 4. `show_known` takes the problems anew and puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
    counts if the user has done nothing since, and the mouse is still on the name or in its own window. If there is no documentation, only a key gets a line that says why.
-5. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.
+5. While a program is paused, `ask_about` also calls `look_up` in [`evaluate`](../crates/ui/src/evaluate.rs). `variable_at` reads the names in the tree of the code, such as `self` and `items`, and
+   `DebugRequest::Value` asks for what they hold. `show_value` puts that on top, whichever answer comes first. It belongs to one stop, so `close_old_popup` closes it with the next step.
+6. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.
    `close_old_popup` closes the window after any other key. `scrolled` closes it when something else is scrolled, and drops what is still to come.
 
 ## Completing a name
@@ -509,8 +512,10 @@ A rename that is still open comes first: until then the question waits in `postp
 6. `lines_were_found` drops lines of an older request, and the others wait their turn. For a file without lines, `search_unsaved` searches the text that was taken,
    on another thread, with `Pattern::lines` of [`text`](../crates/text/src/search.rs) and for as many lines as the list still takes, once the rows of the search before are gone. `add_found` counts them against
    the same limits and adds the rows at the end of the list. `files_were_searched` takes the answer: which files were left out, how many folders were not read, and whether there were more lines.
-7. Enter on a row calls `open_found`, which calls `open_file` with the place of the match. `search_saw_edit` and `search_saw_change` note each file and folder that changes
+7. Enter on a row calls `open_found`, which calls `open_file` with the match. `search_saw_edit` and `search_saw_change` note each file and folder that changes
    from the moment when the search took its texts. If such a file has rows, or a file below such a folder, the head offers "Search again".
+8. Ctrl+Alt+Down, Ctrl+Alt+Up and the two buttons in the head call `step_found`, which chooses a row and goes there with `visit_chosen`, like `open_found`. Once the file is there, `go_to_place` has
+   `Match::place_in` of [`text`](../crates/text/src/search.rs) look for the line, and `Twins` tells which of several with the same words it is. `step_arrived` then gives a screen reader the words, and `found_news` is what the status bar shows.
 
 ## Renaming something
 
@@ -525,6 +530,16 @@ A rename that is still open comes first: until then the question waits in `postp
 5. Now all texts change, each as one step for Undo. A file without a tab gets one behind the others. Its text is unsaved, has a journal, and knows the stamp of the file.
 6. A line in the window offers to save all of them. That is the normal save, so a file that another program changed since is a conflict as always.
    It also offers to undo the last rename in all of its files. `undo_rename` leaves out each text that is not the renamed one any more.
+
+## Fixing a problem
+
+1. Alt+Enter calls `show_fixes` in [`fixes`](../crates/ui/src/fixes.rs). From the list of problems, `fix_chosen` in [`problems`](../crates/ui/src/problems.rs) opens the file with `Goal::Problem`, which calls it there.
+   It notes the version of every open text in `before`, as a rename does, and asks each server of the file with `LanguageAsk::Fixes`. The small window is there from now on, but shows nothing yet. It holds the task, so closing it gives up the questions.
+2. In `lsp`, the question waits until the server has reported on the newest text, but at most ten seconds. `for_server` and `problems_at` send back what the server itself has said about the caret.
+3. [`fixes::read`](../crates/lsp/src/fixes.rs) leaves out all that is not only a change of text, sorts the rest and has `file_edits` check each, which a rename uses too. `read_answer` in the session then checks the files.
+   What only one server does is handled by `keep_right_fixes`. In the backend, `pass_on` leaves out a fix for a file that has changed on the disk.
+4. `fixes_came` takes all answers of the first half second together and sorts them. Each later one goes to the end of the list.
+5. Enter calls `make_fix`, which passes the edits to `change_files`. From there on it is step 3 of "Renaming something". Only if nothing but the text in front changes, `make_edits` shows no line about unsaved files.
 
 ## Reformatting a file
 
@@ -894,6 +909,8 @@ The section above tells what the backend does. This is the same program, seen fr
    A pending rename finishes before launch. After a file or folder moves, `Started` keeps both names until the program ends. Stack frames follow the new path.
    Breakpoint requests still use the path the debug adapter knew at launch.
 5. F8 calls `step`. The line is no longer marked, because the program runs, and it goes on with 3. Values that differ from the last stop are marked.
+6. Enter in the field above the variables calls `work_out` in [`evaluate`](../crates/ui/src/evaluate.rs), which sends `DebugRequest::Evaluate` for the chosen function. In `dap`, `work_out_typed` asks the adapter.
+   `show_answer` puts the answer above the groups, as one more `Node`, and asks for all variables again, because the expression may have changed them.
 
 What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/src/printout.rs) collects it, and changes the text on the screen every 60 ms at most.
 [`Printed`](../crates/text/src/printed.rs) leaves out the codes for a terminal, and the oldest lines if it is more than a mebibyte. The rest is an `Editor` that nobody can type in.
@@ -1268,7 +1285,7 @@ This part is in the window's process.
 ## Asking a language server
 
 A language server is a separate program that knows one programming language. The backend runs one for each language in use,
-and two for Python: ty is asked questions, and Ruff finds problems and reformats. [`language_servers`](../crates/protocol/src/servers.rs) lists them.
+and two for Python: ty is asked questions, and Ruff finds problems, offers fixes for them and reformats. [`language_servers`](../crates/protocol/src/servers.rs) lists them.
 As an example, someone renames a function in a Rust file.
 
 1. The interface sends each text it opens or changes as `Sync`. [`Language`](../crates/backend/src/language.rs) sees by the ending of the name

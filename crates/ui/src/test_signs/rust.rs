@@ -16,6 +16,9 @@ use tree_sitter::Node;
 
 const NONE: &str = ": no tests ran. rust-analyzer found no exact test here. Check the module and its enabled features.";
 
+/// All of a file is visited after each letter, so one with more declarations has no signs. Only a program writes such a file.
+const MANY_ITEMS: usize = 20_000;
+
 impl Highlighter {
     /// Visit declarations only. Even in a long function its expressions need never be read.
     pub(super) fn rust_tests(&self, text: &Buffer) -> &[LikelyTest] {
@@ -26,7 +29,12 @@ impl Highlighter {
             let mut found: Vec<LikelyTest> = Vec::new();
             let mut modules: Vec<usize> = Vec::new();
             let mut cursor = tree.walk();
+            let mut visited = 0;
             loop {
+                visited += 1;
+                if visited > MANY_ITEMS {
+                    return Vec::new();
+                }
                 let node = cursor.node();
                 while modules.last().is_some_and(|&index| found[index].place.end <= node.start_byte()) {
                     if modules.pop() == Some(found.len() - 1) {

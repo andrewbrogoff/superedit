@@ -28,7 +28,7 @@ const TYPING: Duration = Duration::from_secs(2);
 
 pub(crate) struct Paused {
     /// Rises whenever the numbers of the debugger become worthless.
-    number: u64,
+    pub number: u64,
     /// How many answers with this number are still to come.
     waiting: usize,
     /// Why it stopped, in a few words.
@@ -40,6 +40,12 @@ pub(crate) struct Paused {
     chosen: usize,
     /// The groups of variables of the chosen function.
     groups: Vec<Node>,
+    /// What the user has had worked out there last. It stands above the groups.
+    answer: Option<Node>,
+    /// Why there is no answer, or none yet.
+    pub said: Option<Result<&'static str, String>>,
+    /// An expression may have changed the variables. These rows of them stay until all of the new ones are there.
+    older_rows: Option<Vec<Row>>,
     /// What the user has opened or closed.
     opened: HashMap<Key, bool>,
     /// The variable that the user has chosen. After a step it is chosen again, as soon as it is there.
@@ -68,6 +74,9 @@ enum Inside {
 
 /// The name of a function, its file, and how many others were called before it.
 type Function = (String, Option<String>, usize);
+
+/// Where [`Paused::answer`] is, in the place of a node. The groups begin at 0.
+const ANSWER: usize = usize::MAX;
 
 /// What the last stop has shown, to find out what has changed since.
 #[derive(Default)]
@@ -99,6 +108,8 @@ pub(crate) struct Row {
     /// Whether it is open, or `None` if there is nothing inside.
     pub is_open: Option<bool>,
     pub is_changed: bool,
+    /// Whether it is what an expression has given, and not a variable.
+    pub is_answer: bool,
 }
 
 impl Paused {
@@ -112,6 +123,9 @@ impl Paused {
             frames: Vec::new(),
             chosen: 0,
             groups: Vec::new(),
+            answer: None,
+            said: None,
+            older_rows: None,
             opened: HashMap::new(),
             wanted: Key::new(),
             before: Before::default(),
@@ -127,7 +141,12 @@ impl Paused {
         self.notes.clear();
         self.frames.clear();
         self.chosen = 0;
+        self.forget_function();
+    }
+
+    fn forget_function(&mut self) {
         self.groups.clear();
+        (self.answer, self.said, self.older_rows) = (None, None, None);
     }
 
     /// Forgets the program. What the user has opened stays open in the next one.
@@ -169,13 +188,14 @@ impl Paused {
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         let before = Some(&self.before).filter(|before| before.function == self.function());
-        self.visit(&mut |_, key, node, is_open| {
+        self.visit(&mut |place, key, node, is_open| {
             let Variable { name, value, .. } = &node.variable;
             let row = |key: Key, name: &str, value: &str| Row {
                 depth: key.len() - 1,
                 name: name.into(),
                 value: value.into(),
                 is_open: None,
+                is_answer: place[0] == ANSWER,
                 is_changed: before.and_then(|before| before.values.get(&key)).is_some_and(|old| old != value),
                 key,
             };
@@ -190,11 +210,16 @@ impl Paused {
                 rows.push(row([&key[..], &[String::new()]].concat(), "", remark));
             }
         });
+        if let Some(older) = &self.older_rows {
+            rows.retain(|row| row.is_answer);
+            rows.extend_from_slice(older);
+        }
         rows
     }
 
     /// Calls `look` with every node that is not inside a closed one, from top to bottom: with its place, its key, and whether it is open.
     fn visit(&self, look: &mut impl FnMut(&[usize], &Key, &Node, bool)) {
+        self.visit_inside(self.answer.as_slice(), &[ANSWER], &[], look);
         self.visit_inside(&self.groups, &[], &[], look);
     }
 
@@ -244,8 +269,11 @@ impl Paused {
     }
 
     fn node(&mut self, place: &[usize]) -> Option<&mut Node> {
+        let (mut nodes, place) = match place {
+            [ANSWER, place @ ..] => (self.answer.as_mut_slice(), place),
+            _ => (&mut self.groups[..], place),
+        };
         let (last, around) = place.split_last()?;
-        let mut nodes = &mut self.groups;
         for index in around {
             let Some(Inside::Known(inside)) = &mut nodes.get_mut(*index)?.inside else { return None };
             nodes = inside;
@@ -388,11 +416,39 @@ impl Workspace {
     fn choose_frame(&mut self, index: usize, cx: &mut Context<Self>) {
         self.paused.next_number();
         self.paused.chosen = index;
-        self.paused.groups.clear();
+        self.paused.forget_function();
         self.mark_paused_lines(cx);
+        self.ask_for_groups(cx);
+    }
+
+    fn ask_for_groups(&mut self, cx: &mut Context<Self>) {
+        let Some(frame) = self.paused_frame() else { return };
         let asked = DebugAsk::Inside { number: self.paused.number, place: Vec::new() };
-        let frame = self.paused.frames[index].id;
         self.ask_about_stop(Request::Debug(DebugRequest::Scopes { frame }), asked, cx);
+    }
+
+    /// The debugger's number for the chosen function, while the program is paused.
+    pub(crate) fn paused_frame(&self) -> Option<i64> {
+        self.paused.frames.get(self.paused.chosen).map(|frame| frame.id)
+    }
+
+    /// Shows what an expression has given. It may have changed any variable, so all of them are asked for again.
+    pub(crate) fn show_answer(&mut self, result: Result<Option<Variable>, String>, cx: &mut Context<Self>) {
+        let (answer, refusal) = result.map_or_else(|reason| (None, Some(Err(reason))), |answer| (answer, None));
+        if let Some(Variable { name, .. }) = &answer {
+            self.paused.wanted = vec![format!("{name} 1")];
+        }
+        let variables = self.paused.rows().into_iter().filter(|row| !row.is_answer);
+        self.paused.older_rows = Some(variables.collect());
+        self.paused.groups.clear();
+        self.paused.answer = answer.map(|variable| Node { variable, inside: None });
+        self.paused.said = refusal;
+        self.paused.show();
+        let row = self.paused.shown.chosen_row;
+        self.debug_panel.variables.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        self.paused.next_number();
+        self.ask_for_groups(cx);
+        self.ask_for_opened(cx);
     }
 
     /// Takes in the groups of a function, or what is inside a variable.
@@ -445,6 +501,9 @@ impl Workspace {
     /// Puts what is known on the screen. This must follow everything that changes it. Right after a step, it waits until all is there.
     pub(crate) fn show_stop(&mut self, cx: &mut Context<Self>) {
         let is_complete = self.debugger.is_paused() && self.paused.waiting == 0;
+        if is_complete {
+            self.paused.older_rows = None;
+        }
         if is_complete || !self.paused.shown.is_old {
             let before = self.paused.shown.chosen_frame;
             self.paused.show();
@@ -509,7 +568,9 @@ impl Workspace {
         let shown = &self.paused.shown;
         if let Some(Row { key, is_open: Some(is_open), .. }) = shown.rows.get(index).filter(|_| !shown.is_old) {
             self.paused.opened.insert(key.clone(), !is_open);
-            self.ask_for_opened(cx);
+            if self.paused.older_rows.is_none() {
+                self.ask_for_opened(cx); // Otherwise that happens when the new variable has taken the place of this one.
+            }
             self.show_stop(cx);
         }
     }

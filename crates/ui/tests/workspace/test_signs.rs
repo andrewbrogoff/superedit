@@ -780,6 +780,16 @@ fn rust_modules_without_tests_have_no_sign_even_at_the_end_of_the_file() {
     assert_eq!(signs(&mut screen), ["parse"]);
 }
 
+/// Looking through all of it would hold up each letter.
+#[test]
+fn a_rust_file_with_very_many_declarations_has_no_signs() {
+    for (others, is_marked) in [(19_997, true), (19_998, false)] {
+        let (_, mut screen) =
+            open("lib.rs", &format!("#[test] fn parse() {{}}\n{}", "const A: u8 = 0;\n".repeat(others)));
+        assert_eq!(!signs(&mut screen).is_empty(), is_marked, "{others}");
+    }
+}
+
 #[test]
 fn rust_test_names_are_not_cut_at_the_highlighting_limit() {
     for name in ["a".repeat(1001), format!("{}é", "a".repeat(999)), "b".repeat(protocol::LONGEST_CARGO_NAME)] {

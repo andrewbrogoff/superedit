@@ -278,6 +278,7 @@ fn another_box_stays() {
 fn what_is_missing_is_named() {
     let (fake, mut screen) = open(Linux);
     assert_eq!(why_not(&mut screen, "Go back"), "There is no place to go back to.");
+    assert_eq!(why_not(&mut screen, "Next found line"), "There is no found line to go to.");
     screen.press_exactly("ctrl-g");
     screen.type_text("3").press_exactly("enter");
     run(&mut screen, "Go back");
@@ -310,6 +311,8 @@ fn what_is_missing_is_named() {
         assert_ne!(why_not(&mut screen, name), "", "{name}");
     }
     assert_eq!(why_not(&mut screen, "Copy path"), "Nothing is chosen in Files.");
+    screen.press_exactly("alt-6");
+    assert_ne!(why_not(&mut screen, "Fix the problem…"), "");
     screen.press_exactly("alt-0");
     for name in ["Commit", "Stage or unstage"] {
         assert_ne!(why_not(&mut screen, name), "", "{name}");

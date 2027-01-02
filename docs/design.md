@@ -18,7 +18,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, TypeScript, Rust, C, C++, Zig |
 
 Out: findings (phase 3, so that crate is not created), terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML,
-settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
+settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
@@ -106,6 +106,8 @@ where a new snapshot replaces the last unsent one of the same document, unless a
 Until trusted, the backend refuses every language, Git, debug and history request, and records no local history.
 The user can take the trust back. Then the window starts another backend, and the old one ends with everything it has started, except for a program with a session of its own (`setsid`). So nothing that was asked under trust can still
 open or start anything, whatever it hangs in. Windows and agents look at the answer on disk every two seconds, and a file that cannot be read ends nothing.
+One yes can be for all working copies of a repository. It is in the same file, under the real path of its Git folder with a slash at the end, which no open folder has. The answer for a single folder counts first. What a folder says about itself counts for nothing,
+because anyone can write a `.git` file that names a trusted repository. Either that Git folder is the `.git` in the folder, or its `worktrees/*/gitdir` names the folder. Git does not run for this, and a path on another computer is not followed.
 
 ## 4. Crates and API
 
@@ -213,7 +215,7 @@ pub enum Request {
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Uses, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
+pub enum LanguageAsk { Complete, Definition, Uses, Hover, Rename { name: String }, Format { tab: u32, spaces: bool }, Fixes { server: String } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -232,6 +234,7 @@ pub enum Side { Unstaged, Staged }
 pub enum DebugRequest {
     Launch(Launch), Run { program: String, args: Vec<String> }, Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
+    Evaluate { frame: i64, expression: String }, Value { frame: i64, names: Vec<String> }, // Value is for the mouse: nothing but names gets to the debugger
 }
 pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, Keep { path: String, stamp: Stamp }, PutBack { at: String, path: String }, LeaveOut { path: String, leave: bool }, Clear { leaving_out: Option<String> }, Kept } // Keep records now, and is Done if the last version then has this stamp. PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
@@ -247,6 +250,7 @@ pub enum Response {
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Uses { files: Vec<FileMatches>, left_out: Vec<(String, u32)>, more: bool, warning: Option<String> }, // with whole paths, and the definition too
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
+    Fixes(Vec<Fix>),                                             // the best first. Each has a title, a kind and the FileEdits of a rename
     Status { branch: String, follows: Option<Followed>, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
     Remote { outcome: Outcome, said: String },                   // to Fetch, FastForward and Push
     Cloned { folder: String, elsewhere: Option<Failure>, remarks: String }, // elsewhere: why the whole clone is still in a folder with another name
@@ -392,9 +396,18 @@ impl Repo {
 - **ZLS names no text**, so its report counts for the newest one. After quick typing this can be wrong for a few milliseconds, until the next report.
   Its reports cannot be counted instead: it sends one for each text, but one more when it has built a project whose `build.zig` has a `check` step.
 - **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
-  The last one reformats, because ty cannot.
+  The last one reformats, because ty cannot. Each is asked for fixes.
   Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool. ty alone is not enough:
   it can be missing, and reports nothing for a file that its configuration leaves out.
+- **A fix is a rename that the server thought of.** It takes the same checks and the same way into the texts. We do not claim `resolveSupport`, so all six servers send the edits with the list,
+  and nobody can choose a fix that turns out to be impossible. Ruff and rust-analyzer would otherwise want a second question, `codeAction/resolve`. Commands are never run.
+  | Server | What it needs or does |
+  | --- | --- |
+  | ty, clangd | Their own problems at the caret, sent back to them |
+  | TypeScript | The same. It also sends "Add all missing imports" as a fix, which we leave out: it names no problem that it solves |
+  | Ruff | The same, with its `data`: it takes the edits from there. So it is asked only after its report on the newest text. After ten seconds without one it is asked all the same, with no problems at all |
+  | rust-analyzer | It sends the fixes of rustc without a version, and they are about the saved text. They count only while that is on the screen, and only if the file is older than the last start of rustc, which it reports as progress: what rustc found before a save can come after it. They do not count if the report names an older version than the newest. If a fix would make a file, as for `mod new;`, it refuses to answer at all |
+  | ZLS | It names the fixes for the whole file and does not say which is for which. `fixes` in `lsp` finds those for the caret by their place and name |
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
 - **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.
@@ -538,6 +551,9 @@ impl Repo {
 - **The adapter follows the program:** `.py` uses debugpy, JavaScript and TypeScript that Node can run use js-debug, `.jsx` and `.tsx` are refused, anything else uses lldb-dap.
 - **An error that the program does not handle pauses it.** debugpy and js-debug have a filter for that. For Rust, lldb stops at the first instruction of the function `rust_panic`,
   which every panic goes through, so one that the program catches pauses it too. `sys.exit(3)` is such an error for debugpy, and is let go on.
+- **What is typed is evaluated as `watch`, and a name as `hover`.** With `repl`, or without a context, lldb-dap takes its own commands, such as `platform shell`, and debugpy answers with a traceback of its own code.
+  But `hover` protects nobody: js-debug runs even calls and assignments with it. So `Value` carries a list of names, and `dap` refuses anything else. Properties and getters still run, because no adapter says which name is one.
+- **lldb takes `.` or `->` only where it fits.** So `dap` tries both for each name on the way, also in Rust and Zig. Inside a longer expression it reads `pair.0` as `pair` and the number `.0`, and would answer with a wrong value. So that is refused there, and `pair.__0` works.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
 

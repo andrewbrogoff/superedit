@@ -20,7 +20,7 @@ const QUESTION: &str = "question:Stop trusting this folder?";
 const OFF: &str = "button:Trust…";
 
 /// What the backends were told about a folder, in order. The first is from before the user has answered.
-fn told(fake: &Fake, folder: &str) -> Vec<bool> {
+pub fn told(fake: &Fake, folder: &str) -> Vec<bool> {
     fake.take_messages();
     let trust = |message: &ToBackend| match message {
         ToBackend::Request { body: Request::OpenFolder { path, trusted, .. }, .. } if path == folder => Some(*trusted),
@@ -500,7 +500,7 @@ fn a_no_goes_along_to_another_folder_and_back_while_the_disk_is_stuck() {
         wait_at_once(&mut screen, &row(folder));
         screen.type_text(name(folder)).press("enter");
         screen.workspace = root(&mut screen);
-        assert!(screen.wait(6000).sees(&format!("folder:{}", name(folder))));
+        screen.wait_until_sees(&format!("folder:{}", name(folder)), true);
         if screen.sees(TRUST) {
             assert_eq!(folder, &second);
             screen.press("escape");
@@ -665,7 +665,7 @@ fn a_window_that_closes_keeps_the_no_of_every_folder() {
     take_back(&mut screen);
     choose(&mut screen, "enter", &second);
     screen.workspace = root(&mut screen);
-    assert!(screen.wait(6000).sees("folder:second"));
+    screen.wait_until_sees("folder:second", true);
     take_back(&mut screen);
     assert!(!screen.cx.simulate_close());
     wait_for(&mut screen, |screen| screen.sees(LOST));

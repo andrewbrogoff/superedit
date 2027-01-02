@@ -10,7 +10,7 @@ use crate::text_size::size_news;
 use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
 use crate::wrap::{self, Chosen};
-use gpui::{App, Context, Div, Stateful, div, prelude::*, px, rgb};
+use gpui::{App, Context, Div, Role, Stateful, div, prelude::*, px, rgb};
 use std::path::Path;
 use text::Point;
 
@@ -33,7 +33,7 @@ impl Workspace {
         // If there is little room, the start of the path is cut, because the name of the file is at its end.
         let path = part("path", editor.map_or(String::new(), |editor| self.path_to_show(editor))).flex_1().min_w_0();
         let starting = self.tools.starting().map(|names| news("work", format!("Loading {names}…")));
-        let renaming = self.renaming.as_ref().map(|name| news("work", format!("Renaming {name}…")));
+        let renaming = self.renaming.as_ref().map(|name| news("work", format!("{name}…")));
         let trashing = self.slow_trash(cx).map(|name| news("work", format!("Moving {name} to the trash…")));
         // While its panel is shown, that says it.
         let history = self.history.changing.clone().filter(|_| !self.history.is_shown).map(|text| news("work", text));
@@ -49,6 +49,10 @@ impl Workspace {
             .children([&self.git.work, &self.git.remote].into_iter().flatten().map(|work| news("work", work.news(cx))))
             .children(self.commit.made.clone().map(|text| news("work", text)))
             .children(refused)
+            .children(self.found_news().map(|(text, label)| {
+                let line = news("found", text).id("found line");
+                line.when_some(label, |line, label| line.role(Role::Status).aria_label(label))
+            }))
             .children(size_news(cx).map(|size| part("size", size)))
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))

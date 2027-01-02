@@ -411,7 +411,7 @@ fn at(screen: &mut Screen, line: u32, column: u32) -> gpui::Point<Pixels> {
     area.origin + point(px(7.8) * (column as f32 + 4.5), px(22.0) * (line as f32 + 0.5))
 }
 
-fn rest_on(screen: &mut Screen, line: u32, column: u32) {
+pub fn rest_on(screen: &mut Screen, line: u32, column: u32) {
     let place = at(screen, line, column);
     screen.cx.simulate_mouse_move(place, None, Modifiers::none());
     screen.wait(600);

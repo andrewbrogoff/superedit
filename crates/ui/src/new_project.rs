@@ -27,8 +27,8 @@ use crate::workspace::Workspace;
 use crate::{Link, environments, real_folder, running::OpenFile, state_file, title_bar, trust};
 use futures::StreamExt;
 use gpui::{
-    AsyncWindowContext, Context, Div, Entity, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Task, Toggled,
-    WeakEntity, Window, div, prelude::*, px, rgb, rgba, transparent_black,
+    App, AsyncWindowContext, Context, Div, Entity, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Task,
+    Toggled, WeakEntity, Window, div, prelude::*, px, rgb, rgba, transparent_black,
 };
 use protocol::{
     Event, NewEnvironment, Outbox, ProjectKind, Request, Response, ToBackend, ToUi, clone_address, project_name,
@@ -689,12 +689,12 @@ fn toggled(is_on: bool) -> Toggled {
 }
 
 /// A box that can have a tick, and what that means.
-fn tick(label: &'static str, is_on: bool, cx: &mut Context<Workspace>) -> Stateful<Div> {
+pub(crate) fn tick(label: &'static str, is_on: bool, cx: &App) -> Stateful<Div> {
     let theme = theme(cx);
-    let sign = div().size(px(16.0)).border_1().border_color(rgb(theme.faint_text)).rounded_sm();
+    let sign = div().flex_none().size(px(16.0)).border_1().border_color(rgb(theme.faint_text)).rounded_sm();
     let sign = sign.when(is_on, |sign| sign.child(icon(CHECK, px(14.0), theme.text)));
     let tick = button(SharedString::from(label), "", cx).debug_selector(|| format!("tick:{label}:{is_on}"));
     let tick = tick.role(Role::CheckBox).aria_label(label).aria_toggled(toggled(is_on));
     let tick = tick.px_1().bg(transparent_black()).border_color(transparent_black());
-    tick.flex().items_center().gap_2().child(sign).child(label)
+    tick.flex().items_center().gap_2().child(sign).child(div().min_w_0().child(label))
 }
