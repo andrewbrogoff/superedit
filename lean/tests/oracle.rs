@@ -7,11 +7,12 @@
 //!
 //! Every edit here is an undo step of its own ([`Group::New`]), because the Lean definitions do not join steps.
 
-use git::patch::{Patch, RawHunk, Span, select_hunks};
+use git::patch::{Patch, RawHunk, Span, select_lines};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use text::{Buffer, Edit, Group, Selection};
@@ -22,7 +23,8 @@ fn rust_gives_the_same_answers_as_the_proved_definitions() {
     let oracle = Oracle::start();
     oracle.compare(any_session(), edit_undo_and_recover);
     oracle.compare(vec((0..=30usize, 0..=30usize), 1..8), tidy_selections);
-    oracle.compare((vec(any_part(), 0..6), vec(any::<bool>(), 24), any_lines()), stage);
+    oracle
+        .compare((vec(any_part(), 0..6), [(); 2].map(|()| vec(any::<bool>(), 60)), any::<bool>(), any_lines()), stage);
     oracle.stop();
 }
 
@@ -182,7 +184,10 @@ fn any_part() -> impl Strategy<Value = Part> {
     )
 }
 
-fn stage((parts, choices, unchanged_end): (Vec<Part>, Vec<bool>, Lines)) -> (String, String) {
+/// Which old and which new lines are chosen.
+type Choices = [Vec<bool>; 2];
+
+fn stage((parts, choices, added_first, unchanged_end): (Vec<Part>, Choices, bool, Lines)) -> (String, String) {
     let (mut old_file, mut new_length) = (Lines::new(), 0);
     let (mut diff, mut lean_hunks) = (String::new(), String::new());
     for (unchanged_above, lines) in &parts {
@@ -200,32 +205,31 @@ fn stage((parts, choices, unchanged_end): (Vec<Part>, Vec<bool>, Lines)) -> (Str
     old_file.extend(&unchanged_end);
 
     let hunks = Patch::parse(diff.as_bytes()).unwrap().hunks;
-    let pieces: Vec<_> = hunks.iter().flat_map(RawHunk::cut).collect();
-    let chosen: Vec<usize> = (0..pieces.len()).filter(|position| choices[*position]).collect();
-    let selected = select_hunks(&pieces, &chosen);
-    let mut expected: Vec<RawHunk> = chosen.iter().map(|position| pieces[*position].clone()).collect();
-    for (expected, selected) in expected.iter_mut().zip(&selected) {
-        expected.new.start = selected.new.start; // Lean checks this number.
-    }
-    assert_eq!(selected, expected, "more than the start of a hunk changed");
+    let numbers_of = |of: &[bool]| (0..).zip(of).filter(|(_, is_chosen)| **is_chosen).map(|(line, _)| line).collect();
+    let (removed, added): (BTreeSet<u32>, BTreeSet<u32>) = (numbers_of(&choices[0]), numbers_of(&choices[1]));
+    let selected = select_lines(&hunks, &removed, &added, added_first);
+    let selected = Patch::parse(&selected).unwrap().hunks;
 
     let mut staged_file = Lines::new();
     let mut next = 0;
-    for (position, piece) in pieces.iter().enumerate() {
-        let start = piece.old.lines_above() as usize;
+    for hunk in &selected {
+        let lines_without = |sign| hunk.lines.iter().filter(move |line| line[0] != sign).map(|line| line[1] - b'0');
+        let start = hunk.old.lines_above() as usize;
         staged_file.extend(&old_file[next..start]);
-        next = start + piece.old.count as usize;
-        let left_out = if choices[position] { b'-' } else { b'+' };
-        staged_file.extend(piece.lines.iter().filter(|line| line[0] != left_out).map(|line| line[1] - b'0'));
+        next = start + hunk.old.count as usize;
+        assert!(lines_without(b'+').eq(old_file[start..next].iter().copied()), "a hunk does not fit");
+        assert_eq!(lines_without(b'-').count(), hunk.new.count as usize);
+        staged_file.extend(lines_without(b'-'));
     }
     staged_file.extend(&old_file[next..]);
 
     let cut =
-        |piece: &RawHunk| numbers([piece.old.lines_above(), piece.new.lines_above(), piece.old.count, piece.new.count]);
-    let cuts: Vec<_> = pieces.iter().map(cut).collect();
+        |piece: RawHunk| numbers([piece.old.lines_above(), piece.new.lines_above(), piece.old.count, piece.new.count]);
+    let cuts: Vec<_> = hunks.iter().flat_map(RawHunk::cut).map(cut).collect();
     let starts = selected.iter().map(|hunk| hunk.new.lines_above());
     let answer = format!("{} | {} | {}", cuts.join(","), numbers(starts), numbers(staged_file));
-    (format!("stage | {} | {}{lean_hunks}", numbers(old_file), numbers(chosen)), answer)
+    let chosen = format!("{}, {}, {}", u8::from(added_first), numbers(removed), numbers(added));
+    (format!("stage | {} | {chosen}{lean_hunks}", numbers(old_file)), answer)
 }
 
 /// Git's way to write `count` lines after the first `before` lines. It counts from 1, but names the line above if `count` is 0.

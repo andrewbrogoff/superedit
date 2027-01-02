@@ -1,13 +1,13 @@
-//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, committing,
+//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single lines, committing,
 //! switching to another branch, and fetching, pulling and pushing.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
-//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit or, with [`init`],
-//! a repository. Both can be stopped. `branches.rs` lists the branches and switches to one. Only `remote.rs`, `push.rs` and
-//! `clone.rs` use the network.
+//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen lines. `commit.rs` makes a commit or, with [`init`],
+//! a repository. Both can be stopped. `branches.rs` lists the branches and switches to one. `undo.rs` finds what Git has of a file, for
+//! taking its changes back. Only `remote.rs`, `push.rs` and `clone.rs` use the network.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
@@ -20,14 +20,16 @@ pub mod patch;
 mod push;
 mod records;
 mod remote;
+mod undo;
 
 pub use clone::{clone, progress};
 pub use commit::{End, init, run};
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
 pub use remote::{ssh_that_never_asks, without_logins};
+pub use undo::ToUndo;
 
-use patch::{Patch, RawHunk, Span, select_hunks};
+use patch::{Patch, RawHunk, Span, select_lines, without_ending};
 use protocol::{
     Apart, ChangeKind, Event, Failure, FileStatus, Followed, GitRequest, Hunk, HunkLine, LineChange, LineKind,
     MOST_SHOWN_LINES, RealPlace, Response, Side, Stamp,
@@ -116,6 +118,11 @@ impl Repo {
         Ok(Some(Self { root }))
     }
 
+    /// The top folder, as in the paths that the interface knows.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The folder where Git keeps what belongs to this work tree, such as `HEAD` and `index`. For a submodule or a linked work tree
     /// that is somewhere else than its files.
     pub fn git_folder(&self) -> Result<PathBuf, Failure> {
@@ -126,7 +133,8 @@ impl Repo {
     pub fn source_copy(&self, path: &Path) -> Result<Option<[PathBuf; 2]>, Failure> {
         let relative = path.strip_prefix(&self.root).map_err(|_| Failure::Stale)?;
         let mut command = git(&self.root);
-        command.args(["check-ignore", "-q", "--"]).arg(relative);
+        // A name can begin like one of Git's patterns, with a colon.
+        command.args(["check-ignore", "-q", "--"]).arg(Path::new(".").join(relative));
         match command.output().map_err(not_started)?.status.code() {
             Some(1) => Ok(Some([self.root.clone(), self.git_folder()?])),
             Some(0) => Ok(None),
@@ -166,7 +174,8 @@ impl Repo {
                 })
             }
             GitRequest::ChangedLines { path } => self.changed_lines(&path),
-            GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
+            GitRequest::LastCommit { path } => self.last_commit(&path),
+            GitRequest::ApplyLines { path, side, diff, old, new } => self.apply_lines(&path, side, diff, [&old, &new]),
             GitRequest::ApplyFile { path, side, diff } => {
                 if Stamp::of(&self.shown_diff(&path, side)?) != diff {
                     return Err(Failure::Stale);
@@ -289,9 +298,7 @@ impl Repo {
 
     fn changed_lines(&self, path: &str) -> Result<Response, Failure> {
         let nothing = Ok(Response::ChangedLines { stamp: None, changes: Vec::new() });
-        // With a link, the user sees the text of the file that it leads to, but Git compares where it leads. And reading a pipe
-        // could wait for ever. A file that has grown too large for the editor, such as a log, could take all memory.
-        if !fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BYTES as u64) {
+        if !is_small_file(path) {
             return nothing;
         }
         // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.
@@ -337,30 +344,80 @@ impl Repo {
         }
     }
 
-    fn apply_hunks(&self, path: &str, side: Side, seen: Stamp, chosen: &[usize]) -> Result<Response, Failure> {
+    fn apply_lines(
+        &self,
+        path: &str,
+        side: Side,
+        seen: Stamp,
+        [old, new]: [&BTreeSet<u32>; 2],
+    ) -> Result<Response, Failure> {
         let diff = self.shown_diff(path, side)?;
         if Stamp::of(&diff) != seen {
             return Err(Failure::Stale);
         }
-        let mut patch = changes(&diff);
-        patch.hunks = select_hunks(&patch.hunks, chosen);
-        // Without hunks, Git would still act on the header, and stage a new file as an empty one.
-        if patch.hunks.is_empty() {
-            return Ok(Response::Done);
+        let mut patch = Patch::parse(&diff).unwrap_or_default();
+        let is_all = |lines: u32, chosen: &BTreeSet<u32>| (0..lines).all(|line| chosen.contains(&line));
+        let diff_of_new;
+        // Git did not make this diff. It has one hunk with the whole file.
+        if let (true, [hunk]) = (patch.header.is_empty(), &patch.hunks[..]) {
+            if is_all(hunk.new.count, new) {
+                return self.move_file(path, side);
+            }
+            diff_of_new = self.diff_of_new(path, hunk)?;
+            patch = Patch::parse(&diff_of_new).unwrap_or_default();
+            // On some disks every file seems to be a program. Then the user's settings tell Git not to believe it.
+            if self.git(&["config", "--type=bool", "--default=true", "core.fileMode"], b"")? == b"false\n" {
+                let programs = patch.header.iter_mut().filter(|line| **line == b"new file mode 100755\n");
+                programs.for_each(|line| *line = b"new file mode 100644\n");
+            }
         }
-        // Git did not make this diff. Its only change is the whole file.
-        if patch.header.is_empty() {
-            return self.move_file(path, side);
+        // To unstage, the diff leads back, and the user sees it turned around.
+        let (removed, added) = if side == Side::Staged { (new, old) } else { (old, new) };
+        let lines = select_lines(&patch.hunks, removed, added, side == Side::Staged);
+        // Without hunks, Git would still act on the header, and stage a new file as an empty one.
+        if lines.is_empty() {
+            return Ok(Response::Done);
         }
         // The user chose lines. A changed file mode was not on the screen.
         patch.header.retain(|line| !line.starts_with(b"old mode ") && !line.starts_with(b"new mode "));
-        // `-1,0` means below line 1, but Git takes any hunk with a 1 there for the top of the file, and refuses it. It uses this number
-        // for nothing else: the new start says where the lines go.
-        for hunk in patch.hunks.iter_mut().filter(|hunk| hunk.old == Span { start: 1, count: 0 }) {
-            hunk.old.start = 2;
+        // A file that keeps some of its lines is not deleted. Its name is in the first line of the header too.
+        let is_deleted = patch.header.iter().any(|line| line.starts_with(b"deleted file mode "));
+        if is_deleted && !is_all(patch.hunks[0].old.count, removed) {
+            patch.header.retain(|line| [&b"diff "[..], b"index "].iter().any(|start| line.starts_with(start)));
         }
-        self.git(&["apply", "--cached", "--whitespace=nowarn"], &patch.to_bytes())?;
+        self.git(&["apply", "--cached", "--whitespace=nowarn"], &[patch.header.concat(), lines].concat())?;
         Ok(Response::Done)
+    }
+
+    /// Git's own diff for a file that it does not follow yet, with the name, the rights and the lines as Git would keep them. `seen`
+    /// is what the user chose from.
+    fn diff_of_new(&self, path: &str, seen: &RawHunk<'_>) -> Result<Vec<u8>, Failure> {
+        if self.source_copy(Path::new(path))?.is_none() {
+            return Err(failed("Git ignores it"));
+        }
+        let inside = self.inside(path).to_string().replace(MAIN_SEPARATOR, "/");
+        // `apply` takes the first folder off each name. A file with the name `-` would be the standard input, so that one gets a dot
+        // itself. The others do not, because the user's filters get the name too.
+        let (prefixes, inside) = match &*inside {
+            "-" => (["--src-prefix=", "--dst-prefix="], "./-"),
+            inside => (["--src-prefix=a/", "--dst-prefix=b/"], inside),
+        };
+        let mut command = git(&self.root);
+        command.args(DIFF).args(prefixes).args(["--no-index", "--", "/dev/null", inside]);
+        let said = command.output().map_err(not_started)?;
+        // Here 1 means that there are differences.
+        if said.status.code() != Some(1) {
+            return Err(failed(String::from_utf8_lossy(&said.stderr).trim()));
+        }
+        let patch = Patch::parse(&said.stdout).unwrap_or_default();
+        // A filter can change them, and a setting can hide them.
+        let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+        if !lines.map(|line| without_ending(line)).eq(seen.lines.iter().map(|line| without_ending(line))) {
+            return Err(failed(
+                "Git does not show its lines as they are here, so they cannot be staged one by one. Stage the whole file",
+            ));
+        }
+        Ok(said.stdout)
     }
 
     /// Moves whole files to the other side. Returns those that are still where they were, each with the reason. Agents write meanwhile,
@@ -631,6 +688,12 @@ fn take_out(paths: &mut Vec<String>, reason: impl Fn(&str) -> Option<String>) ->
     left
 }
 
+/// Whether the text of a file can be compared. With a link, the user sees the text of the file that it leads to, but Git compares where
+/// it leads. And reading a pipe could wait for ever. A file that has grown too large for the editor, such as a log, could take all memory.
+fn is_small_file(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BYTES as u64)
+}
+
 /// The diff of a file that Git does not follow yet: all lines are new. Not a diff if there is nothing to read in it. Of a link, Git
 /// keeps where it leads.
 fn all_new(path: &str) -> Vec<u8> {
@@ -660,7 +723,8 @@ fn all_new(path: &str) -> Vec<u8> {
 /// Takes a diff apart into the changes that the user can stage, each a hunk of its own.
 fn changes(diff: &[u8]) -> Patch<'_> {
     let mut patch = Patch::parse(diff).unwrap_or_default();
-    let lines: usize = patch.hunks.iter().map(|hunk| hunk.lines.len()).sum();
+    // Git's remark that a line ending is missing is no line.
+    let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines).filter(|line| line[0] != b'\\').count();
     // Nobody sees the changes of a larger diff, and more hunks could make the message with them too large to send.
     if lines <= MOST_SHOWN_LINES {
         patch.hunks = patch.hunks.iter().flat_map(RawHunk::cut).collect();

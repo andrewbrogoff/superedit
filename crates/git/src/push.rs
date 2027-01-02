@@ -80,7 +80,7 @@ impl Repo {
     /// | a branch somewhere else than R | not `upstream`  | its own name on R    | no: this was set up          |
     ///
     /// Nowhere if R is this repository, or if the user has told Git something else: `push.default=nothing`, `upstream` in the last row,
-    /// several branches to follow on R, `remote.R.push` or `remote.R.mirror`.
+    /// several branches to follow on R, `remote.R.push`, `remote.R.mirror` or several addresses of R.
     fn target(&self, branch: &str, settings: &Settings) -> Result<Target, Failure> {
         let followed = settings.followed(branch);
         let set_up = settings.get(&format!("branch.{branch}.pushremote")).or(settings.get("remote.pushdefault"));
@@ -100,12 +100,16 @@ impl Repo {
         let is_mirror = settings.get(&mirror).is_some()
             && self.git(&["config", "--type=bool", "--get", &mirror], b"")? == b"true\n";
         let (merge, push) = (format!("branch.{branch}.merge"), format!("remote.{remote}.push"));
+        let [push_address, address] = ["pushurl", "url"].map(|name| format!("remote.{remote}.{name}"));
+        let address = if settings.get(&push_address).is_some() { push_address } else { address };
         let says_otherwise = [
             (default == Some("nothing"), "push.default=nothing".into()),
             (wants_upstream && is_elsewhere, "push.default=upstream, and another remote to push to".into()),
             (!is_elsewhere && settings.all(&merge).count() > 1, format!("more than one {merge}")),
             (settings.get(&push).is_some(), push),
             (is_mirror, mirror),
+            // Git would push to each of them, and the question names one place.
+            (settings.all(&address).count() > 1, format!("more than one {address}")),
         ];
         if let Some((_, setting)) = says_otherwise.iter().find(|(is_set, _)| *is_set) {
             let setting = without_logins(setting);

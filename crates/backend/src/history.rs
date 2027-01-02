@@ -9,10 +9,9 @@
 //! Git is killed with everything else that the backend has started.
 
 use crate::turns::Turn;
-use crate::{files, names, save};
+use crate::{files, names};
 use ::git::History;
-use protocol::{Event, Failure, HistoryRequest, Response, Stamp, ToUi, ToolState};
-use std::io::{self, ErrorKind};
+use protocol::{Event, Failure, HistoryRequest, RealPlace, Response, Stamp, ToUi, ToolState};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Weak};
@@ -149,14 +148,36 @@ impl Recorder {
 
     fn try_to_record(&mut self) -> Result<(), Failure> {
         let changes = self.changes.take().unwrap_or_default();
-        self.history()?.record_changes(&changes)?;
+        let handle = self.handle.clone();
+        self.history()?.record_changes(&changes, &|| handle.strong_count() > 0)?;
         self.changes = Some(Vec::new());
         Ok(())
     }
 
     fn answer(&mut self, request: HistoryRequest) -> Result<Response, Failure> {
+        if let HistoryRequest::Keep { path, .. } = &request {
+            self.changes = self.changes.take().and_then(|pending| history_paths(pending, [path.into()].into_iter()));
+            self.record();
+        }
         let history = self.history()?;
         match request {
+            HistoryRequest::Keep { path, stamp } => {
+                // Without a list, such as of a file above the open folder, the reason comes below.
+                let last = history.versions(&path, None).unwrap_or_default().into_iter().next();
+                let last = last.map(|version| history.read(&version.at, &path)).transpose()?;
+                let place = RealPlace::of(Path::new(&path)).map_err(|error| files::failed(&path, error))?;
+                let Some(last) = last.filter(|last| Stamp::of_file(&place, last) == stamp) else {
+                    if files::read_with_stamp(Path::new(&path)).is_ok_and(|(_, now)| now != stamp) {
+                        return Err(Failure::Stale);
+                    }
+                    let reason = history.why_not(&path);
+                    return Err(Failure::Unsupported(
+                        reason.unwrap_or("The local history could not record it.".into()),
+                    ));
+                };
+                // The list would name it, but the window could not show it.
+                files::to_unicode(last).map(|_| Response::Done)
+            }
             HistoryRequest::Versions { path, text } => {
                 let versions = history.versions(&path, text.as_deref());
                 // Without a list, the user reads why there is none, and not what Git says about a file that it cannot list.
@@ -181,17 +202,10 @@ impl Recorder {
             }
             HistoryRequest::PutBack { at, path } => {
                 let (file, content, may_run) = history.gone(&at, &path)?;
-                let refused = |error: io::Error| match error.kind() {
-                    // Windows says of a file where a folder was that nothing is found there.
-                    ErrorKind::AlreadyExists | ErrorKind::NotADirectory | ErrorKind::NotFound => {
-                        Failure::Unsupported("something has its name or the name of its folder by now".into())
-                    }
-                    _ => Failure::Failed(save::reason(&error, &file)),
-                };
                 let rights = if may_run { names::Rights::PrivateProgram } else { names::Rights::Private };
                 names::create_whole(history.root(), &file, content.as_slice(), rights)
                     .map(|()| Response::Done)
-                    .map_err(refused)
+                    .map_err(|error| names::not_made(&file, &error))
             }
             HistoryRequest::LeaveOut { path, leave } => history.leave_out(&path, leave).map(|()| Response::Done),
             HistoryRequest::Clear { leaving_out } => {

@@ -53,6 +53,8 @@ enum Needs {
     Message,
     /// A file or a group that is chosen in the panel Changes, which has the keyboard.
     ChangedFile,
+    /// The keyboard in a text that Git may know, or a file that is chosen in the panel Changes.
+    SinceCommit,
     /// The keyboard where the key works. The text says where that is.
     Keyboard(&'static str),
 }
@@ -166,6 +168,7 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Push", &Push, Trust),
             ("Commit", &MakeCommit, Message),
             ("Stage or unstage", &StageSelected, ChangedFile),
+            ("Undo changes since the last commit…", &UndoChanges { line: None }, SinceCommit),
             ("Next change", &NextChange, SHOWN_CHANGES),
             ("Previous change", &PreviousChange, SHOWN_CHANGES),
             ("Stage, take or put back the change", &TakeChange, SHOWN_CHANGES),
@@ -337,6 +340,11 @@ impl Workspace {
             ChangedFile => {
                 let is_chosen = self.changes.focus == *before && self.changes.chosen.is_some();
                 (is_chosen, "This works on what is chosen in the panel Changes.")
+            }
+            SinceCommit if in_text => (self.can_ask(cx), ASKS_A_SERVER),
+            SinceCommit => {
+                let is_chosen = self.changes.focus == *before && self.changes.has_chosen_file();
+                (is_chosen, "This works in the text of a tab, and on a file that is chosen in the panel Changes.")
             }
             Keyboard(place) => {
                 return (!has_key(*action)).then(|| format!("This works while the keyboard is in {place}."));

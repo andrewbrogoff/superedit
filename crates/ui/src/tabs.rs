@@ -123,7 +123,7 @@ impl Render for Workspace {
             }
             None => keys::WORKSPACE,
         });
-        if self.looks_paused() {
+        if self.looks_paused() && self.new_project.is_none() {
             context.add(keys::PAUSED);
         }
         div()
@@ -190,6 +190,7 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::compare_with_commit))
             .on_action(cx.listener(Self::show_uses))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::all_commands))
@@ -231,6 +232,7 @@ impl Render for Workspace {
             .when(!has_content && self.panel_width(window).is_none() && self.home_field(cx).is_none(), |window| {
                 window.track_focus(&self.focus)
             })
+            .when(self.aside.is_focused(window), |window| window.track_focus(&self.aside))
             .children(self.render_title_bar(window, cx))
             .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(

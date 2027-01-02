@@ -197,6 +197,8 @@ fn a_commit_a_save_and_a_switch_go_on_during_a_fetch() {
     fake.end_remote(FETCH, done(), &mut screen);
     let pulls = Request::Git(GitRequest::Fetch { branch: Some("new".into()) });
     assert!(screen.sees("work:Fetched") && !was_asked(&fake, pulls));
+    let is_fetch = |message: &&ToBackend| matches!(message, ToBackend::Request { body: Request::Git(FETCH), .. });
+    assert_eq!(fake.state().received.iter().filter(is_fetch).count(), 1);
 }
 
 #[test]

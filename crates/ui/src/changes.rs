@@ -10,8 +10,10 @@ use crate::button::{DoubleClick, button, choosable, sign_button, tooltip};
 use crate::document::{explain, name_of};
 use crate::font::with_keycaps;
 use crate::git::{Status, UNTRUSTED, kind_on};
-use crate::icon::{MINUS, PLUS, icon};
-use crate::keys::{self, ChangesPanel, HidePanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow, StageSelected};
+use crate::icon::{MINUS, PLUS, UNDO, icon};
+use crate::keys::{
+    self, ChangesPanel, HidePanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow, StageSelected, UndoChanges,
+};
 use crate::panel::name_before_folder;
 use crate::staging::moved;
 use crate::theme::{Theme, theme};
@@ -72,6 +74,11 @@ impl Row {
 }
 
 impl Changes {
+    /// Whether the chosen line is that of a file, and not of a whole group.
+    pub(crate) fn has_chosen_file(&self) -> bool {
+        self.chosen.and_then(|index| self.rows.get(index)).is_some_and(|row| row.path().is_some())
+    }
+
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             is_shown: false,
@@ -226,6 +233,18 @@ impl Workspace {
         }
     }
 
+    fn undo_selected(&mut self, _: &UndoChanges, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.changes.chosen.and_then(|index| self.changes.rows.get(index)) else { return };
+        match (row.side, row.path().map(String::from)) {
+            (Side::Unstaged, Some(path)) => self.ask_to_undo(path, window, cx),
+            (Side::Staged, Some(path)) => {
+                let name = name_of(Some(&path));
+                self.tell(format!("Nothing of {name} was undone: these changes are staged. Unstage them first."), cx);
+            }
+            _ => {}
+        }
+    }
+
     /// Moves a file to the other side, or all files of the group, as they are now. Doing it twice is harmless.
     pub(crate) fn move_files(&mut self, side: Side, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         match path {
@@ -336,6 +355,7 @@ impl Workspace {
             .on_action(cx.listener(Self::change_below))
             .on_action(cx.listener(Self::stage_selected))
             .on_action(cx.listener(Self::open_change))
+            .on_action(cx.listener(Self::undo_selected))
             .flex_1()
             .min_h_0()
             .px_2()
@@ -370,8 +390,10 @@ impl Workspace {
                 let names = (format!("change:{group}:{inside}:{letter}"), format!("{inside}, {word}, {group}"));
                 let place =
                     name_before_folder(&inside, cx).id("place").tooltip(move |_, cx| tooltip(inside.clone(), cx));
+                let place =
+                    div().flex().items_center().gap_2().flex_1().min_w_0().child(div().flex_1().min_w_0().child(place));
                 let parts = vec![
-                    div().flex_1().min_w_0().child(place),
+                    place.when(is_chosen, |place| place.children(self.render_undo_button(index, cx))),
                     div().w(px(12.0)).flex_none().text_color(rgb(colour)).child(letter),
                 ];
                 (names.0, names.1, parts)
@@ -411,6 +433,22 @@ impl Workspace {
                 }
                 cx.notify();
             }))
+    }
+
+    /// The button that undoes the changes of a file. Git must have a version of it, and the list of what is staged has other changes.
+    /// Only the chosen line has it, because in each line it would take the room of a short name.
+    fn render_undo_button(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let Row { side: Side::Unstaged, content } = &self.changes.rows[index] else { return None };
+        let Content::File { path, kind: ChangeKind::Modified | ChangeKind::Deleted } = content else { return None };
+        let (name, path) = (format!("Undo the changes in {}…", name_of(Some(path))), path.clone());
+        let shortcut = UndoChanges { line: None };
+        let button = sign_button("undo", name, Some(&shortcut), icon(UNDO, px(14.0), theme(cx).faint_text), false, cx);
+        Some(button.tab_stop(false).size(px(22.0)).rounded_md().on_click(cx.listener(
+            move |workspace, _, window, cx| {
+                cx.stop_propagation(); // Or the click would also choose the line.
+                workspace.ask_to_undo(path.clone(), window, cx);
+            },
+        )))
     }
 
     /// The button at the end of a line. The keyboard has Space for it, so Tab does not stop here.

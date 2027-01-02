@@ -240,6 +240,7 @@ fn the_thumb_leaves_the_keyboard_and_the_caret_where_they_are() {
     screen.cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
     screen.cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
     assert_eq!(painted(&mut screen, THUMB)[0].0.top(), thumb.top() + px(100.0));
+    assert_eq!(screen.caret(), caret);
     screen.type_text("77");
     assert_eq!(found(&mut screen), [77]);
     assert!(screen.caret() != caret && !screen.text().contains("777"), "typing has gone into the field");

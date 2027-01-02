@@ -146,12 +146,12 @@ impl Code {
 }
 
 /// The element that shows the document.
-pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<[Hitbox; 2]> {
+pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<(Vec<Hitbox>, Hitbox)> {
     let painted = editor.clone();
     canvas(
         move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, cx)),
-        move |bounds, [numbers, scrollbar], window, cx| {
-            window.set_cursor_style(CursorStyle::PointingHand, &numbers);
+        move |bounds, (buttons, scrollbar), window, cx| {
+            buttons.iter().for_each(|button| window.set_cursor_style(CursorStyle::PointingHand, button));
             window.set_cursor_style(CursorStyle::Arrow, &scrollbar);
             painted.update(cx, |editor, cx| editor.paint(bounds, window, cx));
         },
@@ -171,8 +171,9 @@ impl Editor {
         self.screen.rows.last().is_none_or(is_end)
     }
 
-    /// Finds what is in view, and where. Returns the places of the line numbers and of the scrollbar, which a field does not have.
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> [Hitbox; 2] {
+    /// Finds what is in view, and where. Returns the places beside the text for clicks, which are the line numbers and the marks of changed
+    /// lines, and that of the scrollbar, which a field does not have.
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> (Vec<Hitbox>, Hitbox) {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
@@ -256,7 +257,9 @@ impl Editor {
             kept: self.screen.kept,
             wrap: self.screen.wrap.take(),
         };
-        [numbers, on_scrollbar].map(|place| window.insert_hitbox(place, HitboxBehavior::Normal))
+        let places = [numbers].into_iter().chain(self.places_of_marks().into_iter().map(|(_, place)| place));
+        let mut hitbox = |place| window.insert_hitbox(place, HitboxBehavior::Normal);
+        (places.map(&mut hitbox).collect(), hitbox(on_scrollbar))
     }
 
     /// The letters have another size than in the last drawing, or the lines other rows. What the user looks at stays in its place, and the

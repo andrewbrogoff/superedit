@@ -475,6 +475,9 @@ fn the_bracket_beside_the_caret_and_its_other_one_are_marked() {
         assert!(open_ones.is_empty());
     }
     assert_eq!(boxes_in(Css, "a {| b: c;\n}"), [(0, 2), (1, 0)]);
+    assert_eq!(boxes_in(Html, "<p>(</p>\n<style>\na {| b: c;\n}</style>"), [(2, 2), (3, 0)]);
+    assert_eq!(boxes_in(Html, "<script>\nf(|\")\");</script>"), [(1, 1), (1, 5)]);
+    assert_eq!(boxes_in(Html, "<style></style><script>|(\")\")</script>"), [(0, 23), (0, 27)]);
     assert_eq!(boxes_in(Rust, "fn a() {}|"), [(0, 7), (0, 8)], "the one before the caret");
     assert_eq!(boxes_in(Rust, "fn a()|{}"), [(0, 6), (0, 7)], "the one behind the caret goes first");
     assert_eq!(boxes_in(Rust, "fn a(|)\t {}"), [(0, 4), (0, 5)]);

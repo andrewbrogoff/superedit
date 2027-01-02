@@ -1136,6 +1136,13 @@ fn f7_steps_only_while_a_program_is_paused() {
 }
 
 #[test]
+fn a_paused_program_stays_so_behind_the_box_for_a_new_project() {
+    let mut story = Story::stopped();
+    story.screen.press("alt-shift-o down enter").type_text("shop").press("f9 f8 f7 shift-f8");
+    assert!(story.sees("Name:shop") && story.asked().is_empty());
+}
+
+#[test]
 fn moving_a_folder_checks_source_the_debugger_is_still_opening() {
     let mut story = Story::new();
     story.fake.write("src/link.py", Some("same"));

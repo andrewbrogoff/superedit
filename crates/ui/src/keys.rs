@@ -97,6 +97,14 @@ pub(crate) struct Move {
 #[action(namespace = editor, no_json)]
 pub(crate) struct Delete(pub Motion);
 
+/// In a text: compare it with the last commit, to undo single changes. In the list of changed files: undo all changes of a file.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = git, no_json)]
+pub(crate) struct UndoChanges {
+    /// The line to start at. `None` is that of the caret.
+    pub line: Option<u32>,
+}
+
 const MOTIONS: &[(&str, Motion)] = &[
     ("left", Motion::Left),
     ("right", Motion::Right),
@@ -226,6 +234,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
     bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);
+    bind_in(CHANGES, "secondary-alt-z", UndoChanges { line: None }, cx);
     bind_in(CHANGES, "secondary-enter", MakeCommit, cx);
     bind_in(COMMIT, "secondary-enter", MakeCommit, cx);
     bind_in(COMMIT, "shift-escape", HidePanel, cx);
@@ -348,6 +357,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("alt-f7", ShowUses, cx);
     bind("shift-f6", Rename, cx);
     bind("secondary-f8", ToggleBreakpoint, cx);
+    bind("secondary-alt-z", UndoChanges { line: None }, cx);
 
     bind("secondary-d", Duplicate, cx);
     bind("secondary-/", CommentLines, cx);

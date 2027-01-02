@@ -132,6 +132,7 @@ fn a_command_goes_where_the_keyboard_was() {
         ("escape", "Next tab", "front:b"),
         ("escape", "Find…", "find"),
         (change, "Stage or unstage", "change:Staged:a.py:M"),
+        ("escape", "Undo changes since the last commit…", "front:a.py (last commit)"),
         (&format!("{change} enter"), "Next change", "keyboard:Change 2 of 2, line 10"),
         ("ctrl-f shift-x", "Match case", "find says:No matches"),
     ] {

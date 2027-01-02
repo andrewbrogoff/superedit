@@ -13,7 +13,7 @@ fn change(start: u32, added: u32, removed: u32) -> LineChange {
 
 /// What is painted beside the lines: the upper end, counted in lines, how many lines high it is, its place, and its
 /// colour. Zero lines stand for the sign between two lines.
-fn bars(screen: &mut Screen) -> Vec<(f32, f32, Bounds<Pixels>, Hsla)> {
+pub fn bars(screen: &mut Screen) -> Vec<(f32, f32, Bounds<Pixels>, Hsla)> {
     let Some(text) = screen.cx.debug_bounds("text") else { return Vec::new() };
     screen.cx.update(|window, _| {
         let scale = window.scale_factor();
