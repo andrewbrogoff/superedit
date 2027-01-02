@@ -65,19 +65,21 @@ impl Repo {
             SwitchTo::Remote(name) => command.args(["--track", "--", &format!("{REMOTE}{name}")]),
             SwitchTo::New(name) => command.arg(format!("--create={name}")),
         };
+        // One that is there already belongs to another Git, such as a commit that waits for its message.
+        #[cfg(windows)]
+        let lock = self.git_folder().ok().map(|folder| folder.join("index.lock")).filter(|lock| !lock.exists());
         let end = run(command, "", stop, tell)?;
         // The hook after a switch can fail or hang too.
         let switched = end.status.success() || self.head().is_ok_and(|(now, _)| now != before);
         // Without a switch, 1 says that Git has refused before it touched a file. With any other number it can have been on the way.
         let has_begun = switched || end.was_stopped || end.status.code() != Some(1);
-        // Windows cannot ask Git to end, so it leaves its lock behind, and every later Git would refuse. Before the switch, nobody else
-        // can have made this one.
+        // Windows cannot ask Git to end, so it leaves its lock behind, and every later Git would refuse.
         #[cfg(windows)]
         if end.was_stopped
             && !switched
-            && let Ok(folder) = self.git_folder()
+            && let Some(lock) = lock
         {
-            let _ = std::fs::remove_file(folder.join("index.lock"));
+            let _ = std::fs::remove_file(lock);
         }
         Ok(Response::Switched { switched, has_begun, said: end.said })
     }
