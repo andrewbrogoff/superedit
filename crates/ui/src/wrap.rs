@@ -9,7 +9,7 @@
 
 use crate::drawing::{CARET_WIDTH, drawn_text};
 use crate::editor::Editor;
-use crate::line::{TAB_COLUMNS, column_width};
+use crate::line::column_width;
 use gpui::{App, Font, IndentAdjustment, LineFragment, Pixels, TextSystem, Window};
 use std::sync::Arc;
 use text::Buffer;
@@ -24,11 +24,11 @@ pub(crate) struct Wrap {
 }
 
 impl Wrap {
-    /// For a text area of this width, and the font that the window draws with now.
-    pub fn new(area: Pixels, window: &Window, cx: &App) -> Self {
+    /// For a text area of this width, and the font that the window draws with now. There are `tab` columns from one tab stop to the next.
+    pub fn new(area: Pixels, tab: u8, window: &Window, cx: &App) -> Self {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let tab = column_width(window) * TAB_COLUMNS;
+        let tab = column_width(window) * f32::from(tab);
         Self { width: area - CARET_WIDTH, tab, font: style.font(), font_size, text_system: cx.text_system().clone() }
     }
 

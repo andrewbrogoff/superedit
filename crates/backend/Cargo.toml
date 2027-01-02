@@ -22,6 +22,7 @@ process-wrap = { workspace = true, features = ["job-object", "process-group"] }
 same-file = "1"
 semver = "1"
 protocol.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 text.workspace = true
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }

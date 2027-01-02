@@ -5,7 +5,7 @@
 
 use crate::editor::{Editor, clip, range_of};
 use crate::highlight::Syntax;
-use crate::line::{Line, Look, column_width};
+use crate::line::{Line, Look, TAB_COLUMNS, column_width};
 use crate::long_line::{Measured, Part, Widths};
 use crate::problems::Mark;
 use crate::test_signs::SIGN_COLUMNS;
@@ -180,7 +180,7 @@ impl Editor {
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
-        let wrap = self.wraps.then(|| Wrap::new(area.size.width, window, cx));
+        let wrap = self.wraps.then(|| Wrap::new(area.size.width, self.tab_columns(), window, cx));
         if wrap.as_ref().map(|wrap| wrap.width) != self.screen.wrap.as_ref().map(|wrap| wrap.width) {
             window.on_next_frame(|window, _| window.refresh()); // What is around the text may follow the number of rows.
         }
@@ -207,7 +207,7 @@ impl Editor {
         let mut measured = Vec::new();
         for line in if self.wraps { 0..0 } else { first..last } {
             let (start, text) = (self.whole_line(line as u32).start, self.document.line(line).unwrap_or_default());
-            measured.push(self.widths.measure(&text, start, window));
+            measured.push(self.widths.measure(&text, start, self.tab_columns(), window));
         }
         self.scroll_sideways(&measured, reveal, area.size.width, window);
         let view_end = self.whole_line(last.saturating_sub(1) as u32).end;
@@ -266,7 +266,7 @@ impl Editor {
             let part = line.part(line.piece_at(caret), window);
             let text = self.document.slice(part.bytes.clone()).unwrap_or_default();
             let looks = vec![Look { colour: 0, underlined: false }; text.len()];
-            let line = Line::with_cuts(text, &looks, &part.cuts, window);
+            let line = Line::with_cuts(text, &looks, &part.cuts, self.tab_columns(), window);
             let x = part.left + f64::from(line.x(caret - part.bytes.start));
             self.left = self.left.max(x + column - view).min(x);
         }
@@ -300,7 +300,7 @@ impl Editor {
             }
         }
         if let Some(Part { bytes, left, cuts }) = part {
-            let line = Line::with_cuts(text, &looks, &cuts, window);
+            let line = Line::with_cuts(text, &looks, &cuts, self.tab_columns(), window);
             return vec![Row {
                 number,
                 is_first: true,
@@ -318,7 +318,7 @@ impl Editor {
         let breaks = self.breaks(number as usize).into_iter().map(|at| (at, at, true));
         for (row_end, drawn_end, goes_on) in breaks.chain([(end, drawn.end, false)]) {
             let part = row_start - start..drawn_end - start;
-            let line = Line::new(text[part.clone()].into(), &looks[part], window);
+            let line = Line::new(text[part.clone()].into(), &looks[part], self.tab_columns(), window);
             let is_first = row_start == start;
             rows.push(Row { number, is_first, goes_on, start: row_start, line, end: row_end, top: px(0.0), left: 0.0 });
             row_start = row_end;
@@ -507,5 +507,5 @@ pub(crate) fn drawn_text(buffer: &Buffer, line: u32) -> (usize, String) {
 
 /// A short text in one colour, such as a line number.
 pub(crate) fn plain_line(text: &str, colour: u32, window: &Window) -> Line {
-    Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], window)
+    Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], TAB_COLUMNS, window)
 }

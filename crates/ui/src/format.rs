@@ -31,10 +31,9 @@ impl Workspace {
         let Some(tool) = formatter(path) else {
             return self.note(spot, "Nothing here reformats this kind of file.".into(), cx);
         };
-        let unit = editor.read(cx).indent_unit();
+        let (unit, columns) = (editor.read(cx).indent_unit(), editor.read(cx).tab_columns());
         let spaces = unit != "\t";
-        // The width of a tab counts only where the lines have both.
-        let ask = LanguageAsk::Format { tab: if spaces { unit.len() as u32 } else { 4 }, spaces };
+        let ask = LanguageAsk::Format { tab: if spaces { unit.len() as u32 } else { columns.into() }, spaces };
         let Some(answer) = self.ask_language(ask, cx) else { return };
         self.popup = None; // A list that is open already would be in the way of the answer.
         cx.notify();

@@ -72,6 +72,7 @@ dependencies = [
  "polling",
  "process-wrap",
  "protocol",
+ "regex",
  "rustix",
  "same-file",
  "semver",

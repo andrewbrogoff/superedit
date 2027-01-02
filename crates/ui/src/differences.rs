@@ -139,6 +139,8 @@ pub(crate) struct Differences {
     column: Pixels,
     /// How far the code is scrolled sideways, in columns.
     left: f32,
+    /// The columns from one tab stop to the next.
+    pub tab: u8,
 }
 
 impl EventEmitter<Wish> for Differences {}
@@ -158,6 +160,7 @@ impl Differences {
             row: sized(ROW, cx),
             column: px(8.0),
             left: 0.0,
+            tab: TAB_COLUMNS,
         }
     }
 
@@ -448,7 +451,7 @@ impl Differences {
     /// Goes as far as to the end of the longest line.
     fn scroll_sideways(&mut self, columns: f32, cx: &mut Context<Self>) {
         // A tab goes on to the next stop.
-        let stop = TAB_COLUMNS as usize;
+        let stop = usize::from(self.tab);
         let after = |column, character| if character == '\t' { (column / stop + 1) * stop } else { column + 1 };
         let columns_of = |row: &Row| row.text.chars().fold(0, after);
         let widest: usize = self.content.rows.iter().map(columns_of).max().unwrap_or(0);
@@ -637,7 +640,7 @@ impl Differences {
             })
             .when(row.kind != RowKind::Title, |line| {
                 let marked = self.marked.and_then(|marked| self.marked_in(&marked, index));
-                let code = lines(cx.entity(), content.clone(), index, self.left, marked);
+                let code = lines(cx.entity(), content.clone(), index, (self.left, self.tab), marked);
                 // Not on the whole list: a press on a title, on its button or below the last row begins no drag.
                 line.on_mouse_down(MouseButton::Left, cx.listener(Self::press)).child(code)
             })
@@ -702,7 +705,7 @@ fn lines(
     view: Entity<Differences>,
     content: Rc<Content>,
     index: usize,
-    left: f32,
+    (left, tab): (f32, u8),
     marked: Option<(Range<usize>, bool)>,
 ) -> Canvas<Hitbox> {
     // The numbers of the last row are the largest.
@@ -739,7 +742,7 @@ fn lines(
             plain_line(sign, colour, window).paint(coloured.origin + point(column / 2.0, px(0.0)), window, cx);
         }
         let origin = area.origin - point(column * left, px(0.0));
-        let line = Rc::new(Line::new(row.text.clone(), &looks(row, theme), window));
+        let line = Rc::new(Line::new(row.text.clone(), &looks(row, theme), tab, window));
         window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
             let mut paint_behind = |from: Pixels, to: Pixels, colour: u32| {
                 let place = Bounds::new(origin + point(from, px(0.0)), size(to - from, area.size.height));

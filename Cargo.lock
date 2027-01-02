@@ -569,6 +569,7 @@ dependencies = [
  "process-wrap",
  "proptest",
  "protocol",
+ "regex",
  "rustix",
  "same-file",
  "semver",

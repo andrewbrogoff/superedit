@@ -264,10 +264,10 @@ impl Editor {
         let mut look = div().font(code_font()).text_size(px(13.0));
         window.with_text_style(Some(look.text_style().clone()), |window| {
             // One column more, because a caret needs room too.
-            let columns = |line: &str| line.width() + line.matches('\t').count() * TAB_COLUMNS as usize + 1;
+            let columns = |line: &str| line.width() + line.matches('\t').count() * usize::from(TAB_COLUMNS) + 1;
             let columns = self.document.text().lines().map(columns).max().unwrap_or(0);
             let width = (column_width(window) * columns as f32).min(room.width);
-            self.screen.wrap = Some(Wrap::new(width, window, cx));
+            self.screen.wrap = Some(Wrap::new(width, TAB_COLUMNS, window, cx));
             let rows = self.count_rows((room.height / ROW) as usize + 1);
             size(width, (ROW * rows as f32).min(room.height))
         })

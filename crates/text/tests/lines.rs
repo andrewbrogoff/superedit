@@ -19,7 +19,7 @@ const COMMANDS: &[(&str, Command)] = &[
     ("move down", |buffer| buffer.move_lines(true)),
     ("move up", |buffer| buffer.move_lines(false)),
     ("indent", |buffer| buffer.indent_lines("  ")),
-    ("unindent", |buffer| buffer.unindent_lines("  ")),
+    ("unindent", |buffer| buffer.unindent_lines(2)),
     ("comment", |buffer| buffer.toggle_comments(SLASHES)),
     ("comment with an end", |buffer| buffer.toggle_comments(WITH_END)),
     ("break the line", |buffer| buffer.insert_line_break("  ", |_, _| LineBreak::Level, Group::New)),
@@ -149,7 +149,7 @@ proptest! {
         let unit = if tab { "\t" } else { "   " };
         let before = buffer.text();
         buffer.indent_lines(unit).unwrap();
-        buffer.unindent_lines(unit).unwrap();
+        buffer.unindent_lines(unit.len()).unwrap();
         // An empty line stays empty, and nothing else is without an indentation now.
         prop_assert_eq!(buffer.text(), before);
     }
@@ -290,9 +290,9 @@ fn only_lines_with_something_in_them_are_indented() {
 }
 
 #[test]
-fn unindenting_in_a_file_with_tabs_takes_up_to_four_spaces() {
+fn unindenting_takes_one_tab_or_up_to_so_many_spaces() {
     let mut buffer = read("[      a\n\t\tb|");
-    buffer.unindent_lines("\t").unwrap();
+    buffer.unindent_lines(4).unwrap();
     assert_eq!(buffer.text(), "  a\n\tb");
 }
 

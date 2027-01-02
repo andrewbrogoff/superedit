@@ -11,7 +11,7 @@
 //!   one. On Linux it also moves things to the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so
 //!   there each move has a thread of its own. All of that takes turns with a switch to another branch (`turns.rs`);
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
-//! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
+//! - one reads the rules of Git for the colours of the tree, also in `walk.rs`, and those for the indentation (`indentation.rs`);
 //! - six search the text of these files, four of which read them (`search.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
 //!   (`debug.rs`);
@@ -27,6 +27,7 @@ mod environment;
 mod files;
 mod git;
 mod history;
+mod indentation;
 mod language;
 mod names;
 mod save;
@@ -44,6 +45,7 @@ mod watch;
 pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, tool_version, toolchain};
 pub use history::history_paths;
+pub use indentation::indentation;
 pub use names::{Rights, create_whole};
 pub use search::{Only, only_in};
 pub use test_run::cargo_selection;
@@ -252,6 +254,9 @@ impl Dispatcher {
             }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::Ignored { root, path } => self.rules.run(id, move || walk::ignored(&root, &path)),
+            Request::Indentation { path } => {
+                self.rules.run(id, move || Ok(Response::Indentation(indentation::indentation_of(&path))));
+            }
             Request::ReadFile { path } => {
                 let folder = self.trusted_folder.clone();
                 self.files.run(id, move || files::read_file(&path, folder.as_deref()));

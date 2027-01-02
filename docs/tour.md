@@ -297,6 +297,11 @@ together with the deleted sign, and `Buffer::backspace` does it.
 
 Tab and the commands on lines take the same way too, only with other edits. The next section follows one of them.
 
+How deep Tab and Enter go is what `indent_unit` in [`commands`](../crates/ui/src/commands.rs) returns, and the project has the first word. `follow_indentation` in
+[`indentation`](../crates/ui/src/indentation.rs) runs before each drawing. If another file has come to the front, it asks the backend, where the
+[file of the same name](../crates/backend/src/indentation.rs) reads each `.editorconfig` from the folder of the file upwards. The answer goes to the `Editor`, and how wide a tab is
+also to the view of changes. When an `.editorconfig` changes, or everything is read again, `forget_indentation` has the file in front asked about once more.
+
 With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
 underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.
 
@@ -461,7 +466,7 @@ small window lists them. Each edit moves the places on the way back along with t
 
 1. Ctrl+Alt+L calls `reformat` in [`format`](../crates/ui/src/format.rs). `formatter` in `protocol` names the tool for this kind of file. All five are language servers, so
    the question goes the same way as that for a definition. Each tool follows the settings of the project. TypeScript's alone wants to be told
-   how the code is indented, so the question says how the lines around the caret are. rust-analyzer is asked only once it has loaded the project, because before that it does not know the edition.
+   how the code is indented, so the question says what Tab would do. rust-analyzer is asked only once it has loaded the project, because before that it does not know the edition.
 2. The answer is a list of edits, or none. ruff, rust-analyzer and zls also answer with none if they cannot read the code, and do not say so. So the note names the reasons that it can have.
 3. If the text is another one by now, nothing happens and a line says so. The same goes if a rename or a list of choices has come up meanwhile, because new text
    would close it, and the next key would go into the text. Otherwise `check` in `rename` makes the edits in a copy.

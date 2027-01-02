@@ -12,8 +12,8 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// The columns between one tab stop and the next.
-pub(crate) const TAB_COLUMNS: f32 = 4.0;
+/// The columns between one tab stop and the next, if the project does not say it.
+pub(crate) const TAB_COLUMNS: u8 = 4;
 
 /// How to paint one character.
 #[derive(Clone, Copy, PartialEq)]
@@ -37,12 +37,13 @@ struct Piece {
 
 impl Line {
     /// Finds the place of each character. `looks` has one entry for each byte of `text`.
-    pub fn new(text: String, looks: &[Look], window: &Window) -> Self {
-        Self::with_cuts(text, looks, &[], window)
+    /// There are `tab` columns from one tab stop to the next.
+    pub fn new(text: String, looks: &[Look], tab: u8, window: &Window) -> Self {
+        Self::with_cuts(text, looks, &[], tab, window)
     }
 
     /// The same for a text of which it is known already where some parts start: at which byte, and how far from the left.
-    pub fn with_cuts(text: String, looks: &[Look], cuts: &[(usize, Pixels)], window: &Window) -> Self {
+    pub fn with_cuts(text: String, looks: &[Look], cuts: &[(usize, Pixels)], tab: u8, window: &Window) -> Self {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let mut pieces = Vec::new();
@@ -58,7 +59,7 @@ impl Line {
                 let width = shaped.width();
                 pieces.push(Piece { start, x, shaped });
                 start += piece.len() + 1;
-                x = px(tab_stop(f64::from(x + width), column_width(window)) as f32);
+                x = px(tab_stop(f64::from(x + width), tab, column_width(window)) as f32);
             }
         }
         Self { text, pieces }
@@ -115,8 +116,8 @@ impl Line {
 }
 
 /// Where a tab ends that starts at a distance from the start of the line.
-pub(crate) fn tab_stop(x: f64, column: Pixels) -> f64 {
-    let tab = f64::from(column * TAB_COLUMNS);
+pub(crate) fn tab_stop(x: f64, tab: u8, column: Pixels) -> f64 {
+    let tab = f64::from(column * f32::from(tab));
     // Half a column more, because the letters can end just before a tab stop. The tab would have no width there.
     tab * (((x + f64::from(column) * 0.5) / tab).floor() + 1.0)
 }

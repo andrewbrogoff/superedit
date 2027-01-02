@@ -57,7 +57,7 @@ const COMMANDS: &[Command] = &[
     |buffer| buffer.move_lines(true),
     |buffer| buffer.move_lines(false),
     |buffer| buffer.indent_lines("\t"),
-    |buffer| buffer.unindent_lines("  "),
+    |buffer| buffer.unindent_lines(2),
     |buffer| buffer.toggle_comments(CommentSigns { start: "//", end: "", code: &["///"] }),
     |buffer| buffer.toggle_comments(CommentSigns { start: "/*", end: "*/", code: &[] }),
 ];

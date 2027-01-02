@@ -356,6 +356,7 @@ impl Workspace {
             ToUi::Event(Event::FileChanged { path, stamp }) => {
                 self.look_at_tests(&path, stamp, cx);
                 self.look_at_rules(&path, cx);
+                self.look_at_indentation(&path, cx);
                 self.file_changed(&path, stamp, cx);
             }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),

@@ -193,6 +193,7 @@ pub enum Request {
     Identity { path: String },                       // what is there? Answered after earlier saves
     Trash { path: String, identity: String },        // only if it is still that one. Never repeated: afterwards, Identity says whether anything is still there
     Ignored { root: String, path: String },          // which names in one folder does ListFiles leave out of root? ReadDir does not wait for that
+    Indentation { path: String },                    // what do the .editorconfig files around a file say about it?
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     // The lines with this text in these files; ends an earlier one. unsaved: files that the window searches itself
     Search { path: String, query: Query, only: String, unsaved: Vec<String> },
@@ -227,7 +228,7 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>),
+    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>), Indentation(Indentation),
     Paths { more: bool, left_out: u32 },                         // left_out: folders that were not read
     Searched { left_out: Vec<(String, u32)>, unread: u32, more: bool }, // files not searched for each reason, and folders not read
     File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
@@ -571,6 +572,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
 | Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
+| Rules for the indentation | 200 lines of our own, which make an expression for `regex` of each glob in an `.editorconfig`. `ec4rs` (Apache 2.0) tries all possibilities: 24 times `{a,aa}` took it 1.3 s, and each further one doubles that. `ignore` and `globset` have no `{1..3}`. The worst file of 256 KiB, the most that is read, takes about a second, off the window's thread |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++, Zig, JSON, TOML, YAML, Markdown and shell scripts, all under the MIT licence |
 | Messages | `serde` 1, `serde_json` 1 |

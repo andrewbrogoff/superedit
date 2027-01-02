@@ -26,7 +26,7 @@ use gpui::{
     ModifiersChangedEvent, MouseButton, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window, div,
     prelude::*, px, rgb,
 };
-use protocol::{Failure, Response};
+use protocol::{Failure, Indentation, Response};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -74,6 +74,8 @@ pub struct Editor {
     /// How far the text is scrolled sideways, in pixels. In a very long line, that is more than [`Pixels`](gpui::Pixels) are precise for.
     pub(crate) left: f64,
     pub(crate) widths: Widths,
+    /// What the project says, as far as that is known.
+    pub(crate) indentation: Indentation,
     /// Whether a line that is too long for the window is shown in several rows.
     pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
@@ -168,6 +170,7 @@ impl Editor {
             top: 0.0,
             left: 0.0,
             widths: Widths::default(),
+            indentation: Indentation::default(),
             wraps: false,
             reveal: false,
             screen: Screen::default(),
