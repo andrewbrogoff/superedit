@@ -140,8 +140,8 @@ impl Workspace {
             None => (Some("looking for the documentation".into()), Some(spot)),
         };
         let Some(place) = self.place_to_ask(at, cx) else {
-            let reason = self.why_not_asked(cx);
-            self.show_known(spot, at, mouse, Some(Err(reason)), window, cx);
+            let reason = self.editor().map(|editor| Err(self.why_not_asked(editor, cx)));
+            self.show_known(spot, at, mouse, reason, window, cx);
             return None;
         };
         let answer = self.ask_patiently(place, LanguageAsk::Hover, work, wanted, cx);
@@ -236,12 +236,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The reason for [`Workspace::can_ask`].
-    fn why_not_asked(&self, cx: &App) -> String {
+    /// Why no language server can be asked about this document.
+    pub(crate) fn why_not_asked(&self, editor: &Entity<Editor>, cx: &App) -> String {
         if self.trusted != Some(true) {
             return "Language servers are off until you trust this folder.".into();
         }
-        match self.editor().and_then(|editor| editor.read(cx).document.read_only()) {
+        match editor.read(cx).document.read_only() {
             Some(reason) => format!("Language servers do not know this text: {reason}."),
             None => "Language servers know only files. Save this text first.".into(),
         }

@@ -47,7 +47,7 @@ words in each from right to left.
 | A program that is being started holds on to our locks | Between its birth and its first own code it has our open files. While other threads started programs, 214 of 1,500 journals were still locked right after their files were closed. With `File::unlock` none were |
 | A server asked to rename too early answers wrongly, without an error | clangd 0 of 200 files, ZLS 1 of 61, rust-analyzer 0 of 200. ZLS says when it is ready: under heavy load, all 147 runs it reported as "Success" were right and all 15 it reported as "Failed" were wrong |
 | Zig 0.17.1 crashes in 3% to 6% of all loads, and in 22% on one busy core | A [known bug](https://codeberg.org/ziglang/zig/issues/37217) in its build server, which is not fixed yet. Another load of the same project often works |
-| clangd refuses renames over 50 files unless told otherwise | `--rename-file-limit=0` lifts it |
+| clangd refuses renames over 50 files, and names only 1,000 uses without a word, unless told otherwise | `--rename-file-limit=0` and `--limit-references=0` lift it. Without, it named 999 of 1,502 uses |
 | Cargo marks the build folder it creates | `target/CACHEDIR.TAG` was there as soon as the folder was |
 | Closing a tool's input, waiting two seconds, then killing leaves nothing running | Frozen lldb-dap and debugpy, each with a program that ignores polite signals; rust-analyzer during a long `cargo check`, which it runs in a group of its own |
 | Git's reversed diff can split hunks differently from the forward one | 13 of 500 random repetitive files |
@@ -209,7 +209,7 @@ pub enum Request {
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
+pub enum LanguageAsk { Complete, Definition, Uses, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -239,6 +239,7 @@ pub enum Response {
     Searched { left_out: Vec<(String, u32)>, unread: u32, more: bool }, // files not searched for each reason, and folders not read
     File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
+    Uses { files: Vec<FileMatches>, left_out: Vec<(String, u32)>, more: bool, warning: Option<String> }, // with whole paths, and the definition too
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, follows: Option<Followed>, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
     Remote { outcome: Outcome, said: String },                   // to Fetch, FastForward and Push
@@ -401,9 +402,12 @@ impl Repo {
   | ty | It has started | The `pyproject.toml` above the file is below the open folder and has a `src` next to it. ty does not find `src` then |
   | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json` |
   | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
-  | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
+  | clangd | It has sent diagnostics, even an empty list, for the newest text of every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
   | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if `build.zig` has several modules, as `zig init` makes it: ZLS searches only one module of the file, not those that import it |
 
+  The uses of a name wait in the same way, but only ten seconds. Then the list says that some may be missing, because nothing is lost by that.
+  clangd and ZLS are restarted for them only if a file that they read was closed or changed on disk since they started, and not before an open rename has its answer.
+  Measured: after a tab was closed without saving, clangd named a line that was gone, and ZLS left the file out. A file that changes on disk before the answer is left out and counted.
   A definition is asked for at once. While rust-analyzer loads, it finds none and does not say why, so an empty answer is held back and asked for again: each second, and when the project is loaded.
   If the project covers only a part of the open folder, such as `lib` next to `app` with a `tsconfig.json` each, all but ty and rust-analyzer look no further.
   A warning then names that part. It also comes where nothing is missed, such as with `references` between the two.

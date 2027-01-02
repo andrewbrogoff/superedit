@@ -253,7 +253,7 @@ Rules for all of it:
   to say, Ctrl+Q says so in one line, and the mouse says nothing.
 - If a language server takes longer than two seconds for something that the user waits for, a line says what it does, such as "ty is still looking for the uses of total".
   It has "Cancel" and "Start ty again". Escape in the text cancels too, and does nothing else then. An open list of suggestions takes Escape first. Without such a line, Escape does what it always does. After "Cancel", "Start ty again" or this Escape, a late answer changes nothing.
-  Going on, for example by typing, also ends the wait for a definition or for documentation, but not for a rename, for reformatting or for the tests of a Rust file. The mouse and suggestions get no line.
+  Going on, for example by typing, also ends the wait for a definition or for documentation, but not for uses, for a rename, for reformatting or for the tests of a Rust file. The mouse and suggestions get no line.
   "Start ty again" is also in the title of the Problems panel, for each tool of the file in front. Shift+Tab goes there from the list, after "Check types…" if that is there.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
@@ -283,6 +283,7 @@ Rules for all of it:
 | Copy what is selected in the terminal | Ctrl+Shift+C | Cmd+C | terminal |
 | Scroll in the terminal by a page, to the oldest and to the newest row | Shift+PageUp, Shift+PageDown, Shift+Home, Shift+End | the same | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
+| Where the name at the caret is used | Alt+F7 | Option+F7 | search |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
 | Reformat the whole file, as its project wants it | Ctrl+Alt+L, Ctrl+Alt+Shift+L | Cmd+Option+L | panels |
@@ -518,6 +519,15 @@ Rules for all of it:
   A document whose file is gone or ignored is not searched, and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
   A pattern without `/` at its start, such as `link/lib.rs`, finds nothing behind a link to a folder and does not say why. And with `src/*.rs`,
   a folder beside `src` that cannot be read is counted too.
+- Alt+F7 lists where the name at the caret is used, in the same panel under the title "Uses of area". So does its button "Find uses", because GNOME keeps the key.
+  The list is what the language server knows: another thing with the same name is not in it. The definition is, and also the names in imports if the server counts them.
+  The rows, their keys and their limits are those of a search. Files outside the open folder come last, with their whole path. Going to a use notes the way back.
+  The head says "Asking ty…", then "5 lines in 3 files" or "No uses were found". The list gets the keyboard, unless the user has gone on meanwhile.
+  What is known at once, such as that there is no name or that the folder is not trusted, is said at the caret, and no panel opens.
+- While uses are shown, the panel has no fields. "Back to the search" and Ctrl+Shift+F show them again and search, and Alt+3 shows the uses as they were.
+  Lines under the head say why some uses may be missing: the server is still loading the project, for which it gets ten seconds, or it sees only a part of it.
+  "Search again" asks about the same place, which moves with its text, as long as that tab is open. Another search or other uses end the question that is under way.
+  If the document was edited before the answer came, the panel says so and shows no lines. Other files that have changed since are left out and counted.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.

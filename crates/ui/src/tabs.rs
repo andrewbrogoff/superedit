@@ -186,6 +186,7 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::show_uses))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))

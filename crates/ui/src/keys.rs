@@ -52,7 +52,7 @@ actions!(
 );
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools, RecentFolders]);
-actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
+actions!(language, [Complete, GoToDefinition, ShowUses, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, OpenAside, RemoveSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash, LeaveOut]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
@@ -300,6 +300,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("escape", KeepOneCaret, cx);
     bind("ctrl-space", Complete, cx);
     bind("secondary-b", GoToDefinition, cx);
+    bind("alt-f7", ShowUses, cx);
     bind("shift-f6", Rename, cx);
     bind("secondary-f8", ToggleBreakpoint, cx);
 

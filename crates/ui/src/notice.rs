@@ -113,11 +113,16 @@ impl Workspace {
             let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
             add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
         }
-        for (id, tool, work) in self.slow_questions(cx) {
-            let cancel = button(("cancel", id), "Cancel", cx).on_click(cx.listener(move |workspace, _, _, cx| {
-                workspace.forget_question(id);
-                cx.notify();
-            }));
+        let slow = self.slow_questions(cx);
+        let count = slow.len();
+        for (index, (id, tool, work)) in slow.into_iter().enumerate() {
+            let neighbour = Neighbour::of(index, count, 2, 2);
+            let cancel =
+                button(("cancel", id), "Cancel", cx).on_click(cx.listener(move |workspace, click, window, cx| {
+                    neighbour.take_keyboard(click, window, cx);
+                    workspace.forget_question(id);
+                    cx.notify();
+                }));
             let text = format!("{tool} is still {work}");
             // There can be several, and a screen reader says only the button.
             let cancel = cancel.aria_label(format!("Cancel: {text}"));
@@ -141,7 +146,7 @@ impl Workspace {
                 button("history without room", "Show history", cx)
                     .on_click(cx.listener(|workspace, _, window, cx| workspace.show_history(window, cx)))
             });
-            let neighbour = Neighbour::of(index, count, 1 + history.iter().len());
+            let neighbour = Neighbour::of(index, count, 1, 1 + history.iter().len());
             let dismiss = dismiss_button(&text, cx).on_click(cx.listener(move |workspace, click, window, cx| {
                 neighbour.take_keyboard(click, window, cx);
                 workspace.dismiss_tool(problem.clone(), cx);
@@ -150,7 +155,7 @@ impl Workspace {
         }
         for (index, message) in self.messages.iter().enumerate() {
             let dismissed = message.clone();
-            let neighbour = Neighbour::of(problems.len() + index, count, 1);
+            let neighbour = Neighbour::of(problems.len() + index, count, 1, 1);
             let dismiss = dismiss_button(message, cx).on_click(cx.listener(move |workspace, click, window, cx| {
                 neighbour.take_keyboard(click, window, cx);
                 workspace.messages.retain(|message| *message != dismissed);
@@ -179,27 +184,27 @@ impl Workspace {
     }
 }
 
-/// The notice that gets the keyboard when one is dismissed with it. Otherwise the text would get it, and a second Enter too.
+/// The notice that gets the keyboard when one is dismissed or cancelled with it. Otherwise the text would get it, and a second Enter too.
 #[derive(Clone, Copy)]
 enum Neighbour {
-    Next,
-    /// So many buttons back, because those of the dismissed notice go with it.
+    /// So many buttons on or back, because those of this notice go with it.
+    Next(usize),
     Previous(usize),
     None,
 }
 
 impl Neighbour {
-    fn of(index: usize, count: usize, buttons: usize) -> Self {
+    fn of(index: usize, count: usize, next: usize, previous: usize) -> Self {
         match index {
-            _ if index + 1 < count => Self::Next,
+            _ if index + 1 < count => Self::Next(next),
             0 => Self::None,
-            _ => Self::Previous(buttons),
+            _ => Self::Previous(previous),
         }
     }
 
     fn take_keyboard(self, click: &ClickEvent, window: &mut Window, cx: &mut App) {
         match (click, self) {
-            (ClickEvent::Keyboard(_), Self::Next) => window.focus_next(cx),
+            (ClickEvent::Keyboard(_), Self::Next(buttons)) => (0..buttons).for_each(|_| window.focus_next(cx)),
             (ClickEvent::Keyboard(_), Self::Previous(buttons)) => (0..buttons).for_each(|_| window.focus_prev(cx)),
             _ => {}
         }

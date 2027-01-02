@@ -390,6 +390,17 @@ pub enum Response {
     Completions(Vec<Completion>),
     /// Where a name is defined.
     Locations(Vec<Location>),
+    /// Where a name is used, as the language server knows it.
+    Uses {
+        /// The lines, each with the first use in it. A path is the whole one here, because a use can be outside the open folder.
+        files: Vec<FileMatches>,
+        /// Why files with uses are not in the list, and how many for each reason.
+        left_out: Vec<(String, u32)>,
+        /// Whether the list ends at [`MOST_FOUND_LINES`] or [`MOST_FOUND_BYTES`], and there are more.
+        more: bool,
+        /// Why other uses may have been missed, and how to fix that. `None` if the server saw the whole project.
+        warning: Option<String>,
+    },
     /// Tests of the requested Rust file, with their names as libtest knows them.
     RustTests(Vec<RustTest>),
     /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
@@ -728,10 +739,10 @@ pub struct Entry {
     pub is_dir: bool,
 }
 
-/// The lines of one file in which a search has found something.
+/// The lines of one file in which something was found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMatches {
-    /// Its path from the searched folder on, with `/` on every system.
+    /// After a search, its path from the searched folder on, with `/` on every system.
     pub path: String,
     /// From top to bottom.
     pub lines: Vec<Match>,
@@ -789,6 +800,8 @@ pub enum LanguageAsk {
     Complete,
     /// Where is this defined? Answered with `Locations`.
     Definition,
+    /// Where is this used? The definition is one of these places. Answered with `Uses`.
+    Uses,
     /// Which tests can Cargo run in this file? Answered with `RustTests`.
     RustTests,
     /// What would have to change to rename this? Answered with `Rename`. Nothing is changed yet.

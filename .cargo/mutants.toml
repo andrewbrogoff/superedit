@@ -67,7 +67,7 @@ exclude_re = [
     # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.
     'terminal/unix\.rs.*replace watch ->',
     # Linux does not compile these either.
-    'git/src/branches\.rs:(70|79|80):\d+: (delete !|replace && with \|\|) in Repo::switch$',
+    '(delete !|replace && with \|\|) in Repo::move_head$',
     'terminal/(process|session)\.rs.* ps( |$)',
     'replace == with != in Session::record$',
     'terminal/session\.rs:\d+:51: replace == with != in inspect$',
@@ -88,4 +88,6 @@ exclude_re = [
     'delete match arm 2 in Workspace::render_title_bar$',
     # Then more reports may wait for a look at the settings. Only the memory for them grows.
     'replace - with \+ in settle_types$',
+    # Two problems of the same kind at the same place give the same mark.
+    'replace < with <= in Editor::marks_of_problems$',
 ]

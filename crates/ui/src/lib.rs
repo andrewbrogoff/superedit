@@ -80,6 +80,7 @@ mod tree;
 mod trust;
 mod two_texts;
 mod typing;
+mod uses;
 mod walk;
 mod working_copy;
 mod workspace;
