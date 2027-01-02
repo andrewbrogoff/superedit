@@ -2,7 +2,7 @@
 //! uses the real network.
 
 use crate::sandbox::{HOSTILE, Sandbox, isolated};
-use git::without_passwords;
+use git::without_logins;
 use proptest::prelude::*;
 use protocol::{Apart, Failure, Followed, GitRequest, Outcome, Response};
 use std::io::{BufRead, BufReader, Write};
@@ -292,7 +292,7 @@ proptest! {
         before in "[a-z '\n]{0,9}", name in "[a-zäß%:@'\"]{1,9}", host in "[a-z.:0-9]{0,8}[a-z0-9]", after in "([/ \n?#][a-z@/' ]{0,9})?",
     ) {
         let clean = format!("{before}https://{host}{after}");
-        prop_assert_eq!(&without_passwords(&format!("{before}https://{name}@{host}{after}")), &clean);
-        prop_assert_eq!(&without_passwords(&clean), &clean);
+        prop_assert_eq!(&without_logins(&format!("{before}https://{name}@{host}{after}")), &clean);
+        prop_assert_eq!(&without_logins(&clean), &clean);
     }
 }
