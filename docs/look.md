@@ -186,7 +186,7 @@ What the next start finds again:
   Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone, and so does one that writes later what was changed earlier.
 - A click on the name of the folder in the bar, or Alt+Shift+O (Ctrl+Shift+O on macOS), opens a box as for going to a file: "Open folder…" first, "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
-  Typing leaves what has the text in its name, branch or path, names first and the two commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
+  Typing leaves what has the text in its name, branch or path, names first and the commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
   which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. Of a long branch the line has the first 30 characters, and the line below the list has the rest, as far as there is room. One in the network that does not answer holds up nothing else.
   The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
 - Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
@@ -195,6 +195,10 @@ What the next start finds again:
   for what the last folder had to write. The panels stay as wide as they were. While the list is open again, no question about trust comes: the button "Trust…" is there for it. Choosing a folder in the dialog of the system does the same.
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - "Close project" asks the same and ends the folder in the same way, and then the window shows Home. The next start without a folder shows Home too, until a folder is opened in any window.
+- While the open folder is trusted, the list ends with "Stop trusting this folder". It asks once and says what ends: terminals, language servers, a debugged program, tests and the work of Git.
+  Then the folder is as if it had never been trusted, with the line that has "Trust…", and the next start does not ask. Unsaved text and the local history stay, and a save that has begun is finished.
+  It counts in every window with the folder and for agents within about two seconds. A yes in one window starts nothing in another.
+  If the answer is not on the disk when the window closes, superedit tries once more, for five seconds. If that fails, it says that the next start may still trust the folder.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:

@@ -105,6 +105,8 @@ where a new snapshot replaces the last unsent one of the same document, unless a
 
 **Trust.** Language servers, Git configuration and debuggers can run code from the folder. A new folder asks once.
 Until trusted, the backend refuses every language, Git, debug and history request, and records no local history.
+The user can take the trust back. Then the window starts another backend, and the old one ends with everything it has started. So nothing that was asked under trust can still
+open or start anything, whatever it hangs in. Windows and agents look at the answer on disk every two seconds, and a file that cannot be read ends nothing.
 
 ## 4. Crates and API
 

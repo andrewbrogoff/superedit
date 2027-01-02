@@ -44,7 +44,8 @@ use crate::text_size::set_text_size;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
-use crate::{Link, real_folder, state_file, trust};
+use crate::trust::Unwritten;
+use crate::{Link, real_folder, state_file};
 use futures::channel::oneshot;
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Subscription,
@@ -59,7 +60,7 @@ use text::{Buffer, Point};
 const SYNC_DELAY: Duration = Duration::from_millis(50);
 
 /// How often to look whether a journal has failed, and what has changed that the next start should bring back.
-const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+pub(crate) const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// After this time, the user is told that a save takes long.
 pub(crate) const LONG_SAVE: Duration = Duration::from_secs(1);
@@ -80,6 +81,7 @@ pub struct Workspace {
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
+    pub(crate) unwritten_trust: Unwritten,
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
@@ -216,6 +218,7 @@ impl Workspace {
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
         Self::keep_looking(window, cx);
+        Self::watch_trust(window, cx);
         // Not every change is told by the backend, such as one on a disk in the network, or a commit in a submodule.
         cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() && workspace.store.is_some() {
@@ -241,6 +244,7 @@ impl Workspace {
             place,
             store: None,
             trusted: None,
+            unwritten_trust: Unwritten::default(),
             tree: Tree::new(panel_width, cx),
             problems: Problems::new(cx),
             git: Git::default(),
@@ -357,7 +361,7 @@ impl Workspace {
         self.show_tree(window, cx);
         self.recover(store, window, cx);
 
-        self.trusted = trust::remembered(&self.state_dir, &folder);
+        self.trusted = self.unwritten_trust.or_remembered(&self.state_dir, &folder);
         self.recall_environments(cx);
         self.start_backend(window, cx);
     }
@@ -406,10 +410,7 @@ impl Workspace {
                 1 => true,
                 _ => return,
             };
-            let folder = workspace.tree.root.clone();
-            let lost = "Your answer will be asked for again, because it could not be kept";
-            workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
-            workspace.trusted = Some(trusted);
+            workspace.set_trust(trusted, cx);
             workspace.tell_folder(cx);
             if trusted && wants_terminal {
                 workspace.new_terminal(&NewTerminal, window, cx);
@@ -681,7 +682,15 @@ impl Workspace {
         write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let written = self.state_writer.run(write);
+        self.tell_if_lost(lost, self.state_writer.run(write), cx);
+    }
+
+    pub(crate) fn tell_if_lost(
+        &self,
+        lost: &'static str,
+        written: oneshot::Receiver<io::Result<()>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |workspace, cx| {
             if let Ok(Err(error)) = written.await {
                 let _ = workspace.update(cx, |workspace, cx| workspace.tell(format!("{lost}: {error}"), cx));
@@ -1155,7 +1164,7 @@ impl Workspace {
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.next = None; // An earlier wish for another folder, which the user gave up at one of the questions.
-        self.may_leave(window, cx)
+        self.may_leave(window, cx) && self.keeps_no(window, cx)
     }
 
     /// Says whether the open folder may go now, with the window or for another folder. If not, the user is asked, and it goes later:

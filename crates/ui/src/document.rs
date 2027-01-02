@@ -515,7 +515,9 @@ pub(crate) fn explain(failure: Failure) -> String {
         Failure::Failed(reason) | Failure::Unsupported(reason) => reason,
         Failure::TooLarge => "the file is larger than 8 MiB, which is the most superedit can change".into(),
         Failure::Stale => "a text was changed in the meantime".into(),
-        // Nobody gets these: a conflict becomes a question, and nothing is asked in a folder without trust.
-        Failure::Conflict | Failure::Untrusted => "this is not possible at the moment".into(),
+        // Nobody gets this, because a conflict becomes a question.
+        Failure::Conflict => "this is not possible at the moment".into(),
+        // Such as if the user took their trust back meanwhile.
+        Failure::Untrusted => "the folder is not trusted".into(),
     }
 }

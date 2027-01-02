@@ -153,7 +153,7 @@ impl Workspace {
         }
         let name = first_line(&message);
         let (send, receive) = oneshot::channel();
-        self.ask(Request::Git(GitRequest::Commit { message, seen }), Asked::Once(send), cx);
+        self.ask(Request::Git(GitRequest::Commit { message, seen }), Asked::GitWork(send), cx);
         self.commit.made = None;
         self.work_begins(None, cx);
         cx.spawn(async move |workspace, cx| {

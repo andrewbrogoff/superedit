@@ -94,6 +94,15 @@ They talk through two pipes, one for each direction. The interface does everythi
    at once has its tabs and its answer about trust.
    The task of the old view that hears the backend can still be at work, and must not start the backend again at its end, so it looks whether the outbox is still there.
 
+## Taking trust back
+
+1. `take_folder` in [`folders`](../crates/ui/src/folders.rs) calls `ask_to_stop_trusting` in [`trust`](../crates/ui/src/trust.rs). After a yes, `set_trust` notes the answer in `Unwritten` and gives
+   it to the thread that writes. Until the disk has it, `Unwritten` counts more than the disk. `leave` hands it to the next view, and `keeps_no` holds up a window that closes.
+2. `end_trust` in [`backend`](../crates/ui/src/backend.rs) takes away what the tools have shown, tells the old backend to stop Git and that the trust is gone, and starts another one.
+   Only answers to saves, files that are created or moved, and a commit or a switch of the branch are still taken from the old one. `end_backend` waits for them for at most seven seconds and closes the way to it.
+   Then the guard in [`connection`](../crates/app/src/connection.rs) ends it with all it has started. A save that got no answer goes to the new one.
+3. `watch_trust` looks at the disk every two seconds while the folder is trusted, on the thread that writes, and calls `end_trust` if another window has said no.
+
 ## Home, a window without a folder
 
 1. `open_last_folder` in [`place`](../crates/ui/src/place.rs) reads the newest folder from `folders.json`, and `is_closed` from `window.json`. On another thread it looks whether the folder can be read, and

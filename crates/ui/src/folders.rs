@@ -41,9 +41,10 @@ pub(crate) enum Next {
 
 /// The key of the line "Close project". No path has such a name. That of "Open folder…" is empty.
 const CLOSE: &str = "\0";
+const STOP_TRUSTING: &str = "\0\0";
 
 fn is_command(key: &str) -> bool {
-    key.is_empty() || key == CLOSE
+    key.is_empty() || key.starts_with('\0')
 }
 
 /// What Git's files say about a folder, or why the folder cannot be read.
@@ -203,6 +204,14 @@ impl Workspace {
                 .into(),
             ..Row::default()
         };
+        let stop_trusting = Row {
+            key: STOP_TRUSTING.into(),
+            label: "Stop trusting this folder".into(),
+            about: "Ends what runs for the open folder, such as terminals and language servers. You are asked first."
+                .into(),
+            ..Row::default()
+        };
+        let stop_trusting = (self.trusted == Some(true)).then_some(stop_trusting);
         // Home has a button for the first, and nothing to close.
         let other = (open.purpose == Purpose::Folders).then_some(other);
         let close = self.store.is_some().then_some(close);
@@ -217,8 +226,9 @@ impl Workspace {
         let delete = keys::shortcut(&RemoveSelected, cx);
         folders.retain(|recent| recent.fits(&typed));
         let rows = folders.iter().map(|recent| recent.row(recent.path == self.tree.root, &delete));
-        let commands = other.into_iter().chain(close).filter(|row| row.label.to_lowercase().contains(&typed));
-        let mut rows: Vec<_> = commands.chain(rows).collect();
+        let fits = |row: &Row| row.label.to_lowercase().contains(&typed);
+        let commands = other.into_iter().chain(close).filter(fits);
+        let mut rows: Vec<_> = commands.chain(rows).chain(stop_trusting.filter(fits)).collect();
         if !typed.is_empty() {
             // Whoever types "old" means a folder of that name first, then one with it in its path, and no command.
             rows.sort_by_key(|row| (is_command(&row.key), !row.label.to_lowercase().contains(&typed)));
@@ -245,6 +255,8 @@ impl Workspace {
             self.choose_folder(aside, window, cx);
         } else if path == CLOSE {
             self.close_project(window, cx);
+        } else if path == STOP_TRUSTING {
+            self.ask_to_stop_trusting(window, cx);
         } else if self.is_home()
             || self.recent.iter().flatten().any(|recent| recent.path == path && recent.looked.is_some())
         {
@@ -341,7 +353,12 @@ impl Workspace {
     /// [`Self::open_after_writes`], and so does a window that closes before that, because the next view gets the thread that
     /// writes. It also gets the sizes of the window and its panels, which may not be on the disk yet.
     pub(crate) fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(after) = self.next.take() else { return window.remove_window() };
+        let Some(after) = self.next.take() else {
+            if self.keeps_no(window, cx) {
+                window.remove_window();
+            }
+            return;
+        };
         withdraw_question(cx); // It was about this folder, and nobody is left to hear the answer.
         self.hears.clear(); // Otherwise `finish` would run when this view goes, and wait.
         if let Some(outbox) = self.backend.outbox.take() {
@@ -356,6 +373,7 @@ impl Workspace {
                 old.update(cx, |old, _| {
                     // The thread that writes still has work for the old folder. Whichever view is the last waits for it.
                     mem::swap(&mut old.state_writer, &mut next.state_writer);
+                    next.unwritten_trust = old.unwritten_trust.clone();
                     next.keep_frame_of(old);
                 });
                 match after {

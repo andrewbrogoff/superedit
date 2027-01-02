@@ -8,9 +8,11 @@
 //! In a folder that the user does not trust, nothing is asked, because the settings of a repository can start programs.
 
 use crate::changed_lines;
+use crate::go_to::Purpose;
 use crate::staging;
+use crate::staging::Source;
 use crate::workspace::Workspace;
-use gpui::{App, AsyncApp, Context, Task, WeakEntity};
+use gpui::{App, AsyncApp, Context, Task, WeakEntity, Window};
 use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side, Stamp};
 use std::time::{Duration, Instant};
 
@@ -142,6 +144,24 @@ impl Workspace {
         // The answer to the commit or the switch itself says how it went.
         drop(self.request(Request::StopGit, cx));
         cx.notify();
+    }
+
+    /// Nothing that Git or the local history has said stays on the screen. A commit that is under way still says how it ends.
+    pub(crate) fn forget_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git.status = None;
+        self.git.work.iter_mut().for_each(|work| work.is_stopping = true);
+        for editor in &self.editors {
+            editor.update(cx, |editor, _| editor.changed_lines = None);
+        }
+        if !self.difference.as_ref().is_some_and(|open| matches!(open.source, Source::Disk(_))) {
+            self.close_difference(window, cx);
+        }
+        // A branch or a tool that is chosen now could not be used.
+        if self.picking.as_ref().is_some_and(|open| {
+            matches!(open.purpose, Purpose::Branch | Purpose::NewBranch | Purpose::Tools(_) | Purpose::Tests)
+        }) {
+            self.close_picker(window, cx);
+        }
     }
 
     /// Must be called whenever an answer of Git may be another one than before. That may be wrong or too often, and costs little.
