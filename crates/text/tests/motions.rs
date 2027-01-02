@@ -315,7 +315,7 @@ fn a_long_line_is_moved_through_by_rows() {
             // Only those of the line that is asked for, as an editor would.
             buffer.move_selections_in_rows(*motion, extend, |buffer, line| {
                 let is_there = |at: &usize| buffer.point(*at).unwrap().line == line;
-                breaks.iter().copied().filter(is_there).collect()
+                breaks.iter().copied().filter(is_there).collect::<Vec<_>>()
             });
             assert_eq!(show(&buffer), after.replace('/', ""), "after {motion:?}");
         }
@@ -334,9 +334,12 @@ fn a_long_line_is_moved_through_by_rows() {
             (Up, "|abc /def /g\nhij /kl"),
             (PageDown(9), "abc /def /g\nhij /kl|"),
             (LineStart, "abc /def /g\nhij /|kl"),
+            (LineStart, "abc /def /g\n|hij /kl"),
+            (LineEnd, "abc /def /g\nhij| /kl"),
+            (LineEnd, "abc /def /g\nhij /kl|"),
+            (LineEnd, "abc /def /g\nhij /kl|"),
             (LineStart, "abc /def /g\nhij /|kl"),
             (Left, "abc /def /g\nhij| /kl"),
-            (LineEnd, "abc /def /g\nhij| /kl"),
             (LineStart, "abc /def /g\n|hij /kl"),
             // Behind the space would be the next row already.
             (LineEnd, "abc /def /g\nhij| /kl"),
@@ -374,7 +377,7 @@ fn rows_are_like_lines(pieces: &[(usize, bool)], from: usize, motions: &[Motion]
     in_lines.set_selections(caret(start.1)).unwrap();
     for &motion in motions {
         in_rows.move_selections_in_rows(motion, false, |buffer, line| {
-            breaks.iter().copied().filter(|&at| buffer.point(at).unwrap().line == line).collect()
+            breaks.iter().copied().filter(|&at| buffer.point(at).unwrap().line == line).collect::<Vec<_>>()
         });
         in_lines.move_selections(motion, false);
         let reached = in_lines.selections()[0].head;

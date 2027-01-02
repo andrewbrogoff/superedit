@@ -93,6 +93,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        self.forget_unwanted_questions(window, cx);
         self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
         self.follow_keyboard_in_project(window, cx);
@@ -179,6 +180,7 @@ impl Render for Workspace {
             .capture_action(
                 cx.listener(|workspace, _: &keys::CopyDocumentation, _, cx| workspace.copy_documentation(cx)),
             )
+            .capture_action(cx.listener(Self::cancel_slow_questions))
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
@@ -203,6 +205,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::run_all_tests))
             .on_action(cx.listener(Self::run_test))
+            .on_action(cx.listener(Self::debug_test))
             .on_action(cx.listener(Self::debug_panel))
             .on_action(cx.listener(Self::test_panel))
             .on_action(cx.listener(|workspace, _: &Resume, _, cx| workspace.step(Step::Continue, cx)))

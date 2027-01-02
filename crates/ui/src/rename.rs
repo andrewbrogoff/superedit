@@ -71,16 +71,19 @@ impl Workspace {
             return;
         }
         let before = self.open_texts(cx);
-        let Some(answer) = self.ask_language(LanguageAsk::Rename { name: name.clone() }, cx) else { return };
+        let Some(caret) = self.editor().map(|editor| editor.read(cx).lead().head) else { return };
+        let Some(at) = self.place_to_ask(caret, cx) else { return };
+        let (ask, work) = (LanguageAsk::Rename { name: name.clone() }, format!("looking for the uses of {old}"));
+        let answer = self.ask_patiently(at, ask, Some(work), None, cx);
         self.renaming = Some(old.clone());
         cx.spawn_in(window, async move |workspace, cx| {
             let result = match answer.await {
-                Ok(Response::Rename { files, warning }) => {
+                Some(Ok(Response::Rename { files, warning })) => {
                     let question = format!("Rename {old} to {name} anyway?");
                     change_files(&workspace, files, warning.map(|warning| (question, warning)), before, cx).await
                 }
-                Err(failure) => Err(failure),
-                Ok(_) => Ok(()),
+                Some(Err(failure)) => Err(failure),
+                Some(Ok(_)) | None => Ok(()),
             };
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.renaming = None;

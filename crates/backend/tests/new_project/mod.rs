@@ -166,9 +166,22 @@ fn package_names() {
     let (child, mut interface) = home.backend();
     // The system of Windows allows no such path.
     let long = "n".repeat(if cfg!(windows) { 40 } else { 250 });
-    for name in ["build", "Deps", "1st", "-", "日本", "a b.c", "test", "fn", "_", &long] {
+    for (name, package) in [
+        ("build", "project-build"),
+        ("Deps", "project-Deps"),
+        ("1st", "project-1st"),
+        ("-", "project--"),
+        ("日本", "project---"),
+        ("a b.c", "a-b-c"),
+        ("test", "test"),
+        ("fn", "fn"),
+        ("_", "project-_"),
+        (&long, &long[..long.len().min(64)]),
+    ] {
         let folder = home.0.join(name);
         assert_eq!(interface.ask(request(&folder, ProjectKind::Rust, false, false)), WHOLE);
+        let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains(&format!("name = \"{package}\"\n")), "{name}: {manifest}");
         run(&folder, &["cargo", "check", "--offline", "--tests"]);
     }
     end(child, interface);

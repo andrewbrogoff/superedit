@@ -16,7 +16,7 @@ use crate::document::explain;
 use crate::editor::{Edited, Editor};
 use crate::find::{keep_one_line, render_field};
 use crate::folders::{Next, why};
-use crate::git::STOPPABLE;
+use crate::git::{Job, STOPPABLE, Work};
 use crate::icon::{CHECK, icon};
 use crate::keys::{LeavePanel, NextButton, OpenSelected, PreviousButton};
 use crate::theme::theme;
@@ -295,7 +295,7 @@ impl Workspace {
     fn ask_to_create(&mut self, body: Request) -> Result<Link, Problem> {
         // Git could replace files that come into the working copy after it has begun, and that can be larger than the open folder. Only the
         // backend of that folder takes turns with it, and no switch begins while this box is open.
-        if self.git.work.as_ref().is_some_and(|work| work.branch.is_some()) {
+        if matches!(self.git.work, Some(Work { job: Job::Switch(_), .. })) {
             return Err("Nothing was made, because Git is still switching the branch.".to_owned().into());
         }
         let started = (self.backend.connect)();

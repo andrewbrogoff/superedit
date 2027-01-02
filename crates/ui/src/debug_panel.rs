@@ -102,9 +102,10 @@ impl Workspace {
         [&self.debug_panel.printout, &self.test_panel.output, &self.test_panel.message]
     }
 
-    /// Where the news of what was started last goes to.
-    pub(crate) fn current_output(&self) -> &Entity<Printout> {
-        if self.debugger.is_testing { &self.test_panel.output } else { &self.debug_panel.printout }
+    /// Where the output of what was started last goes to. A debugged test belongs to both panels.
+    pub(crate) fn current_outputs(&self) -> impl Iterator<Item = &Entity<Printout>> {
+        let of_tests = self.debugger.is_testing.then_some(&self.test_panel.output);
+        of_tests.into_iter().chain(self.debugger.uses_debugger().then_some(&self.debug_panel.printout))
     }
 
     pub(crate) fn show_debug_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -271,7 +272,7 @@ impl Workspace {
     fn render_debug_title(&self, cx: &mut Context<Self>) -> Div {
         let why = &self.paused.shown.why;
         let why = match why.is_empty() {
-            true if self.debugger.is_testing => String::new(), // Nobody knows any more what the last program did.
+            true if !self.debugger.uses_debugger() => String::new(), // Nobody knows any more what the last program did.
             true => self.debugger.doing(),
             false => why.clone(),
         };

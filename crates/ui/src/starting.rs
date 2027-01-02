@@ -169,7 +169,7 @@ impl Workspace {
 
     fn save_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Even if nothing starts, or what the last one printed would look like the output of this one.
-        self.current_output().update(cx, |printout, cx| printout.clear(cx));
+        self.current_outputs().for_each(|output| output.update(cx, |printout, cx| printout.clear(cx)));
         self.new_tests_keep_focus(window, cx);
         if self.backend.outbox.is_none() {
             return self.not_started(": the backend ended", cx);
@@ -215,6 +215,13 @@ impl Workspace {
         let must_wait = documents().any(|document| document.saving.is_some() || document.reading);
         if must_wait || self.backend.is_reading_closed() || self.tree.moving.is_some() {
             return;
+        }
+        // The user can have typed on while the files were being saved, and then the breakpoints are at other lines in the file.
+        let has_changed = |document: &&Document| document.path().is_some() && document.is_unsaved();
+        let is_debugged_test = self.debugger.current_tests().is_some_and(|tests| tests.selected.is_debugged);
+        if let Some(document) = documents().find(has_changed).filter(|_| is_debugged_test) {
+            let name = name_of(document.path()).to_owned();
+            return self.give_up_starting(&name, cx);
         }
         // Renames may finish during a question or a save. The tool will report the new names from the start.
         if self.debugger.is_testing
@@ -304,7 +311,7 @@ impl Workspace {
             return self.not_started(&format!(": {reason}\nIt is asked again now."), cx);
         }
         self.debugger.state = State::Starting;
-        let is_debugged = !self.debugger.is_testing;
+        let is_debugged = self.debugger.uses_debugger();
         if is_debugged {
             self.show_debug_panel(window, cx)
         } else {
@@ -320,7 +327,13 @@ impl Workspace {
             });
         }
         let mut started = Started { files, at: SystemTime::now(), moves: Vec::new() };
-        let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
+        let breakpoints = if is_debugged { self.all_breakpoints(cx) } else { Vec::new() };
+        if is_debugged {
+            self.debugger.started = started.clone();
+            let closed = self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp));
+            self.debugger.started.files.extend(closed);
+        }
+        let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
             for (path, stamp) in tests.files.files.drain() {
                 started.files.entry(path).or_insert(stamp);
             }
@@ -335,15 +348,17 @@ impl Workspace {
             {
                 tests.features.clone_from(features);
             }
-            DebugRequest::RunTests(tests.runner, scope)
+            if is_debugged {
+                DebugRequest::DebugTest { runner: tests.runner, scope, breakpoints }
+            } else {
+                DebugRequest::RunTests(tests.runner, scope)
+            }
         } else {
-            started.files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
-            self.debugger.started = started;
             DebugRequest::Launch(Launch {
                 program: self.debugger.last.clone().unwrap_or_default(),
                 args: Vec::new(),
                 cwd: self.tree.root.clone(),
-                breakpoints: self.all_breakpoints(cx),
+                breakpoints,
             })
         };
         self.ask_debugger(request, DebugAsk::Launch { run: self.debugger.run }, cx);

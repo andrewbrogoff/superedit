@@ -11,7 +11,7 @@ mod support;
 mod toolchains;
 
 use fake::{Editor, Fake, NEWS, address, rename};
-use protocol::{Event, Failure, LanguageAsk, Place, Request, Response, ToolState, UncheckedTypes};
+use protocol::{Event, Failure, LanguageAsk, Place, Request, Response, ToBackend, ToolState, UncheckedTypes};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -446,6 +446,144 @@ fn a_server_that_ends_is_started_again_when_it_is_needed_but_not_for_ever() {
     editor.wait_for_end_of("ty");
     editor.change_other_files();
     assert_eq!(editor.end().len(), 9);
+}
+
+#[test]
+fn a_cancelled_question_is_not_asked_any_more() {
+    let mut editor = Editor::trusted("cancel", &["clangd"]);
+    editor.sync("a.c", 1, "text");
+    let mut clangd = editor.server("clangd");
+    clangd.expect("textDocument/didOpen");
+    let asked = editor.request("a.c", LanguageAsk::Definition);
+    let question = clangd.expect("textDocument/definition");
+    editor.interface.send(&ToBackend::Cancel { id: asked });
+    assert_eq!(editor.interface.answer(asked), Err(Failure::Stale));
+    assert_eq!(clangd.expect("$/cancelRequest")["params"]["id"], question["id"]);
+
+    // While clangd is replaced for a rename, nobody takes the next question, nor hears that both are over.
+    let renamed = editor.request("a.c", rename());
+    clangd.expect("shutdown");
+    let waiting = editor.request("a.c", LanguageAsk::Definition);
+    for id in [waiting, renamed] {
+        editor.interface.send(&ToBackend::Cancel { id });
+    }
+    let mut clangd = editor.server("clangd");
+    clangd.expect("textDocument/didOpen");
+    assert_eq!(editor.interface.answer(waiting), Err(Failure::Stale));
+    assert_eq!(editor.interface.answer(renamed), Err(Failure::Stale));
+    let asked = editor.request("a.c", LanguageAsk::Complete);
+    let question = clangd.expect("textDocument/completion");
+    clangd.reply(&question, Value::Null);
+    assert_eq!(editor.interface.answer(asked), Ok(Response::Completions(vec![])));
+}
+
+fn restart(editor: &mut Editor, name: &str) -> Result<Response, Failure> {
+    editor.interface.ask(Request::RestartTool { name: name.into() })
+}
+
+#[test]
+fn a_server_that_hangs_is_started_again_with_all_texts() {
+    let mut editor = Editor::trusted("again", &["ty", "ruff"]);
+    editor.sync("a.py", 1, "text");
+    editor.sync("b.py", 1, "text");
+    let mut both = editor.servers(&["ty", "ruff"]);
+    let (_ruff, mut ty) = (both.remove(1), both.remove(0));
+    ty.expect_two_documents();
+    editor.sync("b.py", 2, "newer");
+    ty.expect("textDocument/didChange");
+    let asked = editor.request("a.py", LanguageAsk::Definition);
+    ty.expect("textDocument/definition");
+
+    assert_eq!(restart(&mut editor, "ty"), Ok(Response::Done));
+    ty.expect("shutdown");
+    // It needs two seconds to stop, and the user hears before that what happens.
+    let is_starting = |event: &Event| matches!(event, Event::Tool { name, state: ToolState::Starting } if name == "ty");
+    editor.interface.wait_for(is_starting); // The first one.
+    editor.interface.wait_for(is_starting);
+    assert!(ty.is_waiting());
+    assert!(failure_text(editor.interface.answer(asked)).contains("ty was stopped"));
+    // Nobody listens until it is gone. A question that is given up by then must not stand in the way of the start.
+    let given_up = editor.request("a.py", LanguageAsk::Definition);
+    editor.interface.send(&ToBackend::Cancel { id: given_up });
+    assert_eq!(restart(&mut editor, "ty"), Ok(Response::Done));
+    ty.wait_until_killed();
+    assert_eq!(editor.interface.answer(given_up), Err(Failure::Stale));
+    let mut ty = editor.server("ty");
+    assert_eq!(ty.expect_two_documents(), [("a.py".into(), "text".into()), ("b.py".into(), "newer".into())]);
+
+    assert_eq!(restart(&mut editor, "nobody"), Ok(Response::Done));
+    editor.interface.open(&editor.folder.clone(), false);
+    assert_eq!(restart(&mut editor, "ty"), Err(Failure::Untrusted));
+    let mut started = editor.end();
+    started.sort();
+    assert_eq!(started, ["ruff", "ty", "ty"]);
+}
+
+#[test]
+fn a_server_that_has_ended_too_often_gets_another_chance_but_no_more_than_the_first_time() {
+    let mut editor = Editor::trusted("chance", &["clangd"]);
+    for round in 0..2 {
+        for version in 1..=3 {
+            if version == 1 && round == 1 {
+                assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
+            } else {
+                editor.sync("a.c", version, "text");
+            }
+            drop(editor.silent_server());
+            editor.wait_for_end_of("clangd");
+        }
+        editor.sync("a.c", 1, "text");
+        assert!(failure_text(editor.ask("a.c", LanguageAsk::Complete)).contains("clangd is not running"));
+    }
+    assert_eq!(editor.end().len(), 6);
+}
+
+#[test]
+fn a_server_that_is_still_missing_is_told_once_more() {
+    let mut editor = Editor::trusted("still", &[]);
+    editor.sync("a.c", 1, "text");
+    let is_missing = |event: &Event| matches!(event, Event::Tool { state: ToolState::Missing { .. }, .. });
+    editor.interface.wait_for(is_missing);
+    assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
+    editor.interface.wait_for(is_missing);
+    // Without a document there is nothing to start it for, and then nobody may be told that it starts.
+    editor.close("a.c");
+    assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
+    let is_about_tool = |event: &Event| matches!(event, Event::Tool { .. });
+    assert!(!editor.change_other_files().iter().any(is_about_tool));
+}
+
+/// Otherwise the status bar would say for ever that it starts.
+#[test]
+fn nobody_is_told_that_a_server_starts_if_it_is_not_needed_any_more() {
+    for leaves in [false, true] {
+        let mut editor = Editor::trusted("meanwhile", &["clangd"]);
+        editor.sync("a.c", 1, "text");
+        let mut clangd = editor.server("clangd");
+        clangd.expect("textDocument/didOpen");
+        assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
+        clangd.expect("shutdown");
+        // All this comes while the backend waits for the end of that one.
+        if leaves {
+            editor.interface.open(&editor.folder.clone(), false);
+        } else {
+            editor.close("a.c");
+            assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
+        }
+        clangd.wait_until_killed();
+        // The server says the first two by itself, and the wish to start it again is told at once.
+        let mut told = Vec::new();
+        editor.interface.wait_for(|event| {
+            if let Event::Tool { name, state } = event
+                && name == "clangd"
+            {
+                told.push(state.clone());
+            }
+            told.len() == 4
+        });
+        assert_eq!(told, [ToolState::Starting, ToolState::Ready, ToolState::Starting, ToolState::Ready]);
+        assert_eq!(editor.end().len(), 1);
+    }
 }
 
 /// Plays clangd until it is asked for a rename, and answers that. These are the open documents.
@@ -1148,14 +1286,27 @@ fn a_slow_look_at_the_javascript_settings_holds_up_nothing_but_the_problems() {
     editor.wait_for_end_of("tsc");
     slow.wait_until_killed();
 
-    // The end of the backend does not wait for it either.
+    // Nor does the next server wait for it, if the user wants one. What the old one said is taken back before that.
     editor.sync("a.js", 5, "five");
-    let mut server = editor.silent_server();
-    server.begin_with(json!({ "diagnosticProvider": { "identifier": "typescript" } }));
-    server.expect("textDocument/didOpen");
-    report(&mut server, &other);
-    let slow = editor.silent_server();
+    let begin = |editor: &mut Editor| {
+        let mut server = editor.silent_server();
+        server.begin_with(json!({ "diagnosticProvider": { "identifier": "typescript" } }));
+        server.expect("textDocument/didOpen");
+        report(&mut server, &other);
+        (server, editor.silent_server())
+    };
+    let (server, slow) = begin(&mut editor);
+    let restarted = editor.interface.request(Request::RestartTool { name: "tsc".into() });
+    server.expect_stop();
+    slow.wait_until_killed();
+    let (server, slow) = begin(&mut editor);
+    assert_eq!(editor.interface.answer(restarted), Ok(Response::Done));
+    editor.interface.wait_for(|event| matches!(event, Event::Diagnostics { version: Some(5), .. }));
+    let event = editor.interface.wait_for(|event| matches!(event, Event::Diagnostics { .. }));
+    assert!(matches!(event, Event::Diagnostics { version: None, unchecked_types: None, .. }), "{event:?}");
+
+    // The end of the backend does not wait for it either.
     drop(server);
-    assert_eq!(editor.end(), ["tsc"; 5]);
+    assert_eq!(editor.end(), ["tsc"; 7]);
     slow.wait_until_killed();
 }

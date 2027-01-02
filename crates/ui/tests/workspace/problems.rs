@@ -23,11 +23,11 @@ fn problem(severity: Severity, line: u32, columns: (u32, u32), message: &str) ->
     Diagnostic { start, end, severity, message: message.into(), source: "ty".into(), code: None }
 }
 
-fn error(line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
+pub fn error(line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
     problem(Severity::Error, line, columns, message)
 }
 
-fn report(fake: &Fake, screen: &mut Screen, tool: &str, file: &str, items: Vec<Diagnostic>) {
+pub fn report(fake: &Fake, screen: &mut Screen, tool: &str, file: &str, items: Vec<Diagnostic>) {
     // Which text it is about matters only for what an empty list says. `tools.rs` tests that.
     fake.say(
         Event::Diagnostics { unchecked_types: None, tool: tool.into(), path: path(file), version: None, items },
@@ -36,7 +36,7 @@ fn report(fake: &Fake, screen: &mut Screen, tool: &str, file: &str, items: Vec<D
 }
 
 /// The wavy lines, each with its line, its first column and its width in columns.
-fn waves(screen: &mut Screen) -> Vec<(i32, i32, i32)> {
+pub fn waves(screen: &mut Screen) -> Vec<(i32, i32, i32)> {
     let area = screen.cx.debug_bounds("text").unwrap();
     screen.cx.update(|window, _| {
         let scale = window.scale_factor();

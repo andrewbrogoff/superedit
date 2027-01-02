@@ -421,6 +421,21 @@ fn a_question_about_the_old_folder_goes_with_it() {
     follow(&mut screen, &third);
 }
 
+#[test]
+fn a_line_about_a_slow_question_goes_with_the_old_folder() {
+    let [other] = copies(["other"]);
+    let fake = Fake::with_files(&[("a.py", "one")]);
+    let mut screen = fake.open(&empty_folder("folders"));
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    screen.press("shift-f6").type_text("new").press("enter");
+    let line = "notice:ty is still looking for the uses of one";
+    assert!(screen.wait(2_000).sees(line));
+    choose(&mut screen, "enter", &other);
+    assert!(follow(&mut screen, &other).upgrade().is_none(), "the question holds the old view");
+    assert!(!screen.sees(line) && !screen.sees("work:Renaming one…"));
+}
+
 /// The answer of a language server and that of the last save can come together.
 #[test]
 fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
