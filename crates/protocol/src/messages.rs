@@ -240,6 +240,8 @@ pub enum Request {
     /// that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`,
     /// goes on.
     StopGit,
+    /// The same for the last [`GitRequest::Fetch`].
+    StopRemote,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
     /// now on. Another `OpenFolder` ends it, also while it starts.
     StartTerminal {
@@ -360,6 +362,8 @@ pub enum Response {
         /// The stamp of all that a commit would depend on: the branch, its last commit and what is staged. To pass to
         /// [`GitRequest::Commit`].
         stamp: Stamp,
+        /// The branch that this one follows, which is mostly one of a remote. `None` if it follows none.
+        follows: Option<Followed>,
     },
     /// A commit was stopped by [`Request::StopGit`].
     CommitStopped {
@@ -379,6 +383,13 @@ pub enum Response {
         /// Whether some files can be those of the other branch, also if it is not. Git writes them first.
         has_begun: bool,
         /// What Git and the hooks have printed. Git says nothing if all went well.
+        said: String,
+    },
+    /// A fetch is over.
+    Remote {
+        /// What became of it.
+        outcome: Outcome,
+        /// What was printed, without the passwords in addresses. Git says nothing if all went well.
         said: String,
     },
     /// The files that are still where they were, each with the reason.
@@ -910,6 +921,38 @@ pub enum GitRequest {
     Branches,
     /// Check out a branch, and take along what is not committed. Answered with `Switched`. Git refuses if a file would be lost by it.
     Switch(SwitchTo),
+    /// Ask the remote for its new commits. No file of the user changes. Answered with `Remote`.
+    Fetch,
+}
+
+/// What became of a fetch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    /// It has worked.
+    Done,
+    /// It did not work, or was stopped.
+    NotDone {
+        /// Whether it was stopped. The user may not have done that: it is also stopped when they no longer trust the folder.
+        was_stopped: bool,
+    },
+}
+
+/// The branch that another one follows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Followed {
+    /// Its name, such as `origin/main`.
+    pub name: String,
+    /// How far the two are apart, as of the last fetch. `None` if it is not here.
+    pub apart: Option<Apart>,
+}
+
+/// How many commits one branch has and the other one does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Apart {
+    /// Those that are only here.
+    pub ahead: u32,
+    /// Those that are only in the branch that this one follows.
+    pub behind: u32,
 }
 
 /// Where a switch goes. The names are as in [`Branch::name`].
@@ -1031,6 +1074,16 @@ pub enum DebugRequest {
     Launch(Launch),
     /// Run tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
     RunTests(TestRunner, TestScope),
+    /// Run one test of the open folder under the debugger, as `RunTests` would run it without one. Answered and refused like that. Then
+    /// it can be paused like a program. If the scope has several tests, none runs, and each is told as [`TestOutcome::NotRun`].
+    DebugTest {
+        /// What runs the test.
+        runner: TestRunner,
+        /// Which test.
+        scope: TestScope,
+        /// As in [`Launch::breakpoints`].
+        breakpoints: Vec<(String, Vec<u32>)>,
+    },
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -1208,6 +1261,8 @@ pub enum TestOutcome {
     NotCounted,
     /// Node passed the file but reported no tests from it.
     NoTests,
+    /// It was only found. Several were to be debugged, which is possible with one at a time.
+    NotRun,
 }
 
 /// The program to debug.

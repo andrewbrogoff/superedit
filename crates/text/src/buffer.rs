@@ -6,7 +6,7 @@
 //! The text is kept in a rope, a tree of small pieces, so an edit in a large document does not move the rest of it.
 
 use crate::history::{Step, apply, invert, join};
-use crate::motion::{column, destination, destination_in_rows, line_end, outside_crlf, row};
+use crate::motion::{column, destination, destination_in_rows, line_end, outside_crlf};
 use crate::selection::{follow, normalize};
 use crate::{Change, Edit, EditError, Group, MAX_BYTES, Motion, Point, Selection};
 use ropey::Rope;
@@ -174,18 +174,25 @@ impl Buffer {
     }
 
     /// The same for a text whose lines are shown in several rows, if they are too long for the window. Up, Down, Page Up and Page Down
-    /// go by rows then, and the start and the end of a line are those of the row.
+    /// go by rows then. The start and the end of a line are first those of the row, and from there those of the whole line.
     ///
-    /// `breaks` returns where the rows of a line start, except for the first one.
-    pub fn move_selections_in_rows(&mut self, motion: Motion, extend: bool, breaks: impl Fn(&Self, u32) -> Vec<usize>) {
-        let around = |text: &Self, offset| {
-            let line = text.text.byte_to_line(offset) as u32; // A document has at most 8 Mi lines.
-            row(&text.text, &breaks(text, line), offset)
+    /// `breaks` returns where the rows of a line start, except for the first one. It is asked several times for each caret.
+    pub fn move_selections_in_rows<Breaks: AsRef<[usize]>>(
+        &mut self,
+        motion: Motion,
+        extend: bool,
+        breaks: impl Fn(&Self, u32) -> Breaks,
+    ) {
+        // A document has at most 8 Mi lines.
+        let column = |text: &Self, from| {
+            let line = text.text.byte_to_line(from);
+            let rows = breaks(text, line as u32);
+            let start = rows.as_ref().iter().rfind(|&&start| start <= from);
+            text.text.byte_to_char(from)
+                - start.map_or(text.text.line_to_char(line), |&start| text.text.byte_to_char(start))
         };
-        let column =
-            |text: &Self, from| text.text.byte_to_char(from) - text.text.byte_to_char(around(text, from).start);
         let to = |text: &Self, from, column| {
-            destination_in_rows(&text.text, from, motion, column, |offset| around(text, offset))
+            destination_in_rows(&text.text, from, motion, column, |line| breaks(text, line as u32))
         };
         self.move_heads(motion, extend, column, to);
     }

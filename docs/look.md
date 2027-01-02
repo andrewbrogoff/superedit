@@ -13,7 +13,7 @@ From top to bottom:
   and the last one behind what fits. A branch that another folder has checked out says where, and cannot be taken. Taking a remote one makes the local branch that follows it.
   If Git refuses, a panel at the bottom shows its reason and the files, and nothing is put away or overwritten. If text is not saved, the window asks before it switches: the text stays
   in its tab, and saving it over a file that is another one by now asks as always. What is saved, made, renamed or deleted during a switch waits until it is over. A switch that takes more than a second has a line with "Stop".
-  Branches are not deleted, renamed or merged here, and nothing is pushed or pulled.
+  Branches are not deleted, renamed or merged here. Fetch is in the panel Changes, and nothing is pulled or pushed.
   Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
   "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
   found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
@@ -57,6 +57,10 @@ From top to bottom:
   `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped,
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
+  Beside the title is Fetch. The line below says how far the branch is from the remote one that it follows, as of the last fetch: "2 ahead, 3 behind origin/main",
+  "Not fetched: origin/main", or "No remote branch". Nothing is fetched without a press, and that runs beside everything else, also beside a commit or a switch.
+  The status bar says what runs and for how long, and after a second there is a line with "Stop".
+  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
   A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
@@ -117,6 +121,7 @@ From top to bottom:
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
   which also stands behind the result, here and in the bar. The list then holds only what this run told. A Cargo target chosen after a full run runs the whole target again. After a selection, it repeats the listed names. Node cannot run a test alone that is inside of another test, so the outer one runs.
+  "Debug" beside it starts the chosen test under the debugger. It is dimmed if the line stands for a file or for all tests, and for Cargo and Node.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
@@ -134,7 +139,7 @@ From top to bottom:
   Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
   A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
   If a tool gives no report, such as when pytest is missing or a build has failed, there is only the output and exit code.
-  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, with tests that were only found for the debugger a line, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
@@ -158,7 +163,7 @@ From top to bottom:
   If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
   named and goes on running.
   A helper of the prompt is named like a program of the user if it starts after the first key, or if it keeps starting programs itself.
-- **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
+- **Status bar**: the path, the caret and the line ending, then soft wrap, the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
 - `superedit` with no argument opens the last folder. Home appears instead at the very first start, after "Close project", if that folder is gone, which a line says, and if another window has it.
@@ -198,7 +203,7 @@ What the next start finds again:
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:
-- What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
+- What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its three buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
@@ -274,6 +279,7 @@ Rules for all of it:
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Run all tests | Shift+F10 | Shift+F10 | tests |
 | Run the test at the caret, or in the panel what is chosen there | Ctrl+Shift+F10 | Ctrl+Shift+R | tests |
+| Debug the test at the caret, or in the panel the one that is chosen there | Ctrl+Shift+F9 | Ctrl+Shift+D | tests |
 | Go to the chosen test in its file | Enter | Enter | tests |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
 | Step over, into, out | F8, F7, Shift+F8 | F8, F7, Shift+F8 | panels |
@@ -321,6 +327,15 @@ Rules for all of it:
   stays where it is.
 - An error that the program does not handle pauses it too. Known limits: a program cannot ask for input yet, it only hears that there is none.
   In Rust, a panic that the program catches pauses it as well, and in JavaScript an error in a promise that the program handles only later.
+- One test of pytest can be debugged. It stops at the breakpoints, also in fixtures and in `conftest.py`, and the panel Debug opens and works as for a program. At the end the test
+  has its sign, as after a run without the debugger. After Stop it has none, and what it has started ends with it. All files must be saved first, because breakpoints
+  would be at other lines otherwise. If the user types something while they are being saved, nothing starts.
+  If the name at the caret stands for several tests, such as the cases of one or a class, none starts. The panel Tests lists them, with the first failed one chosen, and the user debugs one from there.
+  If superedit does not know all of them yet, or their file has changed, the first press only finds them. The list says "not run" then, the title says for example "Choose one of 3 to debug", and the one that failed before is chosen.
+  A failed assertion, or another error that fails the test, pauses it in its line. An error that the test expects does not, nor one while pytest reads the files: that is only shown as the result.
+  Under the debugger, pytest-xdist and pytest-forked start no other processes, pytest-cov measures nothing, and pytest-timeout and pytest's own `faulthandler_timeout`, `--pdb` and `--trace` do not count, whatever the project's settings say.
+  Known limits: with a debugpy older than 1.8.22, a failed assertion does not pause the test. With pytest-rerunfailures, it pauses in each attempt. pytest keeps what a test prints until the end, and only shows it if the test fails, unless the project
+  has `-s` in its `addopts`. Among the variables are some of pytest's own, such as `@py_assert1`. What a test that ends by itself leaves running goes on, as with a program.
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
@@ -333,8 +348,8 @@ Rules for all of it:
   When rust-analyzer requests features, the command selects that package and enables those features. Otherwise it keeps `--workspace`. Tests with the same names in other packages can run too. Only the chosen target counts,
   but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,
-  and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. What a
-  project names in `addopts` runs too, also another file. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
+  and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. For a part
+  of the tests, files and folders that a project names in its `addopts` or adds in its `conftest.py` do not count, but its options do. With `-m "not slow"`, a slow test does not run, and the panel says that no tests ran. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
   tests of the folder `tests` instead of those in `tests[one]`. So superedit does not start pytest for a part with such a path, nor for all tests if the path of the open folder has one, and says why.
   That is so even if the project names its `testpaths`. If a class is defined twice in a file and its first test comes from a class above it there, both definitions show the result.
   For Node, `test`, `it`, `describe` and `suite` count, also with `.only`, `.skip` and `.todo`, if `node:test` is within the first 10,000 characters of the file. The tests of
@@ -414,6 +429,14 @@ Rules for all of it:
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
+- "Wrap" or "No wrap" in the status bar says whether a line that is too long for the window goes on in the next row. A click changes that for all files with the same
+  ending, now and after the next start. At first, only Markdown is wrapped. Files without an ending count as one kind, and new documents belong to them.
+  - It has no key: Tab reaches the button, and Enter presses it. Differences are never wrapped and have no such button. Nor do fields, except for the message of a commit.
+  - The line at the top stays there when this changes, or the width of the window.
+  - Up, Down, PageUp and PageDown go by rows. Home and End go to the edge of the row first, and pressed again to that of the line. Adding a caret above or below still goes by lines.
+  - Only the first row has a line number and the sign of a breakpoint, and the bar of a change goes along all rows. The other rows start at the left, without the indentation of the line.
+  - Known limit: in a line of more than 16 KB, such as one long word or a text that repeats itself, a row about 150 rows below the last caret can be shorter than the others after an edit.
+    Another width of the window takes about 20 ms for each megabyte of a wrapped line.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
@@ -510,7 +533,7 @@ There are three themes, each dark and light:
 | Dusk | Blue with a coral accent | Joined to the text |
 
 - A theme is one struct of named colours and the shape of its tabs. Everything else is drawn in the same way for all three. A pull request that needs a new colour adds all six values.
-- Two buttons at the right end of the status bar name the theme and the mode: `System`, `Light` or `Dark`. A click goes to the next one, for the whole window at once. The keyboard stays on the button.
+- The last two buttons of the status bar name the theme and the mode: `System`, `Light` or `Dark`. A click goes to the next one, for the whole window at once. The keyboard stays on the button.
 - `System` is the default. It follows the desktop, also while the program runs. If a Linux desktop does not say what it wants, that is light.
 - Both choices are in one small file in the state folder. If it is missing or damaged, they are Slate and System. Other open windows take a change over when they start again.
 - A test computes the contrast of every pair of text and background that is really drawn. Each must be at least 4.5, which is what the accessibility guidelines (WCAG AA) ask for.
