@@ -331,6 +331,11 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 
+5. [`scrollbar`](../crates/ui/src/scrollbar.rs) draws the thumb and the marks, for documents and for the output of programs. The terminal shares the thumb.
+   `lay_out` says which part is in view, in lines. For the marks, `Groups` puts so many lines together that each group has room for one.
+   Only where the groups start is looked up in the text, so 10,000 problems in a million lines cost little. `press_scrollbar` finds out what a click was meant for,
+   and until the button is up, `drag_thumb` scrolls with the scrollbar as it was at the press.
+
 ## Wrapping long lines
 
 1. `wrap_button` in [`status`](../crates/ui/src/status.rs) changes what is `Chosen` for files with this ending, and
@@ -1026,7 +1031,7 @@ grown below the old picture. Only text already selected there can stay, because 
 The thread supplies the selected text.
 A new copy or cut cancels the pending clipboard task, even across views.
 The Linux primary selection has its own task. While the button is down, `Drag` scrolls again and again if the mouse is beyond the edge.
-Switching or closing the active terminal ends the drag. A scrollbar thumb that fills its track stays still.
+Switching or closing the active terminal ends the drag. The thumb of its scrollbar is in [`scrollbar`](../crates/ui/src/scrollbar.rs). One that fills its strip stays still.
 At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,

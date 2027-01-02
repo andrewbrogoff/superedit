@@ -155,7 +155,7 @@ fn what_is_beside_a_line_goes_along_all_its_rows() {
     click_number(&mut screen, first as u32);
     assert_eq!(screen.breakpoints(), [0, 1]);
     // What is gone was above the line, and that place is out of view now.
-    screen.cx.simulate_resize(size(px(800.0), px(150.0)));
+    screen.cx.simulate_resize(size(px(800.0), px(172.0)));
     scroll(&mut screen, 1.0);
     assert_eq!(places(&mut screen), [(0.0, high - 1.0), (high - 1.0, 1.0)]);
 }

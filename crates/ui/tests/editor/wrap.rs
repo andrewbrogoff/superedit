@@ -1,7 +1,7 @@
 //! Long lines in several rows: where they break, and that the caret, the mouse, selections and scrolling follow the rows.
 
 use crate::painted::{Painted, paint, paint_wrapped, rows};
-use crate::screen::{CARET, COLUMN, LINE, Screen};
+use crate::screen::{CARET, COLUMN, LINE, STRIP, Screen};
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -299,7 +299,7 @@ fn a_letter_in_a_very_long_word_moves_only_the_rows_near_it() {
 }
 
 fn resize(screen: &mut Screen, columns: usize, rows: f32) {
-    screen.cx.simulate_resize(size(px(width(columns)), px(rows * LINE)));
+    screen.cx.simulate_resize(size(px(width(columns) + STRIP), px(rows * LINE)));
 }
 
 /// The offset of the letter at the left of a row in view. This puts the caret there.

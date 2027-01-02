@@ -525,7 +525,9 @@ fn compare(buffer: &Buffer, model: &Model) {
     assert_eq!(buffer.line_count(), expected.len());
     for (index, line) in expected.iter().enumerate() {
         assert_eq!(buffer.line(index).as_deref(), Some(*line));
+        assert_eq!(buffer.line_start(index), buffer.offset(Point { line: index as u32, utf16: 0 }));
     }
+    assert_eq!(buffer.line_start(expected.len()), None);
 
     let selections = buffer.selections();
     assert!(!selections.is_empty());

@@ -48,6 +48,9 @@ impl Editor {
     }
 
     fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen.scrollbar.has(event.position) {
+            return self.press_scrollbar(event.position, window, cx);
+        }
         if let Some(line) = self.screen.number_at(event.position) {
             return self.toggle_breakpoint(line, cx);
         }
@@ -85,14 +88,20 @@ impl Editor {
 
     pub(crate) fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !event.dragging() {
-            self.drag = None; // The button may have been released where this window could not see it.
+            self.let_go(); // The button may have been released where this window could not see it.
         }
+        self.drag_thumb(event.position, cx);
         self.drag_to(event.position, cx);
     }
 
     pub(crate) fn mouse_released(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         self.drag_to(event.position, cx); // The text can have scrolled since the mouse moved.
-        self.drag = None;
+        self.let_go();
+    }
+
+    /// Ends what the mouse does while its button is down.
+    pub(crate) fn let_go(&mut self) {
+        (self.drag, self.held_thumb) = (None, None);
     }
 
     /// Makes the selection reach to the mouse.

@@ -55,6 +55,7 @@ mod printout;
 mod problems;
 mod rename;
 pub mod running;
+mod scrollbar;
 mod search;
 mod staging;
 mod starting;
