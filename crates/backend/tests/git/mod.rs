@@ -535,7 +535,8 @@ fn stopped_switch() {
     assert!(!interface.is_answered(status));
     fs::write(folder.join("go"), "").unwrap();
     assert_eq!(interface.answer(commit), Err(Failure::Stale));
-    assert!(matches!(interface.answer(project), Ok(Response::ProjectCreated { .. })));
+    let stopped = Some(Failure::Failed("Git was stopped".into()));
+    assert_eq!(interface.answer(project), Ok(Response::ProjectCreated { without_repository: stopped }));
     // Neither is done later, and a second answer would end this test.
     let Ok(Response::Branches(branches)) = interface.ask(Request::Git(GitRequest::Branches)) else { panic!() };
     assert_eq!(branches.len(), 1);
