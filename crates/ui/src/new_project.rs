@@ -160,7 +160,7 @@ fn find_place(around: &str, name: &str) -> Result<(String, bool), Problem> {
 
 /// Forgets whether the user trusts a folder and which tools they chose for it, also for each folder in it.
 fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
-    trust::forget(state_dir, folder)?;
+    state_file::forget_folder(state_dir, trust::FILE, folder)?;
     state_file::forget_folder(state_dir, environments::FILE, folder)
 }
 

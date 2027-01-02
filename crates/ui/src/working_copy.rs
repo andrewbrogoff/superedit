@@ -54,34 +54,38 @@ pub fn working_copy(folder: &Path) -> io::Result<Option<WorkingCopy>> {
     Ok(Some(WorkingCopy { repository, branch: branch_of(&head) }))
 }
 
-/// The Git folder of the repository that has `folder` as a working copy, by its real path. What the folder claims counts for nothing:
-/// either its own `.git` is that Git folder, or the repository names the folder, in a file that Git keeps for each further working copy.
-/// So there is none for a folder that was moved by hand, and none for a submodule.
+/// The Git folder of the repository that has `folder` as a working copy, by its real path with a slash at its end. What the folder claims
+/// counts for nothing: either its own `.git` is that Git folder, or the repository names the folder, in a file that Git keeps for each
+/// further working copy. So there is none for a folder that was moved by hand, and none for a submodule.
 pub fn repository_of(folder: &Path) -> Option<String> {
     let dot_git = folder.join(".git");
     // A link can lead into any repository, and Git makes none.
     let kind = fs::symlink_metadata(&dot_git).ok()?;
     if kind.is_dir() {
         start_of(&dot_git.join("HEAD"))?;
-        return real_name(&dot_git);
+        return Some(real_name(&dot_git)? + "/");
     }
-    let git_dir = named(folder, git_dir_of(&start_of(&dot_git).filter(|_| kind.is_file())?)?)?.canonicalize().ok()?;
+    if !kind.is_file() {
+        return None;
+    }
+    let git_dir = named(folder, git_dir_of(&start_of(&dot_git)?)?)?.canonicalize().ok()?;
     let worktrees = git_dir.parent().filter(|around| around.ends_with("worktrees"))?;
     let named_back = named(&git_dir, start_of(&git_dir.join("gitdir"))?.trim())?;
     if real_name(&named_back)? != real_name(&dot_git)? {
         return None;
     }
-    real_name(worktrees.parent()?)
+    Some(real_name(worktrees.parent()?)? + "/")
 }
 
-/// The folders that a repository names as its working copies, as far as they are there.
-pub fn copies_of(repository: &Path) -> Vec<String> {
-    let linked = fs::read_dir(repository.join("worktrees")).into_iter().flatten().flatten().filter_map(|entry| {
+/// The working copies of a repository, given as [`repository_of`] names it. At the place of one that was moved can be something else now.
+pub fn copies_of(repository: &str) -> Vec<String> {
+    let linked = fs::read_dir(Path::new(repository).join("worktrees")).into_iter().flatten().flatten();
+    let linked = linked.filter_map(|entry| {
         let git_dir = entry.path();
         named(&git_dir, start_of(&git_dir.join("gitdir"))?.trim())
     });
-    let main = repository.ends_with(".git").then(|| repository.to_owned());
-    linked.chain(main).filter_map(|dot_git| real_name(dot_git.parent()?)).collect()
+    let folders = linked.chain([repository.into()]).filter_map(|dot_git| real_name(dot_git.parent()?));
+    folders.filter(|folder| repository_of(Path::new(folder)).as_deref() == Some(repository)).collect()
 }
 
 /// The real path of something, without the signs that Windows puts before it. Two names of the same thing become one.

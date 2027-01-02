@@ -352,6 +352,7 @@ impl Render for Question {
             .debug_selector(|| format!("question:{}", self.text))
             .role(Role::AlertDialog)
             .aria_label(self.text.clone())
+            .when_some(self.detail.clone(), |question, detail| question.aria_description(detail))
             .w(px(460.0))
             .max_w_full()
             .max_h_full()

@@ -181,9 +181,9 @@ fn an_agent_in_a_later_worktree_needs_no_further_yes() {
     let no_backend = || Err(io::Error::other("not needed"));
     let mut screen = Screen::open(no_backend, &project.state(), project.folder.to_str().unwrap());
     screen.click("tick:Also trust the other worktrees of this repository, and later ones:false").click("button:Trust");
-    let repositories = project.state().join("trusted-repositories.json");
+    let answers = project.state().join("trusted-folders.json");
     let start = Instant::now();
-    while !fs::read_to_string(&repositories).is_ok_and(|text| text.contains("true")) {
+    while !fs::read_to_string(&answers).is_ok_and(|text| text.contains("true")) {
         screen.wait(0);
         assert!(start.elapsed() < LIMIT, "the answer was not written");
         thread::sleep(Duration::from_millis(10));
@@ -200,7 +200,7 @@ fn an_agent_in_a_later_worktree_needs_no_further_yes() {
         let text = if is_trusted { project.folder.to_str().unwrap() } else { NOT_TRUSTED };
         assert_eq!(agent.next(), tool_answer(1, text, !is_trusted), "{name}");
         if name == "later" {
-            fs::write(&repositories, "{}").unwrap();
+            fs::write(&answers, "{}").unwrap();
             agent.call(2);
             assert_eq!(agent.next(), tool_answer(2, NOT_TRUSTED, true));
         }

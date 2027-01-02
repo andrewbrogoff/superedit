@@ -404,9 +404,9 @@ impl Workspace {
         if self.opens_new {
             self.trusted = None;
             let lost = "An answer about an earlier folder at this place could not be taken back";
-            self.keep(lost, move |state_dir| trust::forget(state_dir, &folder), cx);
+            self.keep(lost, move |state_dir| state_file::forget_folder(state_dir, trust::FILE, &folder), cx);
         } else {
-            self.trusted = self.unwritten_trust.or_remembered(&self.state_dir, trust::FILE, &folder);
+            self.trusted = self.unwritten_trust.about_folder(&self.state_dir, &folder);
         }
         self.recall_environments(cx);
         self.recall_arguments(cx);

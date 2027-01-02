@@ -1,64 +1,65 @@
 //! One answer about trust for all working copies of a repository, and which folders are none although they say so.
 
+use crate::buttons::hears;
 use crate::fake::Fake;
 use crate::folders::{FOLDERS, TRUST, copies, name, root, wait_at_once};
-use crate::new_project::REPOSITORIES;
+use crate::running::claim;
 use crate::screen::{Screen, on_this_system};
 use crate::state_files::wait_for_file;
 use crate::trust_back::{TRUSTED, told};
 use gpui::{Keystroke, PromptLevel, px, size};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use ui::is_trusted;
+use ui::{answer_about, is_trusted, set_answer};
 
 const OFF: &str = "button:Trust…";
+/// The keys for "Stop trusting this folder".
+const STOP: &str = "alt-shift-o s t o p space t r u enter";
 const TICK: &str = "tick:Also trust the other worktrees of this repository, and later ones";
 
 fn tick(is_on: bool) -> String {
     format!("{TICK}:{is_on}")
 }
 
-/// Writes what Git writes for another working copy, with whole paths or with `--relative-paths`.
-fn add(git_folder: &Path, folder: &Path, is_relative: bool) {
+/// Writes what Git writes for another working copy.
+fn add(git_folder: &Path, folder: &Path) {
     let name = name(folder);
     let git_dir = git_folder.join("worktrees").join(name);
     fs::create_dir_all(&git_dir).unwrap();
     fs::create_dir_all(folder).unwrap();
-    let (there, back) = match is_relative {
-        true => {
-            let main = name_of_parent(git_folder);
-            (format!("../{main}/worktrees/{name}"), format!("../../../../{name}/.git"))
-        }
-        false => (git_dir.display().to_string(), folder.join(".git").display().to_string()),
-    };
-    fs::write(folder.join(".git"), format!("gitdir: {there}\n")).unwrap();
-    fs::write(git_dir.join("gitdir"), format!("{back}\n")).unwrap();
+    fs::write(folder.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+    fs::write(git_dir.join("gitdir"), format!("{}\n", folder.join(".git").display())).unwrap();
     fs::write(git_dir.join("commondir"), "../..\n").unwrap();
     fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{name}\n")).unwrap();
 }
 
-/// Such as `main/.git`, as its neighbours name it.
-fn name_of_parent(git_folder: &Path) -> String {
-    format!("{}/{}", name(git_folder.parent().unwrap()), name(git_folder))
-}
-
-/// A repository with two more working copies, all in one folder, and the folder for the answers.
-fn repository() -> ([PathBuf; 3], PathBuf) {
+/// A repository with two more working copies, all in one folder, what stands for all of them, and the folder for the answers.
+fn repository() -> ([PathBuf; 3], PathBuf, PathBuf) {
     let [main] = copies(["main"]);
     let [first, second, state] = ["first", "second", "state"].map(|name| main.with_file_name(name));
-    add(&main.join(".git"), &first, false);
-    add(&main.join(".git"), &second, true);
+    let git = main.join(".git");
+    add(&git, &first);
+    add(&git, &second);
     fs::create_dir(&state).unwrap();
-    ([main, first, second], state)
+    ([main, first, second], all(&git), state)
 }
 
-fn answer(state: &Path, file: &str, path: &Path, trusted: bool) {
-    fs::write(state.join(file), json!({ path.to_str().unwrap(): trusted }).to_string()).unwrap();
+/// The name of an answer for all working copies of a repository.
+fn all(git_folder: &Path) -> PathBuf {
+    format!("{}/", git_folder.display()).into()
 }
 
-fn answers(state: &Path, file: &str) -> serde_json::Value {
-    fs::read(state.join(file)).map_or(json!({}), |text| serde_json::from_slice(&text).unwrap())
+fn say<const N: usize>(state: &Path, answers: [(&Path, bool); N]) {
+    let answers: BTreeMap<_, _> = answers.into_iter().collect();
+    fs::write(state.join(TRUSTED), json!(answers).to_string()).unwrap();
+}
+
+/// What the disk says about a folder or a repository.
+fn said(state: &Path, name: &Path) -> Option<bool> {
+    let answers: serde_json::Value = serde_json::from_slice(&fs::read(state.join(TRUSTED)).unwrap()).unwrap();
+    answers[name.to_str().unwrap()].as_bool()
 }
 
 fn open(state: &Path, folder: &Path) -> (Fake, Screen) {
@@ -69,15 +70,15 @@ fn open(state: &Path, folder: &Path) -> (Fake, Screen) {
 
 #[test]
 fn only_what_the_repository_itself_names_is_trusted_with_it() {
-    let ([main, first, second], state) = repository();
+    let ([main, first, second], all, state) = repository();
     let git = main.join(".git");
     let trusted = |folder: &Path| is_trusted(&state, folder);
     assert_eq!([&main, &first, &second].map(|folder| trusted(folder)), [Some(false); 3]);
-    answer(&state, REPOSITORIES, &git, true);
-    assert_eq!([&main, &first, &second].map(|folder| trusted(folder)), [Some(true); 3]);
-    answer(&state, TRUSTED, &first, false);
+    say(&state, [(&all, true), (&first, false)]);
     assert_eq!([&first, &second].map(|folder| trusted(folder)), [Some(false), Some(true)], "the own answer wins");
-    fs::remove_file(state.join(TRUSTED)).unwrap();
+    say(&state, [(&all, true)]);
+    assert_eq!([&main, &first, &second].map(|folder| trusted(folder)), [Some(true); 3]);
+    assert_eq!([git.clone(), git.join("worktrees")].map(|folder| trusted(&folder)), [Some(false); 2]);
 
     let evil = main.with_file_name("evil");
     fs::create_dir(&evil).unwrap();
@@ -124,15 +125,16 @@ fn only_what_the_repository_itself_names_is_trusted_with_it() {
     fs::write(first.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     assert_eq!(trusted(&first), Some(false), "and another repository there");
 
-    fs::write(state.join(REPOSITORIES), "{\"").unwrap();
+    fs::write(state.join(TRUSTED), "{\"").unwrap();
     assert_eq!(trusted(&second), None, "nobody knows what a damaged file has said");
+    assert!(open(&state, &second).1.sees(TRUST));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_link_or_a_pipe_in_the_place_of_the_git_folder_makes_no_working_copy() {
-    let ([main, first, _], state) = repository();
-    answer(&state, REPOSITORIES, &main.join(".git"), true);
+    let ([main, first, _], all, state) = repository();
+    say(&state, [(&all, true)]);
     let evil = main.with_file_name("evil");
     fs::create_dir(&evil).unwrap();
     for target in [main.join(".git"), first.join(".git"), "/dev/zero".into()] {
@@ -151,30 +153,59 @@ fn a_repository_without_files_of_its_own_has_working_copies_beside_it() {
     fs::rename(project.join(".git"), &bare).unwrap();
     let (tree, state) = (project.join("tree"), project.with_file_name("state"));
     fs::create_dir(&state).unwrap();
-    add(&bare, &tree, false);
-    answer(&state, REPOSITORIES, &bare, true);
+    add(&bare, &tree);
+    say(&state, [(&all(&bare), true)]);
     assert_eq!([&tree, &project].map(|folder| is_trusted(&state, folder)), [Some(true), Some(false)]);
 
-    // The folder around it is none of its copies, so its own answer stays.
-    answer(&state, TRUSTED, &project, true);
+    // The folder around it is none of its copies, and something else is at the place of one that was moved. So their own answers stay.
+    let moved = project.with_file_name("moved");
+    add(&bare, &moved);
+    fs::remove_file(moved.join(".git")).unwrap();
+    fs::create_dir(moved.join(".git")).unwrap();
+    fs::write(moved.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    say(&state, [(&all(&bare), true), (&project, true), (&moved, true)]);
     let (_fake, mut screen) = open(&state, &tree);
     stop(&mut screen, "button:All worktrees");
-    wait_for_file(&state.join(REPOSITORIES), "false");
     wait_for_file(&state.join(TRUSTED), "false");
-    assert_eq!(is_trusted(&state, &project), Some(true));
+    assert_eq!(
+        [&all(&bare), &tree, &project, &moved].map(|name| said(&state, name)),
+        [false, false, true, true].map(Some)
+    );
+}
+
+/// Windows and the Mac do not tell them apart, and a folder can be opened under either name.
+#[test]
+fn a_no_wins_whatever_the_capitals_are_where_they_mean_the_same_folder() {
+    let mut answers = BTreeMap::new();
+    for (name, trusted) in [("C:\\x\\FIX", false), ("C:\\x\\fix", true)] {
+        set_answer(&mut answers, name, trusted, false);
+    }
+    let about = |answers: &_, ignores| {
+        ["C:\\x\\FIX", "C:\\x\\fix", "C:\\x\\Fix"].map(|name| answer_about(answers, name, ignores))
+    };
+    assert_eq!(about(&answers, false), [Some(false), Some(true), None]);
+    assert_eq!(about(&answers, true), [Some(false); 3]);
+    set_answer(&mut answers, "C:\\x\\fix", true, true);
+    assert_eq!(
+        about(&answers, true),
+        [None, Some(true), None],
+        "the last answer counts, and a yes only for its own name"
+    );
 }
 
 #[test]
 fn one_yes_with_the_keyboard_alone_is_enough_for_later_worktrees() {
-    let ([main, first, second], state) = repository();
+    let ([main, first, second], all, state) = repository();
     let (_fake, mut screen) = open(&state, &main);
     assert!(screen.sees(TRUST) && screen.sees(&tick(false)), "it is off at first");
+    let heard = hears(&mut screen, "AlertDialog")[0]["description"].to_string();
+    assert!(heard.contains("can run code from it") && heard.contains(name(&main)), "{heard}");
     screen.press("shift-tab").press_button();
     assert!(screen.sees(&tick(true)));
     screen.press("shift-tab").press_button();
     assert!(!screen.sees(TRUST) && !screen.sees(OFF));
-    wait_for_file(&state.join(REPOSITORIES), "true");
-    assert_eq!(answers(&state, REPOSITORIES), json!({ main.join(".git").to_str().unwrap(): true }));
+    wait_for_file(&state.join(TRUSTED), "true");
+    assert_eq!([&all, &main].map(|name| said(&state, name)), [Some(true); 2]);
 
     for folder in [&first, &second] {
         let (fake, mut other) = open(&state, folder);
@@ -183,36 +214,27 @@ fn one_yes_with_the_keyboard_alone_is_enough_for_later_worktrees() {
         other.wait(2500);
         assert!(!other.sees(OFF), "the look at the disk agrees");
     }
-    assert!(answers(&state, TRUSTED).get(first.to_str().unwrap()).is_none());
+    assert_eq!(said(&state, &first), None);
 }
 
 #[test]
 fn the_box_counts_only_with_its_tick_and_a_yes() {
-    for (clicks, is_kept) in [(0, false), (1, true), (2, false)] {
-        let ([main, ..], state) = repository();
+    for (clicks, yes, is_kept) in [(0, true, false), (1, true, true), (2, true, false), (1, false, false)] {
+        let ([main, ..], all, state) = repository();
         let (_fake, mut screen) = open(&state, &main);
         for click in 0..clicks {
             screen.click(&tick(click == 1));
         }
-        screen.click("button:Trust");
-        wait_for_file(&state.join(TRUSTED), "true");
-        if is_kept {
-            wait_for_file(&state.join(REPOSITORIES), "true");
-        }
-        screen.kill();
-        assert_eq!(answers(&state, REPOSITORIES) != json!({}), is_kept, "{clicks}");
+        screen.click(if yes { "button:Trust" } else { "button:Do not trust" });
+        wait_for_file(&state.join(TRUSTED), &yes.to_string());
+        assert_eq!([&main, &all].map(|name| said(&state, name)), [Some(yes), is_kept.then_some(true)], "{clicks}");
     }
-    let ([main, first, _], state) = repository();
-    let (_fake, mut screen) = open(&state, &main);
-    screen.click(&tick(false)).click("button:Do not trust");
-    wait_for_file(&state.join(TRUSTED), "false");
-    assert!(open(&state, &first).1.sees(TRUST) && answers(&state, REPOSITORIES) == json!({}));
 }
 
 /// Whoever ticked it there would trust whatever the folder says.
 #[test]
 fn a_folder_that_its_repository_does_not_know_has_no_box() {
-    let ([main, first, _], state) = repository();
+    let ([main, first, _], _, state) = repository();
     let moved = main.with_file_name("moved");
     fs::rename(&first, &moved).unwrap();
     let plain = main.with_file_name("plain");
@@ -223,13 +245,13 @@ fn a_folder_that_its_repository_does_not_know_has_no_box() {
         // Around the two answers, with no stop between.
         screen.press("tab tab").press_button();
         wait_for_file(&state.join(TRUSTED), name(folder));
-        assert_eq!(answers(&state, TRUSTED)[folder.to_str().unwrap()], false);
+        assert_eq!(said(&state, folder), Some(false));
     }
 }
 
 #[test]
 fn a_question_with_the_box_fits_into_the_smallest_window() {
-    let ([main, ..], state) = repository();
+    let ([main, ..], _, state) = repository();
     let (_fake, mut screen) = open(&state, &main);
     let fits = |screen: &mut Screen, parts: &[&str]| {
         for part in parts {
@@ -241,8 +263,7 @@ fn a_question_with_the_box_fits_into_the_smallest_window() {
     screen.cx.simulate_resize(size(px(420.0), ui::LEAST_SIZE.height));
     fits(&mut screen, &[TRUST, &tick(false), "button:Do not trust", "button:Trust"]);
     screen.click(&tick(false)).click("button:Trust");
-    wait_for_file(&state.join(REPOSITORIES), "true");
-    screen.press("alt-shift-o").type_text("stop tru").press("enter");
+    screen.press(STOP);
     fits(&mut screen, &["button:Cancel", "button:Only this folder", "button:All worktrees"]);
 }
 
@@ -254,33 +275,36 @@ fn look_three_times(screen: &mut Screen) {
 }
 
 fn stop(screen: &mut Screen, how: &str) {
-    screen.press("alt-shift-o").type_text("stop tru").press("enter").click(how);
+    screen.press(STOP).click(how);
     assert!(screen.sees(OFF));
 }
 
 #[test]
 fn trust_ends_for_one_copy_or_for_all() {
-    let ([main, first, second], state) = repository();
-    answer(&state, REPOSITORIES, &main.join(".git"), true);
-    // The user has also trusted one by itself, before they trusted all.
-    answer(&state, TRUSTED, &second, true);
+    let ([main, first, second], all, state) = repository();
+    let trusted = || [&main, &first, &second].map(|folder| is_trusted(&state, folder).unwrap());
+    say(&state, [(&all, true)]);
     let (_fakes, mut screens): (Vec<_>, Vec<_>) =
         [&main, &first, &second].iter().map(|folder| open(&state, folder)).unzip();
-    stop(&mut screens[0], "button:Only this folder");
+    screens[0].press(STOP);
+    let heard = hears(&mut screens[0], "AlertDialog")[0]["description"].to_string();
+    assert!(heard.contains("leaves them trusted") && heard.contains(name(&main)), "{heard}");
+    screens[0].click("button:Only this folder");
     wait_for_file(&state.join(TRUSTED), "false");
-    assert_eq!([&main, &first, &second].map(|folder| is_trusted(&state, folder)), [false, true, true].map(Some));
+    assert_eq!(trusted(), [false, true, true]);
     for screen in &mut screens[1..] {
         look_three_times(screen);
         assert!(!screen.sees(OFF));
     }
 
     let later = main.with_file_name("later");
-    add(&main.join(".git"), &later, false);
-    let own = json!({ main.to_str().unwrap(): true, second.to_str().unwrap(): true });
-    fs::write(state.join(TRUSTED), own.to_string()).unwrap();
-    stop(&mut screens[1], "button:All worktrees");
+    add(&main.join(".git"), &later);
+    screens[1].press(STOP);
+    // In another window, the user trusts two of them by themselves while the question is open.
+    say(&state, [(&all, true), (&main, true), (&second, true)]);
+    screens[1].click("button:All worktrees");
     screens[2].wait_until_sees(OFF, true);
-    assert_eq!([&main, &first, &second].map(|folder| is_trusted(&state, folder)), [Some(false); 3]);
+    assert_eq!(trusted(), [false; 3]);
     assert!(!open(&state, &first).1.sees(TRUST), "the next start does not ask again");
     assert!(open(&state, &later).1.sees(&tick(false)), "a later one does, and offers the box");
 }
@@ -288,25 +312,25 @@ fn trust_ends_for_one_copy_or_for_all() {
 /// Nothing but the repository was trusted, so this is all that the other window has to go by.
 #[test]
 fn a_window_follows_the_answer_about_its_repository() {
-    let ([main, first, _], state) = repository();
-    answer(&state, REPOSITORIES, &main.join(".git"), true);
+    let ([main, first, _], all, state) = repository();
+    say(&state, [(&all, true)]);
     let (_fake, mut screen) = open(&state, &first);
-    fs::write(state.join(REPOSITORIES), "{\"").unwrap();
+    fs::write(state.join(TRUSTED), "{\"").unwrap();
     look_three_times(&mut screen);
     assert!(!screen.sees(OFF), "a file that cannot be read ends nothing");
-    answer(&state, REPOSITORIES, &main.join(".git"), true);
+    say(&state, [(&all, true)]);
     // Nor does Git's own file when it is gone.
     fs::remove_file(first.join(".git")).unwrap();
-    screen.press("alt-shift-o").type_text("stop tru").press("enter");
+    screen.press(STOP);
     assert!(screen.sees("button:Stop trusting") && !screen.sees("button:All worktrees"));
     screen.press("escape");
     look_three_times(&mut screen);
     assert!(!screen.sees(OFF));
-    add(&main.join(".git"), &first, false);
-    answer(&state, REPOSITORIES, &main.join(".git"), false);
+    add(&main.join(".git"), &first);
+    say(&state, [(&all, false)]);
     screen.wait_until_sees(OFF, true);
     // Back again, it starts nothing here. The user has to say it, and the box would change nothing.
-    answer(&state, REPOSITORIES, &main.join(".git"), true);
+    say(&state, [(&all, true)]);
     assert!(screen.wait(5000).sees(OFF));
     screen.click(OFF);
     assert!(screen.sees(TRUST) && !screen.sees(&tick(false)));
@@ -316,20 +340,25 @@ fn a_window_follows_the_answer_about_its_repository() {
 #[test]
 fn the_answer_about_a_repository_goes_along_while_the_disk_is_stuck() {
     for trusted in [true, false] {
-        let ([main, first, second], state) = repository();
+        let ([main, first, second], all, state) = repository();
         let listed = [&main, &first, &second].map(|path| json!({ "path": path }));
         fs::write(state.join(FOLDERS), json!(listed).to_string()).unwrap();
-        answer(&state, REPOSITORIES, &main.join(".git"), !trusted);
-        if !trusted {
-            answer(&state, TRUSTED, &second, true);
+        match trusted {
+            true => say(&state, [(&all, false)]),
+            false => say(&state, [(&all, true), (&second, true)]),
         }
         let (_fake, mut screen) = open(&state, &main);
-        let locks = [TRUSTED, REPOSITORIES].map(|file| fs::File::create(state.join(format!("{file}.lock"))).unwrap());
-        locks.iter().for_each(|lock| lock.lock().unwrap());
+        let lock = fs::File::create(state.join(format!("{TRUSTED}.lock"))).unwrap();
+        lock.lock().unwrap();
         if trusted {
             screen.click(&tick(false)).click("button:Trust");
         } else {
-            stop(&mut screen, "button:All worktrees");
+            screen.press(STOP);
+            // Another window ends it for this folder alone while the question is open.
+            say(&state, [(&all, true), (&main, false), (&second, true)]);
+            look_three_times(&mut screen);
+            assert!(screen.sees(OFF));
+            screen.click("button:All worktrees");
         }
         for folder in [&first, &second] {
             screen.press("alt-shift-o");
@@ -346,7 +375,7 @@ fn the_answer_about_a_repository_goes_along_while_the_disk_is_stuck() {
         }
         if !trusted {
             assert!(!screen.cx.simulate_close(), "the disk has to hear of it");
-            locks.iter().for_each(|lock| lock.unlock().unwrap());
+            lock.unlock().unwrap();
             let start = std::time::Instant::now();
             while screen.is_open() {
                 assert!(start.elapsed().as_secs() < 60);
@@ -358,10 +387,21 @@ fn the_answer_about_a_repository_goes_along_while_the_disk_is_stuck() {
     }
 }
 
-/// The question comes a moment after the folder, and the user can be quicker.
+/// Presses keys before another thread has answered.
+fn press_at_once(screen: &mut Screen, keys: &str) {
+    for key in keys.split(' ').filter(|key| !key.is_empty()) {
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
+        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    }
+}
+
+/// A question comes a moment after the folder or the key, and the user can be quicker.
 #[test]
 fn a_question_does_not_come_over_what_is_open_already() {
-    let ([main, ..], state) = repository();
+    let ([main, ..], all, state) = repository();
+    let ask = |screen: &mut Screen| {
+        screen.cx.update(|window, cx| drop(window.prompt(PromptLevel::Info, "Another one", None, &["Yes"], cx)));
+    };
     for (keys, name) in
         [("alt-shift-o", "picker"), ("alt-shift-o down enter", "new project"), ("", "question:Another one")]
     {
@@ -373,26 +413,51 @@ fn a_question_does_not_come_over_what_is_open_already() {
         });
         let drawn = ["folder:main", OFF].map(|name| screen.cx.debug_bounds(name).is_some());
         assert_eq!(drawn, [true, false], "the line would only flash, if the folder is trusted after all");
-        for key in keys.split(' ').filter(|key| !key.is_empty()) {
-            let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
-            screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
-        }
+        press_at_once(&mut screen, keys);
         if keys.is_empty() {
-            screen.cx.update(|window, cx| drop(window.prompt(PromptLevel::Info, "Another one", None, &["Yes"], cx)));
+            ask(&mut screen);
         }
         screen.cx.run_until_parked();
         assert!(screen.sees(name) && !screen.sees(TRUST), "{name}");
         screen.press("escape").click(OFF);
         assert!(screen.sees(TRUST));
     }
+    say(&state, [(&all, true)]);
+    let (_fake, mut screen) = open(&state, &main);
+    press_at_once(&mut screen, STOP);
+    ask(&mut screen);
+    screen.cx.run_until_parked();
+    assert!(screen.sees("question:Another one") && !screen.sees("button:All worktrees"));
+}
+
+/// Otherwise its tab would take the keyboard, and the question would take it away again.
+#[test]
+fn a_file_from_another_program_waits_for_a_question_that_is_about_to_come() {
+    let ([main, ..], _, state) = repository();
+    let (_fake, mut screen) = open(&state, &main);
+    screen.press("escape");
+    for count in 0..10 {
+        let request = json!({ "path": main.join(count.to_string()) }).to_string();
+        claim(&state, request.as_bytes(), &mut screen);
+        press_at_once(&mut screen, "alt-7");
+        while screen.cx.debug_bounds(TRUST).is_none() {
+            assert_eq!(screen.texts().len(), count);
+            if !screen.cx.executor().tick() {
+                std::thread::sleep(std::time::Duration::from_millis(1)); // Other threads are at work.
+            }
+            screen.cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        screen.press("escape").wait(500);
+        assert_eq!(screen.texts().len(), count + 1);
+    }
 }
 
 #[test]
 fn a_terminal_that_was_asked_for_starts_with_the_trust_in_the_repository() {
-    let ([main, first, _], state) = repository();
+    let ([_, first, _], all, state) = repository();
     let (fake, mut screen) = open(&state, &first);
     screen.press("escape");
-    answer(&state, REPOSITORIES, &main.join(".git"), true);
+    say(&state, [(&all, true)]);
     screen.press("alt-7");
     assert!(!screen.sees(TRUST) && fake.terminals().len() == 1);
 }
