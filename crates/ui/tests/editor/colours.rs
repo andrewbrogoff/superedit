@@ -321,15 +321,16 @@ fn every_language_has_its_colours() {
 #[test]
 fn the_type_of_a_script_or_a_style_decides_its_language() {
     // In each language, other words have a colour.
-    const WORDS: &str = "let a = true; let b: string; @media c {}";
+    const WORDS: &str = "let a = true; let b: string; let c = <i>d</i>; @media e {}";
     let colours = |text: &str, language| {
         let (start, syntax) = (text.find(WORDS).unwrap(), open(text, language).syntax());
-        ["true", "let", "string", "media"].map(|word| syntax[start + WORDS.find(word).unwrap()])
+        ["true", "let", "string", "i>", "media"].map(|word| syntax[start + WORDS.find(word).unwrap()])
     };
-    let [script, types, json, style] = [Language::JavaScript, Language::TypeScript, Language::Json, Language::Css]
-        .map(|language| colours(WORDS, language));
-    let plain = [Syntax::Plain; 4];
-    let all = [script, types, json, style, plain];
+    use Language::*;
+    let [script, types, tags, json, style, shader] =
+        [JavaScript, TypeScript, Tsx, Json, Css, C].map(|language| colours(WORDS, language));
+    let plain = [Syntax::Plain; 5];
+    let all = [script, types, tags, json, style, shader, plain];
     assert!((1..all.len()).all(|next| !all[..next].contains(&all[next])), "{all:?}");
     for (tag, expected) in [
         ("script", script),
@@ -338,21 +339,33 @@ fn the_type_of_a_script_or_a_style_decides_its_language() {
         ("script defer src=a type=module", script),
         ("script type=\" Text/JavaScript \"", script),
         ("script type=application/x-javascript", script),
+        ("script type=text/javascript1.5", script),
+        ("script type=text/javascript1.6", plain),
+        ("script type=text/livescript", script),
+        ("script type=application/livescript", plain),
         ("script type=text/babel", script),
+        ("script type=text/jsx", script),
         ("script lang=json", script),
         ("script lang=ts", types),
         ("script type=module lang=\"TypeScript\"", types),
         ("script type='text/typescript'", types),
+        ("script type=application/x-typescript", types),
+        ("script type=text/tsx", tags),
         ("script type=application/json", json),
+        ("script type=text/json", json),
         ("script type=application/ld+json", json),
+        ("script type=application/notjson", plain),
         ("script type=importmap", json),
         ("script type=speculationrules", json),
+        ("script type=x-shader/x-vertex", shader),
+        ("script type=x-shader/x-fragment", shader),
         ("script type=text/template", plain),
         ("script type=text/x-handlebars lang=ts", plain),
         ("script data-type=text/template", script),
         ("style", style),
         ("Style type=text/css media=print", style),
-        ("style type=text/less", plain),
+        ("style type=text/less", style),
+        ("style type=text/tailwindcss", style),
     ] {
         let name = tag.split(' ').next().unwrap();
         assert_eq!(colours(&format!("<{tag}>{WORDS}</{name}>"), Language::Html), expected, "{tag}");
@@ -410,6 +423,38 @@ fn a_block_of_markdown_that_names_its_language_has_its_colours() {
         assert_eq!(screen.syntax_of("let"), expected, "{fence}");
         assert_eq!(screen.syntax()[text.rfind("let").unwrap()], expected, "{fence}");
         assert_eq!(screen.syntax_of("`code`"), Syntax::String, "{fence}");
+    }
+}
+
+#[test]
+fn each_block_of_markdown_has_the_colours_of_its_own_language() {
+    let screen =
+        open("```css\n@media a {}\n```\n\n- ```python\n  def b(): pass\n  ```\n\n~~~js\nlet c", Language::Markdown);
+    for word in ["@media", "def", "let"] {
+        assert_eq!(screen.syntax_of(word), Syntax::Keyword, "{word}");
+    }
+}
+
+/// Each costs memory and time, so there is a last one.
+#[test]
+fn only_the_first_20_000_pieces_of_other_languages_have_their_colours() {
+    for (piece, language, beyond) in [
+        ("<script>1</script>\n", Language::Html, Syntax::Plain),
+        ("```js\n1\n```\n", Language::Markdown, Syntax::String),
+    ] {
+        let syntax = open(&piece.repeat(20_001), language).syntax();
+        let colour = |count: usize| syntax[piece.len() * (count - 1) + piece.find('1').unwrap()];
+        assert_eq!([1, 20_000, 20_001].map(colour), [Syntax::Number, Syntax::Number, beyond], "{language:?}");
+    }
+}
+
+/// Each `+` holds all that is before it. The way down to the first number would take longer than a frame.
+#[test]
+fn code_inside_of_very_much_other_code_is_plain() {
+    for (count, expected) in [(40_000, Syntax::Number), (60_000, Syntax::Plain)] {
+        let screen = open(&format!("{}1", "1+".repeat(count)), Language::JavaScript);
+        let colour = |place: usize| screen.cx.read(|cx| screen.editor.read(cx).syntax(place..place + 1)[0]);
+        assert_eq!([0, count * 2].map(colour), [expected, Syntax::Number], "{count}");
     }
 }
 

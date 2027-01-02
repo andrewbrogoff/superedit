@@ -95,6 +95,27 @@ fn script_and_style_in_html_have_the_comments_of_their_own_language() {
     }
 }
 
+/// The lines with the signs around a block are Markdown, and so is a block whose opening signs are chosen too.
+#[test]
+fn a_block_of_markdown_has_the_comments_of_its_own_language() {
+    let check = |before: &str, after: &str| check(Some(Language::Markdown), "ctrl-/", before, after);
+    check("```js\n[a();|\n```\n", "```js\n// [a();|\n```\n");
+    check("a\n\n~~~ python\nb()\n[a()|\n\n~~~", "a\n\n~~~ python\nb()\n# [a()|\n\n~~~");
+    check("```css\n[a {}|\n```", "```css\n/* [a {} */|\n```");
+    check("- ```js\n  [a();|\n  ```\n", "- ```js\n  // [a();|\n  ```\n");
+    check("```js\n[a();|", "```js\n// [a();|");
+    for name in ["", "klingon", "html"] {
+        check(&format!("```{name}\n[a|\n```"), &format!("```{name}\n<!-- [a -->|\n```"));
+    }
+    check("> ```js\n[> a();|\n> ```", "> ```js\n<!-- [> a(); -->|\n> ```");
+    for blank in ["", "\n"] {
+        check(&format!("```js\na();\n{blank}[```|"), &format!("```js\na();\n{blank}<!-- [``` -->|"));
+        check(&format!("```js\n[a();\n{blank}```|"), &format!("```js\n[a();\n{blank}```|"));
+    }
+    check("[```js\na();|\n```", "<!-- [```js -->\n<!-- a(); -->|\n```");
+    check("```js\na();\n```\n[b|", "```js\na();\n```\n<!-- [b -->|");
+}
+
 /// It ends the script or style, also inside a comment of the page, which would then be cut in two.
 #[test]
 fn an_end_tag_alone_never_gets_the_comment_of_the_page() {

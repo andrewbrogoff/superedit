@@ -434,8 +434,8 @@ Rules for all of it:
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
-  a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page get the comments of its own
-  language. If its start tag is chosen too, the whole block is a part of the page and gets those of HTML. If the chosen lines need different signs, nothing
+  a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page, or in a block of Markdown, get the comments of its own
+  language. If its start tag or its opening signs are chosen too, the whole block is a part of what is around it and gets those of HTML. If the chosen lines need different signs, nothing
   happens either.
   TOML, YAML and shell scripts get `#`, Markdown gets the comment of HTML, and JSON gets `//`, which only some readers of JSON accept.
   Some files have no colours, but their comments are known to begin with `#`: `Makefile`, `Dockerfile` and `.gitignore`. In all other files, Ctrl+/ does nothing.
@@ -444,11 +444,14 @@ Rules for all of it:
   its language from a first line such as `#!/bin/sh` or `#!/usr/bin/env python3`, as it was when the file was opened.
   Keys in JSON, TOML and YAML are plain and their values have colours, and the name of a table in TOML has one. In Markdown, titles, the signs of
   titles, lists and quotes, code, comments and the addresses of links have colours. Nothing is bold.
-- In a page, what is in `<script>` and `<style>` has the colours of JavaScript and CSS, also in comparisons. The `type` counts: `application/json`, `importmap` and the like are JSON,
-  `text/typescript` or `lang="ts"` is TypeScript, and what a browser would not run, such as `text/template`, stays plain. So does the code in attributes such as `onclick`.
+- In a page, what is in `<script>` and `<style>` has the colours of JavaScript and CSS, also in comparisons. The `type` of a script counts: `application/json`, `importmap` and the like are JSON,
+  `text/typescript` or `lang="ts"` is TypeScript, shaders are read as C, and what else a browser would not run, such as `text/template`, stays plain. So does the code in attributes such as `onclick`.
+  A style is CSS whatever its `type` is, because Less, SCSS and Tailwind look almost the same.
   In Markdown, a block that names a language with colours has them too, as behind ```` ```rust ````.
-  Known limits: in a quote of Markdown, such a block has one colour. Behind the first 20,000 scripts, styles and blocks of a file, the rest is plain.
-  After a `<` right before its end tag, a script seems to go on to the next end tag.
+  Known limits: in a quote of Markdown, such a block has one colour, and its lines get the comments of HTML. Behind the first 20,000 scripts, styles and blocks of a file, the rest of
+  the scripts and styles is plain, and the rest of the blocks has one colour. After a `<` right before its end tag, a script seems to go on to the next end tag.
+  A word that only begins like the end tag, such as `</scripture>` in a string, already ends the colours.
+- Known limit: code inside of more than 50,000 other pieces of code is plain, such as the start of a sum of so many numbers.
 - Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
   120 levels inside of each other, or with as many pairs such as `a: 1` in one line, or with a line of more than 32,767 letters. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
   has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.

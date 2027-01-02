@@ -304,8 +304,8 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 
 1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
    looks in these lines, because only the interface knows the language. Some files without colours are in the list `WITH_HASH`. For HTML and CSS,
-   `comment_signs` also looks whether a line is inside a longer comment, and `embedded_code` finds the scripts and styles of a page in the tree.
-   `language_of_tag` in [`embedded`](../crates/ui/src/embedded.rs) tells the language of each by its start tag.
+   `comment_signs` also looks whether a line is inside a longer comment. For HTML and Markdown, `code_around` in [`embedded`](../crates/ui/src/embedded.rs)
+   finds the scripts, styles and blocks around the lines in the tree, and their languages.
    If all lines agree on the signs, it goes on.
 2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
    it makes edits that take the signs away, and otherwise edits that put them there.

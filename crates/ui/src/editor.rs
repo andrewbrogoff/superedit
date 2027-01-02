@@ -304,7 +304,7 @@ impl Editor {
         self.parsing = true;
         highlighter.newer.clear();
         let last_reader = if afresh { highlighter.reader.take() } else { None };
-        let old = if afresh { None } else { highlighter.tree.clone().zip(Some(highlighter.embedded.clone())) };
+        let old = if afresh { None } else { highlighter.tree.clone().map(|tree| (tree, highlighter.embedded.clone())) };
         let is_used = highlighter.reader.is_some();
         let (language, version, text) = (highlighter.language, self.document.version(), self.document.text());
         // This kind of channel has its place for the tree from the start. The other kind would allocate it in the reader.

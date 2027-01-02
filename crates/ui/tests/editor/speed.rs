@@ -275,14 +275,16 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     let keys = ["ctrl-a", "ctrl-/", "tab", "ctrl-z", "ctrl-/"];
     let documents = [
         ("a { b: c }\n", Language::Css),
+        ("```js\na()\n```\n", Language::Markdown),
         ("<p>text</p>\n", Language::Html),
         ("a();\n", Language::Rust),
         ("a()\n", Language::Python),
     ];
-    for (line, language) in documents {
+    for (lines, language) in documents {
+        let text = lines.repeat(100_000 / lines.lines().count());
         for pause in [1, 10] {
             let name = format!("comments in {language:?}, read again after {pause}");
-            let time = measure(&name, &line.repeat(100_000), 0, Some(language), &keys, 10, pause);
+            let time = measure(&name, &text, 0, Some(language), &keys, 10, pause);
             assert!(time < Duration::from_secs(1), "{name}");
         }
     }
@@ -296,6 +298,9 @@ fn colours_are_found_in_time_in_every_tree() {
         ("comments", "// a\n".repeat(1_000_000), Language::Rust),
         // Without a semicolon, each line is a call of what the one before it returns.
         ("calls in each other", format!("a(\n{}", "a(b)\n".repeat(20_000)), Language::Rust),
+        // Each `+` holds all that is before it.
+        ("a sum", format!("{}a;", "a+".repeat(500_000)), Language::JavaScript),
+        ("a sum in a page", format!("<script>{}a;</script>", "a+".repeat(500_000)), Language::Html),
     ];
     for (name, text, language) in documents {
         let time = measure(name, &text, text.len() / 2, Some(language), &["pagedown", "pageup", "end"], 60, 20);

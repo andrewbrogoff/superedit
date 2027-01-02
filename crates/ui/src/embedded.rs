@@ -77,40 +77,108 @@ impl Embedded {
 
 /// Reads the code of other languages in a document, from top to bottom. What did not change since it was read before is in `old`.
 pub(crate) fn read_embedded(around: Language, tree: &Tree, text: &str, old: &[Embedded]) -> Vec<Embedded> {
-    let (kind, language_of): (_, fn(Node, &str) -> Option<Language>) = match around {
-        Language::Html => ("raw_text", |code, page| language_of_tag(code.prev_sibling()?, page)),
-        Language::Markdown => ("code_fence_content", language_of_block),
-        _ => return Vec::new(),
-    };
-    outermost(tree, 0..text.len(), &[kind])
-        .into_iter()
-        .filter_map(|code| Embedded::read(code.byte_range(), language_of(code, text)?, text, old))
+    pieces(around, tree, text, 0..text.len())
+        .filter_map(|(_, place, language)| Embedded::read(place, language?, text, old))
         .take(MOST)
         .collect()
 }
 
+/// The code in a page or in Markdown that these lines reach into, for their comments. Code whose start tag or opening signs are in the
+/// lines too is a part of the document like any other. In a script that holds neither code nor data, there is most often a template,
+/// so it has the comments of the page.
+pub(crate) fn code_around(
+    around: Language,
+    tree: &Tree,
+    text: &str,
+    lines: &[Range<usize>],
+) -> Vec<(Range<usize>, Language)> {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return vec![] };
+    let is_cut = |(opening, ..): &(usize, _, _)| {
+        let next = lines.partition_point(|line| line.end <= *opening);
+        lines.get(next).is_none_or(|line| *opening < line.start)
+    };
+    let pieces = pieces(around, tree, text, first.start..last.end).filter(is_cut);
+    pieces
+        .map(|(_, mut place, language)| {
+            if around == Language::Markdown {
+                // The line break at its end would lead to the line with the closing signs.
+                place.end = place.start + text[place.clone()].trim_ascii_end().len();
+            }
+            (place, language.unwrap_or(around))
+        })
+        .collect()
+}
+
+/// The places for code of other languages that reach into a part of a document, from top to bottom: where the start tag or the opening
+/// signs of each begin, the code itself, and its language if we know it.
+fn pieces(
+    around: Language,
+    tree: &Tree,
+    text: &str,
+    part: Range<usize>,
+) -> impl Iterator<Item = (usize, Range<usize>, Option<Language>)> {
+    let places = match around {
+        Language::Html => outermost(tree, part, &["raw_text"]),
+        Language::Markdown => outermost(tree, part, &["code_fence_content"]),
+        _ => vec![],
+    };
+    places.into_iter().filter_map(move |code| {
+        let place = code.byte_range();
+        if around == Language::Markdown {
+            return Some((code.parent()?.start_byte(), place, language_of_block(code, text)));
+        }
+        // Not from the element around both, because there is none before the end tag is typed.
+        let tag = code.prev_sibling()?;
+        Some((tag.start_byte(), place, language_of_tag(tag, text)))
+    })
+}
+
+/// What browsers take for JavaScript, from the standard for MIME types. They also run a `module` and a script without a type.
+const JAVASCRIPT: [&str; 18] = [
+    "",
+    "module",
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
+];
+
 /// The language behind the start tag of a script or a style. `None` if it holds neither code nor data that we know, such as a template.
-pub(crate) fn language_of_tag(tag: Node, page: &str) -> Option<Language> {
+fn language_of_tag(tag: Node, page: &str) -> Option<Language> {
     let text_of = |node: Node| &page[node.byte_range()];
+    if tag.named_child(0).is_some_and(|name| text_of(name).eq_ignore_ascii_case("style")) {
+        return Some(Language::Css); // Also with the type of another language, because all that people write there look like CSS.
+    }
     let value_of = |wanted: &str| {
         let is_wanted = |part: &Node| part.child(0).is_some_and(|name| text_of(name).eq_ignore_ascii_case(wanted));
         let attribute = tag.children(&mut tag.walk()).find(|part| part.kind() == "attribute" && is_wanted(part))?;
         let value = attribute.child(2).map_or("", text_of);
         Some(value.trim_matches(['"', '\'']).trim().to_ascii_lowercase())
     };
-    let value = value_of("type").unwrap_or_default();
-    let kind = ["text/", "application/"].iter().find_map(|start| value.strip_prefix(start)).unwrap_or(&value);
-    if tag.named_child(0).is_some_and(|name| text_of(name).eq_ignore_ascii_case("style")) {
-        return ["", "css"].contains(&kind).then_some(Language::Css);
-    }
-    match kind.strip_prefix("x-").unwrap_or(kind) {
-        "" | "module" | "javascript" | "ecmascript" | "jscript" | "babel" | "jsx" => {
+    match value_of("type").unwrap_or_default().as_str() {
+        script if JAVASCRIPT.contains(&script) => {
             let named = value_of("lang").and_then(|name| Language::named(&name));
             Some(named.filter(|language| language.is_javascript()).unwrap_or(Language::JavaScript))
         }
-        "typescript" => Some(Language::TypeScript),
-        "importmap" | "speculationrules" => Some(Language::Json),
-        other => other.ends_with("json").then_some(Language::Json),
+        "text/babel" | "text/jsx" => Some(Language::JavaScript),
+        "text/typescript" | "application/typescript" | "application/x-typescript" => Some(Language::TypeScript),
+        "text/tsx" => Some(Language::Tsx),
+        // The language of shaders is made after C.
+        "x-shader/x-vertex" | "x-shader/x-fragment" => Some(Language::C),
+        "importmap" | "speculationrules" | "application/json" | "text/json" => Some(Language::Json),
+        other => other.ends_with("+json").then_some(Language::Json),
     }
 }
 

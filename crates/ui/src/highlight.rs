@@ -8,7 +8,7 @@
 //! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read_near_carets`] first.
 
 use crate::editor::{clip, range_of};
-use crate::embedded::{Embedded, language_of_tag, read_embedded};
+use crate::embedded::{Embedded, code_around, read_embedded};
 use crate::first_line::program;
 use crate::walk::Walk;
 use crate::yaml_depth::is_too_deep;
@@ -555,11 +555,11 @@ impl Highlighter {
         let text = buffer.text();
         let lines: Vec<_> = buffer.chosen_words().collect();
         let mut embedded = vec![];
-        if self.language == Language::Html
-            && let Some(page) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref())
+        if matches!(self.language, Language::Html | Language::Markdown)
+            && let Some(tree) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref())
         {
-            embedded = embedded_code(&page, &text, &lines);
-            self.unneeded.push((page, vec![]));
+            embedded = code_around(self.language, &tree, &text, &lines);
+            self.unneeded.push((tree, vec![]));
         }
 
         let mut agreed = None;
@@ -636,22 +636,6 @@ impl Highlighter {
     }
 }
 
-/// The scripts and styles of a page that these lines reach into. One whose start tag is in the lines too is a part of the page like
-/// any other. In one that holds neither code nor data, there is most often a template, so it has the comments of the page.
-fn embedded_code(page: &Tree, text: &str, lines: &[Range<usize>]) -> Vec<(Range<usize>, Language)> {
-    let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return vec![] };
-    let mut embedded = Vec::new();
-    for code in outermost(page, first.start..last.end, &["raw_text"]) {
-        // Not from the element around both, because there is none before the end tag is typed.
-        let Some(tag) = code.prev_sibling() else { continue };
-        let next = lines.partition_point(|line| line.end <= tag.start_byte());
-        if lines.get(next).is_none_or(|line| tag.start_byte() < line.start) {
-            embedded.push((code.byte_range(), language_of_tag(tag, text).unwrap_or(Language::Html)));
-        }
-    }
-    embedded
-}
-
 /// Tells a tree that some of its text was replaced by another one of a length.
 pub(crate) fn edit_tree(tree: &mut Tree, removed: Range<usize>, added: usize) {
     tree.edit(&InputEdit {
@@ -691,6 +675,10 @@ fn paint(syntax: &mut [Syntax], grammar: &Grammar, root: Node, buffer: &Buffer, 
 /// A rule about a word can start a few nodes further out. We search this many around it even in a long chain of identical calls.
 const AROUND: usize = 100;
 
+/// Code inside of so many other pieces of code is plain, such as the start of a sum of 50,000 numbers. The way down to it would take longer
+/// than a frame.
+const DEEPEST: usize = 50_000;
+
 /// Finds the nodes in which a part of the document must be searched for colours, and how far down in each a rule may begin to match.
 ///
 /// A plain search goes through all children of a node, and through all nodes around the part. After a mistake, one node can have 100,000s
@@ -712,6 +700,9 @@ fn searched<'tree>(root: Node<'tree>, part: &Range<usize>) -> Vec<(Node<'tree>, 
     'nodes: loop {
         let node = cursor.node();
         if part.start <= node.end_byte() && node.start_byte() <= part.end {
+            if around.len() == DEEPEST {
+                return Vec::new();
+            }
             // The quick way to the first child can fail. Then there is a plain search.
             if node.byte_range().len() > part.len() && cursor.goto_first_child_for_byte(part.start).is_some() {
                 around.push((node, false));
