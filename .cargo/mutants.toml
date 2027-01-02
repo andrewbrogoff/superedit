@@ -23,6 +23,7 @@ exclude_re = [
     # These only differ when the clock shows exactly the limit.
     'replace > with >= in wait_until$',
     'replace < with <= in Guard::run$',
+    'replace < with <= in Workspace::end_backend$',
     'crates/app/src/agent\.rs:\d+:51: replace < with <= in Backend::wait_for_reports$',
     'crates/app/src/agent\.rs:\d+:30: replace < with <= in Backend::read$',
     # An opening would have to have exactly the timestamp of the later write on the background thread.

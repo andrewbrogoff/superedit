@@ -1313,7 +1313,7 @@ A pin above the open folder is outside the watch, so reopen the folder after cha
 For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks the minimum in `build.zig.zon`.
 ZLS keeps its own settings for `zig`. If the executable has another name, the first message to ZLS gives its path.
 A version warning leaves ZLS available.
-Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
+Each check gets ten seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
 One failed start answers all questions that waited for it.
 
 What the user chose for a language comes before all of that. [`environments`](../crates/ui/src/environments.rs) in the interface keeps it

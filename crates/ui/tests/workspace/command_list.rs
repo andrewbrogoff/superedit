@@ -295,6 +295,12 @@ fn what_is_missing_is_named() {
     ] {
         assert_eq!(why_not(&mut screen, name), reason, "{name}");
     }
+    // The line of a whole group.
+    screen.press_exactly("alt-0 up up");
+    assert_eq!(why_not(&mut screen, "Stage or unstage"), "");
+    assert_ne!(why_not(&mut screen, "Undo changes since the last commit…"), "");
+    screen.press_exactly("down down");
+    assert_eq!(why_not(&mut screen, "Undo changes since the last commit…"), "");
     let fake = Fake::default();
     let mut screen = Screen::on(Linux, fake.connect(), &empty_folder("commands"));
     screen.open_folder(FOLDER);

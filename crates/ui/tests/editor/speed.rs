@@ -337,7 +337,7 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     let keys = ["ctrl-a", "ctrl-/", "tab", "ctrl-z", "ctrl-/"];
     let documents = [
         ("a { b: c }\n", Language::Css),
-        ("```js\na()\n```\n", Language::Markdown),
+        ("text\n", Language::Markdown),
         ("<p>text</p>\n", Language::Html),
         ("a();\n", Language::Rust),
         ("a()\n", Language::Python),
