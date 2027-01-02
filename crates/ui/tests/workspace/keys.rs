@@ -128,7 +128,7 @@ fn press(screen: &mut Screen, keys: &str) {
             "+alt" => screen.cx.simulate_modifiers_change(Modifiers::alt()),
             "+shift" => screen.cx.simulate_modifiers_change(Modifiers::shift()),
             "-ctrl" | "-alt" | "-shift" => screen.cx.simulate_modifiers_change(Modifiers::none()),
-            _ => drop(screen.press_exactly(key)),
+            _ => screen.press_exactly(key),
         }
     }
 }

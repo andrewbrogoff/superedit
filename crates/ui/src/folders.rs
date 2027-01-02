@@ -10,8 +10,10 @@
 use crate::document::name_of;
 use crate::go_to::{Picking, Purpose};
 use crate::keys::{self, RecentFolders, RemoveSelected};
+use crate::new_project::Made;
 use crate::notice::withdraw_question;
 use crate::picker::Row;
+use crate::running::OpenFile;
 use crate::working_copy::{WorkingCopy, working_copy};
 use crate::workspace::{LAST_WRITES, Workspace};
 use crate::{place, real_folder, running};
@@ -36,14 +38,18 @@ const MOST_OF_BRANCH: usize = 30;
 /// What comes after the open folder.
 pub(crate) enum Next {
     Folder(String),
+    /// One that was just made.
+    Project(Made),
     Home,
 }
 
-/// The key of the line "Close project". No path has such a name. That of "Open folder…" is empty.
+/// The keys of the lines "Close project", "New project…" and "Clone…". No path has such a name. That of "Open folder…" is empty.
 const CLOSE: &str = "\0";
+const NEW: &str = "\0new";
+const CLONE: &str = "\0clone";
 
 fn is_command(key: &str) -> bool {
-    key.is_empty() || key == CLOSE
+    key.is_empty() || [CLOSE, NEW, CLONE].contains(&key)
 }
 
 /// What Git's files say about a folder, or why the folder cannot be read.
@@ -51,7 +57,7 @@ type Looked = Result<Option<WorkingCopy>, ErrorKind>;
 
 /// A folder of the list.
 pub(crate) struct Recent {
-    path: String,
+    pub path: String,
     /// `None` until the folder has answered.
     looked: Option<Looked>,
 }
@@ -197,6 +203,18 @@ impl Workspace {
             about: "Any folder of this computer. With Shift, it opens in a new window.".into(),
             ..Row::default()
         };
+        let new = Row {
+            key: NEW.into(),
+            label: "New project…".into(),
+            about: "Makes a folder with the first files of a project, and opens it.".into(),
+            ..Row::default()
+        };
+        let clone = Row {
+            key: CLONE.into(),
+            label: "Clone…".into(),
+            about: "Copies a repository from a server into a new folder, and opens it.".into(),
+            ..Row::default()
+        };
         let close = Row {
             key: CLOSE.into(),
             label: "Close project".into(),
@@ -204,8 +222,8 @@ impl Workspace {
                 .into(),
             ..Row::default()
         };
-        // Home has a button for the first, and nothing to close.
-        let other = (open.purpose == Purpose::Folders).then_some(other);
+        // Home has buttons for the first three, and nothing to close.
+        let other = (open.purpose == Purpose::Folders).then_some([other, new, clone]);
         let close = self.store.is_some().then_some(close);
         let recent = self.recent.as_deref().unwrap_or_default();
         // The working copies of one repository stand together, where the one stands that was opened last.
@@ -218,7 +236,7 @@ impl Workspace {
         let delete = keys::shortcut(&RemoveSelected, cx);
         folders.retain(|recent| recent.fits(&typed));
         let rows = folders.iter().map(|recent| recent.row(recent.path == self.tree.root, &delete));
-        let commands = other.into_iter().chain(close).filter(|row| row.label.to_lowercase().contains(&typed));
+        let commands = other.into_iter().flatten().chain(close).filter(|row| row.label.to_lowercase().contains(&typed));
         let mut rows: Vec<_> = commands.chain(rows).collect();
         if !typed.is_empty() {
             // Whoever types "old" means a folder of that name first, then one with it in its path, and no command.
@@ -244,11 +262,13 @@ impl Workspace {
     /// Opens the chosen folder: in this window, or `aside` in a new one.
     pub(crate) fn take_folder(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, path)) = self.chosen_folder(cx) else { return };
-        if !self.is_home() {
-            self.close_picker(window, cx);
-        }
+        self.close_picker(window, cx);
         if path.is_empty() {
             self.choose_folder(aside, window, cx);
+        } else if path == NEW {
+            self.ask_for_project(window, cx);
+        } else if path == CLONE {
+            self.ask_for_clone(window, cx);
         } else if path == CLOSE {
             self.close_project(window, cx);
         } else if self.is_home()
@@ -324,7 +344,7 @@ impl Workspace {
                 self.tell(format!("superedit cannot be started once more: {}", why(&error)), cx);
             }
         } else if self.store.is_none() {
-            self.open_after_writes(folder, window, cx);
+            self.open_after_writes(folder, None, window, cx);
         } else {
             self.end_for(Next::Folder(folder), window, cx);
         }
@@ -365,7 +385,8 @@ impl Workspace {
                     next.keep_frame_of(old);
                 });
                 match after {
-                    Next::Folder(folder) => next.open_after_writes(folder, window, cx),
+                    Next::Folder(folder) => next.open_after_writes(folder, None, window, cx),
+                    Next::Project(made) => next.open_made(made, window, cx),
                     Next::Home => {
                         let lost = "The next start will open the closed folder again, because this could not be kept";
                         next.keep(lost, |state_dir| place::note_closed(state_dir, true), cx);
@@ -384,8 +405,16 @@ impl Workspace {
 
     /// Opens a folder in a window without one, once everything about the folder before is on the disk: then the list has that one,
     /// and it comes back as it was left, also with the answer about trust. Until then the window says what it is doing, and hears the user.
-    fn open_after_writes(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// `file` comes to the front after that.
+    pub(crate) fn open_after_writes(
+        &mut self,
+        folder: String,
+        file: Option<OpenFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_home(window, cx);
+        self.opens_new = false;
         self.place.looking_for = Some(folder.clone());
         cx.notify();
         let written = self.written(cx);
@@ -394,7 +423,7 @@ impl Workspace {
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 // Otherwise the user has chosen another one meanwhile.
                 if workspace.place.looking_for.take_if(|wanted| *wanted == folder).is_some() {
-                    workspace.open_folder(Path::new(&folder), window, cx);
+                    workspace.open_at(Path::new(&folder), file, window, cx);
                 }
             });
         })

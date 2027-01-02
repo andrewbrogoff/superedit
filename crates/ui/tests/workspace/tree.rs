@@ -293,9 +293,11 @@ fn a_file_is_opened_once_and_shown_again() {
 #[test]
 fn the_name_of_a_file_says_how_to_colour_it() {
     let javascript = ["js", "mjs", "cjs", "jsx"].map(|ending| (ending, "let a = 'b';"));
+    let typescript = ["ts", "mts", "cts", "d.ts", "TS"].map(|ending| (ending, "type A = 'b';"));
     let c = ["c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx"].map(|ending| (ending, "int a = 1;"));
     let others = [
         ("py", "a = 'b'"),
+        ("tsx", "<b/>"),
         ("pyi", "a = 'b'"),
         ("html", "<p>a</p>"),
         ("htm", "<p>a</p>"),
@@ -314,7 +316,12 @@ fn the_name_of_a_file_says_how_to_colour_it() {
         ("bash", "echo 'a'"),
         ("zsh", "echo 'a'"),
     ];
-    let with_ending = javascript.into_iter().chain(c).chain(others).map(|(ending, code)| (format!("a.{ending}"), code));
+    let with_ending = javascript
+        .into_iter()
+        .chain(typescript)
+        .chain(c)
+        .chain(others)
+        .map(|(ending, code)| (format!("a.{ending}"), code));
     // A well known name, or a first line that names the program, is as good as an ending.
     let without = [
         ("Cargo.lock", "a = 1"),

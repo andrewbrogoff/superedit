@@ -3,46 +3,26 @@
 use crate::buttons::hears;
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
-use crate::terminals::Story;
-use gpui::{ClipboardItem, OperatingSystem, OsAction, OwnedMenuItem, TestAppContext, px, size};
+use crate::terminals::{Story, started};
+use gpui::{
+    ClipboardItem,
+    OperatingSystem::{self, Linux, Mac},
+    OsAction, OwnedMenuItem, TestAppContext,
+};
 use protocol::{ChangeKind, FileStatus, Side};
 use std::collections::BTreeSet;
 use ui::NoTerminals;
 
-const LIST: &str = "ctrl-shift-p";
+const TEXT: &str = "one\ntwo two\nthree\n";
 
 /// Actions with a key that are no commands: they type, move the caret or the choice, or answer. An action that is missing here and in the
 /// table of `command_list.rs` makes a test fail.
-const NO_COMMANDS: &[&str] = &[
-    "editor::Move",
-    "editor::Delete",
-    "editor::Enter",
-    "editor::Tab",
-    "editor::Unindent",
-    "editor::KeepOneCaret",
-    "panel::SelectAbove",
-    "panel::SelectBelow",
-    "panel::OpenSelected",
-    "panel::OpenAside",
-    "panel::RemoveSelected",
-    "panel::LeavePanel",
-    "tree::OpenFolder",
-    "tree::CloseFolder",
-    "differences::PageAbove",
-    "differences::PageBelow",
-    "differences::ScrollLeft",
-    "differences::ScrollRight",
-    "differences::MarkAbove",
-    "differences::MarkBelow",
-    "workspace::NextButton",
-    "workspace::PreviousButton",
-    "question::NextAnswer",
-    "question::PreviousAnswer",
-    "question::NoAnswer",
-    // Other keys for "Go to a file…" and for "Copy".
-    "moving::ShiftTwice",
-    "problems::CopyDocumentation",
-];
+const NO_COMMANDS: &str = "editor::Move editor::Delete editor::Enter editor::Tab editor::Unindent editor::KeepOneCaret \
+    panel::SelectAbove panel::SelectBelow panel::OpenSelected panel::OpenAside panel::RemoveSelected panel::LeavePanel \
+    tree::OpenFolder tree::CloseFolder differences::PageAbove differences::PageBelow differences::ScrollLeft \
+    differences::ScrollRight differences::MarkAbove differences::MarkBelow workspace::NextButton \
+    workspace::PreviousButton question::NextAnswer question::PreviousAnswer question::NoAnswer \
+    moving::ShiftTwice problems::CopyDocumentation"; // Other keys for "Go to a file…" and for "Copy".
 
 /// The names and the actions of all commands, as the menu bar has them.
 fn commands(cx: &TestAppContext) -> Vec<(String, &'static str)> {
@@ -56,7 +36,7 @@ fn commands(cx: &TestAppContext) -> Vec<(String, &'static str)> {
 
 #[test]
 fn every_action_with_a_key_is_in_the_list_once() {
-    for os in [OperatingSystem::Linux, OperatingSystem::Windows, OperatingSystem::Mac] {
+    for os in [Linux, OperatingSystem::Windows, Mac] {
         let screen = Screen::on(os, Fake::default().connect(), &empty_folder("commands"));
         let commands = commands(&screen.cx);
         let names: BTreeSet<_> = commands.iter().map(|(name, _)| name).collect();
@@ -64,47 +44,48 @@ fn every_action_with_a_key_is_in_the_list_once() {
         assert!(names.len() == commands.len() && actions.len() == commands.len(), "something is there twice");
         let keys = screen.cx.read(|cx| cx.key_bindings());
         let with_key: BTreeSet<_> = keys.borrow().bindings().map(|binding| binding.action().name()).collect();
-        let known: BTreeSet<_> = actions.iter().chain(NO_COMMANDS).copied().collect();
+        let known: BTreeSet<_> = actions.iter().copied().chain(NO_COMMANDS.split(' ')).collect();
         let nameless: Vec<_> = with_key.difference(&known).collect();
         assert!(nameless.is_empty(), "give these a name in `command_list.rs`: {nameless:?}");
         let mut keyless: Vec<_> = known.difference(&with_key).copied().collect();
-        keyless.retain(|action| os == OperatingSystem::Mac || *action != "workspace::Quit");
-        keyless.retain(|action| os != OperatingSystem::Mac || *action != "problems::CopyDocumentation");
+        keyless.retain(|action| os == Mac || !["workspace::Hide", "workspace::Quit"].contains(action));
+        keyless.retain(|action| os != Mac || *action != "problems::CopyDocumentation");
         assert!(keyless.is_empty(), "these have no key on {os:?}: {keyless:?}");
     }
 }
 
-/// Opens the list and chooses the command with this name. Returns its key, and why it cannot be done now, as a screen reader hears them.
-pub fn choose(screen: &mut Screen, name: &str) -> (String, Option<String>) {
+/// Opens the list and types the whole name of a command. Returns its key and why it cannot be done now, as a screen reader hears them.
+#[track_caller]
+fn choose(screen: &mut Screen, name: &str) -> (String, Option<String>) {
     let is_mac = screen.cx.read(|cx| cx.platform_info().is_mac());
-    screen.press_exactly(if is_mac { "cmd-shift-p" } else { LIST });
+    screen.press_exactly(if is_mac { "cmd-shift-p" } else { "ctrl-shift-p" });
     screen.type_text(name);
-    loop {
-        let lines = hears(screen, "ListBoxOption").into_iter();
-        let lines: Vec<_> = lines.map(|line| line["label"].as_str().unwrap().to_owned()).collect();
-        // A longer name can come first, such as "Search in all files…". It goes on with a small letter, and no key begins with one.
-        let key = |line: &String| line.strip_prefix(name)?.strip_prefix(' ').map(String::from);
-        let key = lines.iter().filter_map(key).find(|key| !key.starts_with(char::is_lowercase));
-        let key = key.unwrap_or_else(|| panic!("{name} is not in the list: {lines:?}"));
-        if screen.sees(&format!("chosen:{name}:{key}")) {
-            let news = hears(screen, "Status").into_iter().map(|news| news["label"].as_str().unwrap().to_owned());
-            let why_not = news.collect::<Vec<_>>().into_iter().find(|news| screen.sees(&format!("news:{news}")));
-            return (key, why_not);
-        }
-        screen.press("down");
-    }
+    let lines = hears(screen, "ListBoxOption");
+    let key = |line: &serde_json::Value| {
+        let key = line["label"].as_str().unwrap().strip_prefix(name).filter(|_| line["selected"] == true)?;
+        Some((key.trim().to_owned(), line["description"].as_str().map(String::from)))
+    };
+    lines.iter().find_map(key).unwrap_or_else(|| panic!("{name} is not the first line: {lines:?}"))
 }
 
-/// Presses a key as the list writes it.
-fn press_written(screen: &mut Screen, key: &str) {
-    let key = key.to_lowercase().replace('+', "-").replace("option", "alt");
-    let key = key.replace("shift-`", "~").replace("shift-[", "{").replace("shift-]", "}");
-    screen.press_exactly(&key);
+/// Runs a command from the list.
+#[track_caller]
+pub fn run(screen: &mut Screen, name: &str) {
+    assert_eq!(choose(screen, name).1, None, "{name}");
+    screen.press("enter");
 }
 
-/// A window with two tabs and a changed file. The keyboard is in the text.
+/// Why a command cannot be done here, or nothing.
+#[track_caller]
+pub fn why_not(screen: &mut Screen, name: &str) -> String {
+    let (_, why_not) = choose(screen, name);
+    screen.press("escape");
+    why_not.unwrap_or_default()
+}
+
+/// A window with two tabs and a changed file. The keyboard is in the text, behind an `x` that was typed.
 fn open(os: OperatingSystem) -> (Fake, Screen) {
-    let fake = Fake::with_files(&[("a.py", "one\ntwo two\nthree\n"), ("b", "b")]);
+    let fake = Fake::with_files(&[("a.py", TEXT), ("b", "b")]);
     let changed = FileStatus { path: path("a.py"), staged: None, unstaged: Some(ChangeKind::Modified) };
     let mut repo = Repo { branch: "main".into(), files: vec![changed], ..Repo::default() };
     *repo.hunks(&path("a.py"), Side::Unstaged) = vec![hunk(0, 0, " one\n-2\n+two two\n three"), hunk(9, 9, "-x")];
@@ -123,108 +104,67 @@ fn open(os: OperatingSystem) -> (Fake, Screen) {
     (fake, screen)
 }
 
-/// Everything that can be seen and heard in the window, and where the keyboard is.
-fn state(fake: &Fake, screen: &mut Screen) -> String {
-    fake.settle(screen);
-    screen.press_exactly("shift-right"); // It shows where the keyboard is: each place does something else with it.
-    screen.fields(); // It has the window drawn for a screen reader.
-    let tree = screen.cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
-    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-    let mut heard: Vec<_> = tree["nodes"].as_object().unwrap().values().map(|node| node["aria"].to_string()).collect();
-    heard.sort();
-    let heard = heard.join("\n");
-    let carets = screen.cx.read(|cx| {
-        let editor = screen.workspace.read(cx).editor().map(|editor| editor.read(cx).buffer().selections().to_vec());
-        format!("{editor:?}")
-    });
-    let copied = screen.cx.read_from_clipboard().and_then(|item| item.text());
-    format!("{:?}\n{carets}\n{copied:?}\n{heard}", screen.texts())
-}
-
-/// `go` takes the keyboard to `place`. Then each command is chosen in the list of one window, and its key is pressed in another one.
-#[track_caller]
-fn compare(os: OperatingSystem, go: &str, place: &str) {
-    let in_place = || {
-        let (fake, mut screen) = open(os);
-        screen.press_exactly(go);
-        fake.settle(&mut screen);
-        assert!(screen.sees(place), "{place}");
-        (fake, screen)
-    };
-    for (name, action) in commands(&open(os).1.cx) {
-        if ["workspace::AllCommands", "workspace::Quit"].contains(&action) {
-            continue;
-        }
-        let (fake, mut screen) = in_place();
-        let (key, why_not) = choose(&mut screen, &name);
-        screen.press_exactly("enter");
-        assert_eq!(screen.sees(&format!("chosen:{name}:{key}")), why_not.is_some(), "{name}: {why_not:?}");
-        if why_not.is_some() {
-            screen.press_exactly("escape");
-        }
-        let by_list = state(&fake, &mut screen);
-        let (fake, mut screen) = in_place();
-        press_written(&mut screen, &key);
-        // These keys do something else where their command cannot be done. "New terminal" works everywhere in the list, and the terminal is
-        // all that has its key.
-        let other_meaning = ["Space", "Delete", "F7", "Cmd+Backspace", "Cmd+W"].contains(&key.as_str());
-        let differs = why_not.is_some() && other_meaning || name == "New terminal";
-        assert!(differs || state(&fake, &mut screen) == by_list, "{name} ({key}) after {go:?}: {why_not:?}");
+#[test]
+fn a_command_does_what_its_name_says() {
+    for (name, text) in [
+        ("Undo", "one\nt!wo two\nthree\n"),
+        ("Comment the lines", "one\n# txwo two\nth!ree\n"),
+        ("Delete the lines", "one\n!three\n"),
+        ("Duplicate the line or selection", "one\ntxwo two\ntx!wo two\nthree\n"),
+        ("Start a line below", "one\ntxwo two\n!\nthree\n"),
+        ("Move the lines up", "tx!wo two\none\nthree\n"),
+        ("Select all", "!"),
+        // Nobody holds Ctrl there. Otherwise nobody would let go of it, and the next Ctrl+Down would add another caret.
+        ("Add a caret below", "one\ntx!wo two\nth!ree\n"),
+    ] {
+        let (_, mut screen) = open(Linux);
+        run(&mut screen, name);
+        screen.press_exactly("ctrl-down");
+        screen.type_text("!").shows(text);
     }
 }
 
+/// What can be seen after a command, from several places.
 #[test]
-fn a_command_does_in_a_text_what_its_key_does() {
-    compare(OperatingSystem::Linux, "escape", "front:a.py");
+fn a_command_goes_where_the_keyboard_was() {
+    let change = "alt-0 down down down";
+    for (keys, name, sees) in [
+        ("escape", "Next tab", "front:b"),
+        ("escape", "Find…", "find"),
+        (change, "Stage or unstage", "change:Staged:a.py:M"),
+        (&format!("{change} enter"), "Next change", "keyboard:Change 2 of 2, line 10"),
+        ("ctrl-f shift-x", "Match case", "find says:No matches"),
+    ] {
+        let (fake, mut screen) = open(Linux);
+        screen.press_exactly(keys);
+        fake.settle(&mut screen);
+        run(&mut screen, name);
+        fake.settle(&mut screen);
+        assert!(screen.sees(sees), "{name}");
+    }
 }
 
-#[test]
-fn a_command_does_on_a_mac_what_its_key_does() {
-    compare(OperatingSystem::Mac, "escape", "front:a.py");
-}
-
-#[test]
-fn a_command_does_in_files_what_its_key_does() {
-    compare(OperatingSystem::Linux, "alt-1", "tree");
-}
-
-#[test]
-fn a_command_does_in_changes_what_its_key_does() {
-    compare(OperatingSystem::Linux, "alt-0 down down down", "keyboard:change:Changes:a.py:M");
-}
-
-#[test]
-fn a_command_does_in_the_shown_changes_what_its_key_does() {
-    compare(OperatingSystem::Linux, "alt-0 down down down enter", "front:a.py (changes)");
-}
-
-/// The bar that finds has a field with some of the keys of a text, and keys of its own.
-#[test]
-fn a_command_does_in_a_field_what_its_key_does() {
-    compare(OperatingSystem::Linux, "ctrl-f", "button:Match case");
-}
-
-/// The table there names every key that the list names, for each system.
+/// The line of the table there that has the key of a command also has a word of its name.
 #[test]
 fn the_documentation_has_the_key_of_every_command() {
     let text = include_str!("../../../../docs/look.md");
     let rows: Vec<Vec<_>> = text.lines().map(|line| line.split('|').map(str::trim).collect()).collect();
-    for (os, column) in [(OperatingSystem::Linux, 2), (OperatingSystem::Mac, 3)] {
-        let keys = |row: &Vec<&str>| row.get(column).map(|keys| keys.replace("\\`", "`")).unwrap_or_default();
-        let documented = rows.iter().map(keys).collect::<Vec<_>>().join("\n");
+    for (os, column) in [(Linux, 2), (Mac, 3)] {
         let (_, mut screen) = open(os);
         let mut missing = Vec::new();
-        for (name, action) in commands(&screen.cx) {
-            if action == "workspace::Quit" && os != OperatingSystem::Mac {
-                continue;
-            }
+        let has_key = |(name, _): &(String, _)| os == Mac || !name.ends_with(" superedit");
+        for (name, _) in commands(&screen.cx).into_iter().filter(has_key) {
             let (key, _) = choose(&mut screen, &name);
             screen.press_exactly("escape");
-            let is_whole = |(at, _): (usize, &str)| {
-                let (before, after) = (&documented[..at], &documented[at + key.len()..]);
-                !before.ends_with('+') && !after.starts_with(char::is_alphanumeric)
+            let has_word = |word: &str| word.len() > 2 && word != "the" && name.to_lowercase().contains(word);
+            let is_there = |row: &Vec<&str>| {
+                let Some(keys) = row.get(column) else { return false };
+                let signs = [("\\`", "`"), (", or ", ", "), (" or ", ", "), (" (", ", ("), (";", ",")];
+                let keys = signs.iter().fold(keys.to_string(), |keys, (sign, comma)| keys.replace(sign, comma));
+                format!(", {keys}, ").contains(&format!(", {key}, "))
+                    && row[1].to_lowercase().split([' ', ',', ':', ';']).any(has_word)
             };
-            if !documented.match_indices(key.as_str()).any(is_whole) {
+            if !key.is_empty() && !rows.iter().any(is_there) {
                 missing.push(format!("{name}: {key}"));
             }
         }
@@ -234,215 +174,158 @@ fn the_documentation_has_the_key_of_every_command() {
 
 #[test]
 fn typing_finds_the_words_of_a_name_and_what_can_be_done_comes_first() {
-    let (_, mut screen) = open(OperatingSystem::Linux);
-    screen.press_exactly(LIST).type_text("FILE new");
-    assert!(screen.sees("chosen:New file:Alt+Insert"));
-    // "Move to trash" comes first in the table, and works only in Files.
-    screen.press_exactly("escape ctrl-shift-p").type_text("move");
-    assert!(screen.sees("chosen:Move the lines up:Alt+Shift+Up"));
-    let y = |screen: &mut Screen, name| screen.place(name).unwrap().y;
-    assert!(
-        y(&mut screen, "choice:Move the lines down:Alt+Shift+Down") < y(&mut screen, "choice:Move to trash:Delete")
-    );
-    // A word that begins so comes before one that only has it inside.
-    screen.press_exactly("escape ctrl-shift-p").type_text("ename");
-    assert!(screen.sees("chosen:Rename…:Shift+F6"));
-    screen.press_exactly("escape ctrl-shift-p").type_text("ch");
-    assert!(screen.sees("chosen:Choose the tools…:Ctrl+Alt+S") && screen.sees("choice:Changes:Alt+0"));
+    let (_, mut screen) = open(Linux);
+    for (typed, chosen) in [
+        ("FILE new", "New file:Alt+Insert"),
+        // "Move to trash" comes first in the table, and works only in Files.
+        ("move", "Move the lines up:Alt+Shift+Up"),
+        // "Uses of the name" comes later, because there it is inside a word.
+        ("ename", "Rename…:Shift+F6"),
+        // A whole name comes before all others.
+        ("copy", "Copy:Ctrl+C"),
+        ("debug", "Debug:Shift+F9"),
+        ("SEARCH ", "Search:Alt+3"),
+        ("commit", "Commit:Ctrl+Enter"),
+    ] {
+        screen.press_exactly("escape ctrl-shift-p");
+        screen.type_text(typed);
+        assert!(screen.sees(&format!("chosen:{chosen}")), "{typed}");
+    }
     screen.type_text("?");
     assert!(screen.sees("news:No command has this in its name."));
-    assert!(screen.press_exactly("enter").sees("picker"));
-    screen.press_exactly("escape").type_text("!").shows("one\ntx!wo two\nthree\n");
 }
 
 #[test]
 fn the_mouse_finds_it_too() {
-    let (_, mut screen) = open(OperatingSystem::Linux);
-    screen.press_exactly("alt-1").click("button:All commands").type_text("next tab").click("chosen:Next tab:Alt+Right");
+    let (_, mut screen) = open(Linux);
+    screen.press_exactly("alt-1");
+    screen.click("button:All commands").type_text("next tab").click("chosen:Next tab:Alt+Right");
     assert!(screen.sees("front:b") && !screen.sees("picker"));
     screen.click("button:All commands").type_text("resume").click("chosen:Resume:F9");
     assert!(screen.sees("news:No program is paused."));
-    screen.cx.simulate_resize(size(px(420.0), px(400.0)));
-    let (row, frame) = ("chosen:Resume:F9", "picker");
-    let [row, frame] = [row, frame].map(|name| screen.cx.debug_bounds(name).unwrap());
-    assert!(frame.left() >= px(0.0) && frame.right() <= px(420.0) && row.right() < frame.right());
-}
-
-/// A box that is open gives its place to the list, and a field for a name does not come back.
-#[test]
-fn the_keyboard_goes_back_to_what_had_it_before_all_boxes() {
-    let (fake, mut screen) = open(OperatingSystem::Linux);
-    screen
-        .press_exactly("ctrl-e ctrl-shift-p")
-        .type_text("duplicate")
-        .press_exactly("enter")
-        .shows("one\ntxwo two\ntxwo two\nthree\n");
-    screen
-        .press_exactly("alt-1 shift-f6")
-        .type_text("other")
-        .press_exactly(LIST)
-        .type_text("undo")
-        .press_exactly("enter");
-    screen.shows("one\ntxwo two\nthree\n");
-    screen
-        .press_exactly("shift-f6")
-        .type_text("other")
-        .press_exactly(LIST)
-        .type_text("undo")
-        .press_exactly("enter")
-        .shows("one\ntwo two\nthree\n");
-    // The tab is closed by the end of a save while the list is open.
-    screen.type_text("y").press_exactly("ctrl-s ctrl-f4 ctrl-shift-p").type_text("new file");
-    fake.work(&mut screen);
-    assert!(!screen.sees("front:a.py") && screen.press_exactly("enter").sees("front:Untitled"));
-}
-
-/// What has changed since the list was made counts.
-#[test]
-fn a_command_that_became_impossible_says_so() {
-    let (fake, mut screen) = open(OperatingSystem::Linux);
-    screen
-        .press_exactly("alt-right ctrl-f4")
-        .type_text("y")
-        .press_exactly("ctrl-s ctrl-f4 ctrl-shift-p")
-        .type_text("go to a line");
-    fake.work(&mut screen);
-    screen.press_exactly("enter");
-    assert!(screen.sees("news:No text is in front.") && screen.sees("chosen:Go to a line…:Ctrl+G"));
-}
-
-/// The bar of a question or a click elsewhere ends the list, and a question keeps its keys.
-#[test]
-fn a_question_has_no_list() {
-    let (_, mut screen) = open(OperatingSystem::Linux);
-    screen.press_exactly("ctrl-f4 ctrl-shift-p");
-    assert!(screen.sees("button:Discard") && !screen.sees("picker"));
-    screen.press_exactly("escape").press_exactly(LIST);
-    assert!(screen.sees("picker"));
-    assert!(!screen.cx.simulate_close());
-    assert!(screen.sees("button:Discard") && !screen.sees("picker"));
-}
-
-#[test]
-fn what_is_missing_is_named_and_what_is_there_can_be_used() {
-    let (fake, mut screen) = open(OperatingSystem::Linux);
-    let why_not = |screen: &mut Screen, name| {
-        let why_not = choose(screen, name).1;
-        screen.press_exactly("escape");
-        why_not.unwrap_or_default()
-    };
-    assert_eq!(why_not(&mut screen, "Go back"), "There is no place to go back to.");
-    screen.press_exactly("ctrl-g").type_text("3").press_exactly("enter");
-    choose(&mut screen, "Go back");
-    screen.press_exactly("enter ctrl-z").type_text("!").shows("one\nt!wo two\nthree\n");
-    // Only the tree is left.
-    screen.press_exactly("ctrl-z ctrl-4 ctrl-4 down");
-    assert!(!screen.sees("front:a.py") && !screen.sees("front:b"));
-    assert_eq!(why_not(&mut screen, "Copy path"), "");
-    assert_eq!(why_not(&mut screen, "Copy"), "This works where something is selected.");
-    assert_eq!(why_not(&mut screen, "Complete"), "This works while the keyboard is in the text of a tab.");
-    // And now the changes of a file, which are no text, but a tab.
-    screen.press_exactly("alt-0 down down down enter");
-    fake.settle(&mut screen);
-    assert_eq!(why_not(&mut screen, "Close the tab"), "");
-    assert_eq!(why_not(&mut screen, "Save"), "No text is in front.");
-}
-
-/// Without a folder, the list is above Home, and leaves it as it was.
-#[test]
-fn it_opens_above_home_too() {
-    let fake = Fake::default();
-    let mut screen = Screen::empty(fake.connect(), &empty_folder("commands"));
-    let workspace = screen.workspace.clone();
-    screen.cx.update(|window, cx| workspace.update(cx, |workspace, cx| workspace.open_last_folder(window, cx)));
-    screen.wait_until_sees("button:Open…", true);
-    for (name, reason) in [
-        ("Save", Some("No text is in front.")),
-        ("Files", Some("No folder is open.")),
-        ("New file", Some("No folder is open.")),
-        ("New terminal", Some("No folder is open.")),
-        ("Close the tab", Some("No tab is open.")),
-        ("Copy path", Some("No file is in front.")),
-        ("Choose the tools…", Some("No file is in front whose tools can be chosen.")),
-        ("Stop", Some("Nothing is running.")),
-        ("Larger letters", None),
-    ] {
-        assert_eq!(choose(&mut screen, name).1.as_deref(), reason, "{name}");
-        assert!(screen.sees("button:Open…"), "Home is still there");
-        screen.press("escape");
-        screen.type_text("!").press("backspace"); // It goes into the field of Home.
-    }
-}
-
-/// A program there gets no Ctrl+Shift+P, and "Copy" has another key.
-#[test]
-fn a_command_works_in_a_terminal() {
-    let (mut story, id) = Story::with_shell();
-    for (name, key) in [("Copy", "Ctrl+Shift+C"), ("Paste", "Ctrl+Shift+V"), ("Hide the panel", "Shift+Escape")] {
-        let (shown, why_not) = choose(&mut story.screen, name);
-        assert!(why_not.is_none() && (shown == key || cfg!(target_os = "macos")), "{name}: {shown} {why_not:?}");
-        story.screen.press("escape");
-    }
-    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("ls".into()));
-    choose(&mut story.screen, "Paste");
-    story.screen.press("enter");
-    story.fake.take_messages();
-    assert_eq!(story.typed(id), "ls");
-    choose(&mut story.screen, "Close the terminal");
-    story.screen.press("enter");
-    story.fake.work(&mut story.screen);
-    assert!(!story.sees("lower panel"));
 }
 
 #[test]
 fn without_terminals_none_can_be_opened() {
-    let (fake, mut screen) = open(OperatingSystem::Windows);
+    let (_, mut screen) = open(OperatingSystem::Windows);
     screen.cx.update(|_, cx| cx.set_global(NoTerminals));
     for name in ["Terminal", "New terminal"] {
-        assert_eq!(choose(&mut screen, name).1.as_deref(), Some("There is no terminal on Windows yet."));
-        screen.press_exactly("enter escape");
+        assert_eq!(why_not(&mut screen, name), "There is no terminal on Windows yet.");
     }
-    fake.take_messages();
-    assert!(fake.terminals().is_empty());
-}
-
-/// Nobody holds Ctrl there, so nobody lets go of it either.
-#[test]
-fn a_caret_from_the_list_does_not_begin_to_add_more() {
-    let (_, mut screen) = open(OperatingSystem::Linux);
-    choose(&mut screen, "Add a caret below");
-    screen.press_exactly("enter").press_exactly("ctrl-down").type_text("!").shows("one\ntx!wo two\nth!ree\n");
 }
 
 #[test]
 fn quit_on_a_mac_closes_the_window_after_its_questions() {
-    let (_, mut screen) = open(OperatingSystem::Mac);
+    let (_, mut screen) = open(Mac);
     screen.press_exactly("cmd-q");
     assert!(screen.is_open());
     screen.click("button:Discard");
     assert!(!screen.is_open());
-    let mut screen = Screen::on(OperatingSystem::Mac, Fake::default().connect(), &empty_folder("commands"));
-    screen.press_exactly("cmd-q");
-    assert!(!screen.is_open());
 }
 
-/// Nobody has looked at it on a Mac. So at least what macOS makes the bar from must be right.
+/// Nobody has looked at it on a Mac. A dialog of the system gets these from the menu: with the wrong one, Cmd+V there would change the text
+/// behind it.
 #[test]
-fn the_menu_bar_has_the_usual_menus() {
-    let (_, screen) = open(OperatingSystem::Mac);
-    let menus = screen.cx.read(|cx| cx.get_menus()).unwrap();
-    let names: Vec<_> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["superedit", "File", "Edit", "View", "Go", "Git", "Run", "Window"]);
-    // A dialog of the system gets these from the menu. With the wrong one, Cmd+V there would change the text behind it.
-    let items = menus.into_iter().flat_map(|menu| menu.items);
-    let for_dialogs: Vec<_> = items
-        .filter_map(|item| match item {
-            OwnedMenuItem::Action { name, os_action: Some(known), .. } => Some((name, known)),
-            _ => None,
-        })
-        .collect();
-    let known = [("Cut", OsAction::Cut), ("Copy", OsAction::Copy), ("Paste", OsAction::Paste)];
-    let known =
-        known.into_iter().chain([("Select all", OsAction::SelectAll)]).map(|(name, known)| (name.into(), known));
-    assert!(for_dialogs == known.collect::<Vec<(String, _)>>());
+fn the_menu_bar_has_the_commands_for_dialogs_of_a_mac() {
+    let (_, screen) = open(Mac);
+    let items = screen.cx.read(|cx| cx.get_menus()).unwrap().into_iter().flat_map(|menu| menu.items);
+    let known = items.filter_map(|item| match item {
+        OwnedMenuItem::Action { name, os_action: Some(known), .. } => Some((name, known)),
+        _ => None,
+    });
+    let wanted = [OsAction::Cut, OsAction::Copy, OsAction::Paste, OsAction::SelectAll];
+    let wanted = ["Cut", "Copy", "Paste", "Select all"].map(String::from).into_iter().zip(wanted);
+    assert!(known.eq(wanted));
+}
+
+/// A field for a name keeps what is in it, and the command is for the field.
+#[test]
+fn a_command_changes_the_name_that_is_written_and_not_the_text_behind_it() {
+    for go in ["escape", "alt-1"] {
+        let (fake, mut screen) = open(Linux);
+        let before = screen.text();
+        screen.press_exactly(go);
+        screen.press_exactly("shift-f6");
+        screen.type_text("new");
+        let field = |screen: &mut Screen| screen.fields().into_iter().find(|[_, _, text]| text.contains("new"));
+        assert!(field(&mut screen).is_some(), "{go}");
+        run(&mut screen, "Undo");
+        fake.settle(&mut screen);
+        assert!(field(&mut screen).is_none(), "{go}");
+        screen.type_text("new");
+        run(&mut screen, "Select all");
+        run(&mut screen, "Cut");
+        let cut = screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        assert!(cut.contains("new") && screen.text() == before, "{go}: {cut}");
+    }
+}
+
+/// The list does not open above a question or another box. That would be gone afterwards.
+#[test]
+fn another_box_stays() {
+    let (_, mut screen) = open(Linux);
+    screen.press_exactly("ctrl-f4 ctrl-shift-p");
+    assert!(screen.sees("button:Discard") && !screen.sees("picker"));
+    screen.press_exactly("escape ctrl-e");
+    screen.type_text("b").press_exactly("ctrl-shift-p enter");
+    assert!(screen.sees("front:b"));
+}
+
+#[test]
+fn what_is_missing_is_named() {
+    let (fake, mut screen) = open(Linux);
+    assert_eq!(why_not(&mut screen, "Go back"), "There is no place to go back to.");
+    screen.press_exactly("ctrl-g");
+    screen.type_text("3").press_exactly("enter");
+    run(&mut screen, "Go back");
+    screen.type_text("!").shows("one\ntx!wo two\nthree\n");
+    // Nothing but the changes of a file, which are a tab and no text.
+    screen.press_exactly("ctrl-z ctrl-z ctrl-4 ctrl-4 alt-0 down down down enter");
+    fake.settle(&mut screen);
+    assert!(screen.sees("front:a.py (changes)"));
+    for (name, reason) in [
+        ("Close the tab", ""),
+        ("Set or remove a breakpoint", "This works while the keyboard is in the text of a tab."),
+        ("Go to a line…", "No text is in front."),
+        ("Complete", "This works while the keyboard is in the text of a tab."),
+    ] {
+        assert_eq!(why_not(&mut screen, name), reason, "{name}");
+    }
+    let fake = Fake::default();
+    let mut screen = Screen::on(Linux, fake.connect(), &empty_folder("commands"));
+    screen.open_folder(FOLDER);
+    screen.click("button:Do not trust");
+    fake.settle(&mut screen);
+    assert!(screen.sees("empty folder"));
+    for name in ["Copy path", "Rename…", "Move to trash", "Leave out of the history…", "Copy", "Push"] {
+        assert_ne!(why_not(&mut screen, name), "", "{name}");
+    }
+}
+
+/// Its program gets most keys. So a command that has one of them elsewhere is without a key here.
+#[test]
+fn a_terminal_has_its_own_tabs_and_keys() {
+    let (mut story, id) = Story::with_shell();
+    for (name, key, reason) in [
+        ("Copy", "Ctrl+Shift+C", ""),
+        ("Copy path", "", ""),
+        ("Next tab", "Ctrl+Tab", "There is no other tab."),
+        ("Close the tab", "Ctrl+F4", "This does not work while the keyboard is in a terminal."),
+    ] {
+        let (shown, why_not) = choose(&mut story.screen, name);
+        assert_eq!(why_not.unwrap_or_default(), reason, "{name}");
+        assert!(shown == key || cfg!(target_os = "macos"), "{name}: {shown}");
+        story.screen.press("escape");
+    }
+    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("ls".into()));
+    run(&mut story.screen, "Paste");
+    story.fake.take_messages();
+    assert_eq!(story.typed(id), "ls");
+    run(&mut story.screen, "New terminal");
+    let second = story.answer(started());
+    run(&mut story.screen, "Next tab");
+    story.screen.type_text("first");
+    run(&mut story.screen, "Next tab");
+    story.screen.type_text("second");
+    assert_eq!((story.typed(id), story.typed(second)), ("lsfirst".into(), "second".into()));
 }

@@ -18,6 +18,8 @@ pub const COLUMN: f32 = 7.8;
 pub const LINE: f32 = 22.0;
 /// The width of a caret.
 pub const CARET: f32 = 2.0;
+/// The width of the scrollbar.
+pub const STRIP: f32 = 20.0;
 
 /// Makes a document. Its journal is real, as in the program, but nobody will look for it.
 pub fn document(buffer: Buffer) -> Document {
@@ -36,7 +38,7 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// Opens a window with room for ten lines on Linux.
+    /// Opens a window with room for ten lines on Linux. The scrollbar is beside the 800 pixels for the text.
     pub fn open(marked: &str) -> Self {
         Self::with(marked, None, size(px(800.0), px(10.0 * LINE)))
     }
@@ -56,7 +58,7 @@ impl Screen {
         let mut cx = TestAppContext::single();
         cx.set_platform_info(PlatformInfo { os, target: PlatformTarget::Native });
         cx.update(ui::bind_keys);
-        let window = cx.open_window(size, |window, cx| {
+        let window = cx.open_window(size + gpui::size(px(STRIP), px(0.0)), |window, cx| {
             let editor = Editor::new(document(buffer), language, cx);
             window.focus(&editor.focus_handle(cx), cx);
             editor
@@ -240,18 +242,20 @@ impl Screen {
             .collect()
     }
 
-    /// The line, column and width of those wanted among the boxes on the window, without the one behind everything.
+    /// The line, column and width of those wanted among the boxes on the window, without the one behind everything and the scrollbar.
     ///
     /// GPUI paints an empty box as its four sides. Each has the size of the whole box, but can only be seen in one narrow part. So `wanted`
     /// also gets the shorter side of what can be seen.
     fn boxes(&mut self, wanted: impl Fn(&Bounds<Pixels>, Pixels) -> bool) -> Vec<(i32, i32, i32)> {
         let left = self.place(0, 0.0).x;
-        let (quads, scale) = self.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        let (quads, scale, end) = self.cx.update(|window, _| {
+            (window.painted_quads(), window.scale_factor(), window.viewport_size().width - px(STRIP))
+        });
         let mut boxes = Vec::new();
         for quad in &quads[1..] {
             let bounds = quad.bounds.map(|side| px(side.as_f32() / scale));
             let seen = quad.bounds.intersect(&quad.content_mask.bounds).size;
-            if wanted(&bounds, px(seen.width.as_f32().min(seen.height.as_f32()) / scale)) {
+            if bounds.left() < end && wanted(&bounds, px(seen.width.as_f32().min(seen.height.as_f32()) / scale)) {
                 let columns = |pixels: Pixels| (pixels / px(COLUMN)).round() as i32;
                 let line = (bounds.top() / px(LINE)).round() as i32;
                 boxes.push((line, columns(bounds.left() - left), columns(bounds.size.width)));

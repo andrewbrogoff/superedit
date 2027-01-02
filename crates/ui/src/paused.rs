@@ -519,6 +519,7 @@ impl Workspace {
     pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
         let has_box = self.tree.input.is_some()
             || self.picking.is_some()
+            || self.new_project.is_some()
             || matches!(&self.popup, Some(Popup { content: Content::NewName { .. }, .. }));
         let is_composing = !self.terminals.composing.is_empty()
             || self.editor().is_some_and(|editor| !editor.read(cx).composing.is_empty());

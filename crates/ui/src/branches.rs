@@ -13,6 +13,7 @@ use crate::git::{Job, UNTRUSTED};
 use crate::go_to::Purpose;
 use crate::keys::ChooseBranch;
 use crate::picker::Row;
+use crate::remote::paragraphs;
 use crate::workspace::Workspace;
 use futures::channel::oneshot;
 use gpui::{Context, Window};
@@ -214,13 +215,9 @@ impl Workspace {
         } else if asks_for_name && !work.is_stopping {
             self.show_branches(Some(said.trim_start_matches("fatal: ").into()), window, cx);
         } else {
-            let title = match (work.is_stopping, has_begun) {
-                (true, false) => "The switch was stopped",
-                (true, true) => "The switch was stopped. Some files may be those of the other branch already",
-                (false, false) => NOT_SWITCHED,
-                (false, true) => "The branch was not switched. Some files may be those of the other branch already",
-            };
-            self.show_output(title, if said.is_empty() { "Nothing was printed." } else { &said }, cx);
+            let title = if work.is_stopping { "The switch was stopped" } else { NOT_SWITCHED };
+            let left = if has_begun { "Some files may be those of the other branch already." } else { "" };
+            self.show_output(title, &paragraphs([left, &said, ""]), cx);
         }
         self.look_at_everything(cx); // Where changes are not told, such as on a disk in the network, this is how they are seen.
     }

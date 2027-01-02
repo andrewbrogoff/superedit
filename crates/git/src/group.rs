@@ -33,16 +33,19 @@ impl Group {
     pub fn start(mut command: Command) -> io::Result<(Self, PipeReader)> {
         let (output, its_end) = io::pipe()?;
         command.stdout(its_end.try_clone()?).stderr(its_end);
+        Ok((Self::spawn(command)?, output))
+    }
+
+    /// The same for a command that says itself where the output goes. It ends here, or a pipe that it still holds would never end.
+    pub fn spawn(command: Command) -> io::Result<Self> {
         let mut command = CommandWrap::from(command);
         #[cfg(unix)]
-        let group = {
+        {
             command.wrap(process_wrap::std::ProcessGroup::leader());
-            Self(command.spawn()?)
-        };
+            Ok(Self(command.spawn()?))
+        }
         #[cfg(windows)]
-        let group = windows::start(&mut command)?;
-        // The command ends here too. It still holds the pipe, which would never end.
-        Ok((group, output))
+        windows::start(&mut command)
     }
 
     /// Its number, which is that of the first program.

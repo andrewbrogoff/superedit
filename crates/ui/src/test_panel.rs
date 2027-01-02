@@ -322,8 +322,9 @@ impl Workspace {
             }
             return Some(TestScope::Cargo { group: target, names, features: tests.features.clone() }.into());
         }
-        if results.unknown_caller || group.is_helper() {
-            return Some(tests.selected.clone()); // The source can be a helper that registers nothing on its own.
+        // The source can be a helper that registers nothing on its own, and the line for tests that an old Node leaves out has no file.
+        if results.unknown_caller || group.is_helper() || !Path::new(&group.name).is_absolute() {
+            return Some(tests.selected.clone());
         }
         let path = group.name.clone();
         let Some(test) =
@@ -412,7 +413,7 @@ impl Workspace {
         let (printout, is_searched) = self.render_printout(self.test_panel.shown_printout(), window, cx);
         let notes = match &self.debugger.tests {
             Some(tests) => tests.notes(),
-            None => vec!["No tests have run yet. Shift+F10 runs all of them.".into()],
+            None => vec!["No tests have run yet. Alt+Shift+F10 runs all of them.".into()],
         };
         // The command belongs to the whole output. There, it takes no room from the list.
         let command = self.debugger.tests.as_ref().and_then(|tests| tests.command.clone());

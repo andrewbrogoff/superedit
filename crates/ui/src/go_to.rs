@@ -64,6 +64,8 @@ pub(crate) enum Purpose {
     Tests,
     /// All commands, see `command_list.rs`.
     Commands,
+    /// What a program gets when it starts, see `arguments.rs`.
+    Arguments,
 }
 
 /// The open box.
@@ -186,14 +188,21 @@ impl Workspace {
                 workspace.show_folders(cx);
                 workspace.show_tests(cx);
                 workspace.show_commands(window, cx);
+                workspace.show_arguments(None, cx);
             }
             Picked::Taken | Picked::Aside => match purpose {
                 Purpose::Branch => workspace.take_branch(window, cx),
                 Purpose::NewBranch => workspace.make_branch(window, cx),
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
-                Purpose::Folders | Purpose::Home => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
+                Purpose::Folders | Purpose::Home => {
+                    if purpose == Purpose::Home {
+                        workspace.close_picker(window, cx); // A click can hit the list on Home while that of the commands is open.
+                    }
+                    workspace.take_folder(matches!(picked, Picked::Aside), window, cx);
+                }
                 Purpose::Tests => workspace.take_test(window, cx),
                 Purpose::Commands => workspace.take_command(window, cx),
+                Purpose::Arguments => workspace.take_arguments(window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },
             Picked::Left if purpose == Purpose::Home => {}
@@ -214,10 +223,7 @@ impl Workspace {
 
     pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.picking.take() {
-            match open.before.is_rendered(window) {
-                true => window.focus(&open.before, cx),
-                false => self.focus_document(window, cx), // It is gone by now.
-            }
+            window.focus(&open.before, cx); // If that is gone by now, the document gets the keyboard at the next drawing.
         }
         cx.notify();
     }

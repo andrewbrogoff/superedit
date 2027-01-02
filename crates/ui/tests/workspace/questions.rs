@@ -18,7 +18,7 @@ fn is_trusted(fake: &Fake) -> bool {
 }
 
 const NOT_TRUSTED: &str =
-    "notice:Terminals, language servers, Git, debuggers and tests are off until you trust this folder.";
+    "notice:Terminals, language servers, Git, debuggers, tests and programs are off until you trust this folder.";
 
 #[test]
 fn a_folder_is_asked_about_once() {

@@ -83,16 +83,17 @@ impl Editor {
 
     pub(crate) fn unindent(&mut self, _: &keys::Unindent, window: &mut Window, cx: &mut Context<Self>) {
         let unit = self.indent_unit();
-        self.on_lines(|buffer| buffer.unindent_lines(&unit), window, cx);
+        let columns = if unit == "\t" { self.tab_columns().into() } else { unit.len() };
+        self.on_lines(|buffer| buffer.unindent_lines(columns), window, cx);
     }
 
-    /// One level of indentation, as the lines around the caret have it, or as is usual for the language.
+    /// One level of indentation.
     pub(crate) fn indent_unit(&self) -> String {
         if self.ending() == "Makefile" {
             return "\t".into(); // `make` takes nothing else.
         }
         let usual = self.highlighter.as_ref().map_or("    ", |known| known.language.usual_indentation());
-        self.document.indent_unit(self.line_of(self.lead().head) as usize, usual)
+        self.indent_unit_or(usual)
     }
 
     /// What stands behind the last dot of the file's name, or all of a name without one.
@@ -207,7 +208,9 @@ impl Language {
             Self::Html | Self::Markdown => ("<!--", "-->", &[][..]),
             Self::Css => ("/*", "*/", &[][..]),
             // Plain JSON has no comments, but many of its files are read by tools that allow these.
-            Self::JavaScript | Self::C | Self::Cpp | Self::Json => ("//", "", &["///"][..]),
+            Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Json => {
+                ("//", "", &["///"][..])
+            }
             Self::Rust | Self::Zig => ("//", "", &["///", "//!"][..]),
         };
         CommentSigns { start, end, code }
@@ -216,7 +219,8 @@ impl Language {
     /// One level of indentation in most code of this language.
     fn usual_indentation(self) -> &'static str {
         match self {
-            Self::JavaScript | Self::Html | Self::Css | Self::Json | Self::Yaml => "  ",
+            Self::Html | Self::Css | Self::Json | Self::Yaml => "  ",
+            _ if self.is_javascript() => "  ",
             _ => "    ",
         }
     }

@@ -258,7 +258,7 @@ impl Window {
 
     /// Two tests have ended, and the keyboard is on the line of the bad one.
     fn show_tests(&mut self) {
-        self.press("shift-f10");
+        self.press("alt-shift-f10");
         self.fake.send(Event::DebugStarted { pid: None });
         self.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
         let test = |name: &str, outcome| {
@@ -343,6 +343,11 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.point_at(sign);
     window.studio.cx.advance_clock(Duration::from_secs(1));
     window.is_easy_to_read(&["Close ("]);
+    window.press("alt-shift-o down enter");
+    window.is_easy_to_read(&["New project", "Python", "Choose…", "Create a Git repository", "Give the project"]);
+    // A folder that each system has beside the one that is open here.
+    window.press(if cfg!(windows) { "shift-u s e r s enter" } else { "u s r enter" });
+    window.is_easy_to_read(&["There is a folder", "Open it", "Cancel"]);
 
     let mut window = Window::open(choice);
     window.find_suggestions();
@@ -903,6 +908,7 @@ fn icons_are_painted_on_their_buttons() {
         "arrow:src",
         "button:New file",
         "arrow beside the folder",
+        "button:Run",
         "button:Debug",
         "button:Stop",
     ];

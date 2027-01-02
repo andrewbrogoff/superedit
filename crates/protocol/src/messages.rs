@@ -190,6 +190,11 @@ pub enum Request {
         /// The path of that folder or of one below it.
         path: String,
     },
+    /// Ask how the `.editorconfig` files around a file want it to be indented. Answered with `Indentation`.
+    Indentation {
+        /// The file's path. It need not exist.
+        path: String,
+    },
     /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
     /// it is answered with `Paths`. The next request of this kind ends it, and then the answer is `Stale`.
     ListFiles {
@@ -236,11 +241,37 @@ pub enum Request {
     },
     /// Do something with Git.
     Git(GitRequest),
-    /// Stop the last [`GitRequest::Commit`] or [`GitRequest::Switch`], which can wait for a hook that hangs. Answered with `Done`, also if
-    /// that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`,
-    /// goes on.
+    /// Make a folder with the first files of a project, which nothing has to trust yet. Answered with `ProjectCreated`. What was made before
+    /// a failure stays. Never repeat this after a disconnect.
+    CreateProject {
+        /// The path of the new folder. If anything is there, it fails.
+        path: String,
+        /// What goes into it.
+        kind: ProjectKind,
+        /// Whether to make the folder around it too, if that is missing.
+        parent: bool,
+        /// Whether to make a Git repository of it.
+        repository: bool,
+        /// Whether it gets a Python environment in `.venv`. With pytest, something is downloaded.
+        environment: NewEnvironment,
+    },
+    /// Copy a repository from a server into a new folder, which nothing has to trust yet. Answered with `Cloned`. If that fails or is
+    /// stopped, nothing of it stays. Never repeat this after a disconnect.
+    Clone {
+        /// One that [`clone_address`](crate::clone_address) takes.
+        address: String,
+        /// The path of the new folder.
+        path: String,
+        /// Whether to make the folder around it too, if that is missing.
+        parent: bool,
+        /// The folder of an earlier `Cloned` that only has to be moved to this path. Then nothing is copied.
+        finished: Option<String>,
+    },
+    /// Stop the last [`GitRequest::Commit`], [`GitRequest::Switch`], `CreateProject` or `Clone`, which can wait for a hook that hangs or for the
+    /// network. Answered with `Done`, also if that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free,
+    /// such as with `setsid`, goes on.
     StopGit,
-    /// The same for the last [`GitRequest::Fetch`].
+    /// The same for the last [`GitRequest::Fetch`], [`GitRequest::FastForward`] or [`GitRequest::Push`].
     StopRemote,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
     /// now on. Another `OpenFolder` ends it, also while it starts.
@@ -272,6 +303,42 @@ pub enum Request {
     History(HistoryRequest),
 }
 
+/// What a new project starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectKind {
+    /// No files.
+    Empty,
+    /// A program and a test for pytest.
+    Python,
+    /// A program and a test for Node, with types checked.
+    JavaScript,
+    /// A package for Cargo with a test.
+    Rust,
+}
+
+impl ProjectKind {
+    /// The file to begin with, from the project's folder on.
+    pub fn main_file(self) -> Option<&'static str> {
+        match self {
+            Self::Empty => None,
+            Self::Python => Some("main.py"),
+            Self::JavaScript => Some("main.js"),
+            Self::Rust => Some("src/main.rs"),
+        }
+    }
+}
+
+/// Which Python environment a new project gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewEnvironment {
+    /// None.
+    No,
+    /// One with nothing but pip.
+    Empty,
+    /// One with pytest, which is downloaded.
+    WithPytest,
+}
+
 /// The successful answer to a [`Request`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Response {
@@ -284,6 +351,8 @@ pub enum Response {
     Entries(Vec<Entry>),
     /// The names that Git ignores there, and what tools keep for themselves, such as `.git`. It does not say whether the folder itself is ignored.
     Ignored(BTreeSet<String>),
+    /// What the project says about the indentation of a file.
+    Indentation(Indentation),
     /// All paths were sent.
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.
@@ -328,6 +397,17 @@ pub enum Response {
     Completions(Vec<Completion>),
     /// Where a name is defined.
     Locations(Vec<Location>),
+    /// Where a name is used, as the language server knows it.
+    Uses {
+        /// The lines, each with the first use in it. A path is the whole one here, because a use can be outside the open folder.
+        files: Vec<FileMatches>,
+        /// Why files with uses are not in the list, and how many for each reason.
+        left_out: Vec<(String, u32)>,
+        /// Whether the list ends at [`MOST_FOUND_LINES`] or [`MOST_FOUND_BYTES`], and there are more.
+        more: bool,
+        /// Why other uses may have been missed, and how to fix that. `None` if the server saw the whole project.
+        warning: Option<String>,
+    },
     /// Tests of the requested Rust file, with their names as libtest knows them.
     RustTests(Vec<RustTest>),
     /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
@@ -362,6 +442,24 @@ pub enum Response {
         /// The end of what Git and the hooks have printed.
         said: String,
     },
+    /// The project has all its files.
+    ProjectCreated {
+        /// Why it has no Git repository, if it should have one.
+        without_repository: Option<Failure>,
+        /// Why it has no Python environment, if it should have one. Nothing of it is left then.
+        without_environment: Option<Failure>,
+        /// Why there is no pytest in the environment that it has, if that should be there.
+        without_pytest: Option<Failure>,
+    },
+    /// The whole repository is there.
+    Cloned {
+        /// Where it is.
+        folder: String,
+        /// Why it is not at the path that was asked for. It is beside that then, or still where it was.
+        elsewhere: Option<Failure>,
+        /// What Git has warned about, and what is not in the folder yet. In sentences, or empty.
+        remarks: String,
+    },
     /// The branches, in the order in which to show them: the one that is checked out, those that were used last, then those with the newest
     /// commits. All local ones come before the remote ones.
     Branches(Vec<Branch>),
@@ -374,11 +472,12 @@ pub enum Response {
         /// What Git and the hooks have printed. Git says nothing if all went well.
         said: String,
     },
-    /// A fetch is over.
+    /// A fetch, a pull or a push is over.
     Remote {
         /// What became of it.
         outcome: Outcome,
-        /// What was printed, without the passwords in addresses. Git says nothing if all went well.
+        /// What was printed, without the passwords in addresses. If it has worked, only what is new to the user, such as the address for a
+        /// pull request.
         said: String,
     },
     /// The files that are still where they were, each with the reason.
@@ -463,6 +562,17 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
+    /// Of a new project, all but its Python environment is done, and that is being made.
+    MakingEnvironment,
+    /// Of a new project, all but pytest is done, and that is being downloaded.
+    AddingPytest,
+    /// What Git does now for a [`Request::Clone`].
+    Cloning {
+        /// In its own words, such as `Receiving objects`.
+        step: String,
+        /// How much of that is done.
+        percent: u8,
+    },
     /// The system reported more changes than anybody could take in, so any file or folder may be another one now. News is complete again
     /// from here on.
     ChangesMissed,
@@ -527,7 +637,7 @@ pub enum Event {
         /// What it is doing now.
         state: ToolState,
     },
-    /// The debugged program or the tests are running, or js-debug is, which starts the program next. Starts and ends always take turns.
+    /// The program or the tests are running, or js-debug is, which starts the program next. Starts and ends always take turns.
     ///
     /// `Breakpoints` of the new program can come before this.
     DebugStarted {
@@ -591,21 +701,35 @@ pub enum Event {
         /// as `KeyError: 'a'`.
         reason: String,
     },
-    /// The debugged program or the tests printed something.
+    /// The program or the tests printed something.
     Output {
         /// What it printed.
         text: String,
     },
     /// What became of some tests, in the order in which they ended.
     Tests(Vec<TestNews>),
-    /// The debugged program or the tests ended.
+    /// The program or the tests ended.
     ///
     /// This and other news of an old program can still come after the answer to `OpenFolder` or `Stop`, but all of it comes before
     /// the next `DebugStarted`. A program is the window's own from the `Done` to its `Launch` until the next `DebugEnded`.
     DebugEnded {
-        /// Its exit code, if that is known. Tests that were stopped have none.
+        /// Its exit code, if that is known. What was stopped has none, and neither has a program without a debugger that a signal ended.
         exit: Option<i32>,
     },
+}
+
+/// The columns between one tab stop and the next, if the project does not say it.
+pub const TAB_COLUMNS: u8 = 4;
+
+/// How a project wants a file to be indented. `None` where it does not say so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Indentation {
+    /// With tabs, or else with spaces.
+    pub tabs: Option<bool>,
+    /// How many columns one level has.
+    pub level: Option<u8>,
+    /// How many columns there are from one tab stop to the next.
+    pub tab: Option<u8>,
 }
 
 /// Why a request was not carried out.
@@ -636,10 +760,10 @@ pub struct Entry {
     pub is_dir: bool,
 }
 
-/// The lines of one file in which a search has found something.
+/// The lines of one file in which something was found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMatches {
-    /// Its path from the searched folder on, with `/` on every system.
+    /// After a search, its path from the searched folder on, with `/` on every system.
     pub path: String,
     /// From top to bottom.
     pub lines: Vec<Match>,
@@ -697,6 +821,8 @@ pub enum LanguageAsk {
     Complete,
     /// Where is this defined? Answered with `Locations`.
     Definition,
+    /// Where is this used? The definition is one of these places. Answered with `Uses`.
+    Uses,
     /// Which tests can Cargo run in this file? Answered with `RustTests`.
     RustTests,
     /// What would have to change to rename this? Answered with `Rename`. Nothing is changed yet.
@@ -908,20 +1034,64 @@ pub enum GitRequest {
     Branches,
     /// Check out a branch, and take along what is not committed. Answered with `Switched`. Git refuses if a file would be lost by it.
     Switch(SwitchTo),
-    /// Ask the remote for its new commits. No file of the user changes. Answered with `Remote`.
-    Fetch,
+    /// Ask the remote for its new commits. No file of the user changes. Answered with `Remote`, like the other two. All three are `Stale` if
+    /// another branch is checked out than the one they name.
+    Fetch {
+        /// The current branch, if this is the first half of a pull. Then it fails if the remote no longer has what this branch follows.
+        branch: Option<String>,
+    },
+    /// Take the commits that the last fetch has brought for this branch, if it has none of its own. This is the second half of a pull.
+    /// Only this half writes files, so only this half takes turns with saves.
+    FastForward {
+        /// The name of the branch.
+        branch: String,
+    },
+    /// Send the commits of this branch to the one that it follows, never by force.
+    Push {
+        /// The name of the branch.
+        branch: String,
+        /// What the last answer has asked for, see [`Outcome::AskFirst`].
+        agreed: Option<PushTo>,
+    },
 }
 
-/// What became of a fetch.
+/// What became of a fetch, a pull or a push.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    /// It has worked.
+    /// A fetch or a pull has worked.
     Done,
+    /// The commits are at this place now.
+    Pushed(PushTo),
+    /// There was nothing to pull or to push.
+    NothingNew,
+    /// Nothing was pulled, because both sides have new commits.
+    Apart(Apart),
+    /// Nothing was pushed, because the branch that this one follows has commits that are not here.
+    PullFirst,
+    /// Nothing was pushed yet, because the user has to agree to this place first.
+    AskFirst {
+        /// The place.
+        to: PushTo,
+        /// Whether the push will also make the branch follow it. It does not if the branch follows it already, or if it is set up to push to
+        /// another remote than it pulls from.
+        will_follow: bool,
+    },
     /// It did not work, or was stopped.
     NotDone {
+        /// Whether something can have changed all the same: some files after half a pull, and the remote after half a push.
+        has_begun: bool,
         /// Whether it was stopped. The user may not have done that: it is also stopped when they no longer trust the folder.
         was_stopped: bool,
     },
+}
+
+/// Where a push goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushTo {
+    /// The name of the remote, such as `origin`. It can also be an address, and then without its password.
+    pub remote: String,
+    /// The name of the branch there.
+    pub branch: String,
 }
 
 /// The branch that another one follows.
@@ -1059,6 +1229,13 @@ pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
+    /// Run a program in the open folder without a debugger, so breakpoints mean nothing to it. Answered and refused as `Launch` is.
+    Run {
+        /// The program or script. Its file extension decides what runs it.
+        program: String,
+        /// Its arguments.
+        args: Vec<String>,
+    },
     /// Run tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
     RunTests(TestRunner, TestScope),
     /// Run one test of the open folder under the debugger, as `RunTests` would run it without one. Answered and refused like that. Then

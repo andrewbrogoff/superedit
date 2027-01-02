@@ -112,8 +112,24 @@ fn it_is_debugged_like_a_program_and_its_result_is_that_of_a_test() {
     assert!(screen.sees("button:test_one: failed. Run again") && screen.sees("button:Run test_cases"));
 
     // Without the debugger, the other panel has nothing to say about it.
-    screen.press("shift-f10").press("alt-5");
+    screen.press("alt-shift-f10").press("alt-5");
     assert!(screen.sees("lower title:Debug") && screen.sees("why:"));
+}
+
+#[test]
+fn a_debugged_test_has_its_buttons_after_a_program_ran_without_the_debugger() {
+    let (fake, mut screen) = open();
+    screen.press("shift-f10");
+    fake.work(&mut screen);
+    assert!(matches!(&*fake.debugging(), [DebugRequest::Run { .. }]));
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    assert!(screen.sees("lower title:Run"));
+    screen.press(DEBUG);
+    assert_eq!(asked(&fake, &mut screen), "test_one");
+    runs(&fake, &mut screen);
+    assert!(screen.sees("lower title:Debug") && screen.sees("button:Resume"));
 }
 
 #[test]
@@ -174,7 +190,7 @@ fn everything_must_be_saved_first() {
 fn the_case_that_has_failed_is_chosen_after_a_change() {
     let (fake, mut screen) = open();
     let cases = ["test_cases[1]", "test_cases[2]", "test_cases[3]"];
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.work(&mut screen);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
@@ -280,7 +296,7 @@ fn what_is_not_one_test_of_python_says_so() {
     assert!(screen.sees(ONLY_ONE) && !screen.sees("debug test"));
     screen.press("escape ctrl-home").press(DEBUG);
     assert!(screen.sees(ONLY_ONE), "the caret is in no test");
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.work(&mut screen);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
@@ -304,7 +320,7 @@ fn what_is_not_one_test_of_python_says_so() {
     screen.press(DEBUG);
     assert!(screen.sees(ONLY_PYTHON));
     screen.click("button:Dismiss");
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
     ends(&fake, &mut screen, vec![result("a", "right", TestOutcome::Passed, "")]);

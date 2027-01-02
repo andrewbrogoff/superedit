@@ -1,9 +1,12 @@
 //! The small window that says what is known about a name: what is wrong there, and what the language server says about it.
 
+use crate::command_list::run;
 use crate::fake::{FOLDER, Fake, LARGE, path};
 use crate::screen::{Screen, empty_folder};
 use crate::terminals::started;
-use gpui::{Bounds, Modifiers, MouseButton, OperatingSystem, Pixels, ScrollDelta, ScrollEvent, point, px};
+use gpui::{
+    Bounds, ClipboardItem, Modifiers, MouseButton, OperatingSystem, Pixels, ScrollDelta, ScrollEvent, point, px,
+};
 use proptest::prelude::*;
 use protocol::{Completion, Diagnostic, Event, Failure, LanguageAsk, Response, Severity, TextEdit, ToolState};
 use text::Point;
@@ -539,6 +542,13 @@ fn a_late_answer_is_dropped() {
     assert_eq!(page.documentation().as_deref(), Some("two"));
 }
 
+/// What the command in the list of all commands copies.
+fn copied_from_the_list(screen: &mut Screen) -> Option<String> {
+    screen.cx.write_to_clipboard(ClipboardItem::new_string("".into()));
+    run(screen, "Copy");
+    screen.cx.read_from_clipboard().and_then(|item| item.text())
+}
+
 #[test]
 fn a_part_of_the_documentation_can_be_copied() {
     for by_mouse in [false, true] {
@@ -567,6 +577,7 @@ fn a_part_of_the_documentation_can_be_copied() {
         page.move_to(outside);
         page.screen.wait(600);
         assert_eq!(copied(&mut page).as_deref(), Some("copy **this**"));
+        assert_eq!(copied_from_the_list(&mut page.screen).as_deref(), Some("copy **this**"));
         assert!(page.documentation().is_some(), "it is still open");
         // The keyboard has always been in the text.
         page.screen.type_text("x").shows("xone two(three)\n\nfour");
@@ -591,6 +602,7 @@ fn a_part_can_be_copied_wherever_the_keyboard_is() {
         page.screen.click_again(start, 1).click_again(start, 2).press("ctrl-c");
         let copied = page.screen.cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("copy"), "{keys}");
+        assert_eq!(copied_from_the_list(&mut page.screen).as_deref(), Some("copy"), "{keys}");
         assert!(page.documentation().is_some(), "{keys}");
     }
 }

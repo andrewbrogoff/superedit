@@ -4,7 +4,7 @@ use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use crate::test_results::{result, tell};
 use crate::test_signs::{HERE, asked_of, ends, open, signs};
-use gpui::{Modifiers, MouseButton, point, px, size};
+use gpui::{Modifiers, MouseButton, px, size};
 use proptest::prelude::*;
 use protocol::{Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
@@ -103,11 +103,28 @@ fn a_sign_stands_beside_each_test_and_each_suite_of_node() {
         ("a.test.mjs", TESTS, true),
         ("a.test.js", jest, false),
         ("a.jsx", commonjs, false),
-        // There is no grammar for it yet.
-        ("a.test.ts", commonjs, false),
+        ("a.test.ts", commonjs, true),
+        ("a.mts", TESTS, true),
+        ("a.tsx", commonjs, false),
     ] {
         assert_eq!(!signs(&mut open(name, text).1).is_empty(), has_signs, "{name}");
     }
+}
+
+/// What only TypeScript has changes neither the names nor the places.
+#[test]
+fn a_test_in_typescript_can_run_alone() {
+    let text = "import { describe, it, type TestContext } from 'node:test';
+type Price = { sum: number };
+describe('prices', () => {
+    it('total', async (t: TestContext): Promise<void> => { const a = <Price>{ sum: 1 }; });
+    it(`tax`, { timeout: 1 as number }, () => {});
+});";
+    let (fake, mut screen) = open("a.test.ts", text);
+    assert_eq!(signs(&mut screen), ["prices", "prices > total", "prices > tax"]);
+    screen.click("button:Run prices > tax");
+    let expected = TestScope::Named { path: path("a.test.ts"), name: "prices tax".into() };
+    assert_eq!(asked(&fake, &mut screen), expected);
 }
 
 #[test]
@@ -180,21 +197,18 @@ fn the_key_runs_the_smallest_test_of_node_around_the_caret() {
         assert!(fake.debugging().is_empty());
     }
 
-    // Without signs, there is only the whole file, or nothing.
-    let (fake, mut screen) = open("a.test.mts", "import { test } from 'node:test';\ntest('total', () => {});\n");
-    // There is no room for signs. Only the four columns of the line number are before the text.
-    let first = screen.cx.debug_bounds("text").unwrap().origin + point(px(7.8 * 8.5), px(11.0));
-    screen.cx.simulate_click(first, Modifiers::none());
-    assert_eq!(screen.caret(), 4);
-    screen.press("down").press(HERE);
-    assert_eq!(asked(&fake, &mut screen), TestScope::File(path("a.test.mts")));
     let (fake, mut screen) = open("a.test.js", "test('total', () => {});\n");
     screen.press(HERE);
     let why = "notice:This file does not import node:test. superedit runs only Node’s own test runner.";
     assert!(fake.debugging().is_empty() && screen.sees(why));
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     asked_of(TestRunner::Pytest, &fake, &mut screen);
     assert!(!screen.sees(why));
+
+    let (fake, mut screen) = open("page.test.tsx", "import { test } from 'node:test';\n");
+    screen.press(HERE);
+    let why = "notice:Node cannot run .jsx and .tsx files, and superedit runs only Node’s own test runner.";
+    assert!(fake.debugging().is_empty() && screen.sees(why));
 }
 
 /// A tick stands only for what was asked for, and for all of it.
@@ -1189,7 +1203,7 @@ fn a_first_read_cannot_silence_the_watcher_after_the_run() {
     for (edit, move_other) in [(false, false), (true, false), (false, true)] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS), ("z.txt", "")]);
         let mut screen = fake.open(&empty_folder("first-read"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
         fake.write("a.test.js", Some(&with_another_total()));
@@ -1218,7 +1232,7 @@ fn a_notice_during_the_question_or_a_gap_invalidates_an_unconfirmed_first_read()
     for gap in [false, true] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
         let mut screen = fake.open(&empty_folder("late-first-read"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
         fake.state().disk.insert(path("a.test.js"), with_another_total());
@@ -1243,7 +1257,7 @@ fn a_notice_during_the_question_or_a_gap_invalidates_an_unconfirmed_first_read()
 fn the_next_file_run_knows_the_copy_that_was_opened_from_a_result() {
     let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
     let mut screen = fake.open(&empty_folder("first-read-at-launch"));
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     let results = || vec![ran(1, "total", TestOutcome::Passed)];
     ends(&fake, &mut screen, results());
@@ -1261,7 +1275,7 @@ fn our_own_move_or_unchanged_save_keeps_the_test_opened_from_its_result() {
     for moved_to in [None, Some(1), Some(2)] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
         let mut screen = fake.open(&empty_folder("open-from-result"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
         screen.double_click("test:total: passed, 12 ms");
@@ -1291,7 +1305,7 @@ fn our_own_move_or_unchanged_save_keeps_the_test_opened_from_its_result() {
 fn an_unchanged_save_cannot_hide_a_replacement_from_the_watcher() {
     let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
     let mut screen = fake.open(&empty_folder("same-save"));
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
     fake.write("a.test.js", Some(&with_another_total()));
@@ -1812,7 +1826,7 @@ fn panel_reruns_a_test_fixed_after_opening_its_file() {
     for replaced in [false, true] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", text)]);
         let mut screen = fake.open(&empty_folder("node-signs"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Failed)]);
         if replaced {
@@ -1885,7 +1899,7 @@ fn a_helper_is_not_run_again_alone() {
     let of_helper = |name, outcome| result("test/helper.js", name, outcome, "");
     let empty = || result("empty.js", "", NoTests, "");
     let results = || vec![ran(1, "total", Passed), of_helper("", NoTests), of_helper("check", Passed), empty()];
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     for (row, name, scope) in [
         ("test:check: passed, 12 ms", "All tests", TestScope::All),
@@ -1897,6 +1911,24 @@ fn a_helper_is_not_run_again_alone() {
         let row = row.replace('/', std::path::MAIN_SEPARATOR_STR);
         screen.click(&row).click(&format!("button:Run again: {name}"));
         assert_eq!(asked(&fake, &mut screen), scope, "{row}");
+    }
+}
+
+/// Neither line of the group has a file that could be run.
+#[test]
+fn tests_that_an_old_node_leaves_out_are_run_again_with_the_others() {
+    let fake = Fake::with_files(&[("package.json", "{}")]);
+    let mut screen = fake.open(&empty_folder("node-signs"));
+    let uncounted = || {
+        let told = told(result("", "", TestOutcome::NotCounted, "too old"));
+        TestNews::Result(TestResult { group: "TypeScript".into(), microseconds: 0, place: None, ..told })
+    };
+    screen.press("alt-shift-f10");
+    assert_eq!(asked(&fake, &mut screen), TestScope::All);
+    for row in ["test:TypeScript: 1 not counted", "test:All of it: not counted"] {
+        ends(&fake, &mut screen, vec![uncounted(), ran(1, "total", TestOutcome::Passed)]);
+        screen.click(row).click("button:Run again: All tests");
+        assert_eq!(asked(&fake, &mut screen), TestScope::All, "{row}");
     }
 }
 

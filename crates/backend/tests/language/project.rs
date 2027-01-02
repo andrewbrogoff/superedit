@@ -35,6 +35,18 @@ pub const JAVASCRIPT: Project = Project {
     wrong: "/** @type {string} */\nexport let x = 1;\n",
 };
 
+pub const TYPESCRIPT: Project = Project {
+    server: "tsc",
+    files: &[
+        ("tsconfig.json", r#"{ "compilerOptions": { "module": "esnext", "rootDir": "." } }"#),
+        ("a.ts", "export function foo(): number { return 1 }\n"),
+        ("sub/b.tsx", "import { foo } from \"../a\";\nfoo();\n"),
+    ],
+    definition: "a.ts",
+    user: "sub/b.tsx",
+    wrong: "export let x: string = 1;\n",
+};
+
 pub const RUST: Project = Project {
     server: "rust-analyzer",
     files: &[
@@ -80,7 +92,8 @@ impl Project {
     /// Makes the project on disk, and returns its folder. That is in another one of its own, which the test deletes.
     pub fn make(&self, who: &str) -> PathBuf {
         // Far away from superedit's own project files, which servers would find.
-        let place = env::temp_dir().join(format!("superedit-{who}-{}-{}", self.server, process::id()));
+        let place =
+            env::temp_dir().join(format!("superedit-{who}-{}-{}", self.definition.replace('/', "-"), process::id()));
         fs::create_dir_all(&place).unwrap();
         // macOS reaches its temporary folder through a link. Windows adds a prefix to paths without links.
         let real = place.canonicalize().unwrap().into_os_string().into_string().unwrap();

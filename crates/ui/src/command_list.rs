@@ -21,21 +21,29 @@ type Command = (&'static str, &'static dyn Action, Needs);
 enum Needs {
     Nothing,
     Folder,
+    Trust,
+    /// One that the key closes from here. In a terminal, it goes to the program.
     OpenTab,
-    /// A document in front.
+    /// In a terminal, another one of those.
+    OtherTab,
     Document,
-    /// The same, or a comparison that can be saved.
+    /// A document in front, or a comparison that can be saved.
     Saveable,
-    /// The same, or what a program has printed.
+    /// A document in front, or what a program has printed.
     Searchable,
-    /// A file in front, or one in the tree that has the keyboard.
+    /// A file in front, or something chosen in the tree that has the keyboard.
     File,
+    /// Something chosen in the tree that has the keyboard.
+    Entry,
     /// A file in front in a language whose tools can be chosen.
     Language,
     /// The keyboard in the document in front.
     Text,
-    TextOrTree,
-    Selectable,
+    /// The same, and that the language servers know the document.
+    Servers,
+    /// The same, or something chosen in the tree.
+    Name,
+    Copied,
     WayBack,
     Program,
     Pause,
@@ -47,17 +55,24 @@ enum Needs {
 
 use Needs::*;
 
+const IN_A_TEXT: &str = "This works while the keyboard is in the text of a tab.";
+const ASKS_A_SERVER: &str = "This needs a file that can be edited, in a folder that you trust.";
 const A_TEXT: Needs = Keyboard("a text");
-const A_PANEL: Needs = Keyboard("a panel");
 const CHANGED_FILES: Needs = Keyboard("the panel Changes");
 // Meanwhile, F7 steps into a function.
 const SHOWN_CHANGES: Needs = Keyboard("the changes of a file, and no program is paused");
 const A_SEARCH: Needs = Keyboard("the bar that finds, or in the panel Search");
-const THE_TERMINAL: Needs = Keyboard("a terminal");
 
 /// All commands, by their menu on a Mac. Whoever gives an action a key gives it a name here. The first menu is that of the program.
 const COMMANDS: &[(&str, &[Command])] = &[
-    ("superedit", &[("Choose the tools…", &ChooseTools, Language), ("Quit superedit", &Quit, Nothing)]),
+    (
+        "superedit",
+        &[
+            ("Choose the tools…", &ChooseTools, Language),
+            ("Hide superedit", &Hide, Nothing),
+            ("Quit superedit", &Quit, Nothing),
+        ],
+    ),
     (
         "File",
         &[
@@ -67,8 +82,8 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Close the tab", &CloseTab, OpenTab),
             ("Copy path", &CopyPath, File),
             ("Copy relative path", &CopyRelativePath, File),
-            ("Move to trash", &MoveToTrash, Keyboard("Files")),
-            ("Leave out of the history…", &LeaveOut, Keyboard("Files")),
+            ("Move to trash", &MoveToTrash, Entry),
+            ("Leave out of the history…", &LeaveOut, Entry),
         ],
     ),
     (
@@ -77,7 +92,7 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Undo", &Undo, A_TEXT),
             ("Redo", &Redo, A_TEXT),
             ("Cut", &Cut, A_TEXT),
-            ("Copy", &Copy, Selectable),
+            ("Copy", &Copy, Copied),
             ("Paste", &Paste, Keyboard("a text or a terminal")),
             ("Select all", &SelectAll, A_TEXT),
             ("Find…", &FindText, Searchable),
@@ -88,9 +103,9 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Whole words", &WholeWords, A_SEARCH),
             ("Regular expression", &RegularExpression, A_SEARCH),
             ("Search in all files…", &SearchFiles, Folder),
-            ("Complete", &Complete, Text),
-            ("Rename…", &Rename, TextOrTree),
-            ("Reformat the file", &Reformat, Text),
+            ("Complete", &Complete, Servers),
+            ("Rename…", &Rename, Name),
+            ("Reformat the file", &Reformat, Servers),
             ("Comment the lines", &CommentLines, A_TEXT),
             ("Duplicate the line or selection", &Duplicate, A_TEXT),
             ("Delete the lines", &DeleteLines, A_TEXT),
@@ -118,8 +133,8 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Problems", &ProblemsPanel, Folder),
             ("Terminal", &TerminalPanel, Terminals),
             ("New terminal", &NewTerminal, Terminals),
-            ("Close the terminal", &CloseTerminal, THE_TERMINAL),
-            ("Hide the panel", &HidePanel, A_PANEL),
+            ("Close the terminal", &CloseTerminal, Keyboard("a terminal")),
+            ("Hide the panel", &HidePanel, Keyboard("a panel")),
             ("Larger letters", &LargerText, Nothing),
             ("Smaller letters", &SmallerText, Nothing),
             ("Letters of the normal size", &NormalText, Nothing),
@@ -130,12 +145,13 @@ const COMMANDS: &[(&str, &[Command])] = &[
         &[
             ("Go to a file…", &GoToFile, Folder),
             ("Go to a line…", &GoToLine, Document),
-            ("Go to the definition", &GoToDefinition, Text),
+            ("Go to the definition", &GoToDefinition, Servers),
+            ("Uses of the name at the caret", &ShowUses, Text),
             ("Go back", &GoBack, WayBack),
             ("Next problem", &NextProblem, Document),
             ("Previous problem", &PreviousProblem, Document),
             ("What is wrong at the caret", &ShowProblem, Text),
-            ("Documentation at the caret", &ShowDocumentation, Text),
+            ("Documentation at the caret", &ShowDocumentation, Servers),
         ],
     ),
     (
@@ -143,6 +159,8 @@ const COMMANDS: &[(&str, &[Command])] = &[
         &[
             ("Switch to another branch…", &ChooseBranch, Folder),
             ("Write a commit message", &WriteMessage, Folder),
+            ("Pull", &Pull, Trust),
+            ("Push", &Push, Trust),
             ("Commit", &MakeCommit, CHANGED_FILES),
             ("Stage or unstage", &StageSelected, CHANGED_FILES),
             ("Next change", &NextChange, SHOWN_CHANGES),
@@ -153,6 +171,7 @@ const COMMANDS: &[(&str, &[Command])] = &[
     (
         "Run",
         &[
+            ("Run", &RunProgram, Folder),
             ("Debug", &StartDebugging, Folder),
             ("Stop", &StopDebugging, Program),
             ("Run all tests", &RunAllTests, Folder),
@@ -166,24 +185,21 @@ const COMMANDS: &[(&str, &[Command])] = &[
         ],
     ),
     // macOS adds the open windows to a menu of this name.
-    ("Window", &[("Next tab", &NextTab, OpenTab), ("Previous tab", &PreviousTab, OpenTab)]),
+    ("Window", &[("Next tab", &NextTab, OtherTab), ("Previous tab", &PreviousTab, OtherTab)]),
 ];
 
 fn commands() -> impl Iterator<Item = &'static Command> {
     COMMANDS.iter().flat_map(|(_, commands)| *commands)
 }
 
-/// Fills the menu bar. Only macOS shows it, and there it also takes the keys from the tables of `keys.rs`.
+/// Fills the menu bar. Only macOS shows it, and there it also takes the keys that are in the tables of `keys.rs` by now.
 pub(crate) fn fill_menu_bar(cx: &App) {
-    let item = |(name, action, _): &Command| {
-        let os_action = os_action(*action);
-        MenuItem::Action {
-            name: (*name).into(),
-            action: action.boxed_clone(),
-            os_action,
-            checked: false,
-            disabled: false,
-        }
+    let item = |(name, action, _): &Command| MenuItem::Action {
+        name: (*name).into(),
+        action: action.boxed_clone(),
+        os_action: os_action(*action),
+        checked: false,
+        disabled: false,
     };
     cx.set_menus(COMMANDS.iter().map(|(name, commands)| Menu::new(*name).items(commands.iter().map(item))));
 }
@@ -197,9 +213,8 @@ fn os_action(action: &dyn Action) -> Option<OsAction> {
 
 impl Workspace {
     pub(crate) fn all_commands(&mut self, _: &AllCommands, window: &mut Window, cx: &mut Context<Self>) {
-        // A field for a name goes away when it loses the keyboard, so nothing could be sent back there.
-        if self.tree.input.is_some() || matches!(self.popup, Some(Popup { content: Content::NewName { .. }, .. })) {
-            self.focus_document(window, cx);
+        if self.picking.is_some() {
+            return; // Its field would be gone afterwards, and "Undo" would change the text behind it.
         }
         self.open_picker(Purpose::Commands, "All commands", "A part of its name".into(), window, cx);
         self.show_commands(window, cx);
@@ -216,10 +231,13 @@ impl Workspace {
             .filter(|(name, ..)| fits(name))
             .filter_map(|command @ (name, action, _)| {
                 let why_not = self.why_not(command, &before, window, cx);
+                let any = any_shortcut(*action, cx)?; // Some systems have no key for it, and no such command.
+                // A key that does something else here would mislead, unless the line says where it works.
+                let here = shortcut_at(*action, &before, window, cx).or(why_not.is_some().then_some(any));
                 Some(Row {
                     key: (*name).into(),
                     label: (*name).into(),
-                    detail: shortcut_at(*action, &before, window, cx)?,
+                    detail: here.unwrap_or_default(),
                     is_faint: why_not.is_some(),
                     about: why_not.unwrap_or_default(),
                     ..Row::default()
@@ -228,7 +246,7 @@ impl Workspace {
             .collect();
         rows.sort_by_key(|row| {
             let name = row.label.to_lowercase();
-            (row.is_faint, !typed.split_whitespace().all(|word| begins(&name, word)))
+            (name != typed.trim(), row.is_faint, !typed.split_whitespace().all(|word| begins(&name, word)))
         });
         let news = rows.is_empty().then(|| "No command has this in its name.".into());
         let names = rows.iter().map(|row| row.key.clone()).collect();
@@ -251,6 +269,13 @@ impl Workspace {
         window.dispatch_action(command.1.boxed_clone(), cx);
     }
 
+    /// What has the keyboard, or gets it back from the list of commands. Meanwhile everything there stays as it is, such as a field for a
+    /// name or what is marked in the documentation. Otherwise a command could do its work in another text than its key.
+    pub(crate) fn keyboard(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let list = self.picking.as_ref().filter(|open| open.purpose == Purpose::Commands);
+        list.map(|open| open.before.clone()).or_else(|| window.focused(cx))
+    }
+
     /// Why a command would do nothing, if `before` had the keyboard.
     fn why_not(
         &self,
@@ -260,25 +285,38 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<String> {
         let in_tree = self.tree.focus == *before;
+        let has_chosen = in_tree && self.tree.selected().is_some();
         let in_text = self.editor().is_some_and(|editor| editor.read(cx).focus == *before);
         let has_key = |action: &dyn Action| !window.bindings_for_action_in(action, before).is_empty();
+        let can_copy = || {
+            let marked = matches!(&self.popup, Some(Popup { content: Content::Known(known), .. }) if known.selected(cx).is_some());
+            let others = [&self.terminals.focus, &self.debug_panel.variables.focus];
+            marked || has_key(&SelectAll) || others.contains(&before)
+        };
         let (is_met, reason) = match needs {
             Nothing => return None,
             Terminals if cx.has_global::<NoTerminals>() => (false, "There is no terminal on Windows yet."),
             Folder | Terminals => (self.store.is_some(), "No folder is open."),
-            OpenTab => (self.editor().is_some() || self.difference_in_front().is_some(), "No tab is open."),
+            Trust => (self.trusted == Some(true), "This needs a folder that you trust."),
+            OpenTab if self.tab_count() == 0 => (false, "No tab is open."),
+            OpenTab => (has_key(*action), "This does not work while the keyboard is in a terminal."),
+            OtherTab => {
+                let count = self.terminals.tabs_around(before, window).unwrap_or(self.tab_count());
+                (count > 1, "There is no other tab.")
+            }
             Document => (self.editor().is_some(), "No text is in front."),
             Saveable => (self.editor().or(self.compared_to_save(cx).as_ref()).is_some(), "No text is in front."),
-            Searchable => (self.editor().is_some() || self.drawn_printout().is_some(), "No text is in front."),
-            File => (in_tree || self.front_path(cx).is_some(), "No file is in front."),
+            Searchable => (self.can_search(before, window, cx), "No text is in front."),
+            File if in_tree => (has_chosen, "Nothing is chosen in Files."),
+            File => (self.front_path(cx).is_some(), "No file is in front."),
+            Entry => (has_chosen, "This works on what is chosen in Files."),
             Language => (self.tools_language(cx).is_some(), "No file is in front whose tools can be chosen."),
-            Text => (in_text, "This works while the keyboard is in the text of a tab."),
-            TextOrTree => (in_text || in_tree, "This works while the keyboard is in the text of a tab or in Files."),
-            // The window always has a key for `Copy`, for what is selected in the documentation.
-            Selectable => (
-                has_key(&SelectAll) || [&self.terminals.focus, &self.debug_panel.variables.focus].contains(&before),
-                "This works where something is selected.",
-            ),
+            Text => (in_text, IN_A_TEXT),
+            Servers if !in_text => (false, IN_A_TEXT),
+            Servers => (self.can_ask(cx), ASKS_A_SERVER),
+            Name if in_text => (self.can_ask(cx), ASKS_A_SERVER),
+            Name => (has_chosen, "This works on a name in the text of a tab, and on what is chosen in Files."),
+            Copied => (can_copy(), "This works where something is selected."),
             WayBack => (!self.way_back.is_empty(), "There is no place to go back to."),
             Program => (self.debugger.is_active(), "Nothing is running."),
             Pause => (self.debugger.is_paused(), "No program is paused."),

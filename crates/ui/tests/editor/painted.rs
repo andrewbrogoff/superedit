@@ -1,7 +1,7 @@
 //! The painted characters of an editor, in lines and columns.
 
 use crate::picture::{Glyph, Studio};
-use crate::screen::{COLUMN, LINE, document, press_key};
+use crate::screen::{COLUMN, LINE, STRIP, document, press_key};
 use gpui::{Focusable, Hsla, Rgba, px, size};
 use text::Buffer;
 use ui::{Choice, Editor, Language};
@@ -50,7 +50,7 @@ fn paint_editor(
     studio.cx.update(ui::bind_keys);
     studio.cx.update(|cx| ui::choose(choice, cx));
     let buffer = Buffer::new(text).unwrap();
-    let window = studio.cx.open_window(size(px(width), px(10.0 * LINE)), |window, cx| {
+    let window = studio.cx.open_window(size(px(width + STRIP), px(10.0 * LINE)), |window, cx| {
         let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
         editor.update(cx, |editor, _| editor.wraps = wraps);
         window.focus(&editor.focus_handle(cx), cx);

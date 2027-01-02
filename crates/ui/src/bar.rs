@@ -20,7 +20,7 @@ impl Workspace {
         let commands = icon(COMMANDS, px(16.0), theme.faint_text);
         let commands = sign_button("commands", "All commands", Some(&AllCommands), commands, false, cx)
             .size(px(24.0))
-            .mx(px(-4.0)) // The sign stands where the bar begins.
+            .mx(px(-6.0)) // The sign stands above those of the panels.
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.all_commands(&AllCommands, window, cx)));
         let folder = name_of(Some(&self.tree.root)).to_owned();
@@ -61,12 +61,7 @@ impl Workspace {
                         cx.listener(|workspace, _, window, cx| workspace.choose_branch(&ChooseBranch, window, cx)),
                     )
             });
-        let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0));
-        bar.border_b_1()
-            .border_color(rgb(theme.border))
-            .child(commands)
-            .child(folder)
-            .children(branch)
-            .child(self.render_starting(cx))
+        let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0)).child(commands);
+        bar.border_b_1().border_color(rgb(theme.border)).child(folder).children(branch).child(self.render_starting(cx))
     }
 }

@@ -88,7 +88,7 @@ fn close_project_asks_about_text_and_cancel_leaves_all_as_it_was() {
     let mut screen = fake.open(&state);
     screen.double_click("tree:a");
     fake.work(&mut screen);
-    screen.type_text("1").press("alt-shift-o down enter");
+    screen.type_text("1").press("alt-shift-o down down down enter");
     assert!(screen.sees("question:Save the changes in a?"));
     screen.click("button:Cancel");
     assert!(screen.sees("folder:project") && screen.text() == "1a" && fake.state().starts == 1);
@@ -109,7 +109,7 @@ fn home_lists_the_folders_once_the_disk_has_everything_about_the_last_one() {
     lock.lock().unwrap();
     screen.press("alt-shift-o");
     wait_at_once(&mut screen, &row(&second));
-    screen.press("down down down").press(REMOVE).press("escape");
+    screen.press("down down down down down").press(REMOVE).press("escape");
     close_project(&mut screen);
     thread::sleep(Duration::from_millis(50));
     screen.type_text("s").press("enter"); // Nothing is there to be chosen, and the window hears the user meanwhile.
@@ -136,10 +136,10 @@ fn a_folder_from_the_command_line_whose_name_cannot_be_used_leads_home() {
     assert!(screen.sees(&format!("notice:{}: a name that is not valid Unicode cannot be used", odd.display())));
 }
 
-/// Its folders go on answering behind the list of all commands, which gets the keys.
+/// Its folders go on answering behind the list of all commands, which gets the keys but not the clicks below it.
 #[test]
 #[cfg(unix)] // For the folder that answers late.
-fn the_list_of_commands_above_home_takes_no_folder_off() {
+fn the_list_of_commands_opens_above_home() {
     let [first] = copies(["first"]);
     let slow = crate::folders::slow_link(&first);
     let answered = format!("chosen:first:{} · main", slow.display());
@@ -148,7 +148,20 @@ fn the_list_of_commands_above_home_takes_no_folder_off() {
     screen.press("ctrl-shift-p");
     screen.wait_until_sees(&answered, true);
     assert!(screen.press(REMOVE).sees(&answered));
-    assert!(!screen.press("escape").press(REMOVE).sees(&answered));
+    // In its own field, a folder is taken off only if there is nothing else to delete.
+    screen.press("escape").type_text("fir").press("home delete");
+    assert!(typed(&mut screen).as_deref() == Some("ir") && screen.sees(&answered));
+    for (name, reason) in [
+        ("New terminal", "No folder is open."),
+        ("Close the tab", "No tab is open."),
+        ("Copy path", "No file is in front."),
+        ("Choose the tools…", "No file is in front whose tools can be chosen."),
+        ("Stop", "Nothing is running."),
+    ] {
+        assert_eq!(crate::command_list::why_not(&mut screen, name), reason, "{name}");
+    }
+    screen.press("ctrl-shift-p").type_text("quit").click(&answered); // So few lines cover nothing.
+    screen.wait_until_sees(TRUST, true);
 }
 
 #[test]
@@ -167,9 +180,9 @@ fn home_works_with_the_keyboard_alone_and_a_click_beside_the_list_changes_nothin
     assert_eq!(typed(&mut screen).unwrap(), "gone");
     assert!(screen.sees(&format!("notice:{} cannot be opened: it is not there any more", gone.display())));
     // To the button and back. Alt+Shift+O leads back too, and so does a button that goes away.
-    screen.press("shift-tab").press_button();
+    screen.press("shift-tab shift-tab shift-tab").press_button();
     screen.cx.simulate_path_prompt_response(|_| None);
-    screen.press("tab").type_text("!");
+    screen.press("tab tab tab").type_text("!");
     assert_eq!(typed(&mut screen).unwrap(), "gone!");
     assert!(screen.sees("news:No folder fits."));
     screen.press("shift-tab alt-shift-o backspace");

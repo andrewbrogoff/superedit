@@ -1,5 +1,5 @@
 //! The panel for debugging: buttons to go through the program step by step, the functions that it is in on the left, what their
-//! variables hold beside them, and what the program prints on the right.
+//! variables hold beside them, and what the program prints on the right. A program without the debugger has only its output here.
 //!
 //! It shows a copy of what `paused` knows, because it must not change with each of the many answers after a step.
 
@@ -105,7 +105,7 @@ impl Workspace {
     /// Where the output of what was started last goes to. A debugged test belongs to both panels.
     pub(crate) fn current_outputs(&self) -> impl Iterator<Item = &Entity<Printout>> {
         let of_tests = self.debugger.is_testing.then_some(&self.test_panel.output);
-        of_tests.into_iter().chain(self.debugger.uses_debugger().then_some(&self.debug_panel.printout))
+        of_tests.into_iter().chain(self.debugger.is_in_debug_panel().then_some(&self.debug_panel.printout))
     }
 
     pub(crate) fn show_debug_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -272,12 +272,15 @@ impl Workspace {
     fn render_debug_title(&self, cx: &mut Context<Self>) -> Div {
         let why = &self.paused.shown.why;
         let why = match why.is_empty() {
-            true if !self.debugger.uses_debugger() => String::new(), // Nobody knows any more what the last program did.
+            true if !self.debugger.is_in_debug_panel() => String::new(), // Nobody knows any more what the last program did.
             true => self.debugger.doing(),
             false => why.clone(),
         };
         let why = div().debug_selector(|| format!("why:{why}")).min_w_0().truncate().child(why);
-        let title = div().debug_selector(|| "lower title:Debug".into()).child("Debug");
+        // While tests run without the debugger, the output here is still that of the last program.
+        let is_plain = self.debugger.is_plain && !self.debugger.uses_debugger();
+        let name = if is_plain { "Run" } else { "Debug" };
+        let title = div().debug_selector(|| format!("lower title:{name}")).child(name);
         let title = title.font_weight(FontWeight::SEMIBOLD);
         let steps = [
             self.step_button("resume", "Resume", &Resume, RESUME, Step::Continue, cx),
@@ -285,6 +288,7 @@ impl Workspace {
             self.step_button("into", "Step into", &StepInto, STEP_INTO, Step::Into, cx),
             self.step_button("out", "Step out", &StepOut, STEP_OUT, Step::Out, cx),
         ];
+        let steps = (!is_plain).then_some(steps).into_iter().flatten();
         let buttons = div().flex_none().flex().children(steps).child(self.stop_button("stop in panel", cx));
         div().min_w_0().flex().items_center().gap_3().child(title).child(buttons).child(why)
     }
@@ -451,7 +455,7 @@ impl Workspace {
 
 /// Must be called for each output that is not drawn. It then does not see that the mouse button is released.
 pub(crate) fn end_selecting(printout: &Entity<Printout>, cx: &mut App) {
-    printout.read(cx).editor.clone().update(cx, |editor, _| editor.drag = None);
+    printout.read(cx).editor.clone().update(cx, |editor, cx| editor.let_go(cx));
 }
 
 /// Each note gets a line of its own. An error can be long.

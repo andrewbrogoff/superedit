@@ -508,10 +508,9 @@ fn the_list_closes_when_the_user_or_the_text_goes_on() {
     lists(&mut screen, &[]);
 }
 
-/// Simulated keys do not say that Ctrl stays down, or Option on a Mac. A real keyboard does.
+/// Simulated keys do not say that Ctrl stays down, or Option on a Mac.
 fn hold_caret_key(screen: &mut Screen) {
-    let held = if cfg!(target_os = "macos") { Modifiers::alt() } else { Modifiers::control() };
-    screen.cx.simulate_modifiers_change(held);
+    screen.cx.simulate_modifiers_change(Modifiers { control: true, alt: true, ..Modifiers::none() });
 }
 
 #[test]

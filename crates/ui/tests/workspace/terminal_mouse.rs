@@ -215,8 +215,7 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
     // The terminal hears of its new size on a thread of its own, and until then the bar is that of the old one.
     story.until("the small terminal", |story| story.heard().1.len() <= 1);
     story.drag(point(area.right() - px(7.), area.top() + px(1.)), area.bottom_right());
-    story.catch_up(id);
-    assert!(!story.sees("button:Latest"));
+    story.until("the latest row again", |story| !story.sees("button:Latest"));
 }
 
 #[test]

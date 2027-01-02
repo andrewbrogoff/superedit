@@ -1,4 +1,4 @@
-//! The signs beside the tests of a Rust, Python or JavaScript file: a click runs one, and after a run the sign shows by its shape what
+//! The signs beside the tests of a Rust, Python, JavaScript or TypeScript file: a click runs one, and after a run the sign shows by its shape what
 //! became of it.
 //!
 //! The syntax tree already used to colour the text gives Python names, Rust attributes and calls of the functions in `node:test`. Only
@@ -19,15 +19,16 @@ use crate::keys::{DebugTest, RunTest};
 use crate::picker::Row;
 use crate::test_panel::{FADED, render_sign, sign_of};
 use crate::test_results::{Lines, NODE, is_failure, worst};
-use crate::test_run::{NAMELESS, NO_TEST, NOT_OF_NODE, NOT_READ, ONLY_PYTHON, REPLACED, TestRun, TestSelection};
+use crate::test_run::{
+    HAS_TAGS, NAMELESS, NO_TEST, NOT_OF_NODE, NOT_READ, ONLY_PYTHON, REPLACED, TestRun, TestSelection,
+};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, Div, Entity, Pixels, Stateful, Window, canvas, div, point, prelude::*,
 };
-use protocol::{LONGEST_NODE_NAME, LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope};
+use protocol::{Dialect, LONGEST_NODE_NAME, LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope, is_node_test};
 use std::ops::Range;
-use std::path::Path;
 use text::Buffer;
 use tree_sitter::Node;
 
@@ -89,15 +90,12 @@ pub(crate) fn tool_for(path: &str) -> Option<TestRunner> {
         let is_test = stem.starts_with("test_") || stem == "tests" || ends_with(&["_test", "_tests"]);
         return is_test.then_some(TestRunner::Pytest);
     }
-    let mut folders = Path::new(path).parent()?.iter();
-    let is_test = stem == "test" || stem.starts_with("test-") || ends_with(&[".test", "-test", "_test"]);
-    (is_of_node(path) && (is_test || folders.any(|folder| folder == "test"))).then_some(TestRunner::Node)
+    is_node_test(path).then_some(TestRunner::Node)
 }
 
-/// Whether Node runs files with this ending. Newer ones also run TypeScript.
+/// Whether Node runs files with this ending. Only newer ones run TypeScript, which the backend checks.
 fn is_of_node(path: &str) -> bool {
-    let ending = path.rsplit_once('.').map(|(_, ending)| ending);
-    ending.is_some_and(|ending| ["js", "mjs", "cjs", "ts", "mts", "cts"].contains(&ending))
+    Dialect::of(path).is_some_and(Dialect::runs_in_node)
 }
 
 /// What a call such as `describe.only('prices', …)` makes, if that is a test of Node: whether it is a suite, and its name.
@@ -175,7 +173,7 @@ impl Highlighter {
                 .collect();
         }
         let mut found: Vec<LikelyTest> = Vec::new();
-        let is_known = matches!(self.language, Language::Python | Language::JavaScript);
+        let is_known = self.language == Language::Python || self.language.is_javascript();
         let Some(tree) = self.tree.as_ref().filter(|_| is_known) else { return found };
         // Each enclosing class or suite, by its number in `found` and the end of its scope.
         let mut around: Vec<(usize, usize)> = Vec::new();
@@ -286,9 +284,9 @@ impl Editor {
         ["'node:test'", "\"node:test\""].iter().any(|name| start.contains(name)).then_some(TestRunner::Node)
     }
 
-    /// Whether there is a column for signs beside the text. superedit cannot read TypeScript yet, so it only runs such a file as a whole.
+    /// Whether there is a column for signs beside the text.
     pub(crate) fn has_test_signs(&self) -> bool {
-        self.highlighter.is_some() && self.test_tool().is_some()
+        self.test_tool().is_some()
     }
 
     fn likely_tests(&self, part: Range<usize>) -> Vec<LikelyTest> {
@@ -368,7 +366,11 @@ impl Editor {
     /// that have their sign in the line. If nothing can be run, this says why.
     fn tests_around(&self, line: u32, caret: Option<usize>) -> Result<(TestRunner, Vec<TestSelection>), String> {
         let path = self.document.path().ok_or(NO_TEST)?;
-        let runner = self.test_tool().ok_or(if is_of_node(path) { NOT_OF_NODE } else { NO_TEST })?;
+        let runner = self.test_tool().ok_or(match Dialect::of(path) {
+            Some(dialect) if dialect.runs_in_node() => NOT_OF_NODE,
+            Some(_) => HAS_TAGS,
+            None => NO_TEST,
+        })?;
         if self.highlighter.as_ref().is_some_and(|known| !known.is_read()) {
             return Err(NOT_READ.into());
         }

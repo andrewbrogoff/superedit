@@ -13,7 +13,6 @@ use crate::keys::{
     self, FindText, KeepOneCaret, LeavePanel, MatchCase, NextMatch, OpenSelected, PreviousMatch, RegularExpression,
     ReplaceText, WholeWords,
 };
-use crate::printout::Printout;
 use crate::problems::follow;
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -248,10 +247,20 @@ impl Workspace {
 
     /// The output is searched if the keyboard is there or in its bar, and otherwise the document.
     fn choose_searched(&mut self, window: &Window, cx: &App) {
-        if !self.find.focus.contains_focused(window, cx) {
-            let is_focused = |shown: &Entity<Printout>| shown.read(cx).editor.read(cx).focus.is_focused(window);
-            self.find.in_printout = self.drawn_printout().is_some_and(is_focused);
+        self.find.in_printout =
+            window.focused(cx).is_some_and(|keyboard| self.searches_printout(&keyboard, window, cx));
+    }
+
+    fn searches_printout(&self, keyboard: &FocusHandle, window: &Window, cx: &App) -> bool {
+        if self.find.focus.contains(keyboard, window) {
+            return self.find.in_printout;
         }
+        self.drawn_printout().is_some_and(|shown| shown.read(cx).editor.read(cx).focus == *keyboard)
+    }
+
+    /// Whether there is something to search from where the keyboard is.
+    pub(crate) fn can_search(&self, keyboard: &FocusHandle, window: &Window, cx: &App) -> bool {
+        self.editor().is_some() || self.searches_printout(keyboard, window, cx)
     }
 
     fn searched_editor(&self, cx: &App) -> Option<Entity<Editor>> {
@@ -414,18 +423,10 @@ impl Workspace {
 
     fn field_was_edited(&mut self, field: Entity<Editor>, _: &Edited, cx: &mut Context<Self>) {
         self.user_acted(cx); // Input methods write without a key.
-        let text = field.read(cx).document.text();
-        if text.contains(['\n', '\r']) {
-            // It was pasted. The field shows one line, and this comes back here.
-            let without = |text: &str| text.replace(['\n', '\r'], "");
-            return field.update(cx, |field, cx| {
-                let place = without(&text[..field.lead().head]).len();
-                let edit = Edit { range: 0..text.len(), insert: without(&text) };
-                let change = field.document.edit(|buffer| buffer.edit(vec![edit], Group::Join).ok());
-                field.follow(change.expect("the text gets shorter"), cx);
-                field.select(vec![caret(place)]);
-            });
+        if keep_one_line(&field, cx) {
+            return;
         }
+        let text = field.read(cx).document.text();
         if field == self.find.field {
             self.find.query.text = text;
             self.search(vec![Way::Nearest], cx);
@@ -663,6 +664,29 @@ pub(crate) fn switch_button(
 
 fn bar_button(name: &'static str, shortcut: &dyn Action, sign: impl IntoElement, cx: &App) -> Stateful<Div> {
     sign_button(name, name, Some(shortcut), sign, false, cx).size(px(26.0)).rounded_md()
+}
+
+/// Takes pasted line endings out of a field that shows one line. Returns whether there were any. Then the field says once more that it
+/// was edited.
+pub(crate) fn keep_one_line(field: &Entity<Editor>, cx: &mut App) -> bool {
+    let text = field.read(cx).document.text();
+    if !text.contains(['\n', '\r']) {
+        return false;
+    }
+    let without = |text: &str| text.replace(['\n', '\r'], "");
+    let place = without(&text[..field.read(cx).lead().head]).len();
+    fill(field, without(&text), place, cx);
+    true
+}
+
+/// Gives a field another text, which must be short, and puts the caret there.
+pub(crate) fn fill(field: &Entity<Editor>, text: String, place: usize, cx: &mut App) {
+    field.update(cx, |field, cx| {
+        let edit = Edit { range: 0..field.document.len(), insert: text };
+        let change = field.document.edit(|buffer| buffer.edit(vec![edit], Group::Join).ok());
+        field.follow(change.expect("the text is short"), cx);
+        field.select(vec![caret(place)]);
+    });
 }
 
 pub(crate) fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {

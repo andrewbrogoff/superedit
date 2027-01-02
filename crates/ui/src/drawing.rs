@@ -8,6 +8,7 @@ use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
 use crate::long_line::{Measured, Part, Widths};
 use crate::problems::Mark;
+use crate::scrollbar::{STRIP, Scrollbar};
 use crate::test_signs::SIGN_COLUMNS;
 use crate::text_size::fixed_place;
 use crate::theme::{Theme, theme};
@@ -17,6 +18,7 @@ use gpui::{
     HitboxBehavior, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill,
     outline, point, prelude::*, px, rgb, size,
 };
+use protocol::TAB_COLUMNS;
 use std::ops::Range;
 
 /// The number of bytes that are searched for colours at once. All lines in view together can be far longer.
@@ -51,6 +53,8 @@ pub(crate) struct Screen {
     /// The version of the text that was drawn.
     version: u64,
     pub rows: Vec<Row>,
+    /// At the right of the text. It is empty in a field, and where the whole text is in view.
+    pub scrollbar: Scrollbar,
     /// How far the text is scrolled, as in the [`Editor`].
     top: f64,
     left: f64,
@@ -142,12 +146,13 @@ impl Code {
 }
 
 /// The element that shows the document.
-pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<Hitbox> {
+pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<[Hitbox; 2]> {
     let painted = editor.clone();
     canvas(
         move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, cx)),
-        move |bounds, numbers, window, cx| {
+        move |bounds, [numbers, scrollbar], window, cx| {
             window.set_cursor_style(CursorStyle::PointingHand, &numbers);
+            window.set_cursor_style(CursorStyle::Arrow, &scrollbar);
             painted.update(cx, |editor, cx| editor.paint(bounds, window, cx));
         },
     )
@@ -166,18 +171,21 @@ impl Editor {
         self.screen.rows.last().is_none_or(is_end)
     }
 
-    /// Finds what is in view, and where. Returns the place of the line numbers, which a field does not have.
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> Hitbox {
+    /// Finds what is in view, and where. Returns the places of the line numbers and of the scrollbar, which a field does not have.
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> [Hitbox; 2] {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
         let columns = if self.document.is_field() { 0 } else { line_count.to_string().len() + GUTTER_COLUMNS };
         let signs = column * if self.has_test_signs() { SIGN_COLUMNS } else { 0 } as f32;
         let gutter = column * columns as f32 + signs;
-        let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
+        // There is always room for the scrollbar, or wrapped lines would change when it comes.
+        let strip = if self.name.is_some() { px(0.0) } else { STRIP };
+        let end = bounds.bottom_right() - point(strip, px(0.0));
+        let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), end);
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
-        let wrap = self.is_wrapped(cx).then(|| Wrap::new(area.size.width, window, cx));
+        let wrap = self.is_wrapped(cx).then(|| Wrap::new(area.size.width, self.tab_columns(), window, cx));
         let has_other_rows = wrap.as_ref().map(Wrap::look) != self.screen.wrap.as_ref().map(Wrap::look);
         if has_other_rows {
             window.on_next_frame(|window, _| window.refresh()); // What is around the text may follow the number of rows.
@@ -200,7 +208,8 @@ impl Editor {
         if self.follows_end.is_some() && is_smaller && self.is_drawn() && self.shows_end() {
             self.top = line_count as f64; // Otherwise the end would be out of view, as if the user had scrolled up.
         }
-        self.top = self.top.min(self.below(line_count as f64, -lines_in_view)).max(0.0);
+        let most = self.below(line_count as f64, -lines_in_view);
+        self.top = self.top.min(most).max(0.0);
 
         // The first row can start above the view.
         let (first, rows_above, hidden) = self.row_at(self.top);
@@ -209,7 +218,7 @@ impl Editor {
         let mut measured = Vec::new();
         for row in &shown {
             let text = self.document.slice(row.bytes.clone()).unwrap_or_default();
-            measured.push(self.widths.measure(&text, row.bytes.start, window));
+            measured.push(self.widths.measure(&text, row.bytes.start, self.tab_columns(), window));
         }
         self.scroll_sideways(&measured, reveal, area.size.width, window);
         let view = self.left..self.left + f64::from(area.size.width);
@@ -222,6 +231,15 @@ impl Editor {
             rows.push(self.lay_out_row(row, part, top, view_end, &mut code, theme(cx), window));
         }
 
+        let count = line_count as f64;
+        let scrollbar = Scrollbar {
+            strip: Bounds::new(area.top_right(), size(strip, area.size.height)),
+            above: self.top / count,
+            shown: (self.below(self.top, lines_in_view) - self.top) / count,
+            most: most / count,
+        };
+        let on_scrollbar = if scrollbar.thumb().is_some() { scrollbar.strip } else { Bounds::default() };
+
         let test_signs = area.left() - column - signs..area.left() - column;
         let numbers = Bounds::from_corners(bounds.origin, point(test_signs.start, bounds.bottom()));
         self.screen = Screen {
@@ -232,12 +250,13 @@ impl Editor {
             column,
             version: self.document.version(),
             rows,
+            scrollbar,
             top: self.top,
             left: self.left,
             kept: self.screen.kept,
             wrap: self.screen.wrap.take(),
         };
-        window.insert_hitbox(numbers, HitboxBehavior::Normal)
+        [numbers, on_scrollbar].map(|place| window.insert_hitbox(place, HitboxBehavior::Normal))
     }
 
     /// The letters have another size than in the last drawing, or the lines other rows. What the user looks at stays in its place, and the
@@ -287,7 +306,7 @@ impl Editor {
             let part = line.part(line.piece_at(caret), window);
             let text = self.document.slice(part.bytes.clone()).unwrap_or_default();
             let looks = vec![Look { colour: 0, underlined: false }; text.len()];
-            let line = Line::with_cuts(text, &looks, &part.cuts, window);
+            let line = Line::with_cuts(text, &looks, &part.cuts, self.tab_columns(), window);
             let x = part.left + f64::from(line.x(caret - part.bytes.start));
             self.left = self.left.max(x + column - view).min(x);
         }
@@ -318,7 +337,13 @@ impl Editor {
                 look.underlined = true;
             }
         }
-        let line = Line::with_cuts(self.document.slice(start..end).unwrap_or_default(), &looks, &cuts, window);
+        let line = Line::with_cuts(
+            self.document.slice(start..end).unwrap_or_default(),
+            &looks,
+            &cuts,
+            self.tab_columns(),
+            window,
+        );
         Row { number: row.line, is_first: row.is_first, goes_on: row.goes_on, start, line, end, top, left }
     }
 
@@ -334,6 +359,7 @@ impl Editor {
             self.paint_line_numbers(bounds, theme, window, cx);
             self.paint_changed_lines(theme, window);
         }
+        self.paint_scrollbar(theme, window);
         window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
             for found in in_view(&self.found, Range::clone, &self.screen.rows) {
                 self.paint_behind(found, theme.found, window);
@@ -489,5 +515,5 @@ fn in_view<'places, T>(places: &'places [T], range: impl Fn(&T) -> Range<usize>,
 
 /// A short text in one colour, such as a line number.
 pub(crate) fn plain_line(text: &str, colour: u32, window: &Window) -> Line {
-    Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], window)
+    Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], TAB_COLUMNS, window)
 }

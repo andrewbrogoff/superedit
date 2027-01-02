@@ -1,6 +1,6 @@
 //! A paused program: its line, the functions, the variables and the steps. And what happens when any of that ends or comes too late.
 
-use crate::command_list::choose;
+use crate::command_list::{run, why_not};
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use crate::starting::REFUSED;
@@ -156,17 +156,25 @@ fn the_keys_and_the_buttons_go_through_the_program_whatever_has_the_keyboard() {
 }
 
 #[test]
-fn the_list_of_commands_has_those_for_a_paused_program() {
+fn the_list_of_commands_has_those_for_a_program() {
+    let mut story = Story::new();
+    assert_eq!(why_not(&mut story.screen, "Stop"), "");
+    assert_eq!(why_not(&mut story.screen, "Resume"), "No program is paused.");
     let mut story = Story::stopped();
     for name in ["Stop", "Resume", "Step over"] {
-        assert_eq!(choose(&mut story.screen, name).1, None, "{name}");
-        story.screen.press("escape");
+        assert_eq!(why_not(&mut story.screen, name), "", "{name}");
     }
     story.screen.press(PANEL).press("tab");
-    assert_eq!(choose(&mut story.screen, "Copy").1, None, "a variable can be copied");
-    story.screen.press("escape").click("close:a.py");
+    assert_eq!(why_not(&mut story.screen, "Copy"), "", "a variable can be copied");
+    story.screen.click("close:a.py");
     assert!(!story.sees("front:a.py"));
-    assert_eq!(choose(&mut story.screen, "Find…").1, None, "what the program prints can be searched");
+    assert_ne!(why_not(&mut story.screen, "Find…"), "", "the keyboard is not in what the program prints");
+    story.say(Event::Output { text: "printed".into() });
+    story.screen.click("printout");
+    for _ in 0..2 {
+        run(&mut story.screen, "Find…"); // The second time from the bar that finds.
+        assert!(story.sees("find"));
+    }
 }
 
 #[test]

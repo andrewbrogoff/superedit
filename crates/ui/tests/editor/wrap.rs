@@ -1,8 +1,8 @@
 //! Long lines in several rows: where they break, and that the caret, the mouse, selections and scrolling follow the rows.
 
 use crate::painted::{Painted, paint, paint_wrapped, rows};
-use crate::screen::{CARET, COLUMN, LINE, Screen};
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+use crate::screen::{CARET, COLUMN, LINE, STRIP, Screen};
+use gpui::{ClipboardItem, Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
 use std::collections::{HashMap, HashSet};
 use ui::Language;
@@ -274,6 +274,18 @@ fn half_a_flag_before_many_others_makes_other_rows_to_the_end() {
     assert_eq!(starts(&mut edited, 10), starts(&mut new, 10));
 }
 
+/// They have no letter in common, so no old row may stay. Both are so long that the rows of the old one are remembered.
+#[test]
+fn another_text_in_place_of_a_long_line_has_its_own_rows() {
+    for (old, new) in [("some words, ", "xyz"), ("xyz", "some words, ")] {
+        let mut edited = open(&format!("|{}", old.repeat(20_000 / old.len())));
+        edited.cx.write_to_clipboard(ClipboardItem::new_string(new.repeat(20_000 / new.len())));
+        edited.press("ctrl-a ctrl-v");
+        let mut fresh = open(&format!("|{}", edited.text()));
+        assert_eq!(starts(&mut edited, 10), starts(&mut fresh, 10));
+    }
+}
+
 /// The line is so long that only the rows near the edit are measured again.
 #[test]
 fn a_word_that_gets_shorter_goes_to_the_row_above() {
@@ -299,7 +311,7 @@ fn a_letter_in_a_very_long_word_moves_only_the_rows_near_it() {
 }
 
 fn resize(screen: &mut Screen, columns: usize, rows: f32) {
-    screen.cx.simulate_resize(size(px(width(columns)), px(rows * LINE)));
+    screen.cx.simulate_resize(size(px(width(columns) + STRIP), px(rows * LINE)));
 }
 
 /// The offset of the letter at the left of a row in view. This puts the caret there.

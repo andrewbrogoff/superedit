@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 const START: &str = "shift-f9";
+const RUN: &str = "shift-f10";
 const STOP: &str = "ctrl-f2";
 
 /// What the status line says about a breakpoint.
@@ -98,12 +99,13 @@ fn the_last_program_starts_again_until_the_user_starts_another() {
     fake.answer_debugging(Ok(Response::Done), &mut screen);
 
     screen.click("program:main.py");
-    assert!(screen.sees("question:What do you want to debug?") && screen.sees("button:Debug main.py"));
+    assert!(screen.sees("question:Which program do you want to start next?") && screen.sees("button:main.py"));
     screen.click("button:Cancel");
     assert_eq!(fake.debugging(), []);
-    screen.click("program:main.py").click("button:Debug util.js");
+    screen.click("program:main.py").click("button:util.js");
+    assert!(screen.sees("program:util.js") && fake.debugging().is_empty());
+    screen.press(START);
     assert_eq!(started(&fake), path("util.js"));
-    assert!(screen.sees("program:util.js"));
 }
 
 #[track_caller]
@@ -146,36 +148,29 @@ fn the_program_chosen_from_a_question_follows_a_rename_too() {
     screen.click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
     screen.click("program:main.py");
     fake.work(&mut screen);
-    screen.click("button:Debug main.py");
+    screen.click("button:main.py");
+    assert!(screen.sees("program:renamed.py"));
+    screen.press(START);
     fake.work(&mut screen);
     assert_eq!(started(&fake), path("renamed.py"));
 }
 
 #[test]
 fn a_file_dialog_answer_keeps_the_program_behind_an_open_question() {
-    for restart in [false, true] {
-        let (fake, mut screen) = open(&["main.py"]);
-        if restart {
-            screen.press(START);
-            assert_eq!(started(&fake), path("main.py"));
-            runs(&fake, &mut screen);
-        }
-        screen.click("program:main.py").click("button:Choose a file…");
-        if restart {
-            screen.press(START);
-            fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
-        } else {
-            screen.click("program:main.py");
-        }
-        pick(&mut screen, Some(path("tool").into()));
-        assert_eq!(started(&fake), path("tool"));
-        runs(&fake, &mut screen);
-        if !restart {
-            screen.click("button:Debug main.py");
-        }
-        screen.click("button:Stop and start again");
-        assert_eq!(fake.debugging(), [DebugRequest::Stop, launch_of("main.py", &[])]);
-    }
+    let (fake, mut screen) = open(&["main.py", "main.rs"]);
+    screen.press(START).press("alt-left").click("program:main.py");
+    pick(&mut screen, Some(path("tool").into()));
+    assert_eq!(started(&fake), path("tool"));
+    runs(&fake, &mut screen);
+    screen.click("button:main.py").press(START).click("button:Stop and start again");
+    assert_eq!(fake.debugging(), [DebugRequest::Stop, launch_of("main.py", &[])]);
+}
+
+#[test]
+fn escape_in_the_question_opens_no_file_dialog() {
+    let (_, mut screen) = open(&["main.py"]);
+    screen.click("program:main.py").press("escape");
+    assert!(!screen.cx.did_prompt_for_paths() && screen.sees("program:main.py"));
 }
 
 #[test]
@@ -216,8 +211,9 @@ fn renaming_a_folder_changes_the_built_program_in_the_chooser() {
     fake.work(&mut screen);
     screen.click("program:bin.py").click("button:Choose a file…");
     pick(&mut screen, Some(path("bin/tool").into()));
+    screen.press(START);
     ran(&fake, &mut screen, "bin/tool");
-    screen.click("program:tool").click("button:Debug bin.py");
+    screen.click("program:tool").click("button:bin.py").press(START);
     ran(&fake, &mut screen, "bin.py");
     screen.press("ctrl-f4");
     fake.work(&mut screen);
@@ -233,20 +229,22 @@ fn renaming_a_folder_changes_the_built_program_in_the_chooser() {
     fake.write("out/tool", Some(""));
     fake.work(&mut screen);
 
-    let built = format!("button:Debug {}", std::path::Path::new("out").join("tool").display());
-    screen.click("program:bin.py").click(&built);
+    let built = format!("button:{}", std::path::Path::new("out").join("tool").display());
+    screen.click("program:bin.py").click(&built).press(START);
     assert_eq!(started(&fake), path("out/tool"));
 }
 
 #[test]
 fn if_nothing_in_front_can_run_it_asks_what_to_debug() {
-    let (fake, mut screen) = open(&["notes.txt"]);
-    screen.press(START);
-    assert!(screen.sees("question:What do you want to debug?"));
-    let program = path("other.py");
-    screen.click("button:Choose a file…");
-    pick(&mut screen, Some(program.clone().into()));
-    assert_eq!(started(&fake), program);
+    for front in ["notes.txt", "page.tsx"] {
+        let (fake, mut screen) = open(&[front]);
+        screen.press(START);
+        assert!(screen.sees("question:What do you want to debug?"));
+        let program = path("other.ts");
+        screen.click("button:Choose a file…");
+        pick(&mut screen, Some(program.clone().into()));
+        assert_eq!(started(&fake), program);
+    }
 }
 
 #[test]
@@ -270,15 +268,16 @@ fn a_built_program_is_asked_for_once_and_can_be_changed() {
     stop(&mut screen);
     screen.click("program:one").click("button:Choose a file…");
     choose(&mut screen, "target/two");
+    screen.press(START);
     assert_eq!(started(&fake), path("target/two"));
     stop(&mut screen);
 
     // It is still known after another one.
-    screen.press("alt-left").click("program:two").click("button:Debug a.py");
+    screen.press("alt-left").click("program:two").click("button:a.py").press(START);
     assert_eq!(started(&fake), path("a.py"));
     stop(&mut screen);
-    let built = format!("button:Debug {}", std::path::Path::new("target").join("two").display());
-    screen.click("program:a.py").click(&built);
+    let built = format!("button:{}", std::path::Path::new("target").join("two").display());
+    screen.click("program:a.py").click(&built).press(START);
     assert_eq!(started(&fake), path("target/two"));
 }
 
@@ -313,7 +312,12 @@ fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
     screen.click("button:Cancel");
     assert_eq!(fake.debugging(), []);
     assert!(screen.sees("program is:Not started"));
-    screen.press("shift-f10").click("button:Rust: cargo test");
+    assert!(screen.press(RUN).sees(question));
+    screen.click("button:Start anyway");
+    let plain = DebugRequest::Run { program: program.to_str().unwrap().to_owned(), args: vec![] };
+    assert_eq!(fake.debugging(), [plain]);
+    fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
+    screen.press("alt-shift-f10").click("button:Rust: cargo test");
     assert_eq!(
         fake.debugging(),
         [DebugRequest::RunTests(TestRunner::Cargo, TestScope::All)],
@@ -1052,8 +1056,10 @@ fn the_buttons_fit_into_the_smallest_window() {
     screen.press(START);
     fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
     screen.cx.simulate_resize(ui::LEAST_SIZE);
-    let program: &str = format!("button:What to debug: {long}").leak();
-    for name in ["button:Debug", "button:Stop", program, "folder:project"] {
+    let (bar, arguments) = (format!("program:{long}"), format!("button:Arguments of {long}…"));
+    screen.click(&bar).click(&arguments).type_text("a b c").press("enter");
+    let program: &str = format!("button:Program: {long} with 3 arguments").leak();
+    for name in ["button:Run", "button:Debug", "button:Stop", "3 arguments", program, "folder:project"] {
         let place = screen.cx.debug_bounds(name).unwrap();
         assert!(place.left() >= gpui::px(0.0) && place.right() <= ui::LEAST_SIZE.width, "{name}: {place:?}");
     }

@@ -3,13 +3,14 @@
 //! The backend runs in a process of its own, because it must find other tools than this one.
 
 use crate::git::Home;
+use crate::program_run::run;
 use crate::support::{Interface, PATIENCE, empty_folder, text_of};
 use crate::test_run::{debug_test, run_tests};
 use crate::{end, start};
 use proptest::prelude::*;
 use proptest::sample::select;
 use proptest::test_runner::{self, Config};
-use protocol::{DebugRequest, Event, Failure, Launch, Request, Response, Step, TestRunner};
+use protocol::{DebugRequest, Event, Failure, Launch, Request, Response, Step, TestRunner, TestScope};
 use serde_json::json;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -139,8 +140,10 @@ pub fn any_order() {
     let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
     let programs = ["program", "program", "a.js", "a.py"].map(launch);
     let test = debug_test(&project.join("test_a.py"), "test_a", &[]);
+    fs::write(project.join("plain.py"), "").unwrap();
+    let plain = ["plain.py", "gone"].map(|name| run(&project.join(name), &[]));
     let requests =
-        [&programs[..], &[test, run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
+        [&programs[..], &plain, &[test, run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
     let strategy = prop::collection::vec((select(requests.to_vec()), any::<bool>()), 0..12);
     // All cases share a backend, so after a failure a shorter example would say nothing.
     let config = Config { cases: 60, max_shrink_iters: 0, failure_persistence: None, ..Config::default() };
@@ -241,8 +244,58 @@ pub fn missing_debuggers() {
     end(child, interface);
 }
 
+/// With this option, each Node that can leave out types is like an older one.
+pub fn node_without_types() {
+    let home = Home::new("node-without-types", "");
+    home.set_tools(&json!({ "js-debug": fake(&["launch:refuse"]) }));
+    let reached = failed("I refuse");
+    for (options, can) in [("--no-experimental-strip-types", false), ("", true)] {
+        let (child, mut interface) = start(home.command().env("NODE_OPTIONS", options));
+        interface.open(&home.0, true);
+        for (program, is_typed) in [("a.js", false), ("a.ts", true), ("a.mts", true), ("a.cts", true)] {
+            let answer = interface.ask(launch(program));
+            if is_typed && !can {
+                let Err(Failure::Failed(reason)) = &answer else { panic!("{program}: {answer:?}") };
+                assert!(reason.contains("cannot run TypeScript") && reason.contains("22.18"), "{reason}");
+            } else {
+                assert_eq!(answer, reached, "{program} with {options:?}");
+            }
+        }
+        for program in ["a.jsx", "a.tsx"] {
+            for start in [launch(program), run(Path::new(program), &[])] {
+                let answer = interface.ask(start);
+                assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("tags")), "{answer:?}");
+            }
+        }
+        // Without a debugger too.
+        let program = home.0.join("plain.ts");
+        fs::write(&program, "process.exit(3 as number);").unwrap();
+        let answer = interface.ask(run(&program, &[]));
+        if can {
+            assert_eq!(answer, Ok(Response::Done));
+            // The debuggers that refused have told of an end too.
+            interface.wait_for(|event| matches!(event, Event::DebugEnded { exit: Some(3) }));
+        } else {
+            assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("22.18")), "{answer:?}");
+        }
+        for (name, is_typed) in [("a.test.js", false), ("a.test.ts", true)] {
+            let file = home.0.join(name);
+            fs::write(&file, "const a = 1;").unwrap();
+            for scope in [TestScope::File(text_of(&file)), TestScope::Named { path: text_of(&file), name: "a".into() }]
+            {
+                let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, scope)));
+                let is_refused =
+                    matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("cannot run TypeScript"));
+                assert_eq!(is_refused, is_typed && !can, "{answer:?}");
+                assert_eq!(interface.ask(stop()), Ok(Response::Done));
+            }
+        }
+        end(child, interface);
+    }
+}
+
 /// The programs that the tests of the `dap` crate debug.
-fn programs() -> PathBuf {
+pub fn programs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs")
 }
 
@@ -274,17 +327,21 @@ pub fn python_environments() {
     };
     // Returns the environment of the program, the one it was told, and the one of the Python that it starts.
     let run = |interface: &mut Interface, folder: &Path| {
-        assert_eq!(interface.ask(launch(&text_of(&folder.join("where.py")))), Ok(Response::Done));
+        let program = folder.join("where.py");
         let mut output = String::new();
-        interface.wait_for(|event| {
-            if let Event::Output { text } = event {
-                output += text;
-            }
-            is_end(event)
-        });
+        // Under the debugger, and without it.
+        for start in [launch(&text_of(&program)), crate::program_run::run(&program, &[])] {
+            assert_eq!(interface.ask(start), Ok(Response::Done));
+            interface.wait_for(|event| {
+                if let Event::Output { text } = event {
+                    output += text;
+                }
+                is_end(event)
+            });
+        }
         output.lines().map(|line| fs::canonicalize(line).unwrap_or_else(|_| line.into())).collect::<Vec<_>>()
     };
-    let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 3];
+    let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 6];
 
     let part = project.join("part");
     let elsewhere = project.with_file_name("elsewhere");
@@ -307,9 +364,12 @@ pub fn python_environments() {
     let broken = project.join(".venv");
     let python = broken.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
     let refuses = |interface: &mut Interface| {
-        let answer = interface.ask(launch(&text_of(&project.join("where.py"))));
-        let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
-        assert!(reason.starts_with(&format!("The Python environment {} is broken", text_of(&broken))), "{reason}");
+        let program = project.join("where.py");
+        for start in [launch(&text_of(&program)), crate::program_run::run(&program, &[])] {
+            let answer = interface.ask(start);
+            let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
+            assert!(reason.starts_with(&format!("The Python environment {} is broken", text_of(&broken))), "{reason}");
+        }
     };
     let settings = fs::read_to_string(broken.join("pyvenv.cfg")).unwrap();
     for wrong in [&*format!("home = {}\n", text_of(&project.join("gone"))), "version = 3.14\n"] {
@@ -414,12 +474,12 @@ pub fn lost_js_debug() {
 }
 
 /// Needs the tools that `ci/install-debuggers.sh` installs, and fails without them.
-pub fn all_six_languages() {
-    let (child, mut interface, project) = start_backend("six-languages", &real_js_debug(), None);
+pub fn all_seven_languages() {
+    let (child, mut interface, project) = start_backend("seven-languages", &real_js_debug(), None);
     let programs = programs();
     // debugpy must not use this one, which fails.
     fs::copy(programs.join("json.py"), project.join("json.py")).unwrap();
-    for name in ["story.py", "story.js", "story.rs", "story.c", "story.cpp", "story.zig"] {
+    for name in ["story.py", "story.js", "story.ts", "story.rs", "story.c", "story.cpp", "story.zig"] {
         let source = programs.join(name);
         let path = text_of(&source);
         let text = fs::read_to_string(&source).unwrap();

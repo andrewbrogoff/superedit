@@ -8,13 +8,16 @@ use crate::cargo_tests;
 use crate::environment::{self, Environment, PYTHON};
 use crate::test_report::{LOAD_PLUGIN, TestReport};
 use crate::tools::{find_on_path, find_or_explain};
+use crate::walk::file_in;
 use git::{Group, LAST_WORDS, LOOK_AGAIN};
+use ignore::WalkBuilder;
 use protocol::{
-    Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToUi, ToolCommand, Variables,
+    Dialect, Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToUi, ToolCommand, Variables,
+    is_node_test,
 };
 use std::io::{BufReader, Cursor, Read};
 use std::path::{Component, Path};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -27,17 +30,17 @@ const PAUSE: Duration = Duration::from_millis(60);
 
 const TOO_LONG: &str = "The names are too long for one command. Run a smaller selection or all tests.";
 
-/// The tests and all that they have started. Dropping it ends that, and waits until it is told.
-pub struct TestRun {
-    stop: Arc<AtomicBool>,
-    has_ended: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+/// The tests, or a program without a debugger, and all that they have started. Dropping it ends that, and waits until it is told.
+pub struct Run {
+    pub stop: Arc<AtomicBool>,
+    pub has_ended: Arc<AtomicBool>,
+    pub thread: Option<JoinHandle<()>>,
 }
 
-impl TestRun {
+impl Run {
     /// Starts the tests, and returns the command too, for the user to read. Tells that they have started, what they print, what becomes of
     /// each if that is known, and their end.
-    pub fn start(
+    pub fn start_tests(
         folder: &Path,
         runner: TestRunner,
         scope: &TestScope,
@@ -46,7 +49,15 @@ impl TestRun {
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
         let (mut tool, variables) = find_runner(folder, runner, scope, python)?;
+        let mut skipped = None;
         let (reporter, patterns) = if runner == TestRunner::Node {
+            let runs_types = || environment::node_runs_typescript(folder, &tool, cancelled, &|event| tell(send, event));
+            match scope {
+                TestScope::File(path) | TestScope::Named { path, .. } if is_typed(path) => runs_types()?,
+                // The user's own options can make each start of Node do something, so it is only asked if it matters.
+                TestScope::All if has_typed_tests(folder, cancelled) => skipped = runs_types().err(),
+                _ => {}
+            }
             let reporter =
                 environment::node_reporter(folder, &tool, !matches!(scope, TestScope::All), cancelled, &|event| {
                     tell(send, event)
@@ -113,6 +124,9 @@ impl TestRun {
             }
         })?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
+        if let Some(Failure::Failed(reason)) = skipped {
+            tell_uncounted("TypeScript".into(), reason, send);
+        }
         // This part is empty. It is there as long as the output is being read, and not while a long report is sorted after that.
         let open: Arc<[u8]> = Arc::new([]);
         let is_open = Arc::downgrade(&open);
@@ -125,12 +139,7 @@ impl TestRun {
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
             let all = cargo.is_none();
-            let forwarding = Arc::new(Mutex::new(Forwarding {
-                send: Some(send.clone()),
-                ended: None,
-                remaining: 1 << 20,
-                waited: Duration::ZERO,
-            }));
+            let forwarding = Arc::new(Mutex::new(Forwarding::to(send.clone())));
             let to_window = Arc::clone(&forwarding);
             let reader = thread::spawn(move || {
                 let forward = |event| to_window.lock().expect(NEVER_POISONED).forward(event);
@@ -147,7 +156,8 @@ impl TestRun {
                 let stopped = Arc::clone(&is_stopped);
                 thread::spawn(move || follow(report, &send, &end, &stopped))
             });
-            let exit = wait_for_end(group, &is_stopped);
+            // What the tests have left running would be in the way of the next run, and nobody could stop it any more.
+            let exit = wait_for_end(group, &is_stopped, Group::kill).and_then(|status| status.code());
             drop(is_running);
             // It fails only if the thread has panicked. Then the end of the report is missing, and the window says so.
             let _ = results.map(JoinHandle::join);
@@ -187,7 +197,7 @@ impl TestRun {
     }
 }
 
-impl Drop for TestRun {
+impl Drop for Run {
     fn drop(&mut self) {
         self.stop.store(true, SeqCst);
         // It fails only if the thread has panicked, and then there is nothing left to stop.
@@ -403,19 +413,18 @@ fn is_read_well(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn tell(send: &SyncSender<ToUi>, event: Event) {
+pub fn tell(send: &SyncSender<ToUi>, event: Event) {
     // It fails only while the backend ends.
     let _ = send.send(ToUi::Event(event));
 }
 
-/// Waits until the tests have ended or are to be stopped, and ends what is left of them. Returns their exit code. If they were stopped,
-/// there is none.
-fn wait_for_end(mut group: Group, is_stopped: &AtomicBool) -> Option<i32> {
+/// Waits until the first program has ended, and then does `after` with the rest. Returns how it has ended. If it is to be stopped,
+/// all of them end, and this returns nothing.
+pub fn wait_for_end(mut group: Group, is_stopped: &AtomicBool, after: impl FnOnce(&mut Group)) -> Option<ExitStatus> {
     while !is_stopped.load(SeqCst) {
         if let Some(status) = group.first_has_ended().transpose() {
-            // What the tests have left running would be in the way of the next run, and nobody could stop it any more.
-            group.kill();
-            return status.ok()?.code();
+            after(&mut group);
+            return status.ok();
         }
         thread::sleep(LOOK_AGAIN);
     }
@@ -442,10 +451,10 @@ fn follow(mut report: TestReport, send: &SyncSender<ToUi>, end: &Receiver<()>, s
     }
 }
 
-const NEVER_POISONED: &str = "no code panics while holding this lock";
+pub const NEVER_POISONED: &str = "no code panics while holding this lock";
 
 /// The same lock covers sending and giving up on the pipe, so the end cannot overtake a send.
-struct Forwarding {
+pub struct Forwarding {
     send: Option<SyncSender<ToUi>>,
     ended: Option<Instant>,
     remaining: usize,
@@ -453,7 +462,11 @@ struct Forwarding {
 }
 
 impl Forwarding {
-    fn forward(&mut self, event: Event) {
+    pub fn to(send: SyncSender<ToUi>) -> Self {
+        Self { send: Some(send), ended: None, remaining: 1 << 20, waited: Duration::ZERO }
+    }
+
+    pub fn forward(&mut self, event: Event) {
         let Some(send) = &self.send else { return };
         if self.ended.is_some()
             && let Event::Output { text } = &event
@@ -474,7 +487,7 @@ impl Forwarding {
 }
 
 /// A program that has left the group can hold the pipe open for ever, even printing all the while.
-fn wait_for_output(forwarding: &Mutex<Forwarding>, stopped: &AtomicBool, finished: impl Fn() -> bool) -> bool {
+pub fn wait_for_output(forwarding: &Mutex<Forwarding>, stopped: &AtomicBool, finished: impl Fn() -> bool) -> bool {
     loop {
         let mut forwarding = forwarding.lock().expect(NEVER_POISONED);
         if forwarding.send.is_none() {
@@ -519,21 +532,43 @@ fn send_results(results: &[TestResult], forward: impl Fn(Event)) {
     }
 }
 
+fn is_typed(path: &str) -> bool {
+    Dialect::of(path).is_some_and(Dialect::is_typed)
+}
+
+/// Whether there are tests in TypeScript. An older Node passes over them without a word. It looks in the same folders as Node, which knows
+/// nothing of `.gitignore`.
+fn has_typed_tests(folder: &Path, cancelled: &dyn Fn() -> bool) -> bool {
+    WalkBuilder::new(folder)
+        .standard_filters(false)
+        .hidden(true)
+        .filter_entry(|entry| entry.file_name() != "node_modules")
+        .build()
+        .take_while(|_| !cancelled())
+        .filter_map(|entry| file_in(folder, &entry.ok()?))
+        .any(|path| is_typed(&path) && is_node_test(&path))
+}
+
+/// Tells that some tests have no results. Then the run gets no tick.
+fn tell_uncounted(group: String, message: String, send: &SyncSender<ToUi>) {
+    let result = TestResult {
+        group,
+        name: String::new(),
+        name_repaired: false,
+        is_suite: false,
+        around: Vec::new(),
+        outcome: TestOutcome::NotCounted,
+        microseconds: 0,
+        message,
+        place: None,
+    };
+    tell(send, Event::Tests(vec![TestNews::Found(1), TestNews::Result(result)]));
+}
+
 /// Tells what is only known when Cargo has ended.
 fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
     for group in report.unchecked {
-        let result = TestResult {
-            group,
-            name: String::new(),
-            name_repaired: false,
-            is_suite: false,
-            around: Vec::new(),
-            outcome: TestOutcome::NotCounted,
-            microseconds: 0,
-            message: "Nobody knows which tests there were. Look in the output.".into(),
-            place: None,
-        };
-        tell(send, Event::Tests(vec![TestNews::Found(1), TestNews::Result(result)]));
+        tell_uncounted(group, "Nobody knows which tests there were. Look in the output.".into(), send);
     }
     if report.complete {
         tell(send, Event::Tests(vec![TestNews::End]));
@@ -543,7 +578,7 @@ fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
 }
 
 /// Forward everything, but only a complete short message can tell us that pytest is missing.
-fn pass_on(output: impl Read, forward: impl Fn(Event)) -> String {
+pub fn pass_on(output: impl Read, forward: impl Fn(Event)) -> String {
     let mut message = Some(String::new());
     let read = pieces(output, |bytes| {
         let text = String::from_utf8_lossy(bytes).into_owned();

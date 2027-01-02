@@ -519,7 +519,7 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     assert_eq!(story.typed(id), "ls");
     assert!(!story.sees("output") && story.screen.pressed().contains(&"Terminal".into()));
     // The message waits, also while the user goes from one terminal to another.
-    story.screen.click("button:New terminal");
+    story.screen.press("ctrl-shift-p").click("button:New terminal");
     assert!(!story.sees("output") && story.sees("terminal says:The shell is starting…"));
     story.answer(started());
     story.screen.press("ctrl-tab").click("terminal behind:bash 2");

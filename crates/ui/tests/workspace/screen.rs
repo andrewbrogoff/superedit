@@ -82,10 +82,9 @@ impl Screen {
     }
 
     /// Presses these keys on whichever system the test runs.
-    pub fn press_exactly(&mut self, keys: &str) -> &mut Self {
+    pub fn press_exactly(&mut self, keys: &str) {
         let keys: Vec<_> = keys.split(' ').map(above_the_letters).collect();
         self.cx.simulate_keystrokes(&keys.join(" "));
-        self
     }
 
     /// Presses and releases Enter on a button that has the focus.
@@ -361,6 +360,7 @@ fn on_mac(key: &str) -> String {
         "alt-7" => "cmd-7".into(),
         "alt-0" => "cmd-0".into(),
         "shift-f9" => "ctrl-d".into(),
+        "shift-f10" => "ctrl-r".into(),
         "ctrl-space" => key.into(),
         "ctrl-shift-f10" => "ctrl-shift-r".into(),
         "ctrl-shift-f9" => "ctrl-shift-d".into(),

@@ -1,4 +1,4 @@
-//! Feeds random text to the readers of Git's list of branches, of the moves between them and of the settings.
+//! Feeds random text to the readers of Git's list of branches, of the moves between them, of the settings and of what a fetch has brought.
 //! Whatever comes behind a whole record, that record is still read as it is.
 #![no_main]
 
@@ -7,7 +7,7 @@
 mod records;
 
 use libfuzzer_sys::fuzz_target;
-use records::{LOCAL, REMOTE, Settings, last_used, listed_branches};
+use records::{LOCAL, REMOTE, Settings, for_merging, last_used, listed_branches};
 
 fuzz_target!(|input: &str| {
     listed_branches(input);
@@ -33,4 +33,7 @@ fuzz_target!(|input: &str| {
         format!("{input}\0branch.{name}.remote\nold\0branch.{name}.merge\n{name}\0branch.{name}.remote\n{name}\0");
     let (settings, is_plain) = (Settings::read(&settings), !name.contains('\n'));
     assert!(!is_plain || settings.followed(name) == Some((name, name)));
+
+    let fetched = format!("{input}\n1a2b\t\tbranch '{name}' of here\n3c4d\tnot-for-merge\tbranch '{name}' of here");
+    assert!(!is_plain || for_merging(&fetched).last() == Some("1a2b"));
 });
