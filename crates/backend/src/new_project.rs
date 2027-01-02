@@ -2,11 +2,13 @@
 //!
 //! It only makes what is not there yet, and replaces nothing. It goes by paths: if another program puts a link in place of a folder
 //! meanwhile, the rest is made where that leads. Nothing that it makes is removed again: after a failure it can already be the user's.
+//! Only a half-made environment is, see `new_environment.rs`.
 //! The files are few, and no check of ours finds anything in them. Each project is one of its own, whatever project lies around it.
 
 use crate::files::{exact, failed};
 use crate::names::{Rights, create_whole};
-use protocol::{Event, Failure, JSCONFIG, ProjectKind, Response};
+use crate::new_environment;
+use protocol::{Event, Failure, JSCONFIG, NewEnvironment, ProjectKind, Response};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -112,12 +114,13 @@ mod tests {
     (".gitignore", "/target\n"),
 ];
 
-/// Carries out [`protocol::Request::CreateProject`]. `stop` ends Git, and `tell` hears which programs run.
+/// Carries out [`protocol::Request::CreateProject`]. `stop` ends the program that runs and each one after it. `tell` hears which programs run.
 pub fn create(
     path: &str,
     kind: ProjectKind,
     parent: bool,
     repository: bool,
+    environment: NewEnvironment,
     stop: &AtomicBool,
     tell: &dyn Fn(Event),
 ) -> Result<Response, Failure> {
@@ -141,7 +144,14 @@ pub fn create(
             .map_err(|error| failed(&file.to_string_lossy(), error))?;
     }
     let made = if repository { ::git::init(folder, stop, tell) } else { Ok(()) };
-    Ok(Response::ProjectCreated { without_repository: made.err() })
+    let (without_environment, without_pytest) = match environment {
+        NewEnvironment::No => (None, None),
+        wanted => match new_environment::make(folder, wanted == NewEnvironment::WithPytest, stop, tell) {
+            Ok(without_pytest) => (None, without_pytest),
+            Err(failure) => (Some(failure), None),
+        },
+    };
+    Ok(Response::ProjectCreated { without_repository: made.err(), without_environment, without_pytest })
 }
 
 fn make_folder(folder: &Path) -> Result<(), Failure> {

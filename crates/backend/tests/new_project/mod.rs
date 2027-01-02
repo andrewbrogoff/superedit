@@ -1,10 +1,10 @@
 //! Making a new project: what is in it works with the real tools, nothing that was there before is touched, and a Git that is missing or
-//! hangs costs only the repository.
+//! hangs costs only the repository. In the same way, a Python or pip that fails costs only the environment or pytest.
 
 use crate::git::Home;
 use crate::support::{Interface, names_in, text_of};
 use crate::{end, start};
-use protocol::{Failure, ProjectKind, Request, Response};
+use protocol::{Event, Failure, NewEnvironment, ProjectKind, Request, Response};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -15,19 +15,33 @@ pub const TESTS: &[(&str, fn())] = &[
     ("nothing_around_a_new_project_changes_its_repository", inside_a_repository),
     ("a_project_without_git_has_its_files_all_the_same", no_git),
     ("every_project_name_gives_a_package_that_cargo_takes", package_names),
+    ("a_new_environment_has_pytest_and_runs_nothing_from_elsewhere", environment),
+    ("without_pytest_the_new_environment_is_whole_all_the_same", no_pytest),
+    ("a_missing_python_is_explained", no_python),
 ];
 
 #[cfg(unix)]
 pub const ONLY_ON_UNIX: &[(&str, fn())] = &[
     ("a_file_that_cannot_be_written_is_named", unwritable),
     ("a_git_hook_that_hangs_on_a_new_project_can_be_stopped", hanging_hook),
+    ("an_environment_that_fails_or_is_stopped_leaves_nothing_behind", broken_pythons),
+    ("half_an_environment_never_counts_as_one", killed_meanwhile),
 ];
 
-const WHOLE: Result<Response, Failure> = Ok(Response::ProjectCreated { without_repository: None });
+const WHOLE: Result<Response, Failure> =
+    Ok(Response::ProjectCreated { without_repository: None, without_environment: None, without_pytest: None });
 
 fn request(path: &Path, kind: ProjectKind, parent: bool, repository: bool) -> Request {
-    Request::CreateProject { path: text_of(path), kind, parent, repository }
+    Request::CreateProject { path: text_of(path), kind, parent, repository, environment: NewEnvironment::No }
 }
+
+/// Without a repository.
+fn python_request(path: &Path, environment: NewEnvironment) -> Request {
+    let (path, kind) = (text_of(path), ProjectKind::Python);
+    Request::CreateProject { path, kind, parent: false, repository: false, environment }
+}
+
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 /// Runs a tool in the project and returns all that it prints.
 fn run(folder: &Path, command: &[&str]) -> String {
@@ -42,13 +56,12 @@ fn each_kind() {
     let home = Home::new("new-projects", "");
     fs::write(home.0.join("pytest.ini"), "[pytest]\naddopts = --this-is-not-of-the-project\n").unwrap();
     let (child, mut interface) = home.backend();
-    let python = if cfg!(windows) { "python" } else { "python3" };
     let kinds: [(_, &[&str], &[&[&str]]); 4] = [
         (ProjectKind::Empty, &[], &[]),
         (
             ProjectKind::Python,
             &[".gitignore", "main.py", "pyproject.toml", "test_main.py"],
-            &[&[python, "main.py"], &[python, "-m", "pytest"]],
+            &[&[PYTHON, "main.py"], &[PYTHON, "-m", "pytest"]],
         ),
         (
             ProjectKind::JavaScript,
@@ -83,7 +96,7 @@ fn each_kind() {
             // Tests in a folder of their own find the program too, also without `-m`, which `-P` is like.
             fs::create_dir(folder.join("tests")).unwrap();
             fs::rename(folder.join("test_main.py"), folder.join("tests/test_main.py")).unwrap();
-            run(&folder, &[python, "-P", "-m", "pytest"]);
+            run(&folder, &[PYTHON, "-P", "-m", "pytest"]);
         }
     }
     end(child, interface);
@@ -139,7 +152,7 @@ fn no_git() {
     let (child, mut interface) = start(home.command().env("PATH", "/nowhere"));
     let folder = home.0.join("project");
     let answer = interface.ask(request(&folder, ProjectKind::Python, false, true));
-    let Ok(Response::ProjectCreated { without_repository: Some(Failure::Unsupported(why)) }) = &answer else {
+    let Ok(Response::ProjectCreated { without_repository: Some(Failure::Unsupported(why)), .. }) = &answer else {
         panic!("{answer:?}")
     };
     assert!(why.contains("git-scm.com"), "{why}");
@@ -179,7 +192,6 @@ fn unwritable() {
 /// The user's own template puts hooks into each new repository, and one of them runs while Git makes it.
 #[cfg(unix)]
 fn hanging_hook() {
-    use protocol::Event;
     use std::os::unix::fs::PermissionsExt;
     let home = Home::new("new-project-hook", "[init]\n    templateDir = ~/template\n");
     let hook = home.0.join("template/hooks/reference-transaction");
@@ -190,21 +202,251 @@ fn hanging_hook() {
     let folder = home.0.join("project");
     // It is too early, and must not reach the project that comes later.
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
-    let project = interface.request(request(&folder, ProjectKind::JavaScript, false, true));
+    let environment = NewEnvironment::WithPytest;
+    let (path, kind) = (text_of(&folder), ProjectKind::JavaScript);
+    let project = Request::CreateProject { path, kind, parent: false, repository: true, environment };
+    let project = interface.request(project);
     interface.wait_for(|event| matches!(event, Event::GroupStarted { .. }));
-    let begin = std::time::Instant::now();
-    while !home.0.join("started").exists() {
-        assert!(begin.elapsed() < crate::support::PATIENCE, "the hook did not start");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_for(&home.0.join("started"));
     assert!(!interface.is_answered(project));
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let answer = interface.answer(project);
-    let Ok(Response::ProjectCreated { without_repository: Some(Failure::Failed(why)) }) = &answer else {
+    let Ok(Response::ProjectCreated {
+        without_repository: Some(Failure::Failed(git)),
+        without_environment: Some(Failure::Failed(python)),
+        without_pytest: None,
+    }) = &answer
+    else {
         panic!("{answer:?}")
     };
-    assert_eq!(why, "Git was stopped");
+    // Stop is for all that is still to come.
+    assert!(git == "Git was stopped" && python.starts_with("It was stopped. "), "{answer:?}");
+    assert!(!folder.join(".venv").exists());
     interface.wait_for(|event| matches!(event, Event::GroupEnded { .. }));
     assert!(folder.join("package.json").is_file());
     end(child, interface);
+}
+
+/// Where the programs of an environment are.
+const PROGRAMS: &str = if cfg!(windows) { ".venv/Scripts" } else { ".venv/bin" };
+
+fn has_pytest(folder: &Path) -> bool {
+    let program = folder.join(PROGRAMS).join(PYTHON);
+    Command::new(program).args(["-c", "import pytest"]).output().unwrap().status.success()
+}
+
+/// What superedit says about the Python of a folder.
+fn used_python(home: &Home, folder: &Path) -> Result<String, String> {
+    let (child, mut interface) = start(home.command().env_remove("VIRTUAL_ENV"));
+    interface.open(folder, true);
+    let answer = interface.ask(Request::Environment { language: "Python".into() });
+    end(child, interface);
+    let Ok(Response::Environment { used, .. }) = answer else { panic!("{answer:?}") };
+    used
+}
+
+/// Writes a package with one module and nothing else, as pip installs it.
+fn package(folder: &Path, name: &str, more_about: &str, extra: &str) {
+    const WRITE: &str = "
+import sys, zipfile
+folder, name, more, extra = sys.argv[1:]
+about = f'{name}-99.0.dist-info/'
+with zipfile.ZipFile(f'{folder}/{name}-99.0-py3-none-any.whl', 'w') as wheel:
+    wheel.writestr(f'{name}.py', 'print(\"the package of the test\")')
+    wheel.writestr(about + 'METADATA', f'Metadata-Version: 2.1\\nName: {name}\\nVersion: 99.0\\n{more}')
+    wheel.writestr(about + 'WHEEL', 'Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')
+    wheel.writestr(about + 'RECORD', '')
+    if extra: wheel.writestr(extra, '')
+";
+    run(folder, &[PYTHON, "-c", WRITE, &text_of(folder), name, more_about, extra]);
+}
+
+fn environment() {
+    let home = Home::new("new-environment", "");
+    // Each of these would count without `-I`.
+    let planted = home.0.join("planted");
+    fs::create_dir(&planted).unwrap();
+    for name in ["venv", "ensurepip", "pip", "sitecustomize"] {
+        fs::write(planted.join(name).with_extension("py"), "raise SystemExit('this was planted')").unwrap();
+    }
+    package(&home.0, "pytest", "", "");
+    let mut command = home.command();
+    command.current_dir(&planted).env("PYTHONPATH", &planted);
+    // The user's own settings for pip count.
+    let (child, mut interface) = start(command.env("PIP_NO_INDEX", "1").env("PIP_FIND_LINKS", &home.0));
+    for (name, wanted) in [("Größe 1", NewEnvironment::WithPytest), ("empty", NewEnvironment::Empty)] {
+        let folder = home.0.join(name);
+        assert_eq!(interface.ask(python_request(&folder, wanted)), WHOLE);
+        assert!(interface.news.contains(&Event::MakingEnvironment));
+        let has = wanted == NewEnvironment::WithPytest;
+        assert!(interface.news.contains(&Event::AddingPytest) == has && has_pytest(&folder) == has, "{name}");
+        interface.news.clear();
+        run(&folder, &[&text_of(&folder.join(PROGRAMS).join(PYTHON)), "-m", "pip", "--version"]);
+        assert_eq!(used_python(&home, &folder), Ok(".venv".into()));
+    }
+    end(child, interface);
+}
+
+fn no_pytest() {
+    let home = Home::new("new-environment-alone", "");
+    // The second package cannot be installed, but by then the first one is.
+    package(&home.0, "first", "", "");
+    package(&home.0, "pytest", "Requires-Dist: first\n", "../../../outside");
+    // This one takes every question and never answers.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("http://{}/simple", server.local_addr().unwrap());
+    let links = text_of(&home.0);
+    type Settings<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Settings<'_>, &str); 4] = [
+        ("half", &[("PIP_NO_INDEX", "1"), ("PIP_FIND_LINKS", &links)], "outside the target directory"),
+        ("nothing", &[("PIP_NO_INDEX", "1")], "No matching distribution found for pytest. "),
+        // Nobody listens there.
+        ("offline", &[("PIP_INDEX_URL", "http://127.0.0.1:9/simple"), ("PIP_RETRIES", "1")], "pip could not reach "),
+        ("stopped", &[("PIP_INDEX_URL", &silent)], "It was stopped. "),
+    ];
+    std::thread::scope(|scope| {
+        for (name, settings, wanted) in cases {
+            let (home, server) = (&home, &server);
+            scope.spawn(move || {
+                let (child, mut interface) = start(home.command().envs(settings.iter().copied()));
+                let folder = home.0.join(name);
+                let project = interface.request(python_request(&folder, NewEnvironment::WithPytest));
+                if name == "stopped" {
+                    let _question = server.accept().unwrap();
+                    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+                }
+                let answer = interface.answer(project);
+                let Ok(Response::ProjectCreated {
+                    without_environment: None,
+                    without_pytest: Some(Failure::Failed(why)),
+                    ..
+                }) = &answer
+                else {
+                    panic!("{name}: {answer:?}")
+                };
+                assert!(why.contains(wanted) && !why.contains("ERROR"), "{name}: {why}");
+                assert!(why.ends_with(" To try again, run “python -m pip install pytest” in the terminal."), "{why}");
+                let installed = run(&folder, &[&text_of(&folder.join(PROGRAMS).join(PYTHON)), "-m", "pip", "list"]);
+                assert!(!installed.contains("first") && !installed.contains("pytest"), "{name}: {installed}");
+                assert!(!has_pytest(&folder));
+                assert_eq!(used_python(home, &folder), Ok(".venv".into()));
+                end(child, interface);
+            });
+        }
+    });
+}
+
+fn no_python() {
+    let home = Home::new("new-environment-no-python", "");
+    let (child, mut interface) = start(home.command().env("PATH", "/nowhere"));
+    let folder = home.0.join("project");
+    let answer = interface.ask(python_request(&folder, NewEnvironment::WithPytest));
+    let Ok(Response::ProjectCreated {
+        without_environment: Some(Failure::Unsupported(why)), without_pytest: None, ..
+    }) = &answer
+    else {
+        panic!("{answer:?}")
+    };
+    assert!(why.contains(" was not found. ") && why.contains("python.org"), "{why}");
+    assert!(folder.join("main.py").is_file() && !folder.join(".venv").exists());
+    end(child, interface);
+}
+
+/// A backend for which a script is the first Python. It is started in the folder `bin`.
+#[cfg(unix)]
+fn with_stand_in(home: &Home, script: &str) -> (std::process::Child, Interface) {
+    use std::os::unix::fs::PermissionsExt;
+    let programs = home.0.join("bin");
+    fs::create_dir(&programs).unwrap();
+    let program = programs.join("python3");
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", text_of(&programs));
+    start(home.command().env("PATH", path).current_dir(&programs))
+}
+
+/// What a script does that makes an environment whose own Python is the script `$own`. Its last argument is the place.
+#[cfg(unix)]
+const MAKE: &str = r#"for place; do :; done
+mkdir "$place/bin"
+echo "home = /usr/bin" > "$place/pyvenv.cfg"
+printf '#!/bin/sh\n%s\n' "$own" > "$place/bin/python"
+chmod +x "$place/bin/python"
+"#;
+
+#[cfg(unix)]
+fn broken_pythons() {
+    let pip_says = |text: &str| format!("own='printf \"{text}\"; exit 1'\n{MAKE}");
+    let debian = "On Debian and Ubuntu it is in the package python3-venv. ";
+    let cases = [
+        ("old", "echo 'Unknown option: -I'; echo 'usage: python'; exit 2".into(), "python3 is too old. "),
+        ("no-venv", "echo \"$0: No module named venv\"; exit 1".into(), debian),
+        ("no-pip", pip_says("python: No module named ensurepip"), debian),
+        (
+            "full",
+            pip_says("ERROR: No space left on device\\nWARNING: more\\n"),
+            "No space left on device. To try again",
+        ),
+        (
+            "other",
+            "echo; echo 'Error: a reason.'; echo; exit 1".into(),
+            "Error: a reason. To try again, run “python3 -m venv",
+        ),
+        ("silent", "exit 1".into(), "Python gave no reason. "),
+        ("no-program", "rm -- \"$0\"; for place; do :; done; mkdir \"$place/bin\"".into(), " cannot be started: "),
+        // A `python3` of pyenv would look there for `.python-version`, and a question gets no answer.
+        ("asks", "pwd; read answer || echo \"nobody answers\"; pwd; exit 1".into(), "/. To try again"),
+        ("hangs", format!("own=exit\n{MAKE}\ntouch ~/started; sleep 60"), "It was stopped. "),
+    ];
+    for (name, script, wanted) in cases {
+        let home = Home::new(&format!("new-environment-{name}"), "");
+        let (child, mut interface) = with_stand_in(&home, &script);
+        let folder = home.0.join("project");
+        let project = interface.request(python_request(&folder, NewEnvironment::WithPytest));
+        if name == "hangs" {
+            wait_for(&home.0.join("started"));
+            assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+        }
+        let answer = interface.answer(project);
+        let Ok(Response::ProjectCreated {
+            without_environment: Some(Failure::Failed(why)), without_pytest: None, ..
+        }) = &answer
+        else {
+            panic!("{name}: {answer:?}")
+        };
+        assert!(why.contains(wanted), "{name}: {why}");
+        assert!(folder.join("main.py").is_file() && !folder.join(".venv").exists(), "{name}");
+        end(child, interface);
+    }
+}
+
+#[cfg(unix)]
+fn wait_for(file: &Path) {
+    let begin = std::time::Instant::now();
+    while !file.exists() {
+        assert!(begin.elapsed() < crate::support::PATIENCE, "{} did not come", file.display());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A crash, or a computer that goes off.
+#[cfg(unix)]
+fn killed_meanwhile() {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let home = Home::new("new-environment-killed", "");
+    let (mut child, mut interface) = with_stand_in(&home, &format!("own=exit\n{MAKE}\ntouch ~/started; sleep 60"));
+    let folder = home.0.join("project");
+    interface.request(python_request(&folder, NewEnvironment::Empty));
+    let Event::GroupStarted { group } = interface.wait_for(|event| matches!(event, Event::GroupStarted { .. })) else {
+        unreachable!()
+    };
+    wait_for(&home.0.join("started"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    kill_process_group(Pid::from_raw(group.try_into().unwrap()).unwrap(), Signal::KILL).unwrap();
+    let used = used_python(&home, &folder);
+    assert!(matches!(&used, Err(why) if why.contains("is broken")), "{used:?}");
+    // Only the file that says so makes the difference.
+    fs::remove_file(folder.join(".venv/superedit-unfinished")).unwrap();
+    assert_eq!(used_python(&home, &folder), Ok(".venv".into()));
 }

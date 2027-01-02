@@ -4,8 +4,8 @@
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, history, start, this_program};
 use protocol::{
-    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, ProjectKind, Request, Response,
-    Side, SwitchTo, Version,
+    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, NewEnvironment, ProjectKind,
+    Request, Response, Side, SwitchTo, Version,
 };
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
@@ -529,7 +529,13 @@ fn stopped_switch() {
     // Only the last one is stopped, also if that is a new project.
     let commit = interface.request(to_commit);
     let path = text_of(&home.0.join("new"));
-    let project = Request::CreateProject { path, kind: ProjectKind::Empty, parent: false, repository: true };
+    let project = Request::CreateProject {
+        path,
+        kind: ProjectKind::Empty,
+        parent: false,
+        repository: true,
+        environment: NewEnvironment::No,
+    };
     let project = interface.request(project);
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     assert!(!interface.is_answered(status));

@@ -237,9 +237,11 @@ pub enum Request {
         parent: bool,
         /// Whether to make a Git repository of it.
         repository: bool,
+        /// Whether it gets a Python environment in `.venv`. With pytest, something is downloaded.
+        environment: NewEnvironment,
     },
-    /// Stop the last [`GitRequest::Commit`], [`GitRequest::Switch`] or `CreateProject`, which can wait for a hook that hangs. Answered
-    /// with `Done`, also if that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free,
+    /// Stop the last [`GitRequest::Commit`], [`GitRequest::Switch`] or `CreateProject`, which can wait for a hook that hangs or for the
+    /// network. Answered with `Done`, also if that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free,
     /// such as with `setsid`, goes on.
     StopGit,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
@@ -295,6 +297,17 @@ impl ProjectKind {
             Self::Rust => Some("src/main.rs"),
         }
     }
+}
+
+/// Which Python environment a new project gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewEnvironment {
+    /// None.
+    No,
+    /// One with nothing but pip.
+    Empty,
+    /// One with pytest, which is downloaded.
+    WithPytest,
 }
 
 /// The successful answer to a [`Request`].
@@ -389,6 +402,10 @@ pub enum Response {
     ProjectCreated {
         /// Why it has no Git repository, if it should have one.
         without_repository: Option<Failure>,
+        /// Why it has no Python environment, if it should have one. Nothing of it is left then.
+        without_environment: Option<Failure>,
+        /// Why there is no pytest in the environment that it has, if that should be there.
+        without_pytest: Option<Failure>,
     },
     /// The branches, in the order in which to show them: the one that is checked out, those that were used last, then those with the newest
     /// commits. All local ones come before the remote ones.
@@ -484,6 +501,10 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
+    /// Of a new project, all but its Python environment is done, and that is being made.
+    MakingEnvironment,
+    /// Of a new project, all but pytest is done, and that is being downloaded.
+    AddingPytest,
     /// The system reported more changes than anybody could take in, so any file or folder may be another one now. News is complete again
     /// from here on.
     ChangesMissed,

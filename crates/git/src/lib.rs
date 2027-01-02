@@ -17,7 +17,7 @@ mod history;
 pub mod patch;
 mod records;
 
-pub use commit::init;
+pub use commit::{End, init, run};
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
 

@@ -12,7 +12,7 @@ use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use futures::channel::mpsc::{self, Sender};
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
-use protocol::{Failure, Outbox, ProjectKind, Request, Response, ToBackend, ToUi};
+use protocol::{Event, Failure, NewEnvironment, Outbox, ProjectKind, Request, Response, ToBackend, ToUi};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ const NEW: &str = "button:New project…";
 const BOX: &str = "new project";
 const CREATE: &str = "button:Create";
 const TICKED: &str = "tick:Create a Git repository:true";
+const ENVIRONMENT: &str = "tick:Create a virtual environment:true";
+const PYTEST: &str = "tick:Add pytest (downloads it from PyPI):true";
+const NEEDS: &str = "tick:Add pytest (needs the virtual environment):false";
 const TRUSTED: &str = "trusted-folders.json";
 const TOOLS: &str = "environments.json";
 
@@ -76,7 +79,7 @@ impl Maker {
         let start = Instant::now();
         loop {
             let new = self.hear().split_off(self.seen.get()).pop();
-            if let Some((1, Request::CreateProject { path, kind, parent, repository })) = new {
+            if let Some((1, Request::CreateProject { path, kind, parent, repository, .. })) = new {
                 self.seen.set(self.asked.borrow().len());
                 return (path, kind, parent, repository);
             }
@@ -86,10 +89,24 @@ impl Maker {
         }
     }
 
-    fn answers(&self, result: Result<Response, Failure>, screen: &mut Screen) {
-        let send = self.connection.borrow().as_ref().unwrap().1.clone();
-        send.clone().try_send(ToUi::Response { id: 1, result }).unwrap();
+    /// Which environment the last project was to get.
+    fn environment(&self) -> NewEnvironment {
+        let asked = self.hear();
+        let environments = asked.iter().rev().filter_map(|(_, request)| match request {
+            Request::CreateProject { environment, .. } => Some(*environment),
+            _ => None,
+        });
+        environments.into_iter().next().unwrap()
+    }
+
+    fn says(&self, message: ToUi, screen: &mut Screen) {
+        let mut send = self.connection.borrow().as_ref().unwrap().1.clone();
+        send.try_send(message).unwrap();
         screen.cx.run_until_parked();
+    }
+
+    fn answers(&self, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.says(ToUi::Response { id: 1, result }, screen);
     }
 
     fn dies(&self, screen: &mut Screen) {
@@ -103,7 +120,7 @@ impl Maker {
 }
 
 fn made(without_repository: Option<Failure>) -> Result<Response, Failure> {
-    Ok(Response::ProjectCreated { without_repository })
+    Ok(Response::ProjectCreated { without_repository, without_environment: None, without_pytest: None })
 }
 
 /// Home, with one folder in the list. The new project will be beside that.
@@ -158,9 +175,11 @@ fn a_project_is_made_with_the_keyboard_alone_and_opens_with_its_main_file_in_fro
     // The keyboard is in the field for the name. Before that are the kinds, and behind it the button for the place and the tick.
     screen.press("shift-tab").press_button();
     screen.press("shift-tab shift-tab").press_button();
-    assert_eq!(screen.pressed(), ["Python", "Create a Git repository"]);
+    let all =
+        ["Python", "Create a Git repository", "Create a virtual environment", "Add pytest (downloads it from PyPI)"];
+    assert_eq!(screen.pressed(), all);
     screen.press("tab tab tab tab tab").press_button().press_button();
-    assert_eq!(screen.pressed(), ["Python", "Create a Git repository"]);
+    assert_eq!(screen.pressed(), all);
     screen.press("shift-tab shift-tab").type_text(" my shop ");
     let path = around.join("my shop");
     assert!(screen.sees(&format!("new project says:It will be in {}", path.display())));
@@ -176,8 +195,8 @@ fn a_project_is_made_with_the_keyboard_alone_and_opens_with_its_main_file_in_fro
     fs::write(path.join("main.py"), "").unwrap();
     fake.state().disk.insert(path.join("main.py").to_str().unwrap().into(), "print()\n".into());
     maker.answers(made(None), &mut screen);
-    assert!(maker.is_let_go() && !screen.sees(BOX));
     screen.wait_until_sees("folder:my shop", true);
+    assert!(maker.is_let_go() && !screen.sees(BOX));
     assert!(screen.sees(TRUST), "nobody trusts a new project without being asked");
     screen.click("button:Trust");
     let start = Instant::now();
@@ -483,7 +502,7 @@ fn a_second_create_and_escape_do_nothing_while_the_project_is_made() {
     assert!(screen.sees(&format!("around:{}", around.display())) && screen.pressed()[0] == "Python");
     let mut parts = ["TextInput", "CheckBox", "Button"].map(|role| hears(&mut screen, role)).concat();
     parts.retain(|aria| aria["description"] == "Unavailable while the project is being made");
-    assert_eq!(parts.len(), 8, "the field, the tick, four kinds, the place and Create: {parts:?}");
+    assert_eq!(parts.len(), 10, "the field, three ticks, four kinds, the place and Create: {parts:?}");
     // A button that only flickers could get a click that was meant for another one.
     assert!(!screen.sees("button:Stop") && !screen.sees("button:Cancel"));
     maker.answers(Err(Failure::Failed("no room".into())), &mut screen);
@@ -500,10 +519,12 @@ fn a_slow_project_can_be_stopped_and_then_left() {
     fill(&mut screen, "Python", "shop");
     create(&maker, &mut screen);
     maker.is_asked(&mut screen);
-    screen.wait(1000).click("button:Stop");
+    screen.wait(1000).click_twice_at_once("button:Stop");
     assert_eq!(maker.hear().last(), Some(&(2, Request::StopGit)));
     assert!(screen.sees("new project news:Stopping Git…") && !maker.is_let_go());
-    screen.click("button:Stop waiting");
+    screen.wait(999).click("button:Stop");
+    assert!(!maker.is_let_go() && maker.hear().len() == 2, "only a second decision gives up");
+    screen.wait(1).click("button:Stop waiting");
     let path = around.join("shop");
     says(&mut screen, &format!("Nobody knows how much of the project was made. Look at {} first.", path.display()));
     assert!(maker.is_let_go());
@@ -564,7 +585,8 @@ fn a_backend_that_dies_or_does_not_start_is_not_asked_again() {
 fn in_small_windows_the_buttons_stay_in_sight_and_the_rest_follows_the_keyboard() {
     let (_fake, maker, mut screen, around, _) = home();
     let name = "long name ".repeat(20);
-    fill(&mut screen, "Empty", &name);
+    screen.click(NEW).click("button:Python").click(ENVIRONMENT).type_text(&name);
+    let alone = ENVIRONMENT.replace("true", "false");
     let says_plan = format!("new project says:It will be in {}", around.join(name.trim()).display());
     for size in [LEAST_SIZE, size(px(420.0), px(600.0)), size(px(640.0), px(400.0))] {
         screen.cx.simulate_resize(size);
@@ -581,8 +603,18 @@ fn in_small_windows_the_buttons_stay_in_sight_and_the_rest_follows_the_keyboard(
         assert!(path.right() < of_box.right() && path.size.height > px(50.0), "all of the path at {size:?}: {path:?}");
         let below = screen.cx.debug_bounds(CREATE).unwrap().top();
         let above = of_box.top();
-        // From the field: the place, the tick, Cancel, Create, and the kinds again.
-        let stops = ["button:Choose…", TICKED, CREATE, CREATE, "button:Empty", "button:Python", "button:JavaScript"];
+        // From the field: the place, the ticks, Cancel, Create, and the kinds again.
+        let stops = [
+            "button:Choose…",
+            TICKED,
+            &alone,
+            NEEDS,
+            CREATE,
+            CREATE,
+            "button:Empty",
+            "button:Python",
+            "button:JavaScript",
+        ];
         for name in stops.into_iter().chain(["button:Rust", "Name:"]) {
             screen.press("tab");
             if name != "Name:" {
@@ -644,4 +676,98 @@ fn the_line_in_the_list_opens_the_box_beside_the_open_folder() {
     screen.press("escape");
     assert!(!screen.sees(BOX) && screen.sees("folder:old"));
     screen.check_keyboard();
+}
+
+#[test]
+fn a_python_project_gets_an_environment_which_is_chosen_before_it_opens() {
+    let (_fake, maker, mut screen, around, state) = home();
+    fill(&mut screen, "Python", "shop");
+    create(&maker, &mut screen);
+    let (path, ..) = maker.is_asked(&mut screen);
+    assert_eq!(maker.environment(), NewEnvironment::WithPytest);
+    for (event, news) in
+        [(Event::MakingEnvironment, "Creating the environment…"), (Event::AddingPytest, "Downloading pytest…")]
+    {
+        maker.says(ToUi::Event(event), &mut screen);
+        assert!(screen.sees(&format!("new project news:{news}")));
+        assert!(hears(&mut screen, "Status").iter().any(|aria| aria["label"] == news));
+    }
+    screen.wait(1000).click("button:Stop");
+    assert!(screen.sees("new project news:Stopping…"), "Git is done");
+    fs::create_dir(&path).unwrap();
+    let why = Some(Failure::Failed("It was stopped. Try again.".into()));
+    let answer =
+        Response::ProjectCreated { without_repository: None, without_environment: None, without_pytest: why.clone() };
+    maker.answers(Ok(answer), &mut screen);
+    screen.wait_until_sees("folder:shop", true);
+    let place = format!("notice:The new project is in {path}.");
+    assert!(screen.sees(&format!("{place} pytest is not installed. It was stopped. Try again.")));
+    let tools = fs::read_to_string(state.join(TOOLS)).unwrap();
+    let chosen = around.join("shop").join(".venv");
+    assert_eq!(tools, serde_json::json!({ &path: { "Python": chosen } }).to_string());
+
+    // Without an environment there is nothing to choose.
+    let (_fake, maker, mut screen, _, state) = home();
+    fill(&mut screen, "Python", "shop");
+    create(&maker, &mut screen);
+    let (path, ..) = maker.is_asked(&mut screen);
+    fs::create_dir(&path).unwrap();
+    let git = Some(Failure::Failed("Git was stopped".into()));
+    let answer = Response::ProjectCreated { without_repository: git, without_environment: why, without_pytest: None };
+    maker.answers(Ok(answer), &mut screen);
+    screen.wait_until_sees("folder:shop", true);
+    let environment = "It has no virtual environment. It was stopped. Try again.";
+    let git = "It has no Git repository: Git was stopped";
+    assert!(screen.sees(&format!("notice:The new project is in {path}. {environment} {git}")));
+    assert_eq!(fs::read_to_string(state.join(TOOLS)).unwrap(), "{}");
+}
+
+/// The file can be damaged by then, or its disk full.
+#[test]
+fn an_environment_that_cannot_be_kept_as_chosen_is_said() {
+    let (_fake, maker, mut screen, _, state) = home();
+    fill(&mut screen, "Python", "shop");
+    create(&maker, &mut screen);
+    let (path, ..) = maker.is_asked(&mut screen);
+    fs::create_dir(&path).unwrap();
+    fs::remove_file(state.join(TOOLS)).unwrap();
+    fs::create_dir(state.join(TOOLS)).unwrap();
+    maker.answers(made(None), &mut screen);
+    screen.wait_until_sees("folder:shop", true);
+    let why = fs::read(state.join(TOOLS)).unwrap_err();
+    let news = format!("Choose .venv in the bar on top yourself, because that could not be kept: {why}.");
+    assert!(screen.sees(&format!("notice:The new project is in {path}. {news}")));
+}
+
+#[test]
+fn pytest_needs_the_environment_and_only_python_has_either() {
+    let (_fake, maker, mut screen, _, _) = home();
+    let (no_environment, no_pytest) = (ENVIRONMENT.replace("true", "false"), PYTEST.replace("true", "false"));
+    let asks_for = |screen: &mut Screen, wanted| {
+        create(&maker, screen);
+        maker.is_asked(screen);
+        assert_eq!(maker.environment(), wanted);
+        maker.answers(Err(Failure::Failed("no room".into())), screen);
+        screen.wait_until_sees("button:Cancel", true);
+    };
+    screen.click(NEW);
+    assert!(!screen.sees(ENVIRONMENT) && !screen.sees(PYTEST));
+    screen.type_text("shop").click("button:Python");
+    assert!(screen.sees(ENVIRONMENT) && screen.sees(PYTEST));
+    screen.click(PYTEST);
+    assert!(screen.sees(&no_pytest));
+    asks_for(&mut screen, NewEnvironment::Empty);
+    screen.click(&no_pytest).click(ENVIRONMENT);
+    assert!(screen.sees(&no_environment) && screen.sees(NEEDS));
+    let heard = hears(&mut screen, "CheckBox").pop().unwrap();
+    assert_eq!(heard["label"], "Add pytest (needs the virtual environment)");
+    screen.click(NEEDS);
+    assert!(screen.sees(NEEDS), "it is not possible alone");
+    asks_for(&mut screen, NewEnvironment::No);
+    // What was ticked before counts again.
+    screen.click(&no_environment);
+    assert!(screen.sees(PYTEST));
+    screen.click("button:Rust");
+    assert!(!screen.sees(ENVIRONMENT) && !screen.sees(PYTEST));
+    asks_for(&mut screen, NewEnvironment::No);
 }

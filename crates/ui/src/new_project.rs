@@ -27,7 +27,7 @@ use gpui::{
     AsyncWindowContext, Context, Div, Entity, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Task, Toggled,
     WeakEntity, Window, div, prelude::*, px, rgb, rgba, transparent_black,
 };
-use protocol::{Failure, Outbox, ProjectKind, Request, Response, ToBackend, ToUi, project_name};
+use protocol::{Event, NewEnvironment, Outbox, ProjectKind, Request, Response, ToBackend, ToUi, project_name};
 use std::io::{self, ErrorKind};
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
@@ -51,13 +51,17 @@ pub(crate) struct NewProject {
     /// The path of the folder in which the new one will be.
     around: String,
     repository: bool,
+    /// Whether a Python project gets an environment.
+    environment: bool,
+    /// Whether that gets pytest. It is kept while there is to be no environment, and then means nothing.
+    pytest: bool,
     problem: Option<Problem>,
     making: Option<Making>,
     /// What had the keyboard.
     before: FocusHandle,
     focus: FocusHandle,
     /// Around each line of the box, to bring the one into view that gets the keyboard. A low window does not show all of them.
-    lines: [FocusHandle; 5],
+    lines: [FocusHandle; 7],
     with_keyboard: Option<usize>,
     scroll: ScrollHandle,
 }
@@ -80,7 +84,10 @@ impl From<String> for Problem {
 /// A project that is being made.
 struct Making {
     path: String,
+    /// When it began, or when Stop was pressed.
     since: Instant,
+    /// What is done now, if that takes longer than the files and Git.
+    step: Option<&'static str>,
     /// `None` until something can have been made.
     outbox: Option<Arc<Outbox>>,
     is_stopping: bool,
@@ -99,14 +106,14 @@ impl Drop for Making {
 pub(crate) struct Made {
     folder: String,
     main_file: Option<&'static str>,
-    without_repository: Option<Failure>,
+    /// A sentence about each thing that it should have and has not.
+    missing: Vec<String>,
 }
 
 impl Made {
     fn says(&self) -> String {
-        let why = |failure: &Failure| format!(" It has no Git repository: {}", explain(failure.clone()));
-        let missing = self.without_repository.as_ref().map(why).unwrap_or_default();
-        format!("The new project is in {}.{missing}", self.folder)
+        let place = format!("The new project is in {}.", self.folder);
+        [&[place], &self.missing[..]].concat().join(" ")
     }
 }
 
@@ -172,6 +179,8 @@ impl Workspace {
             name,
             around: around.unwrap_or_else(projects),
             repository: true,
+            environment: true,
+            pytest: true,
             problem: None,
             making: None,
             before,
@@ -247,10 +256,15 @@ impl Workspace {
             return window.focus(&new.name.read(cx).focus.clone(), cx); // The box says what is wrong with it.
         };
         let (around, name) = (new.around.clone(), new.name.read(cx).document.text().trim().to_owned());
+        let environment = match (new.kind, new.environment, new.pytest) {
+            (ProjectKind::Python, true, true) => NewEnvironment::WithPytest,
+            (ProjectKind::Python, true, false) => NewEnvironment::Empty,
+            _ => NewEnvironment::No,
+        };
         let (kind, repository) = (new.kind, new.repository);
         let place = cx.background_spawn(async move { find_place(&around, &name) });
         let work = cx.spawn_in(window, async move |workspace, cx| {
-            let result = make(&workspace, place, kind, repository, cx).await;
+            let result = make(&workspace, place, kind, repository, environment, cx).await;
             let _ = workspace.update_in(cx, |workspace, window, cx| match result {
                 Ok(made) => workspace.project_was_made(made, window, cx),
                 Err(problem) => workspace.project_failed(problem, cx),
@@ -262,11 +276,16 @@ impl Workspace {
             name.composing.clear(); // Or the next key after a failure takes the place of a word that an input method left.
         });
         new.problem = None;
-        new.making = Some(Making { path, since, outbox: None, is_stopping: false, _work: work });
+        new.making = Some(Making { path, since, step: None, outbox: None, is_stopping: false, _work: work });
+        Self::draw_when_stoppable(cx);
+    }
+
+    /// Draws the window now, and again when Stop can be pressed the next time.
+    fn draw_when_stoppable(cx: &mut Context<Self>) {
         cx.notify();
         cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(STOPPABLE).await;
-            let _ = workspace.update(cx, |_, cx| cx.notify()); // From now on it can be stopped.
+            let _ = workspace.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -296,15 +315,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The first time, it stops Git, and the answer says what there is. If even that does not come, such as from a disk that is gone,
-    /// the second time gives up.
+    /// The first time, it stops the program that runs, and the answer says what there is. If even that does not come, such as from a disk
+    /// that is gone, the second time gives up. A double click is no second time.
     fn stop_making(&mut self, cx: &mut Context<Self>) {
         let Some(making) = self.new_project.as_mut().and_then(|new| new.making.as_mut()) else { return };
+        if !making.can_stop(cx) {
+            return;
+        }
         let text = match &making.outbox {
             Some(outbox) if !making.is_stopping => {
                 outbox.push(ToBackend::Request { id: 2, body: Request::StopGit });
-                making.is_stopping = true;
-                return cx.notify();
+                (making.is_stopping, making.since) = (true, cx.background_executor().now());
+                return Self::draw_when_stoppable(cx);
             }
             Some(_) => format!("Nobody knows how much of the project was made. Look at {} first.", making.path),
             None => "Nothing was made.".into(),
@@ -327,7 +349,7 @@ impl Workspace {
 
     /// Opens the new project in a window without a folder, with its main file in front, so that F5 knows what to run.
     pub(crate) fn open_made(&mut self, made: Made, window: &mut Window, cx: &mut Context<Self>) {
-        if made.without_repository.is_some() {
+        if !made.missing.is_empty() {
             self.tell(made.says(), cx);
         }
         let file = made.main_file.map(|name| {
@@ -344,6 +366,7 @@ async fn make(
     place: Task<Result<(String, bool), Problem>>,
     kind: ProjectKind,
     repository: bool,
+    environment: NewEnvironment,
     cx: &mut AsyncWindowContext,
 ) -> Result<Made, Problem> {
     let (path, parent) = place.await?;
@@ -353,13 +376,28 @@ async fn make(
     forgotten.map_err(gone)?.await.unwrap_or_else(|_| Err(ErrorKind::BrokenPipe.into())).map_err(|error| {
         format!("Nothing was made, because the answers about an earlier folder {path} could not be taken back: {error}")
     })?;
-    let body = Request::CreateProject { path: path.clone(), kind, parent, repository };
+    let body = Request::CreateProject { path: path.clone(), kind, parent, repository, environment };
     let mut link = workspace.update(cx, |workspace, _| workspace.ask_to_create(body)).map_err(gone)??;
     let reason = loop {
         match link.receive.next().await {
-            Some(ToUi::Response { id: 1, result: Ok(Response::ProjectCreated { without_repository }) }) => {
-                return Ok(Made { folder: path, main_file: kind.main_file(), without_repository });
+            Some(ToUi::Response {
+                id: 1,
+                result: Ok(Response::ProjectCreated { without_repository, without_environment, without_pytest }),
+            }) => {
+                let has_environment = environment != NewEnvironment::No && without_environment.is_none();
+                let mut missing = Vec::new();
+                missing
+                    .extend(without_environment.map(|why| format!("It has no virtual environment. {}", explain(why))));
+                missing.extend(without_pytest.map(|why| format!("pytest is not installed. {}", explain(why))));
+                if has_environment {
+                    missing.extend(choose_environment(workspace, path.clone(), cx).await.err());
+                }
+                // The last one, because what Git says is no whole sentence.
+                missing.extend(without_repository.map(|why| format!("It has no Git repository: {}", explain(why))));
+                return Ok(Made { folder: path, main_file: kind.main_file(), missing });
             }
+            Some(ToUi::Event(Event::MakingEnvironment)) => says_step(workspace, "Creating the environment…", cx),
+            Some(ToUi::Event(Event::AddingPytest)) => says_step(workspace, "Downloading pytest…", cx),
             Some(ToUi::Response { id: 1, result: Err(failure) }) => break explain(failure),
             Some(_) => {} // Which programs run, and the answer to Stop.
             None => break "the backend ended meanwhile".into(),
@@ -372,6 +410,35 @@ async fn make(
     }
     let text = format!("The project in {path} is not complete: {reason}");
     Err(Problem { text, folder: Some(path), is_new: true })
+}
+
+fn says_step(workspace: &WeakEntity<Workspace>, step: &'static str, cx: &mut AsyncWindowContext) {
+    let _ = workspace.update(cx, |workspace, cx| {
+        if let Some(making) = workspace.new_project.as_mut().and_then(|new| new.making.as_mut()) {
+            making.step = Some(step);
+        }
+        cx.notify();
+    });
+}
+
+/// Keeps the new environment as the one that the user has chosen for the folder. If superedit was started in another one, that would
+/// count otherwise.
+async fn choose_environment(
+    workspace: &WeakEntity<Workspace>,
+    folder: String,
+    cx: &mut AsyncWindowContext,
+) -> Result<(), String> {
+    let place = Path::new(&folder).join(".venv").to_string_lossy().into_owned();
+    let keep = move |state_dir: &Path| environments::keep(state_dir, folder, "Python", Some(place));
+    let Ok(kept) = workspace.update(cx, |workspace, _| workspace.state_writer.run(keep)) else { return Ok(()) };
+    let kept = kept.await.unwrap_or_else(|_| Err(ErrorKind::BrokenPipe.into()));
+    kept.map_err(|error| format!("Choose .venv in the bar on top yourself, because that could not be kept: {error}."))
+}
+
+impl Making {
+    fn can_stop(&self, cx: &Context<Workspace>) -> bool {
+        cx.background_executor().now().duration_since(self.since) >= STOPPABLE
+    }
 }
 
 /// Drawing it.
@@ -415,6 +482,19 @@ impl Workspace {
         let says = says.aria_label(plan.clone()).flex_1().min_w_0().text_color(rgb(theme.faint_text));
         let flip =
             cx.listener(|workspace, _, _, cx| workspace.change_project(|new| new.repository = !new.repository, cx));
+        let flip_environment =
+            cx.listener(|workspace, _, _, cx| workspace.change_project(|new| new.environment = !new.environment, cx));
+        // Without an environment a press does nothing.
+        let flip_pytest =
+            cx.listener(|workspace, _, _, cx| workspace.change_project(|new| new.pytest ^= new.environment, cx));
+        let environment = form(tick("Create a virtual environment", new.environment, cx)).on_click(flip_environment);
+        let (why, colour) = match new.environment {
+            true => ("Add pytest (downloads it from PyPI)", theme.text),
+            false => ("Add pytest (needs the virtual environment)", theme.faint_text),
+        };
+        let pytest = tick(why, new.environment && new.pytest, cx).text_color(rgb(colour));
+        let for_python = [div().child(environment), div().pl(px(24.0)).child(form(pytest).on_click(flip_pytest))];
+        let for_python = for_python.into_iter().filter(|_| new.kind == ProjectKind::Python);
         let lines = [
             div().child(called("Kind")).child(kinds),
             div().child(called("Name")).child(name),
@@ -422,17 +502,16 @@ impl Workspace {
             div().child(says.child(plan.clone())),
             div().child(form(tick("Create a Git repository", new.repository, cx)).on_click(flip)),
         ];
-        let lines = lines.into_iter().zip(&new.lines).map(|(line, focus)| {
+        let lines = lines.into_iter().chain(for_python).zip(&new.lines).map(|(line, focus)| {
             // A click beside a button leaves the keyboard where it is.
             let line = line.track_focus(focus).on_any_mouse_down(|_, window, _| window.prevent_default());
             line.flex_none().flex().items_center().gap_2().when(is_frozen, |line| line.opacity(0.5))
         });
-        let can_stop = |making: &&Making| cx.background_executor().now().duration_since(making.since) >= STOPPABLE;
         let news = match (&new.making, &new.problem) {
             (Some(making), _) if making.is_stopping => {
-                Some(if new.repository { "Stopping Git…" } else { "Stopping…" }.into())
+                Some(if new.repository && making.step.is_none() { "Stopping Git…" } else { "Stopping…" }.into())
             }
-            (Some(making), _) => Some(format!("Making {}…", making.path)),
+            (Some(making), _) => Some(making.step.map_or_else(|| format!("Making {}…", making.path), Into::into)),
             (None, problem) => problem.as_ref().map(|problem| problem.text.clone()),
         };
         let news = news.map(|text| {
@@ -449,7 +528,7 @@ impl Workspace {
             let open = button("open made", "Open it", cx).aria_label(format!("Open {folder}"));
             open.on_click(cx.listener(move |workspace, _, window, cx| {
                 if is_new {
-                    let made = Made { folder: folder.clone(), main_file: None, without_repository: None };
+                    let made = Made { folder: folder.clone(), main_file: None, missing: Vec::new() };
                     return workspace.project_was_made(made, window, cx);
                 }
                 workspace.close_new_project(window, cx);
@@ -460,8 +539,9 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| workspace.leave_new_project(window, cx)));
         let leave = match &new.making {
             None => Some(cancel),
-            Some(making) => Some(making).filter(can_stop).map(|making| {
-                let label = if making.is_stopping { "Stop waiting" } else { "Stop" };
+            // After the first press it stays and does nothing for a moment, so that the keyboard stays on it.
+            Some(making) => (making.is_stopping || making.can_stop(cx)).then(|| {
+                let label = if making.is_stopping && making.can_stop(cx) { "Stop waiting" } else { "Stop" };
                 button("stop", label, cx).on_click(cx.listener(|workspace, _, _, cx| workspace.stop_making(cx)))
             }),
         };

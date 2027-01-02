@@ -55,7 +55,7 @@ pub(crate) struct Found {
     offers: Vec<Offer>,
 }
 
-fn keep(state_dir: &Path, folder: String, language: &str, choice: Option<String>) -> io::Result<()> {
+pub(crate) fn keep(state_dir: &Path, folder: String, language: &str, choice: Option<String>) -> io::Result<()> {
     state_file::change(state_dir, FILE, |kept: &mut Kept| {
         let of_folder = kept.entry(folder).or_default();
         match choice {

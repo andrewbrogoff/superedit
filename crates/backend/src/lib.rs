@@ -13,8 +13,8 @@
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
-//! - one serves each language server (`language.rs`), one Git (`git.rs`) and new projects (`new_project.rs`),
-//!   and one the debugger and the tests (`debug.rs`);
+//! - one serves each language server (`language.rs`), one Git (`git.rs`) and new projects (`new_project.rs`
+//!   and `new_environment.rs`), and one the debugger and the tests (`debug.rs`);
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
 //! - one records the local history of the open folder (`history.rs`);
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
@@ -29,6 +29,7 @@ mod git;
 mod history;
 mod language;
 mod names;
+mod new_environment;
 mod new_project;
 mod save;
 mod search;
@@ -274,10 +275,11 @@ impl Dispatcher {
                 });
             }
             // It runs nothing of a folder, so it needs no trust.
-            Request::CreateProject { path, kind, parent, repository } => {
+            Request::CreateProject { path, kind, parent, repository, environment } => {
                 (self.stop_git, self.next_change) = (Arc::default(), Arc::default());
                 let (stop, tell) = self.about_git();
-                self.git.run(id, move || new_project::create(&path, kind, parent, repository, &stop, &tell));
+                self.git
+                    .run(id, move || new_project::create(&path, kind, parent, repository, environment, &stop, &tell));
             }
             // The worker for Git is busy with what is to be stopped. The trust may be gone since that began.
             Request::StopGit => {

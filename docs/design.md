@@ -199,7 +199,7 @@ pub enum Request {
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
-    CreateProject { path: String, kind: ProjectKind, parent: bool, repository: bool }, // parent: make the folder around it too
+    CreateProject { path: String, kind: ProjectKind, parent: bool, repository: bool, environment: NewEnvironment }, // parent: make the folder around it too. environment: No, Empty or WithPytest
     StopGit,                                                     // goes past the worker for Git, which is busy with a commit, a switch or a new project
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
@@ -250,6 +250,7 @@ pub enum Response {
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
+    MakingEnvironment, AddingPytest,                             // what CreateProject does now
     ChangesMissed,                                               // look at every open file and folder again
     Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
     Found { id: u64, files: Vec<FileMatches> },                  // a part of the answer to Search, in the order of the paths

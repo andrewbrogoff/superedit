@@ -115,8 +115,12 @@ They talk through two pipes, one for each direction. The interface does everythi
    That backend cannot take turns with a switch of the branch, so nothing is made while this window runs one: the working copy can be larger than the open folder.
 4. `create` in the backend's [`new_project`](../crates/backend/src/new_project.rs) makes the folder, which fails if anything is there, and the starter files. Then `init` in [`commit`](../crates/git/src/commit.rs) runs
    `git init` in a `Group`, because a template of the user can bring hooks. `StopGit` ends it as it ends a commit. Without Git, the project is whole all the same, and the answer says why it has no repository.
-   No folder is open in this backend, so nobody is asked for trust, and nothing that was made runs.
-5. `project_was_made` goes the way of another folder, with `Next::Project`. `open_made` gives the main file to `open_at`, which opens it once the question about trust has an answer, as for a file from the command line.
+   No folder is open in this backend, so nobody is asked for trust, and no file of the project runs.
+5. For Python, `make` in [`new_environment`](../crates/backend/src/new_environment.rs) then makes `.venv` with the first Python on `PATH`, and adds pip and pytest with the Python in it. Each step goes through the `run` of `git init`, so `StopGit`
+   ends it and each one after it. They start with `-I` and at the root of the disk, so nothing in or around the project has a say. Until all is done, the file `UNFINISHED` lies in `.venv`, and `python_at` in
+   [`environment`](../crates/backend/src/environment.rs) calls such an environment broken. What fails is removed: the whole environment, or only what pip had put there. `what_helps` turns the usual reasons into advice.
+   The window hears `MakingEnvironment` and `AddingPytest`, and `choose_environment` keeps the new one in `environments.json` before the project opens, because a `VIRTUAL_ENV` from the start of superedit would win otherwise.
+6. `project_was_made` goes the way of another folder, with `Next::Project`. `open_made` gives the main file to `open_at`, which opens it once the question about trust has an answer, as for a file from the command line.
    `opens_new` has that question asked, whatever the disk says: another window can have answered its own about the earlier folder meanwhile.
 
 ## Opening a file

@@ -196,9 +196,13 @@ What the next start finds again:
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - "Close project" asks the same and ends the folder in the same way, and then the window shows Home. The next start without a folder shows Home too, until a folder is opened in any window.
 - "New project…" opens a box that asks for the kind (Empty, Python, JavaScript or Rust), the name, the folder around it, and whether to create a Git repository. The line below says the whole path, or what is wrong with the name.
+  For Python there are two more ticks, both on: "Create a virtual environment", and below it "Add pytest (downloads it from PyPI)". Without the first, the second is off and says what it needs.
   The place is beside the folder that was opened last, or `Projects` in the home folder, which is made if it is missing. Enter in the name or "Create" makes the project, Escape closes the box, and Tab stays inside. After a second there is "Stop", and until it is done the form cannot be changed. While this window switches a branch, none is made.
   The project opens with its main file in front, after the questions of another folder in the same window. Whoever cancels those stays, and a line says where the project is. It asks about trust like any other folder, also if there was a
-  trusted one of that name before. Python and JavaScript get a program for the key that debugs, and all three a test. Nothing is installed for them.
+  trusted one of that name before. Python and JavaScript get a program for the key that debugs, and all three a test. Only pytest is ever downloaded.
+  While they are made, the box says "Creating the environment…" and "Downloading pytest…". The new `.venv` is then the chosen one for this folder. Stop keeps the project and opens it. If the environment fails or is stopped, nothing of it is
+  left. If only pytest fails, the environment stays without it. Either way a line says what is missing, why, and how to add it in the terminal.
+  "Stop waiting" comes a second after Stop, so that a double click does not give up.
   Nothing that exists is replaced: if there is a folder already, the box offers to open it. Without Git, the project opens all the same and a line says why it has no repository. If a file cannot be written, the box names it and offers to open what is there.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
