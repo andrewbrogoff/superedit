@@ -223,7 +223,11 @@ impl Workspace {
 
     pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.picking.take() {
-            window.focus(&open.before, cx); // If that is gone by now, the document gets the keyboard at the next drawing.
+            if open.before.is_rendered(window) {
+                window.focus(&open.before, cx);
+            } else {
+                self.focus_document(window, cx); // Such as after a save that has closed its tab.
+            }
         }
         cx.notify();
     }

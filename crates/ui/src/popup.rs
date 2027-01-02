@@ -197,6 +197,13 @@ impl Workspace {
         spot.acts == self.acts && self.is_at(spot, window, cx)
     }
 
+    /// Lets the small window stay after the key or the press that is being handled.
+    pub(crate) fn keep_popup(&mut self) {
+        if let Some(popup) = &mut self.popup {
+            popup.spot.acts = self.acts;
+        }
+    }
+
     /// Closes the small window if the user has gone on. This is called before each drawing.
     pub(crate) fn close_old_popup(&mut self, window: &Window, cx: &App) {
         let Some(popup) = &self.popup else { return };
@@ -208,6 +215,7 @@ impl Workspace {
             // The keyboard can be anywhere, and any key closes it.
             Content::Known(known) if known.by_mouse => {
                 let is_used = known.selected(cx).is_some() || (self.mouse_is_here)(window);
+                // The keys for the list are no sign that the user has gone on, because a command can be about what is marked here.
                 let lists_commands = keyboard != window.focused(cx);
                 (self.spot(cx) == Some(popup.spot) || lists_commands && is_same_place) && is_used
             }

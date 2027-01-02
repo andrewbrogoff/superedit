@@ -9,7 +9,7 @@ use crate::icon::{ARROW_DOWN, BRANCH, COMMANDS, icon};
 use crate::keys::{AllCommands, ChooseBranch, RecentFolders};
 use crate::theme::theme;
 use crate::workspace::Workspace;
-use gpui::{Context, Div, FontWeight, Pixels, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, MouseButton, Pixels, div, prelude::*, px, rgb};
 
 const HEIGHT: Pixels = px(32.0);
 
@@ -22,7 +22,11 @@ impl Workspace {
             .size(px(24.0))
             .mx(px(-6.0)) // The sign stands above those of the panels.
             .rounded_md()
-            .on_click(cx.listener(|workspace, _, window, cx| workspace.all_commands(&AllCommands, window, cx)));
+            .on_mouse_down(MouseButton::Left, cx.listener(|workspace, _, _, _| workspace.keep_popup()))
+            .on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.close_picker(window, cx); // Another box can be open.
+                workspace.all_commands(&AllCommands, window, cx);
+            }));
         let folder = name_of(Some(&self.tree.root)).to_owned();
         let name = div().debug_selector(|| format!("folder:{folder}")).min_w_0().truncate();
         let name = name.font_weight(FontWeight::SEMIBOLD).child(with_keycaps(folder));

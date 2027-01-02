@@ -103,7 +103,7 @@ impl Workspace {
     }
 
     /// Whether the message is to be seen. It is not taken from under the hand if Git fails while the user writes.
-    fn can_commit(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn can_commit(&self, window: &Window, cx: &App) -> bool {
         let message = self.commit.message.read(cx);
         let is_in_use = message.focus.is_focused(window) || message.document.len() > 0;
         self.trusted == Some(true) && (is_in_use || !matches!(self.git.status, Some(Err(_))))

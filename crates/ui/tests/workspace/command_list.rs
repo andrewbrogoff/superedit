@@ -9,7 +9,7 @@ use gpui::{
     OperatingSystem::{self, Linux, Mac},
     OsAction, OwnedMenuItem, TestAppContext,
 };
-use protocol::{ChangeKind, FileStatus, Side};
+use protocol::{ChangeKind, Event, FileStatus, Side};
 use std::collections::BTreeSet;
 use ui::NoTerminals;
 
@@ -186,6 +186,7 @@ fn typing_finds_the_words_of_a_name_and_what_can_be_done_comes_first() {
         ("debug", "Debug:Shift+F9"),
         ("SEARCH ", "Search:Alt+3"),
         ("commit", "Commit:Ctrl+Enter"),
+        ("find", "Find…:Ctrl+F"),
     ] {
         screen.press_exactly("escape ctrl-shift-p");
         screen.type_text(typed);
@@ -201,6 +202,7 @@ fn the_mouse_finds_it_too() {
     screen.press_exactly("alt-1");
     screen.click("button:All commands").type_text("next tab").click("chosen:Next tab:Alt+Right");
     assert!(screen.sees("front:b") && !screen.sees("picker"));
+    screen.press_exactly("ctrl-e"); // Another box makes room.
     screen.click("button:All commands").type_text("resume").click("chosen:Resume:F9");
     assert!(screen.sees("news:No program is paused."));
 }
@@ -300,6 +302,23 @@ fn what_is_missing_is_named() {
     for name in ["Copy path", "Rename…", "Move to trash", "Leave out of the history…", "Copy", "Push"] {
         assert_ne!(why_not(&mut screen, name), "", "{name}");
     }
+    screen.press_exactly("alt-0");
+    for name in ["Commit", "Stage or unstage"] {
+        assert_ne!(why_not(&mut screen, name), "", "{name}");
+    }
+}
+
+/// A save that was slow ends, and the tab with the keyboard closes behind the list.
+#[test]
+fn a_command_still_works_if_the_tab_behind_the_list_has_closed() {
+    let (fake, mut screen) = open(Linux);
+    screen.press_exactly("ctrl-s ctrl-f4 ctrl-shift-p");
+    screen.type_text("new file");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:b"));
+    screen.press_exactly("enter");
+    screen.type_text("first");
+    assert_eq!(screen.texts(), ["b", "first"]);
 }
 
 /// Its program gets most keys. So a command that has one of them elsewhere is without a key here.
@@ -328,4 +347,9 @@ fn a_terminal_has_its_own_tabs_and_keys() {
     run(&mut story.screen, "Next tab");
     story.screen.type_text("second");
     assert_eq!((story.typed(id), story.typed(second)), ("lsfirst".into(), "second".into()));
+    // The shell ends while the list is open.
+    choose(&mut story.screen, "Close the tab");
+    story.say(Event::TerminalEnded { id: second, code: Some(1), reason: String::new() });
+    story.screen.press("enter escape");
+    assert_eq!(story.screen.texts(), [crate::terminals::TEXT]);
 }

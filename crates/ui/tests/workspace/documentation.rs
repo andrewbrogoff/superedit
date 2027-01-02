@@ -603,7 +603,15 @@ fn a_part_can_be_copied_wherever_the_keyboard_is() {
         let copied = page.screen.cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("copy"), "{keys}");
         assert_eq!(copied_from_the_list(&mut page.screen).as_deref(), Some("copy"), "{keys}");
+        page.screen.cx.write_to_clipboard(ClipboardItem::new_string("".into()));
+        page.screen.click("button:All commands").type_text("copy").press("enter");
+        let copied = page.screen.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("copy"), "{keys}, with the button");
         assert!(page.documentation().is_some(), "{keys}");
+        // In the field of the list, the key copies what is marked there.
+        page.screen.press("ctrl-shift-p").type_text("find").press("ctrl-a ctrl-c escape");
+        let copied = page.screen.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("find"), "{keys}");
     }
 }
 

@@ -29,7 +29,7 @@ pub(crate) struct Changes {
     /// The lines from top to bottom. They follow from what Git said.
     rows: Vec<Row>,
     /// The line that the keyboard works on, as an index into `rows`.
-    chosen: Option<usize>,
+    pub(crate) chosen: Option<usize>,
     scroll: UniformListScrollHandle,
     version: Version,
     /// The one that was drawn when a key or a mouse button went down last.

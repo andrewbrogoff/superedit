@@ -22,7 +22,7 @@ enum Needs {
     Nothing,
     Folder,
     Trust,
-    /// One that the key closes from here. In a terminal, it goes to the program.
+    /// Not from a terminal: there the key goes to the program, and nobody thinks of the tab behind it.
     OpenTab,
     /// In a terminal, another one of those.
     OtherTab,
@@ -49,6 +49,10 @@ enum Needs {
     Pause,
     /// A folder, and a system for which there are terminals.
     Terminals,
+    /// The keyboard in the panel Changes, and a field for the message there.
+    Message,
+    /// A file or a group that is chosen in the panel Changes, which has the keyboard.
+    ChangedFile,
     /// The keyboard where the key works. The text says where that is.
     Keyboard(&'static str),
 }
@@ -58,7 +62,6 @@ use Needs::*;
 const IN_A_TEXT: &str = "This works while the keyboard is in the text of a tab.";
 const ASKS_A_SERVER: &str = "This needs a file that can be edited, in a folder that you trust.";
 const A_TEXT: Needs = Keyboard("a text");
-const CHANGED_FILES: Needs = Keyboard("the panel Changes");
 // Meanwhile, F7 steps into a function.
 const SHOWN_CHANGES: Needs = Keyboard("the changes of a file, and no program is paused");
 const A_SEARCH: Needs = Keyboard("the bar that finds, or in the panel Search");
@@ -161,8 +164,8 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Write a commit message", &WriteMessage, Folder),
             ("Pull", &Pull, Trust),
             ("Push", &Push, Trust),
-            ("Commit", &MakeCommit, CHANGED_FILES),
-            ("Stage or unstage", &StageSelected, CHANGED_FILES),
+            ("Commit", &MakeCommit, Message),
+            ("Stage or unstage", &StageSelected, ChangedFile),
             ("Next change", &NextChange, SHOWN_CHANGES),
             ("Previous change", &PreviousChange, SHOWN_CHANGES),
             ("Stage, take or put back the change", &TakeChange, SHOWN_CHANGES),
@@ -246,7 +249,11 @@ impl Workspace {
             .collect();
         rows.sort_by_key(|row| {
             let name = row.label.to_lowercase();
-            (name != typed.trim(), row.is_faint, !typed.split_whitespace().all(|word| begins(&name, word)))
+            (
+                name.trim_end_matches('…') != typed.trim(),
+                row.is_faint,
+                !typed.split_whitespace().all(|word| begins(&name, word)),
+            )
         });
         let news = rows.is_empty().then(|| "No command has this in its name.".into());
         let names = rows.iter().map(|row| row.key.clone()).collect();
@@ -299,7 +306,10 @@ impl Workspace {
             Folder | Terminals => (self.store.is_some(), "No folder is open."),
             Trust => (self.trusted == Some(true), "This needs a folder that you trust."),
             OpenTab if self.tab_count() == 0 => (false, "No tab is open."),
-            OpenTab => (has_key(*action), "This does not work while the keyboard is in a terminal."),
+            OpenTab => (
+                self.terminals.tabs_around(before, window).is_none(),
+                "This does not work while the keyboard is in a terminal.",
+            ),
             OtherTab => {
                 let count = self.terminals.tabs_around(before, window).unwrap_or(self.tab_count());
                 (count > 1, "There is no other tab.")
@@ -320,6 +330,12 @@ impl Workspace {
             WayBack => (!self.way_back.is_empty(), "There is no place to go back to."),
             Program => (self.debugger.is_active(), "Nothing is running."),
             Pause => (self.debugger.is_paused(), "No program is paused."),
+            Message if has_key(*action) => (self.can_commit(window, cx), "Nothing can be committed here."),
+            Message => (false, "This works while the keyboard is in the panel Changes."),
+            ChangedFile => {
+                let is_chosen = self.changes.focus == *before && self.changes.chosen.is_some();
+                (is_chosen, "This works on what is chosen in the panel Changes.")
+            }
             Keyboard(place) => {
                 return (!has_key(*action)).then(|| format!("This works while the keyboard is in {place}."));
             }
