@@ -524,13 +524,18 @@ fn ssh_never_asks_and_stays_the_one_of_the_user() {
         let quiet = [
             ("../my tools/ssh", "never en -o BatchMode=yes -o BatchMode=no"),
             ("../my tools/SSH.exe", "never en -o BatchMode=yes -o BatchMode=no"),
+            ("../it's mine/ssh", "never en -o BatchMode=yes -o BatchMode=no"),
             ("../plink", "never en -batch -o BatchMode=no"),
             ("../wrapper", "never en -o BatchMode=no"), // Nobody knows its options.
         ];
         for (name, options) in quiet {
             sandbox.script(name, SSH);
             let path = sandbox.path(name).replace('\\', "/");
-            let first = if name.contains(' ') { format!("\"{path}\"") } else { format!("KEY=1 OTHER='a b' {path}") };
+            let first = match name {
+                _ if name.contains('\'') => format!("'{}'", path.replace('\'', r"'\''")),
+                _ if name.contains(' ') => format!("\"{path}\""),
+                _ => format!("KEY=1 OTHER=a\\ b {path}"),
+            };
             sandbox.git(&["config", "core.sshCommand", &format!("{first} -o BatchMode=no")]);
             assert_eq!(fetch(&sandbox), well(Outcome::Done), "{name}");
             let calls = fs::read_to_string(&called).unwrap();

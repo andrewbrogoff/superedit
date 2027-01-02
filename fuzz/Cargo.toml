@@ -213,3 +213,9 @@ doc = false
 
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]
+
+[[bin]]
+name = "ssh_command"
+path = "fuzz_targets/ssh_command.rs"
+test = false
+doc = false
