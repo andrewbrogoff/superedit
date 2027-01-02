@@ -262,18 +262,23 @@ fn a_new_project_from_an_open_folder_asks_what_closing_that_asks() {
 
 /// Git looks only at its start whether it would replace a file. The place beside the open folder can be in the same working copy.
 #[test]
-fn nothing_is_made_while_git_switches_the_branch() {
-    let [old] = copies(["old"]);
-    let (fake, maker) = (Fake::with_files(&[]), Maker::default());
-    fake.state().repo = Some(repo());
-    let mut screen = Screen::open(maker.connect(&fake), &empty_folder("new-project"), old.to_str().unwrap());
-    screen.click("button:Trust").press("ctrl-~");
-    fake.settle(&mut screen);
-    fake.state().git_waits = true;
-    screen.press("down down enter alt-shift-o down enter").type_text("shop");
-    create(&maker, &mut screen);
-    says(&mut screen, "Nothing was made, because Git is still switching the branch.");
-    assert!(maker.is_next.get());
+fn nothing_is_made_while_git_changes_the_files() {
+    for (begin, begin_more, doing) in [("ctrl-~", "down down enter", "switching the branch"), ("ctrl-t", "", "pulling")]
+    {
+        let [old] = copies(["old"]);
+        let (fake, maker) = (Fake::with_files(&[]), Maker::default());
+        fake.state().repo = Some(repo());
+        let mut screen = Screen::open(maker.connect(&fake), &empty_folder("new-project"), old.to_str().unwrap());
+        screen.click("button:Trust");
+        fake.settle(&mut screen);
+        screen.press(begin);
+        fake.settle(&mut screen);
+        fake.state().git_waits = true;
+        screen.press(begin_more).press("alt-shift-o down enter").type_text("shop");
+        create(&maker, &mut screen);
+        says(&mut screen, &format!("Nothing was made, because Git is still {doing}."));
+        assert!(maker.is_next.get());
+    }
 }
 
 /// Another program can ask for a file at any time.
