@@ -70,6 +70,32 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
     Ok(Response::Done)
 }
 
+/// Tells a folder from another one that takes its place.
+pub fn identity(folder: &Path) -> io::Result<String> {
+    place_of(folder)?.identity()
+}
+
+fn place_of(folder: &Path) -> io::Result<Place> {
+    Place::new(folder.parent().unwrap_or(folder), folder, false)
+}
+
+/// Gives a folder another name. It replaces nothing or, on a disk that cannot promise that, such as one over SSH, an empty folder at most.
+pub fn rename_folder(from: &Path, to: &Path) -> Result<(), Failure> {
+    let place = |path: &Path| place_of(path).map_err(|error| failed(&path.to_string_lossy(), error));
+    let (old, new) = (place(from)?, place(to)?);
+    #[cfg(unix)]
+    let renamed = old.rename_exclusive(&new).or_else(|error| match error {
+        rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP => {
+            fs::renameat(&old.parent, &old.name, &new.parent, &new.name)
+        }
+        _ => Err(error),
+    });
+    #[cfg(unix)]
+    return renamed.map_err(|error| failed(&to.to_string_lossy(), error.into()));
+    #[cfg(windows)]
+    old.move_entry(&new, &old.identity().map_err(|error| failed(&from.to_string_lossy(), error))?, &[])
+}
+
 /// Who may read and run a file from [`create_whole`].
 #[derive(Clone, Copy, PartialEq)]
 pub enum Rights {

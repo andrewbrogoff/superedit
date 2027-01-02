@@ -9,10 +9,11 @@
 
 use crate::backend::Asked;
 use crate::document::{explain, name_of};
-use crate::git::UNTRUSTED;
+use crate::git::{Job, UNTRUSTED};
 use crate::go_to::Purpose;
 use crate::keys::ChooseBranch;
 use crate::picker::Row;
+use crate::remote::paragraphs;
 use crate::workspace::Workspace;
 use futures::channel::oneshot;
 use gpui::{Context, Window};
@@ -141,7 +142,7 @@ impl Workspace {
 impl Workspace {
     /// The user can stop only the last work of Git, so there is one at a time.
     fn why_not_now(&self) -> Option<String> {
-        self.git.work.as_ref().map(|work| format!("Git is still busy with a {}.", work.name()))
+        self.git.work.as_ref().map(|work| format!("Git is still busy with a {}.", work.job.name()))
     }
 
     fn ask_before_switch(&mut self, branch: Branch, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,7 +178,7 @@ impl Workspace {
         let (SwitchTo::Local(name) | SwitchTo::Remote(name) | SwitchTo::New(name)) = to.clone();
         let (send, receive) = oneshot::channel();
         self.ask(Request::Git(GitRequest::Switch(to)), Asked::GitWork(send), cx);
-        self.work_begins(Some(name), cx);
+        self.work_begins(Job::Switch(name), cx);
         cx.spawn_in(window, async move |workspace, cx| {
             let answer = receive.await.ok();
             let _ = workspace.update_in(cx, |workspace, window, cx| workspace.switch_is_over(answer, window, cx));
@@ -214,13 +215,9 @@ impl Workspace {
         } else if asks_for_name && !work.is_stopping {
             self.show_branches(Some(said.trim_start_matches("fatal: ").into()), window, cx);
         } else {
-            let title = match (work.is_stopping, has_begun) {
-                (true, false) => "The switch was stopped",
-                (true, true) => "The switch was stopped. Some files may be those of the other branch already",
-                (false, false) => NOT_SWITCHED,
-                (false, true) => "The branch was not switched. Some files may be those of the other branch already",
-            };
-            self.show_output(title, if said.is_empty() { "Nothing was printed." } else { &said }, cx);
+            let title = if work.is_stopping { "The switch was stopped" } else { NOT_SWITCHED };
+            let left = if has_begun { "Some files may be those of the other branch already." } else { "" };
+            self.show_output(title, &paragraphs([left, &said, ""]), cx);
         }
         self.look_at_everything(cx); // Where changes are not told, such as on a disk in the network, this is how they are seen.
     }

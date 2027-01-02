@@ -198,6 +198,10 @@ impl Document {
         self.read_only.as_deref()
     }
 
+    pub(crate) fn set_read_only(&mut self, reason: Option<String>) {
+        self.read_only = reason;
+    }
+
     /// Says in plain words what a conflict is about.
     pub(crate) fn describe(&self, conflict: &Conflict) -> String {
         let name = name_of(self.path());

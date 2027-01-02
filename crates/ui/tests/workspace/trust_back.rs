@@ -2,10 +2,12 @@
 
 use crate::fake::{FOLDER, Fake, Repo, Running, hunk, path};
 use crate::folders::{FOLDERS, TRUST, choose, copies, name, open, root, row, wait_at_once};
+use crate::remote::{self, answer, not_done, says};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use protocol::{
-    ChangeKind, Diagnostic, Event, FileStatus, Location, Request, Response, Severity, Side, ToBackend, ToolState,
+    ChangeKind, Diagnostic, Event, FileStatus, GitRequest, Location, Outcome, PushTo, Request, Response, Severity,
+    Side, ToBackend, ToolState,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -286,6 +288,44 @@ fn nothing_of_git_stays_on_the_screen() {
 }
 
 /// The "no" of another window comes at any moment.
+/// What has gone to a server cannot be taken back, so the last answer of the old backend still counts.
+#[test]
+fn a_push_and_a_pull_say_how_they_end() {
+    let main = || "main".to_owned();
+    let to = || PushTo { remote: "origin".into(), branch: main() };
+    let push = || GitRequest::Push { branch: main(), agreed: None };
+    let fetch = || GitRequest::Fetch { branch: Some(main()) };
+    let ask_first = Outcome::AskFirst { to: to(), will_follow: true };
+    let no_longer = "You do not trust this folder any more.";
+    for (key, asked, end, title, text) in [
+        (
+            "ctrl-shift-k",
+            push(),
+            not_done(true, true, ""),
+            "The push was stopped",
+            "The remote may have the commits already. A fetch shows that.",
+        ),
+        ("ctrl-t", fetch(), answer(Outcome::Done, ""), "The pull was stopped", ""),
+        ("ctrl-shift-k", push(), answer(ask_first, ""), "", ""),
+    ] {
+        let (fake, mut screen) = remote::open();
+        screen.press(key);
+        fake.take_messages();
+        let mut old = take_back_from(&fake, &mut screen);
+        swap(&fake, &mut old);
+        fake.end_remote(asked, end, &mut screen);
+        swap(&fake, &mut old);
+        fake.settle(&mut screen);
+        if title.is_empty() {
+            assert!(!screen.sees("question:Push main to origin?"));
+        } else {
+            says(&mut screen, title, [no_longer, text].join("\n\n").trim_end());
+        }
+        let forward = Request::Git(GitRequest::FastForward { branch: main() });
+        assert!(!remote::was_asked(&fake, forward));
+    }
+}
+
 #[test]
 fn what_is_typed_on_does_not_land_in_a_file() {
     for place in ["commit message", "differences", "branch:main", "new name"] {

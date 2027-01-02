@@ -1,4 +1,4 @@
-//! The signs beside the tests of a Rust, Python or JavaScript file: a click runs one, and after a run the sign shows by its shape what
+//! The signs beside the tests of a Rust, Python, JavaScript or TypeScript file: a click runs one, and after a run the sign shows by its shape what
 //! became of it.
 //!
 //! The syntax tree already used to colour the text gives Python names, Rust attributes and calls of the functions in `node:test`. Only
@@ -15,19 +15,20 @@ use crate::editor::Editor;
 use crate::go_to::Purpose;
 use crate::highlight::{Highlighter, Language, start_of};
 use crate::icon::RUN;
-use crate::keys::RunTest;
+use crate::keys::{DebugTest, RunTest};
 use crate::picker::Row;
 use crate::test_panel::{FADED, render_sign, sign_of};
 use crate::test_results::{Lines, NODE, is_failure, worst};
-use crate::test_run::{NAMELESS, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, TestSelection};
+use crate::test_run::{
+    HAS_TAGS, NAMELESS, NO_TEST, NOT_OF_NODE, NOT_READ, ONLY_PYTHON, REPLACED, TestRun, TestSelection,
+};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, Div, Entity, Pixels, Stateful, Window, canvas, div, point, prelude::*,
 };
-use protocol::{LONGEST_NODE_NAME, LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope};
+use protocol::{Dialect, LONGEST_NODE_NAME, LONGEST_PYTEST_NAME, TestOutcome, TestRunner, TestScope, is_node_test};
 use std::ops::Range;
-use std::path::Path;
 use text::Buffer;
 use tree_sitter::Node;
 
@@ -89,15 +90,12 @@ pub(crate) fn tool_for(path: &str) -> Option<TestRunner> {
         let is_test = stem.starts_with("test_") || stem == "tests" || ends_with(&["_test", "_tests"]);
         return is_test.then_some(TestRunner::Pytest);
     }
-    let mut folders = Path::new(path).parent()?.iter();
-    let is_test = stem == "test" || stem.starts_with("test-") || ends_with(&[".test", "-test", "_test"]);
-    (is_of_node(path) && (is_test || folders.any(|folder| folder == "test"))).then_some(TestRunner::Node)
+    is_node_test(path).then_some(TestRunner::Node)
 }
 
-/// Whether Node runs files with this ending. Newer ones also run TypeScript.
+/// Whether Node runs files with this ending. Only newer ones run TypeScript, which the backend checks.
 fn is_of_node(path: &str) -> bool {
-    let ending = path.rsplit_once('.').map(|(_, ending)| ending);
-    ending.is_some_and(|ending| ["js", "mjs", "cjs", "ts", "mts", "cts"].contains(&ending))
+    Dialect::of(path).is_some_and(Dialect::runs_in_node)
 }
 
 /// What a call such as `describe.only('prices', …)` makes, if that is a test of Node: whether it is a suite, and its name.
@@ -175,7 +173,7 @@ impl Highlighter {
                 .collect();
         }
         let mut found: Vec<LikelyTest> = Vec::new();
-        let is_known = matches!(self.language, Language::Python | Language::JavaScript);
+        let is_known = self.language == Language::Python || self.language.is_javascript();
         let Some(tree) = self.tree.as_ref().filter(|_| is_known) else { return found };
         // Each enclosing class or suite, by its number in `found` and the end of its scope.
         let mut around: Vec<(usize, usize)> = Vec::new();
@@ -286,9 +284,9 @@ impl Editor {
         ["'node:test'", "\"node:test\""].iter().any(|name| start.contains(name)).then_some(TestRunner::Node)
     }
 
-    /// Whether there is a column for signs beside the text. superedit cannot read TypeScript yet, so it only runs such a file as a whole.
+    /// Whether there is a column for signs beside the text.
     pub(crate) fn has_test_signs(&self) -> bool {
-        self.highlighter.is_some() && self.test_tool().is_some()
+        self.test_tool().is_some()
     }
 
     fn likely_tests(&self, part: Range<usize>) -> Vec<LikelyTest> {
@@ -368,7 +366,11 @@ impl Editor {
     /// that have their sign in the line. If nothing can be run, this says why.
     fn tests_around(&self, line: u32, caret: Option<usize>) -> Result<(TestRunner, Vec<TestSelection>), String> {
         let path = self.document.path().ok_or(NO_TEST)?;
-        let runner = self.test_tool().ok_or(if is_of_node(path) { NOT_OF_NODE } else { NO_TEST })?;
+        let runner = self.test_tool().ok_or(match Dialect::of(path) {
+            Some(dialect) if dialect.runs_in_node() => NOT_OF_NODE,
+            Some(_) => HAS_TAGS,
+            None => NO_TEST,
+        })?;
         if self.highlighter.as_ref().is_some_and(|known| !known.is_read()) {
             return Err(NOT_READ.into());
         }
@@ -474,15 +476,35 @@ pub(crate) fn test_signs(editor: Entity<Editor>, cx: &mut Context<Workspace>) ->
 impl Workspace {
     /// Runs the test at the caret, or what is chosen in the panel if that has the keyboard.
     pub(crate) fn run_test(&mut self, _: &RunTest, window: &mut Window, cx: &mut Context<Self>) {
-        if self.test_panel.focus.contains_focused(window, cx) {
-            return self.run_chosen_tests(window, cx);
-        }
-        let editor = self.editor().map(|editor| editor.read(cx));
-        let (line, caret) = editor.map_or((0, 0), |editor| (editor.line_of(editor.lead().head), editor.lead().head));
-        self.run_tests_around(line, Some(caret), window, cx);
+        self.run_test_here(false, window, cx);
     }
 
-    fn run_tests_around(&mut self, line: u32, caret: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The same under the debugger.
+    pub(crate) fn debug_test(&mut self, _: &DebugTest, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_test_here(true, window, cx);
+    }
+
+    fn run_test_here(&mut self, is_debugged: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.test_panel.focus.contains_focused(window, cx) {
+            return self.run_chosen_tests(is_debugged, window, cx);
+        }
+        let editor = self.editor().map(|editor| editor.read(cx));
+        let tool = editor.and_then(Editor::test_tool);
+        if is_debugged && tool.is_some_and(|tool| tool != TestRunner::Pytest) {
+            return self.tell(ONLY_PYTHON.into(), cx);
+        }
+        let (line, caret) = editor.map_or((0, 0), |editor| (editor.line_of(editor.lead().head), editor.lead().head));
+        self.run_tests_around(line, Some(caret), is_debugged, window, cx);
+    }
+
+    fn run_tests_around(
+        &mut self,
+        line: u32,
+        caret: Option<usize>,
+        is_debugged: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let around = self.editor().map_or(Err(NO_TEST.into()), |editor| editor.read(cx).tests_around(line, caret));
         match around {
             Ok((_, tests)) if tests.len() > 1 => {
@@ -492,7 +514,13 @@ impl Workspace {
                 }
                 self.show_tests(cx);
             }
-            Ok((runner, mut tests)) => self.run_tests(runner, tests.remove(0), window, cx),
+            Ok((runner, mut tests)) => {
+                let mut selected = tests.remove(0);
+                selected.is_debugged = is_debugged;
+                if !(is_debugged && self.offer_known_tests(&selected.scope, window, cx)) {
+                    self.run_tests(runner, selected, window, cx);
+                }
+            }
             Err(why) if why == NAMELESS => self.offer_file(window, cx),
             Err(why) => self.tell(why, cx),
         }
@@ -595,7 +623,7 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.run_tests_around(line, None, window, cx);
+                workspace.run_tests_around(line, None, false, window, cx);
             }))
     }
 }

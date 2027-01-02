@@ -35,9 +35,10 @@ impl Printout {
             self.showing = Some(cx.spawn(async move |printout, cx| {
                 loop {
                     cx.background_executor().timer(PAUSE).await;
-                    // While the user drags over the text, it must not move away under the mouse.
+                    // While the user drags over the text or holds the scrollbar, it must not move away under the mouse.
                     let is_done = printout.update(cx, |printout, cx| {
-                        let is_free = printout.editor.read(cx).drag.is_none();
+                        let editor = printout.editor.read(cx);
+                        let is_free = editor.drag.is_none() && editor.held_thumb.is_none();
                         if is_free {
                             printout.showing = None;
                             printout.show(cx);
@@ -82,12 +83,14 @@ impl Render for Printout {
             .pt_1()
             .pl(px(18.0))
             .bg(rgb(theme(cx).background))
-            // Left of the text is still the output, and not the panel.
+            // Left of the text is still the output, and not the panel. A press on the scrollbar leaves the keyboard where it is.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|printout, _, window, cx| {
-                    window.focus(&printout.editor.focus_handle(cx), cx);
-                    window.prevent_default();
+                    if !window.default_prevented() {
+                        window.focus(&printout.editor.focus_handle(cx), cx);
+                        window.prevent_default();
+                    }
                 }),
             )
             .child(self.editor.clone())

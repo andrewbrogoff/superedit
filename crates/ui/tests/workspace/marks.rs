@@ -27,13 +27,14 @@ fn bars(screen: &mut Screen) -> Vec<(f32, f32, Bounds<Pixels>, Hsla)> {
                 (9.0, 3.0) => ((place + 1.5) / LINE, 0.0),
                 _ => return None,
             };
-            (bounds.left() >= text.left()).then(|| (shape.0, shape.1, bounds, quad.background.as_solid().unwrap()))
+            let is_beside_text = (text.left()..text.right() - px(20.0)).contains(&bounds.left()); // Then comes the scrollbar.
+            is_beside_text.then(|| (shape.0, shape.1, bounds, quad.background.as_solid().unwrap()))
         });
         bars.collect()
     })
 }
 
-fn places(screen: &mut Screen) -> Vec<(f32, f32)> {
+pub fn places(screen: &mut Screen) -> Vec<(f32, f32)> {
     bars(screen).into_iter().map(|(top, height, ..)| (top, height)).collect()
 }
 

@@ -13,7 +13,7 @@ use crate::tools::Awaited;
 use crate::workspace::Workspace;
 use futures::{FutureExt, StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
-use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
+use protocol::{Event, Failure, GitRequest, Outbox, Request, Response, ToBackend, ToUi};
 use std::{
     collections::HashMap,
     io, mem,
@@ -153,7 +153,7 @@ pub(crate) enum Asked {
     },
     Debug(DebugAsk),
     Terminal,
-    /// A commit or a switch of the branch.
+    /// A commit, a switch of the branch, or something over the network.
     GitWork(oneshot::Sender<Result<Response, Failure>>),
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
@@ -229,8 +229,26 @@ impl Workspace {
         body: Request,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = Result<Response, Failure>> + use<> {
+        self.request_as(Asked::Once, body, cx)
+    }
+
+    /// The same for what Git does at the remote. Its answer still counts if the user takes their trust back.
+    pub(crate) fn request_network(
+        &mut self,
+        request: GitRequest,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Result<Response, Failure>> + use<> {
+        self.request_as(Asked::GitWork, Request::Git(request), cx)
+    }
+
+    fn request_as(
+        &mut self,
+        asked: fn(oneshot::Sender<Result<Response, Failure>>) -> Asked,
+        body: Request,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Result<Response, Failure>> + use<> {
         let (send, receive) = oneshot::channel();
-        self.ask(body, Asked::Once(send), cx);
+        self.ask(body, asked(send), cx);
         async { receive.await.unwrap_or_else(|_| Err(Failure::Failed("the backend ended".into()))) }
     }
 
@@ -353,8 +371,11 @@ impl Workspace {
         let waiting: Vec<_> = self.backend.asked.keys().copied().collect();
         // It stops its tools at once, also if a slow disk holds up the last answers.
         let path = self.tree.root.clone();
-        for body in [Request::StopGit, Request::OpenFolder { path, trusted: false, chosen: Vec::new(), history: None }]
-        {
+        for body in [
+            Request::StopGit,
+            Request::StopRemote,
+            Request::OpenFolder { path, trusted: false, chosen: Vec::new(), history: None },
+        ] {
             self.backend.last_id += 1;
             old.push(ToBackend::Request { id: self.backend.last_id, body });
         }
@@ -489,6 +510,7 @@ impl Workspace {
             ToUi::Event(Event::FileChanged { path, stamp }) => {
                 self.look_at_tests(&path, stamp, cx);
                 self.look_at_rules(&path, cx);
+                self.look_at_indentation(&path, cx);
                 self.file_changed(&path, stamp, cx);
             }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
@@ -510,7 +532,7 @@ impl Workspace {
             ToUi::Event(Event::TerminalEnded { id, code, reason }) => {
                 self.terminal_has_ended(id, End::Exited { code, reason }, cx);
             }
-            ToUi::Event(event) => self.debugger_said(event, cx),
+            ToUi::Event(event) => self.debugger_said(event, window, cx),
         }
     }
 

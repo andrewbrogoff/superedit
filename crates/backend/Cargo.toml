@@ -22,6 +22,7 @@ process-wrap = { workspace = true, features = ["job-object", "process-group"] }
 same-file = "1"
 semver = "1"
 protocol.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 text.workspace = true
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
@@ -29,6 +30,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
+rustix-openpty = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 trash = "=5.4.2"

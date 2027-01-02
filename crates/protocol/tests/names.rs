@@ -65,6 +65,19 @@ fn a_name_stays_inside_the_folder_and_can_be_used_on_windows() {
 }
 
 #[test]
+fn a_project_name_is_one_name_in_the_chosen_folder() {
+    for name in ["shop", "My shop 2", "Größe", ".config", "a..b", "-x", " a"] {
+        assert!(protocol::project_name(name).is_ok(), "{name}");
+    }
+    for name in ["", ".", "..", "/", "/shop", "shop/", "shop/.", "./shop", "a/b", "../shop", "a\0b"] {
+        assert!(protocol::project_name(name).is_err(), "{name:?}");
+    }
+    for name in ["con", "a\\b", "C:", "C:shop", "shop.", "a?"] {
+        assert_eq!(protocol::project_name(name).is_err(), cfg!(windows), "{name}");
+    }
+}
+
+#[test]
 fn temporary_saves_match_only_the_names_the_writer_produces() {
     let long = "🍎".repeat(50);
     let file = protocol::temporary_save_name(&format!("{long}x"), u32::MAX);
@@ -102,4 +115,12 @@ fn installed_packages_are_known_by_the_names_of_their_folders() {
     let is_in_package = |path: &str| protocol::is_in_package(Path::new(path));
     assert!(["node_modules/a.js", "web/Node_Modules/b/c.js", "bower_components"].into_iter().all(is_in_package));
     assert!(!["a.js", "web/my_node_modules/a.js", "node_modules.js"].into_iter().any(is_in_package));
+}
+
+/// The window opens it, and only the name says whether the editor knows its language.
+#[test]
+fn a_new_project_begins_with_a_file_in_its_own_language() {
+    use protocol::ProjectKind::{Empty, JavaScript, Python, Rust};
+    let files = [Empty, Python, JavaScript, Rust].map(protocol::ProjectKind::main_file);
+    assert_eq!(files, [None, Some("main.py"), Some("main.js"), Some("src/main.rs")]);
 }

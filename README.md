@@ -9,7 +9,7 @@ that joins the best existing checkers, language servers and debuggers in one pla
 
 ## What works today
 
-As of 26 December 2026, in Python, JavaScript, Rust, C, C++ and Zig:
+As of 26 December 2026, in Python, JavaScript, TypeScript, Rust, C, C++ and Zig:
 
 | | |
 | --- | --- |

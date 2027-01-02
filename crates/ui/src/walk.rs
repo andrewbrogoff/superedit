@@ -75,7 +75,7 @@ fn text_of<'tree>(node: Node<'tree>, around: Option<Node<'tree>>) -> Option<Node
     let has = |kinds: &[&str]| kinds.iter().any(|part| kind.contains(part));
     if ["string_start", "string_end", "concatenated_string"].contains(&kind) {
         around // Only quotes, or several strings with blanks between them.
-    } else if has(&["string", "comment", "char", "regex", "attribute_value"])
+    } else if has(&["string", "comment", "char", "regex", "attribute_value", "template_literal"])
         || ["text", "jsx_text", "jsx_element", "preproc_arg", "heredoc_redirect", "heredoc_start", "quoted_key"]
             .contains(&kind)
     {
@@ -83,7 +83,7 @@ fn text_of<'tree>(node: Node<'tree>, around: Option<Node<'tree>>) -> Option<Node
         let mut parts = node.walk();
         let is_whole = !parts.goto_last_child() || !parts.node().is_missing();
         if is_whole { Some(node) } else { around }
-    } else if has(&["interpolation", "substitution", "jsx_"]) {
+    } else if has(&["interpolation", "substitution", "template_type", "jsx_"]) {
         None
     } else {
         around

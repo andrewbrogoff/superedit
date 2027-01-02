@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use ui::real_folder;
 use ui::running::{self, OpenFile};
 
-fn post(state: &Path, request: &[u8], screen: &mut Screen) {
+pub fn post(state: &Path, request: &[u8], screen: &mut Screen) {
     claim(state, request, screen);
     screen.cx.run_until_parked();
 }
@@ -196,7 +196,7 @@ fn opening_and_discarding_a_missing_path_leaves_the_report_current() {
     let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
     screen.click("button:Trust");
     fake.work(&mut screen);
-    screen.press("shift-f10").click("button:Rust: cargo test");
+    screen.press("alt-shift-f10").click("button:Rust: cargo test");
     crate::test_signs::asked_of(protocol::TestRunner::Cargo, &fake, &mut screen);
     crate::test_signs::ends(&fake, &mut screen, vec![]);
     let name = Path::new("src").join("new.js");

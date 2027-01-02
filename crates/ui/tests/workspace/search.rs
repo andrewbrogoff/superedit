@@ -50,13 +50,13 @@ fn last(fake: &Fake, screen: &mut Screen) -> (u64, String) {
 }
 
 /// A line in which `found` was found. Lines count from 0 here, and from 1 on the screen.
-fn line(number: u32, text: &str, found: &str) -> Match {
+pub fn line(number: u32, text: &str, found: &str) -> Match {
     let start = text.find(found).unwrap() as u32;
     let place = |utf16| Point { line: number, utf16 };
     Match { start: place(start), end: place(start + found.len() as u32), text: text.into(), cut: 0 }
 }
 
-fn file(path: &str, lines: Vec<Match>) -> FileMatches {
+pub fn file(path: &str, lines: Vec<Match>) -> FileMatches {
     FileMatches { path: path.into(), lines }
 }
 
@@ -82,7 +82,7 @@ fn search_one() -> (Fake, Screen, u64) {
 }
 
 #[track_caller]
-fn says(screen: &mut Screen, words: &str) {
+pub fn says(screen: &mut Screen, words: &str) {
     assert!(screen.sees(&format!("search says:{words}")), "the panel does not say {words:?}");
 }
 

@@ -1,4 +1,4 @@
-//! The program that is being debugged: what it does at the moment, and what the backend says about it.
+//! The program that is being debugged or run: what it does at the moment, and what the backend says about it.
 //!
 //! `starting` starts and stops it, and `breakpoints` knows where it is to stop. The tests of the project can take the place of the program,
 //! see `test_run`.
@@ -16,7 +16,7 @@ use crate::workspace::Workspace;
 use gpui::{Context, Entity, Task, Window};
 use protocol::{DebugRequest, Event, Failure, Request, Response, Stamp};
 use std::borrow::Cow;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -29,6 +29,12 @@ pub(crate) struct Debugger {
     pub started: Started,
     /// The program that was started last.
     pub last: Option<String>,
+    /// Whether that was without the debugger.
+    pub is_plain: bool,
+    /// The program that the user has chosen since then, to start it next.
+    pub chosen: Option<String>,
+    /// What the user has typed as the arguments of each program of this folder. They can hold a password, so no message repeats them.
+    pub arguments: BTreeMap<String, String>,
     /// The tests that were started last. Their results stay while a program is debugged.
     pub tests: Option<TestRun>,
     /// Whether they were started after that program. Then `state` is about them.
@@ -45,6 +51,7 @@ pub(crate) struct Debugger {
 }
 
 /// File stamps at launch. For tests they also follow later reads and writes.
+#[derive(Clone)]
 pub(crate) struct Started {
     /// What those held that we know, by path. `None` if we do not know it.
     pub files: HashMap<String, Option<Stamp>>,
@@ -161,6 +168,9 @@ impl Debugger {
             unanswered_stops: 0,
             started: Started::nothing(),
             last: None,
+            is_plain: false,
+            chosen: None,
+            arguments: BTreeMap::new(),
             tests: None,
             is_testing: false,
             built: None,
@@ -217,9 +227,19 @@ impl Debugger {
         self.is_active() && !matches!(self.state, State::Saving | State::Checking(_))
     }
 
-    /// Whether there is a debugger that knows of the program. Tests run without one.
+    /// Whether what was started last is debugged. That is a program or a single test.
+    pub fn uses_debugger(&self) -> bool {
+        self.current_tests().map_or(!self.is_plain, |tests| tests.selected.is_debugged)
+    }
+
+    /// Whether the panel Debug is about what was started last. Otherwise that is only in the panel Tests.
+    pub fn is_in_debug_panel(&self) -> bool {
+        !self.is_testing || self.uses_debugger()
+    }
+
+    /// Whether there is a debugger that knows of the program.
     pub fn has_debugger(&self) -> bool {
-        self.was_sent() && !self.is_testing
+        self.was_sent() && self.uses_debugger()
     }
 }
 
@@ -301,7 +321,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn debugger_said(&mut self, event: Event, cx: &mut Context<Self>) {
+    pub(crate) fn debugger_said(&mut self, event: Event, window: &Window, cx: &mut Context<Self>) {
         if self.debugger.unanswered_stops > 0 {
             return;
         }
@@ -323,15 +343,22 @@ impl Workspace {
             }
             Event::Output { text } => {
                 // Nothing else changes, and there can be very many of these.
-                return self.current_output().update(cx, |printout, cx| printout.print(&text, cx));
+                return self
+                    .current_outputs()
+                    .for_each(|output| output.update(cx, |printout, cx| printout.print(&text, cx)));
             }
             Event::Tests(news) => self.add_test_results(news),
             Event::DebugEnded { exit } => {
                 let how = match &mut self.debugger.tests {
                     Some(tests) if self.debugger.is_testing => tests.end(exit, cx.background_executor().now()),
-                    _ => exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}")),
+                    _ => match exit {
+                        Some(code) => format!("Ended with exit code {code}"),
+                        None if self.debugger.is_plain => "Ended by a signal, and the output says which".into(),
+                        None => "Ended".into(),
+                    },
                 };
                 self.program_is_over(&how, cx);
+                self.offer_found_tests(window, cx);
                 self.match_rust_tests(None, cx);
             }
             _ => {}
