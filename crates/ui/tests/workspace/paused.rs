@@ -10,38 +10,40 @@ use protocol::{
 };
 use std::path::Path;
 
-pub const TEXT: &str = "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(1, 2))\n";
-pub const PANEL: &str = "alt-5";
+mod evaluate;
+
+const TEXT: &str = "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(1, 2))\n";
+const PANEL: &str = "alt-5";
 
 /// A program that runs, and the window that shows it.
-pub struct Story {
-    pub fake: Fake,
-    pub screen: Screen,
+struct Story {
+    fake: Fake,
+    screen: Screen,
     /// Where the text of the document is.
-    pub area: Bounds<Pixels>,
+    area: Bounds<Pixels>,
 }
 
-pub fn variable(name: &str, value: &str, reference: i64) -> Variable {
+fn variable(name: &str, value: &str, reference: i64) -> Variable {
     Variable { name: name.into(), value: value.into(), reference }
 }
 
-pub fn frame(id: i64, name: &str, place: Option<(&str, u32)>) -> Frame {
+fn frame(id: i64, name: &str, place: Option<(&str, u32)>) -> Frame {
     Frame { id, name: name.into(), place: place.map(|(name, line)| (path(name), line)) }
 }
 
 /// `add` in `a.py`, called by `main` in `b.py`.
-pub fn two_frames() -> Vec<Frame> {
+fn two_frames() -> Vec<Frame> {
     vec![frame(10, "add", Some(("a.py", 1))), frame(11, "main", Some(("b.py", 4)))]
 }
 
 impl Story {
     /// `a.py` is in front.
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self::with_files(&[("a.py", TEXT), ("b.py", TEXT)], &["tree:a.py"])
     }
 
     /// The last one of `opened` is in front, and is the program.
-    pub fn with_files(files: &[(&str, &str)], opened: &[&str]) -> Self {
+    fn with_files(files: &[(&str, &str)], opened: &[&str]) -> Self {
         let fake = Fake::with_files(files);
         let mut screen = fake.open(&empty_folder("paused"));
         for name in opened {
@@ -55,29 +57,29 @@ impl Story {
         story
     }
 
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         self.screen.press("shift-f9");
         self.say(Event::DebugStarted { pid: Some(7) });
         self.answer(Response::Done);
         assert!(self.sees("program is:Running"));
     }
 
-    pub fn say(&mut self, event: Event) {
+    fn say(&mut self, event: Event) {
         self.fake.say(event, &mut self.screen);
     }
 
-    pub fn stop(&mut self, reason: &str) {
+    fn stop(&mut self, reason: &str) {
         self.say(Event::Stopped { thread: 1, reason: reason.into() });
     }
 
     #[track_caller]
-    pub fn answer(&mut self, response: Response) {
+    fn answer(&mut self, response: Response) {
         self.fake.answer_debugging(Ok(response), &mut self.screen);
     }
 
     /// Answers what a stop asks for, if the first function has source.
     #[track_caller]
-    pub fn describe(&mut self, frames: Vec<Frame>, variables: Vec<Variable>) {
+    fn describe(&mut self, frames: Vec<Frame>, variables: Vec<Variable>) {
         assert_eq!(self.asked(), [DebugRequest::Stack { thread: 1 }]);
         self.answer(Response::Frames(frames));
         self.fake.work(&mut self.screen);
@@ -86,7 +88,7 @@ impl Story {
 
     /// Answers with one group of variables.
     #[track_caller]
-    pub fn describe_function(&mut self, variables: Vec<Variable>) {
+    fn describe_function(&mut self, variables: Vec<Variable>) {
         assert!(matches!(self.asked()[..], [DebugRequest::Scopes { .. }]));
         self.answer(Response::Variables(vec![variable("Locals", "", 100), variable("Globals", "", 101)]));
         assert_eq!(self.asked(), [DebugRequest::Variables { reference: 100 }]);
@@ -94,18 +96,18 @@ impl Story {
     }
 
     /// Stops at the second line of `a.py`.
-    pub fn stopped() -> Self {
+    fn stopped() -> Self {
         let mut story = Self::new();
         story.stop("breakpoint");
         story.describe(two_frames(), vec![variable("a", "1", 0), variable("list", "[1, 2]", 7)]);
         story
     }
 
-    pub fn asked(&self) -> Vec<DebugRequest> {
+    fn asked(&self) -> Vec<DebugRequest> {
         self.fake.debugging()
     }
 
-    pub fn sees(&mut self, name: &str) -> bool {
+    fn sees(&mut self, name: &str) -> bool {
         self.screen.sees(name)
     }
 

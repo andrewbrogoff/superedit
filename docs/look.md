@@ -252,7 +252,7 @@ Rules for all of it:
 - A file that is not text in UTF-8 gets no tab, and a line says why. Of one larger than 8 MiB, the first 8 MiB are shown. A line says so as long as its tab is in
   front. Keys that change text do nothing there and say why at the caret.
 - What is known about a name is in one small window, for Ctrl+Q and for a mouse that rests on the name for half a second: first the value, if a program is paused, then what is wrong there and what the
-  language server says. The keyboard stays in the text. The window can be scrolled, selected and copied, and goes away on Escape, on typing and when the text is scrolled.
+  language server says. The keyboard stays in the text. The window can be scrolled, selected and copied, except for the value, which the panel Debug can copy. It goes away on Escape, on typing and when the text is scrolled.
   One that the mouse has opened also goes when the mouse leaves the program, or on a Mac when another program comes to the front, unless something is selected in it. The window opens where there is more room for the documentation,
   so it stays on that side when the answer comes. After half a second without one, Ctrl+Q shows "Asking ty…".
   Only the mouse scrolls it, because Up, Down, Page Up and Page Down stay with the text.
@@ -356,7 +356,8 @@ Rules for all of it:
   A selection that begins more than 100 rows above the screen can go when the panel gets another width, or when a program erases text after the selection.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - In the field of the panel Debug, Enter works out an expression, and Up and Down bring back earlier ones. It can change the program, as the user wants it to. An error is shown as the debugger says it.
-  An expression that does not end holds up the program. After 20 seconds the panel gives up waiting, and Stop ends both. lldb gives up by itself after half a second, and wants `pair.__0` for the first part of a tuple.
+  An expression that does not end holds up the program. After 20 seconds the panel gives up waiting, and Stop ends both. lldb gives up by itself after half a second.
+  Known limits: `pair.0` of Rust works alone, but inside a longer expression lldb wants `pair.__0`. debugpy never answers `sys.exit(4)`, so there the panel also says that it takes longer than 20 seconds.
 - The mouse and Ctrl+Q show the value of a name such as `self.items` while a program is paused. They never ask for a call or an index, a string or a comment, nor for a name in another function than the
   paused line or in a text that was changed since the start, where it could mean something else. Known limit: a property in Python and a getter in JavaScript are code, and looking at one runs it, as does `__repr__`.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if

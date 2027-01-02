@@ -1,7 +1,7 @@
 //! Looking into a paused program: what an expression gives there, and the value of the name under the mouse or at the caret.
 
+use super::{PANEL, Story, TEXT, frame, two_frames, variable};
 use crate::buttons::hears;
-use crate::paused::{PANEL, Story, TEXT, frame, two_frames, variable};
 use gpui::{Modifiers, point, px, size};
 use protocol::{DebugRequest, Event, Failure, Response, Step};
 
@@ -94,9 +94,18 @@ fn up_and_down_bring_back_what_was_typed_before() {
         story.answer(one(expression, "1", 0));
         story.describe_function(vec![]);
     }
-    // `a` was worked out twice, and is there once. What was changed and not worked out is not lost.
+    // `a` was worked out twice, and is there once. What was not worked out stays the last one.
     story.screen.press("end").type_text("d");
-    let steps = [("up", "a"), ("up", "b"), ("up", "b"), ("down", "a"), ("down", "c"), ("down", "cd"), ("down", "cd")];
+    let steps = [
+        ("up", "c"),
+        ("up", "a"),
+        ("up", "b"),
+        ("up", "b"),
+        ("down", "a"),
+        ("down", "c"),
+        ("down", "cd"),
+        ("down", "cd"),
+    ];
     for (key, text) in steps {
         story.screen.press(key);
         assert!(story.sees(&format!("{FIELD}{text}")), "{key} {text}");
@@ -137,13 +146,16 @@ fn an_answer_is_not_shown_for_another_function_or_another_stop() {
     story.fake.work(&mut story.screen);
     story.screen.wait(500);
     assert!(!story.sees("expression says:Working it out…"));
+    let news = "expression says:The last expression is still being worked out…";
+    story.screen.press("tab enter");
+    assert!(story.sees(news), "the first one holds up the second");
     story.answer(one("a", "17", 0));
-    assert!(!story.sees("variable:a=17"));
+    assert!(!story.sees("variable:a=17") && !story.sees(news));
     story.describe_function(vec![variable("result", "3", 0)]);
     assert!(!story.sees("variable:a=17") && story.sees("variable:result=3"));
 
     // One that is there goes with its function.
-    story.screen.press("tab ctrl-a");
+    story.screen.press("ctrl-a");
     type_in(&mut story, "b");
     story.answer(one("b", "18", 0));
     story.describe_function(vec![]);
@@ -157,6 +169,70 @@ fn an_answer_is_not_shown_for_another_function_or_another_stop() {
     story.say(Event::DebugEnded { exit: Some(1) });
     story.fake.answer_debugging(Err(Failure::Failed("it has ended".into())), &mut story.screen);
     assert!(!story.sees("variables") && !story.sees("expression says:it has ended"));
+}
+
+/// After a step, the panel shows the function of before until all is known about the new one.
+#[test]
+fn nothing_is_worked_out_in_another_function_than_the_one_on_the_screen() {
+    let mut story = in_field();
+    story.screen.press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    story.answer(Response::Frames(vec![frame(20, "inner", Some(("a.py", 0)))]));
+    type_in(&mut story, "x()");
+    assert!(story.sees("chosen function:add:a.py:2"));
+    assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 20 }]);
+    story.describe_function(vec![]);
+    story.screen.press("enter");
+    assert_eq!(story.asked(), [evaluate(20, "x()")]);
+}
+
+#[test]
+fn the_variables_stay_until_all_of_the_new_ones_are_there() {
+    let mut story = in_field();
+    type_in(&mut story, "b");
+    story.answer(one("b", "2", 0));
+    story.screen.click("variable:list=[1, 2]");
+    assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 10 }], "the number of the old list may be worthless");
+    let groups = || Response::Variables(vec![variable("Locals", "", 100), variable("Globals", "", 101)]);
+    let locals = |a| Response::Variables(vec![variable("a", a, 0), variable("list", "[1, 2]", 9)]);
+    let is_as_before = |story: &mut Story| {
+        ["variable:b=2", "variable:a=1", "variable:list=[1, 2]", "variable:Globals="]
+            .iter()
+            .all(|name| story.sees(name))
+    };
+    story.answer(groups());
+    assert!(is_as_before(&mut story));
+    story.answer(locals("1"));
+    assert!(is_as_before(&mut story));
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 9 }]);
+    story.answer(one("0", "1", 0));
+    assert!(is_as_before(&mut story) && story.sees("variable:0=1"));
+
+    // The next answer can come before the variables that belong to the last one.
+    story.screen.press("shift-tab");
+    for expression in ["b + 1", "b + 2"] {
+        story.screen.press("ctrl-a");
+        type_in(&mut story, expression);
+        if expression == "b + 1" {
+            story.answer(one(expression, "3", 0));
+        }
+    }
+    story.answer(groups());
+    assert_eq!(story.asked(), [evaluate(10, "b + 2"), DebugRequest::Variables { reference: 100 }]);
+    story.answer(one("b + 2", "4", 0));
+    assert!(story.sees("variable:a=1") && story.sees("variable:0=1"));
+    story.answer(locals("old"));
+    story.answer(groups());
+    story.answer(locals("5"));
+    story.answer(one("0", "1", 0));
+    assert!(story.sees("variable:b + 2=4") && story.sees("variable:a=5") && story.sees("variable:0=1"));
+
+    // But not if the program runs on meanwhile.
+    story.screen.press("enter");
+    story.answer(one("b + 2", "4", 0));
+    story.screen.press("f8").wait(200);
+    assert!(!story.sees("variable:a=5"));
 }
 
 #[test]
@@ -275,6 +351,31 @@ fn no_value_is_no_error_and_a_late_one_opens_nothing() {
     assert!(!story.sees("popup"));
 }
 
+/// The debugger does one thing after the other.
+#[test]
+fn the_name_that_is_wanted_last_is_looked_up_when_the_debugger_is_free() {
+    let mut story = Story::stopped();
+    rest_on(&mut story, 1, 12);
+    rest_on(&mut story, 1, 16);
+    story.screen.press("home ctrl-q");
+    assert_eq!(story.asked(), [value_of(10, &["a"])]);
+    story.answer(one("a", "1", 0));
+    assert_eq!(story.asked(), [value_of(10, &["total"])]);
+    story.answer(one("total", "3", 0));
+    assert!(story.sees("value:total = 3"));
+
+    for is_still_there in [true, false] {
+        let mut story = in_field();
+        type_in(&mut story, "b");
+        rest_on(&mut story, 1, 12);
+        if !is_still_there {
+            move_to(&mut story, 3, 30);
+        }
+        story.answer(one("b", "2", 0));
+        assert_eq!(story.asked().contains(&value_of(10, &["a"])), is_still_there);
+    }
+}
+
 /// Pauses at a line of a file, and says what is asked about the name behind `|` there.
 fn asked_at(name: &str, marked: &str, line: u32) -> Option<Vec<String>> {
     let at = marked.find('|').unwrap();
@@ -320,6 +421,8 @@ fn in_python_only_names_of_the_paused_function_are_asked_for() {
         ("x = 1 # |self", None),
         ("x = |1", None),
         ("if |x: x()", Some("x")),
+        ("import os.|path", None),
+        ("x = (self # |note\n    .items)", None),
         ("lambda: |x", None),
     ] {
         names("x.py", &format!("def f(self):\n    {code}\n    y = 1\n"), 2, expected);
@@ -327,6 +430,12 @@ fn in_python_only_names_of_the_paused_function_are_asked_for() {
     names("x.py", "x = 1\ndef f(y):\n    |x = y\n", 0, None);
     names("x.py", "def g(x):\n    |x\ndef f(y):\n    y\n", 3, None);
     names("x.py", "|x = 1\ny = 2\n", 1, Some("x"));
+    // The line that makes a function is not inside of it.
+    for sign in ["def", "async def"] {
+        names("x.py", &format!("y = 1\n{sign} f(x):\n    |x\n"), 1, None);
+        names("x.py", &format!("|y = 1\n{sign} f(x):\n    x\n"), 1, Some("y"));
+    }
+    names("x.py", "async def f(x):\n    async for y in |x:\n        y\n", 1, Some("x"));
 }
 
 #[test]
@@ -338,12 +447,19 @@ fn in_other_languages_too() {
         ("x.js", "function f(a) {\n  a[0].|c;\n}\n", None),
         ("x.js", "function f(a) {\n  `${a} |c`;\n}\n", None),
         ("x.js", "function f(a) {\n  ({|c: 1});\n}\n", None),
+        ("x.js", "function f(a) {\n  a /* |b */ .c;\n}\n", None),
+        ("x.js", "function f(a) {\n  a /* b */ .|c;\n}\n", Some("a c")),
         ("x.js", "const f = (a) => {\n  |a;\n}\n", Some("a")),
         ("x.ts", "function f(a: string) {\n  a.|c;\n}\n", Some("a c")),
         ("x.rs", "fn f(a: A) {\n  a.|c;\n}\n", Some("a c")),
         ("x.rs", "fn f(&self) {\n  self.c.|0;\n}\n", Some("self c 0")),
         ("x.rs", "fn f(a: A) {\n  a.|c();\n}\n", Some("a c")),
         ("x.rs", "fn f(a: A) {\n  a.c().|d;\n}\n", None),
+        ("x.rs", "fn f(a: A) {\n  println!(\"{}\", a.|c);\n}\n", None),
+        ("x.rs", "fn f(a: A) {\n  println!(\"{}\", a. /* b */ |c);\n}\n", None),
+        ("x.rs", "fn f(a: A) {\n  println!(\"{}\", |a.c);\n}\n", Some("a")),
+        ("x.rs", "fn f(a: A) {\n  io::|stdin();\n}\n", None),
+        ("x.cpp", "int f() {\n  N::|c;\n}\n", None),
         ("x.c", "int f(struct a *a) {\n  a->|c;\n}\n", Some("a c")),
         ("x.cpp", "int A::f() {\n  this->|c;\n}\n", Some("this c")),
         ("x.zig", "fn f(a: A) void {\n  a.|c;\n}\n", Some("a c")),

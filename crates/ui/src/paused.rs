@@ -95,6 +95,8 @@ pub(crate) struct Shown {
     pub chosen_row: usize,
     /// The program has run on since. Nothing in it can be used.
     pub is_old: bool,
+    /// An expression may have changed the variables. The old ones stay until all of the new ones are there.
+    is_refreshed: bool,
 }
 
 /// A line of the tree of variables.
@@ -144,7 +146,7 @@ impl Paused {
 
     fn forget_function(&mut self) {
         self.groups.clear();
-        (self.answer, self.said) = (None, None);
+        (self.answer, self.said, self.shown.is_refreshed) = (None, None, false);
     }
 
     /// Forgets the program. What the user has opened stays open in the next one.
@@ -260,6 +262,7 @@ impl Paused {
             rows,
             said: self.said.clone(),
             is_old: false,
+            is_refreshed: false,
         };
     }
 
@@ -435,7 +438,11 @@ impl Workspace {
         }
         self.paused.answer = answer.map(|variable| Node { variable, inside: None });
         self.paused.said = refusal;
-        self.paused.show();
+        // If not all is there since the last answer, this one comes with it.
+        if !self.paused.shown.is_refreshed {
+            self.paused.show();
+            self.paused.shown.is_refreshed = true;
+        }
         let row = self.paused.shown.chosen_row;
         self.debug_panel.variables.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         self.paused.next_number();
@@ -490,10 +497,10 @@ impl Workspace {
         }
     }
 
-    /// Puts what is known on the screen. This must follow everything that changes it. Right after a step, it waits until all is there.
+    /// Puts what is known on the screen. This must follow everything that changes it. Right after a step or an answer, it waits until all is there.
     pub(crate) fn show_stop(&mut self, cx: &mut Context<Self>) {
         let is_complete = self.debugger.is_paused() && self.paused.waiting == 0;
-        if is_complete || !self.paused.shown.is_old {
+        if is_complete || !(self.paused.shown.is_old || self.paused.shown.is_refreshed) {
             let before = self.paused.shown.chosen_frame;
             self.paused.show();
             if self.paused.chosen != before {
@@ -557,7 +564,9 @@ impl Workspace {
         let shown = &self.paused.shown;
         if let Some(Row { key, is_open: Some(is_open), .. }) = shown.rows.get(index).filter(|_| !shown.is_old) {
             self.paused.opened.insert(key.clone(), !is_open);
-            self.ask_for_opened(cx);
+            if !shown.is_refreshed {
+                self.ask_for_opened(cx); // Otherwise that happens when the new variable has taken the place of this one.
+            }
             self.show_stop(cx);
         }
     }

@@ -199,7 +199,10 @@ fn names_inside_of_others_are_found_in_each_language() {
             for ask in [User::evaluate, User::value] {
                 assert_eq!(ask(&mut user, frame, "self.pair.1").unwrap().value, "5");
             }
-            assert!(user.evaluate(frame, "self.pair.0 + 1").unwrap_err().contains(".__0"));
+            for refused in ["self.pair.0 + 1", "self.pair .0 + 1"] {
+                assert!(user.evaluate(frame, refused).unwrap_err().contains(".__0"), "{refused}");
+            }
+            assert_eq!(user.evaluate(frame, r#"sizeof("v.1")"#).unwrap().value, "4");
             assert_eq!(user.evaluate(frame, "self.pair.__0 + 1").unwrap().value, "5");
         }
     }

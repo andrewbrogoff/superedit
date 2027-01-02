@@ -296,9 +296,13 @@ impl Workspace {
             DebugAsk::Inside { number, place } if self.is_about_this_stop(number) => {
                 self.inside_was_told(&place, result, cx);
             }
-            DebugAsk::Expression { number } => self.was_worked_out(number, result, cx),
+            DebugAsk::Expression { number } => {
+                self.was_worked_out(number, result, cx);
+                self.look_up_next(window, cx);
+            }
             DebugAsk::Value { number, spot, at, by_mouse } => {
                 self.value_was_told((number, spot, at, by_mouse), result, window, cx);
+                self.look_up_next(window, cx);
             }
             _ => {}
         }

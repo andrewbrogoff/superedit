@@ -172,8 +172,19 @@ pub fn evaluated(body: Value, expression: &str) -> Result<(Variable, Option<u64>
 /// is 1, whatever is in the pair.
 pub fn has_part_of_tuple(expression: &str) -> bool {
     let is_in_name = |sign: char| sign.is_alphanumeric() || sign == '_';
-    expression.match_indices('.').any(|(at, _)| {
-        let (before, after) = (&expression[..at], &expression[at + 1..]);
+    let (mut code, mut quote, mut signs) = (String::new(), None, expression.chars());
+    while let Some(sign) = signs.next() {
+        match quote {
+            Some(_) if sign == '\\' => drop(signs.next()),
+            Some(end) if sign == end => quote = None,
+            Some(_) => {}
+            // In `1'000`, it begins no text.
+            None if sign == '"' || sign == '\'' && !code.ends_with(is_in_name) => quote = Some(sign),
+            None => code.push(sign),
+        }
+    }
+    code.match_indices('.').any(|(at, _)| {
+        let (before, after) = (code[..at].trim_end(), &code[at + 1..]);
         let word = before.rsplit(|sign| !is_in_name(sign)).next().unwrap_or_default();
         let is_value =
             word.starts_with(|sign: char| is_in_name(sign) && !sign.is_numeric()) || before.ends_with([')', ']']);
