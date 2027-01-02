@@ -1,11 +1,11 @@
-//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, committing, and
+//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single lines, committing, and
 //! switching to another branch.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
-//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit, which can be stopped.
+//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen lines. `commit.rs` makes a commit, which can be stopped.
 //! `branches.rs` lists the branches and switches to one.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
@@ -20,7 +20,7 @@ mod records;
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
 
-use patch::{Patch, RawHunk, Span, select_hunks};
+use patch::{Patch, RawHunk, Span, select_lines};
 use protocol::{
     ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES,
     RealPlace, Response, Side, Stamp,
@@ -159,7 +159,7 @@ impl Repo {
                 })
             }
             GitRequest::ChangedLines { path } => self.changed_lines(&path),
-            GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
+            GitRequest::ApplyLines { path, side, diff, old, new } => self.apply_lines(&path, side, diff, [&old, &new]),
             GitRequest::ApplyFile { path, side, diff } => {
                 if Stamp::of(&self.shown_diff(&path, side)?) != diff {
                     return Err(Failure::Stale);
@@ -322,30 +322,74 @@ impl Repo {
         }
     }
 
-    fn apply_hunks(&self, path: &str, side: Side, seen: Stamp, chosen: &[usize]) -> Result<Response, Failure> {
+    fn apply_lines(
+        &self,
+        path: &str,
+        side: Side,
+        seen: Stamp,
+        [old, new]: [&BTreeSet<u32>; 2],
+    ) -> Result<Response, Failure> {
         let diff = self.shown_diff(path, side)?;
         if Stamp::of(&diff) != seen {
             return Err(Failure::Stale);
         }
-        let mut patch = changes(&diff);
-        patch.hunks = select_hunks(&patch.hunks, chosen);
-        // Without hunks, Git would still act on the header, and stage a new file as an empty one.
-        if patch.hunks.is_empty() {
-            return Ok(Response::Done);
+        let mut patch = Patch::parse(&diff).unwrap_or_default();
+        let is_all = |lines: u32, chosen: &BTreeSet<u32>| (0..lines).all(|line| chosen.contains(&line));
+        let diff_of_new;
+        // Git did not make this diff. It has one hunk with the whole file.
+        if let (true, [hunk]) = (patch.header.is_empty(), &patch.hunks[..]) {
+            if is_all(hunk.new.count, new) {
+                return self.move_file(path, side);
+            }
+            diff_of_new = self.diff_of_new(path, hunk)?;
+            patch = Patch::parse(&diff_of_new).unwrap_or_default();
+            // On some disks every file seems to be a program. Then the user's settings tell Git not to believe it.
+            if self.git(&["config", "--type=bool", "--default=true", "core.fileMode"], b"")? == b"false\n" {
+                let programs = patch.header.iter_mut().filter(|line| **line == b"new file mode 100755\n");
+                programs.for_each(|line| *line = b"new file mode 100644\n");
+            }
         }
-        // Git did not make this diff. Its only change is the whole file.
-        if patch.header.is_empty() {
-            return self.move_file(path, side);
+        // To unstage, the diff leads back, and the user sees it turned around.
+        let (removed, added) = if side == Side::Staged { (new, old) } else { (old, new) };
+        let lines = select_lines(&patch.hunks, removed, added, side == Side::Staged);
+        // Without hunks, Git would still act on the header, and stage a new file as an empty one.
+        if lines.is_empty() {
+            return Ok(Response::Done);
         }
         // The user chose lines. A changed file mode was not on the screen.
         patch.header.retain(|line| !line.starts_with(b"old mode ") && !line.starts_with(b"new mode "));
-        // `-1,0` means below line 1, but Git takes any hunk with a 1 there for the top of the file, and refuses it. It uses this number
-        // for nothing else: the new start says where the lines go.
-        for hunk in patch.hunks.iter_mut().filter(|hunk| hunk.old == Span { start: 1, count: 0 }) {
-            hunk.old.start = 2;
+        // A file that keeps some of its lines is not deleted. Its name is in the first line of the header too.
+        let is_deleted = patch.header.iter().any(|line| line.starts_with(b"deleted file mode "));
+        if is_deleted && !is_all(patch.hunks[0].old.count, removed) {
+            patch.header.retain(|line| [&b"diff "[..], b"index "].iter().any(|start| line.starts_with(start)));
         }
-        self.git(&["apply", "--cached", "--whitespace=nowarn"], &patch.to_bytes())?;
+        self.git(&["apply", "--cached", "--whitespace=nowarn"], &[patch.header.concat(), lines].concat())?;
         Ok(Response::Done)
+    }
+
+    /// Git's own diff for a file that it does not follow yet, with the name, the rights and the lines as Git would keep them. `seen`
+    /// is what the user chose from.
+    fn diff_of_new(&self, path: &str, seen: &RawHunk<'_>) -> Result<Vec<u8>, Failure> {
+        let inside = self.inside(path).to_string().replace(MAIN_SEPARATOR, "/");
+        let mut command = git(&self.root);
+        command.args(DIFF).args(["--no-index", "--", "/dev/null", &inside]);
+        let said = command.output().map_err(not_started)?;
+        // Here 1 means that there are differences.
+        if said.status.code() != Some(1) {
+            return Err(failed(String::from_utf8_lossy(&said.stderr).trim()));
+        }
+        let patch = Patch::parse(&said.stdout).unwrap_or_default();
+        let without_ending = |line: &&[u8]| {
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            line.strip_suffix(b"\r").unwrap_or(line).to_vec()
+        };
+        let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+        if !lines.map(without_ending).eq(seen.lines.iter().map(without_ending)) {
+            return Err(failed(
+                "a filter changes what Git keeps of it, so its lines cannot be staged one by one. Stage the whole file",
+            ));
+        }
+        Ok(said.stdout)
     }
 
     /// Moves whole files to the other side. Returns those that are still where they were, each with the reason. Agents write meanwhile,

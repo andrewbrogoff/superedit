@@ -364,7 +364,7 @@ pub enum Response {
     LeftOut(Vec<(String, String)>),
     /// The changes in one file.
     Diff {
-        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`] and [`GitRequest::ApplyFile`].
+        /// The stamp of this diff, to pass to [`GitRequest::ApplyLines`] and [`GitRequest::ApplyFile`].
         stamp: Stamp,
         /// The changed parts, from top to bottom. If they have more than [`MOST_SHOWN_LINES`], they end soon after that.
         hunks: Vec<Hunk>,
@@ -844,16 +844,18 @@ pub enum GitRequest {
         /// The file's path.
         path: String,
     },
-    /// Move some hunks to the other side. Answered with `Done`.
-    ApplyHunks {
+    /// Move some changed lines to the other side. Answered with `Done`.
+    ApplyLines {
         /// The file's path.
         path: String,
-        /// Where the hunks are now: `Unstaged` ones get staged, `Staged` ones get unstaged.
+        /// Where the changes are now: `Unstaged` ones get staged, `Staged` ones get unstaged.
         side: Side,
         /// The stamp of the diff the user chose from. If the diff changed since, nothing happens.
         diff: Stamp,
-        /// The chosen hunks, by their position in that diff.
-        hunks: Vec<usize>,
+        /// The chosen lines that only the old version has, by their number in it, from zero.
+        old: BTreeSet<u32>,
+        /// The chosen lines that only the new version has, by their number in that one.
+        new: BTreeSet<u32>,
     },
     /// Move all changes of a file that the user looks at to the other side. Answered with `Done`.
     ApplyFile {

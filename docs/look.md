@@ -44,7 +44,11 @@ From top to bottom:
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
   In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the
-  file as it is now. Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
+  file as it is now. If lines are marked in that tab, the button says "Stage 3 lines", at the top and on each change with marked lines, and Space does the same.
+  Any part of a line is enough, old and new lines between the marks count alike, and unchanged ones do no harm. A change without marks keeps its "Stage".
+  If a change has as many new as old lines, the first takes the place of the first, and so on, and both go together. Otherwise only marked lines go, and the
+  old ones that are left stay above the new ones. But whoever marks all new lines of a change also takes the old ones that they replace. A bar at the left shows each line that goes.
+  Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
   still has the marks in it, or cannot be read.
   If a file came into conflict and the list did not show that yet, nothing is staged or unstaged, and the window says why.
   A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message.
@@ -98,8 +102,8 @@ From top to bottom:
   without signs and numbers. Each line ends as in its file, with LF or CRLF; a text whose lines end with CR alone is copied with CRLF when it is compared
   with the disk. Only one version is marked: the old lines if the marks begin in an old line, or begin in an unchanged one and end in an old one, and the
   new lines otherwise. For Ctrl+A that is the old version if the chosen row is an old line. Without marks, Ctrl+C copies the chosen line, and a text
-  takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen change,
-  whatever is marked. When the view shows something new, nothing is marked any more.
+  takes it in above the line of the caret, like a line that was copied there without a selection. When the file on disk
+  is compared, the buttons and Space are about the chosen change, whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
 - **Search**, **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
   until it is closed or one of the five is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
@@ -259,7 +263,7 @@ Rules for all of it:
 | Switch to another branch, or make one | Ctrl+Shift+\` | Ctrl+Shift+\` | branches |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
-| Stage or unstage the chosen file, group or change | Space | Space | panels |
+| Stage or unstage the marked lines, or the chosen file, group or change | Space | Space | panels |
 | Show what has changed in the chosen file | Enter | Enter | panels |
 | Take the chosen change from the file on disk, while it is compared | Space | Space | compare |
 | Take back, do again what was taken there | Ctrl+Z, Ctrl+Shift+Z | Cmd+Z, Cmd+Shift+Z | compare |

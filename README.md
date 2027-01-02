@@ -16,7 +16,7 @@ As of 26 December 2026, in Python, JavaScript, Rust, C, C++ and Zig:
 | Editing | Tabs, many carets, undo, brackets and comments that help while typing, find and replace, go to a file by a few letters. Colours for these languages, HTML, CSS, JSON, TOML, YAML, Markdown and shell scripts. Three themes, each dark and light |
 | Your text | After a crash, superedit restores unsaved text. You can lose the last 50 ms of typing, or more if the disk stalls. The window warns you when writing falls behind. If another program changes a file you are editing, you can compare both versions and choose |
 | Language servers | Problems, completion, go to definition, rename, reformatting. The tools are ty, Ruff, TypeScript, rust-analyzer, clangd and ZLS, which you install yourself |
-| Git | What has changed, staging one change alone, commits |
+| Git | What has changed, staging one change or line alone, commits |
 | Debugger | Breakpoints, steps, variables and output |
 | AI agents | `superedit mcp` is the way in for them, only in folders that you trust. So far it only tells an agent which folder it works in |
 

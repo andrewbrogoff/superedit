@@ -1,4 +1,4 @@
-//! Takes the diff of one file apart into hunks, cuts these into single edits, and builds a smaller diff from the ones the user chose.
+//! Takes the diff of one file apart into hunks, cuts these into single edits, and builds a smaller diff from the lines the user chose.
 //!
 //! This is what lets the user stage part of a file. Nothing here runs Git or touches files.
 //! Everything is raw bytes, because a file under Git may hold any bytes, not only valid Unicode.
@@ -14,6 +14,7 @@
 //! +daisies
 //! ```
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// The diff of one file. Its parts are slices of what Git printed.
@@ -66,17 +67,6 @@ impl<'a> Patch<'a> {
         let files = patch.header.iter().filter(|line| line.starts_with(b"diff ")).count();
         (files <= 1).then_some(patch)
     }
-
-    /// Writes the diff the way Git does.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.header.concat();
-        for hunk in &self.hunks {
-            bytes.extend(format!("@@ -{} +{}", hunk.old, hunk.new).bytes());
-            bytes.extend(hunk.title);
-            bytes.extend(hunk.lines.concat());
-        }
-        bytes
-    }
 }
 
 impl<'a> RawHunk<'a> {
@@ -89,8 +79,7 @@ impl<'a> RawHunk<'a> {
 
     /// Cuts a hunk between its edits, so that the user can stage each of them alone. An edit is a run of lines that were removed or added.
     ///
-    /// Git makes one hunk of edits that have fewer than seven unchanged lines between them. Those lines go to the upper piece, because
-    /// Git takes a hunk that ends with its edit for the end of the file.
+    /// Git makes one hunk of edits that have fewer than seven unchanged lines between them. Those lines go to the upper piece.
     pub fn cut(&self) -> Vec<Self> {
         let is_edit = |line: &[u8]| matches!(line[0], b'+' | b'-');
         let mut edited = false;
@@ -143,24 +132,102 @@ impl fmt::Display for Span {
     }
 }
 
-/// Keeps the hunks at the `chosen` positions and corrects where they start in the new file.
+/// A line of a hunk, without its sign.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    sign: u8,
+    text: &'a [u8],
+    /// Whether it has a line ending. Git says so in a line of its own, which is counted nowhere.
+    ends: bool,
+    is_chosen: bool,
+}
+
+/// Writes the hunks for Git with only the chosen lines, which `removed` and `added` name by their numbers in the old and in the new
+/// file, from zero. Hunks without a chosen line are left out.
 ///
-/// Git puts a hunk at its new start line. That number counts on every hunk above it being applied. If one that adds two
-/// lines is left out, everything below it lands two lines higher. In a file with repeated lines, Git would otherwise
+/// The result reads like the hunk from top to bottom: a removed line that was not chosen is still there, and an added one is not.
+/// If an edit has as many removed lines as added ones, each takes the place of its counterpart. Otherwise one kind is above the
+/// other, and `added_first` says which.
+///
+/// Git puts a hunk at its new start line. That number counts on everything above it being applied. If two added lines are
+/// left out, everything below them lands two lines higher. In a file with repeated lines, Git would otherwise
 /// find the wrong copy without noticing.
-pub fn select_hunks<'a>(hunks: &[RawHunk<'a>], chosen: &[usize]) -> Vec<RawHunk<'a>> {
-    let mut kept = Vec::new();
-    // How many lines the hunks left out so far would have removed and added.
-    let (mut removed, mut added) = (0, 0);
-    for (position, hunk) in hunks.iter().enumerate() {
-        if chosen.contains(&position) {
-            let mut hunk = hunk.clone();
-            hunk.new.start = hunk.new.start + removed - added;
-            kept.push(hunk);
-        } else {
-            removed += hunk.old.count;
-            added += hunk.new.count;
+pub fn select_lines(
+    hunks: &[RawHunk<'_>],
+    removed: &BTreeSet<u32>,
+    added: &BTreeSet<u32>,
+    added_first: bool,
+) -> Vec<u8> {
+    let mut patch = Vec::new();
+    // How many lines the hunks so far have taken out and put in.
+    let (mut taken_out, mut put_in) = (0, 0);
+    for hunk in hunks {
+        let lines = hunk.choose(removed, added, added_first);
+        if lines.iter().all(|line| line.sign == b' ') {
+            continue;
+        }
+        let count_without = |sign| lines.iter().filter(|line| line.sign != sign).count() as u32;
+        let (old, new) = (count_without(b'+'), count_without(b'-'));
+        let lines_above = hunk.old.lines_above().saturating_add(put_in).saturating_sub(taken_out);
+        patch.extend(format!("@@ -{} +{}", hunk.old, Span::below(lines_above, new)).bytes());
+        patch.extend(hunk.title);
+        write_lines(&lines, &mut patch);
+        (taken_out, put_in) = (taken_out + old, put_in + new);
+    }
+    patch
+}
+
+impl<'a> RawHunk<'a> {
+    /// The lines of the hunk in which only the chosen ones change something.
+    fn choose(&self, removed: &BTreeSet<u32>, added: &BTreeSet<u32>, added_first: bool) -> Vec<Line<'a>> {
+        let mut lines: Vec<Line<'a>> = Vec::new();
+        let (mut old, mut new) = (self.old.lines_above(), self.new.lines_above());
+        for line in &self.lines {
+            let (sign, text) = (line[0], &line[1..]);
+            if sign == b'\\' {
+                lines.last_mut().into_iter().for_each(|above| above.ends = false);
+                continue;
+            }
+            let is_chosen = if sign == b'-' { removed.contains(&old) } else { added.contains(&new) };
+            lines.push(Line { sign, text, ends: true, is_chosen });
+            old = old.saturating_add(u32::from(sign != b'+'));
+            new = new.saturating_add(u32::from(sign != b'-'));
+        }
+        let mut chosen = Vec::new();
+        for edit in lines.chunk_by(|above, below| above.sign != b' ' && below.sign != b' ') {
+            let (first, second): (Vec<Line<'_>>, Vec<_>) =
+                edit.iter().copied().partition(|line| (line.sign == b'+') == added_first);
+            if first.len() == second.len() {
+                chosen.extend(first.into_iter().zip(second).flat_map(|(one, other)| [one, other]));
+            } else {
+                chosen.extend(first.into_iter().chain(second));
+            }
+        }
+        chosen.retain(|line| line.is_chosen || line.sign != b'+');
+        chosen.iter_mut().filter(|line| !line.is_chosen).for_each(|line| line.sign = b' ');
+        chosen
+    }
+}
+
+/// Writes the lines of one hunk. What was the last line of the file, without a line ending, can have others below it now. Then it
+/// gets one, or it would become one line with the next.
+fn write_lines(lines: &[Line<'_>], patch: &mut Vec<u8>) {
+    let last = lines.iter().rposition(|line| line.sign != b'-');
+    let ending: &[u8] = if lines.iter().any(|line| line.text.ends_with(b"\r\n")) { b"\r\n" } else { b"\n" };
+    for (index, line) in lines.iter().enumerate() {
+        let needs_ending = !line.ends && line.sign != b'-' && Some(index) != last;
+        if !needs_ending || line.sign == b' ' {
+            patch.push(if needs_ending { b'-' } else { line.sign });
+            patch.extend(line.text);
+            if !line.ends {
+                patch.extend(b"\\ No newline at end of file\n");
+            }
+        }
+        if needs_ending {
+            let text = line.text.strip_suffix(b"\n").unwrap_or(line.text);
+            patch.push(b'+');
+            patch.extend(text.strip_suffix(b"\r").unwrap_or(text));
+            patch.extend(ending);
         }
     }
-    kept
 }

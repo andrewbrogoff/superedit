@@ -2,7 +2,8 @@
 //!
 //! `git add --patch` can split hunks too, but it is no help here: with changes at the end of a file, its own patch may not apply.
 
-use crate::sandbox::{HOSTILE, Sandbox, isolated};
+use crate::sandbox::{HOSTILE, Sandbox, isolated, numbered};
+use LineKind::{Added, Removed};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Response, Side};
@@ -59,24 +60,41 @@ fn end_without_newline(mut lines: Lines, cut: bool) -> Lines {
     lines
 }
 
-/// Puts the staged file together line by line: where a change was chosen, the new lines, and everywhere else the old ones.
-fn rebuild(old: &Lines, new: &Lines, changes: &[Hunk], choices: &[bool]) -> Vec<u8> {
+/// Puts the staged file together line by line: the unchanged lines and, of the others, the old ones that have not gone and the new ones
+/// that have come. `has_moved` says so for a line, by its number. Where as many have gone as have come, each new one is in the place of
+/// its old one, and elsewhere below them all.
+fn rebuild(old: &Lines, new: &Lines, changes: &[Hunk], has_moved: impl Fn((LineKind, u32)) -> bool) -> Lines {
     let mut next = 0;
-    let mut staged = Vec::new();
-    for (change, chosen) in changes.iter().zip(choices) {
-        let count = |other| change.lines.iter().filter(|line| line.kind != other).count();
-        let (old_start, new_start) = (change.old_start as usize, change.new_start as usize);
-        let old_end = old_start + count(LineKind::Added);
-        staged.extend(&old[next..old_start]);
-        staged.extend(if *chosen {
-            &new[new_start..new_start + count(LineKind::Removed)]
+    let mut staged = Lines::new();
+    for change in changes {
+        let count = |kind| change.lines.iter().filter(|line| line.kind == kind).count();
+        let above = change.lines.iter().take_while(|line| !is_edit(line)).count();
+        let start = change.old_start as usize + above;
+        staged.extend_from_slice(&old[next..start]);
+        next = start + count(LineKind::Removed);
+        let gone = (start..next).map(|line| (!has_moved((LineKind::Removed, line as u32))).then(|| old[line].clone()));
+        let start = change.new_start as usize + above;
+        let come = start..start + count(LineKind::Added);
+        let come = come.map(|line| has_moved((LineKind::Added, line as u32)).then(|| new[line].clone()));
+        if gone.len() == come.len() {
+            staged.extend(gone.zip(come).flat_map(|(gone, come)| [gone, come]).flatten());
         } else {
-            &old[old_start..old_end]
-        });
-        next = old_end;
+            staged.extend(gone.chain(come).flatten());
+        }
     }
-    staged.extend(&old[next..]);
-    staged.into_iter().flatten().copied().collect()
+    staged.extend_from_slice(&old[next..]);
+    staged
+}
+
+/// The bytes of a file. Only its last line can be without an ending, so another one gets the given one.
+fn with_endings(mut lines: Lines, ending: &[u8]) -> Vec<u8> {
+    if let Some((_, others)) = lines.split_last_mut() {
+        for line in others.iter_mut().filter(|line| !line.ends_with(b"\n")) {
+            line.truncate(line.strip_suffix(b"\r").unwrap_or(line).len());
+            line.extend(ending);
+        }
+    }
+    lines.concat()
 }
 
 fn is_edit(line: &HunkLine) -> bool {
@@ -107,10 +125,10 @@ fn follow_hunks(old: &Lines, hunks: &[Hunk]) -> String {
     new.concat()
 }
 
-fn only_the_chosen_changes_move(sandbox: &Sandbox, side: Side) {
+fn only_the_chosen_lines_move(sandbox: &Sandbox, side: Side) {
     let mut runner = TestRunner::new(Config { cases: 200, failure_persistence: None, ..Config::default() });
-    let input = (any_change(), prop::collection::vec(any::<bool>(), 100));
-    let result = runner.run(&input, |((old, new), choices)| {
+    let input = (any_change(), prop::collection::vec(any::<bool>(), 200), any::<bool>());
+    let result = runner.run(&input, |((old, new), choices, whole_changes)| {
         let (before, after) = (old.concat(), new.concat());
         sandbox.commit("file.hostile", &before);
         sandbox.write("file.hostile", &after);
@@ -125,13 +143,23 @@ fn only_the_chosen_changes_move(sandbox: &Sandbox, side: Side) {
             prop_assert_eq!(edits.filter(|lines| is_edit(&lines[0])).count(), 1, "{:?}", hunk);
         }
 
-        let choices = &choices[..hunks.len()];
-        let chosen: Vec<usize> = (0..hunks.len()).filter(|hunk| choices[*hunk]).collect();
-        sandbox.apply_hunks("file.hostile", side, &chosen);
+        let lines = hunks
+            .iter()
+            .enumerate()
+            .flat_map(|(hunk, change)| numbered(change).into_iter().map(move |line| (hunk, line)));
+        let is_chosen = |(line, (hunk, _)): &(usize, (usize, _))| choices[if whole_changes { *hunk } else { *line }];
+        let chosen: Vec<_> = lines.enumerate().filter(is_chosen).map(|(_, (_, line))| line).collect();
+        sandbox.apply_lines("file.hostile", side, &chosen);
         // What is unstaged is as in the old file again.
-        let new_ones: Vec<_> = choices.iter().map(|chosen| *chosen == (side == Side::Unstaged)).collect();
-        let expected = rebuild(&old, &new, &hunks, &new_ones);
-        prop_assert_eq!(sandbox.staged("file.hostile"), expected);
+        let expected = rebuild(&old, &new, &hunks, |line| chosen.contains(&line) == (side == Side::Unstaged));
+        let staged = sandbox.staged("file.hostile");
+        let endings = [&b"\n"[..], b"\r\n"];
+        prop_assert!(
+            endings.iter().any(|ending| with_endings(expected.clone(), ending) == staged),
+            "{} instead of {}",
+            staged.escape_ascii(),
+            expected.concat().escape_ascii()
+        );
         prop_assert_eq!(std::fs::read(sandbox.root.join("file.hostile")).unwrap(), after);
         Ok(())
     });
@@ -139,13 +167,13 @@ fn only_the_chosen_changes_move(sandbox: &Sandbox, side: Side) {
 }
 
 #[test]
-fn only_the_chosen_changes_are_staged() {
-    isolated(HOSTILE, &[], |sandbox| only_the_chosen_changes_move(&sandbox, Side::Unstaged));
+fn only_the_chosen_lines_are_staged() {
+    isolated(HOSTILE, &[], |sandbox| only_the_chosen_lines_move(&sandbox, Side::Unstaged));
 }
 
 #[test]
-fn only_the_chosen_changes_are_unstaged() {
-    isolated(HOSTILE, &[], |sandbox| only_the_chosen_changes_move(&sandbox, Side::Staged));
+fn only_the_chosen_lines_are_unstaged() {
+    isolated(HOSTILE, &[], |sandbox| only_the_chosen_lines_move(&sandbox, Side::Staged));
 }
 
 /// Git has rules of its own for the first and the last line of a file. In a small file, most changes touch one of them.
@@ -173,12 +201,14 @@ fn each_change_of_every_small_file_moves_alone() {
             for (number, (old, new)) in pairs.iter().enumerate() {
                 let file = name(number);
                 let (_, changes) = sandbox.diff(&file, side);
-                for position in 0..changes.len() {
-                    sandbox.apply_hunks(&file, side, &[position]);
-                    let new_ones: Vec<_> =
-                        (0..changes.len()).map(|change| (change == position) == (side == Side::Unstaged)).collect();
-                    let expected = rebuild(old, new, &changes, &new_ones);
-                    assert_eq!(sandbox.staged(&file), expected, "{side:?} change {position} of {old:?} to {new:?}");
+                let changes_alone = changes.iter().map(numbered);
+                let all: Vec<_> = changes_alone.clone().flatten().collect();
+                let first_half = all[..all.len() / 2].to_vec();
+                for chosen in changes_alone.chain([first_half]).filter(|lines| !lines.is_empty()) {
+                    sandbox.apply_lines(&file, side, &chosen);
+                    let has_moved = |line| chosen.contains(&line) == (side == Side::Unstaged);
+                    let expected = rebuild(old, new, &changes, has_moved).concat();
+                    assert_eq!(sandbox.staged(&file), expected, "{side:?} {chosen:?} of {old:?} to {new:?}");
                     let back: &[&str] = if side == Side::Staged { &["add"] } else { &["reset", "--quiet"] };
                     sandbox.git(&[back, &["--", &file]].concat());
                 }
@@ -190,6 +220,133 @@ fn each_change_of_every_small_file_moves_alone() {
 /// One letter for each line.
 fn letters(text: &str) -> String {
     text.chars().map(|letter| format!("{letter}\n")).collect()
+}
+
+#[test]
+fn a_line_takes_the_place_of_its_counterpart_or_follows_the_old_ones() {
+    isolated("", &[], |sandbox| {
+        for (old, new, staged, lines, expected) in [
+            // As many new lines as old ones.
+            ("abcd", "aXYd", Side::Unstaged, vec![(Removed, 1), (Added, 1)], "aXcd"),
+            ("abcd", "aXYd", Side::Staged, vec![(Removed, 1), (Added, 1)], "abYd"),
+            // Otherwise nothing says which line took which place.
+            ("abcd", "aXYZd", Side::Unstaged, vec![(Added, 2)], "abcYd"),
+            ("abcd", "aXYZd", Side::Staged, vec![(Removed, 1)], "abXYZd"),
+            ("abcd", "aXYZd", Side::Staged, vec![(Added, 1), (Added, 3)], "aYd"),
+        ] {
+            sandbox.commit("file", letters(old));
+            sandbox.write("file", letters(new));
+            if staged == Side::Staged {
+                sandbox.apply_file("file", Side::Unstaged);
+            }
+            sandbox.apply_lines("file", staged, &lines);
+            assert_eq!(sandbox.staged("file"), letters(expected).as_bytes(), "{staged:?} {lines:?}");
+        }
+    });
+}
+
+/// Only the last line of a file can be without a line ending.
+#[test]
+fn what_was_the_last_line_gets_an_ending_if_another_one_follows() {
+    isolated("", &[], |sandbox| {
+        for ending in ["\n", "\r\n"] {
+            let file = |lines: &str| lines.replace('|', ending);
+            let (old, new) = (file("one|end"), file("one|end|more|last"));
+            sandbox.commit("file", &old);
+            sandbox.write("file", &new);
+            sandbox.apply_lines("file", Side::Unstaged, &[(Added, 3)]);
+            assert_eq!(sandbox.staged("file"), file("one|end|last").as_bytes());
+            sandbox.apply_file("file", Side::Unstaged);
+            sandbox.apply_lines("file", Side::Staged, &[(Added, 1), (Added, 2)]);
+            assert_eq!(sandbox.staged("file"), file("one|last").as_bytes());
+            // The old last line comes back above the new ones.
+            sandbox.apply_file("file", Side::Unstaged);
+            sandbox.apply_lines("file", Side::Staged, &[(Removed, 1)]);
+            assert_eq!(sandbox.staged("file"), file("one|end|end|more|last").as_bytes());
+        }
+    });
+}
+
+#[test]
+fn some_lines_of_a_new_or_deleted_file_can_be_moved_both_ways() {
+    isolated(HOSTILE, &[], |sandbox| {
+        let names =
+            ["file", "with space", "é 😀/- [x]"].into_iter().chain(cfg!(unix).then_some("\"quoted\"\ttab\nline\\"));
+        let status = |name: &str| sandbox.status().into_iter().find(|file| file.0 == sandbox.path(name)).unwrap();
+        for name in names {
+            sandbox.write(name, letters("abcd"));
+            sandbox.apply_lines(name, Side::Unstaged, &[(Added, 1), (Added, 3)]);
+            assert_eq!(sandbox.staged(name), letters("bd").as_bytes());
+            assert_eq!(status(name).1, Some(ChangeKind::Added));
+            sandbox.apply_lines(name, Side::Staged, &[(Added, 0)]);
+            assert_eq!(sandbox.staged(name), letters("d").as_bytes());
+            sandbox.apply_lines(name, Side::Staged, &[(Added, 0)]);
+            assert_eq!(status(name).2, Some(ChangeKind::Untracked), "nothing of it is left");
+
+            sandbox.commit(name, letters("abcd"));
+            std::fs::remove_file(sandbox.root.join(name)).unwrap();
+            sandbox.apply_lines(name, Side::Unstaged, &[(Removed, 0), (Removed, 2)]);
+            assert_eq!(sandbox.staged(name), letters("bd").as_bytes());
+            assert_eq!(status(name).1, Some(ChangeKind::Modified));
+            sandbox.apply_lines(name, Side::Unstaged, &[(Removed, 0), (Removed, 1)]);
+            assert_eq!(status(name).1, Some(ChangeKind::Deleted));
+            sandbox.apply_lines(name, Side::Staged, &[(Removed, 3)]);
+            assert_eq!(sandbox.staged(name), letters("d").as_bytes());
+            sandbox.apply_file(name, Side::Staged);
+            sandbox.write(name, letters("abcd"));
+        }
+    });
+}
+
+/// Git may keep another text of a new file than the one in the folder, which is what the user sees.
+#[test]
+fn lines_of_a_new_file_are_staged_as_git_would_keep_them() {
+    let settings = "[core]\nautocrlf = true\n[filter \"upper\"]\nclean = tr a-z A-Z";
+    isolated(settings, &[], |sandbox| {
+        sandbox.write("windows", "one\r\ntwo\r\nend");
+        sandbox.apply_lines("windows", Side::Unstaged, &[(Added, 1), (Added, 2)]);
+        assert_eq!(sandbox.staged("windows"), b"two\nend");
+
+        sandbox.write(".gitattributes", "*.upper filter=upper\n");
+        sandbox.write("new.upper", "one\ntwo\n");
+        let before = sandbox.status();
+        let request = sandbox.lines_request("new.upper", Side::Unstaged, &[(Added, 1)]);
+        let reason = sandbox.failure(request);
+        assert!(reason.starts_with("a filter changes what Git keeps of it"), "{reason}");
+        assert_eq!(sandbox.status(), before);
+        sandbox.apply_hunks("new.upper", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.staged("new.upper"), b"ONE\nTWO\n");
+        // From then on Git compares what it keeps.
+        sandbox.write("new.upper", "one\ntwo\nthree\nfour\n");
+        sandbox.apply_lines("new.upper", Side::Unstaged, &[(Added, 3)]);
+        assert_eq!(sandbox.staged("new.upper"), b"ONE\nTWO\nFOUR\n");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_program_stays_one_unless_git_does_not_ask_the_disk() {
+    isolated("", &[], |sandbox| {
+        for (trust, mode) in [("true", "100755"), ("false", "100644")] {
+            sandbox.git(&["config", "core.fileMode", trust]);
+            sandbox.script("new", "one\ntwo");
+            sandbox.apply_lines("new", Side::Unstaged, &[(Added, 0)]);
+            assert_eq!(sandbox.git(&["ls-files", "--stage"])[..6], *mode.as_bytes());
+            assert_eq!(sandbox.staged("new"), b"#!/bin/sh\n");
+            sandbox.apply_file("new", Side::Staged);
+        }
+    });
+}
+
+#[test]
+fn a_very_long_line_moves_alone() {
+    isolated("", &[], |sandbox| {
+        let long = |letter: &str| letter.repeat(100_000) + "\n";
+        sandbox.commit("file", long("a") + &long("b"));
+        sandbox.write("file", long("c") + &long("d"));
+        sandbox.apply_lines("file", Side::Unstaged, &[(Removed, 1), (Added, 1)]);
+        assert_eq!(sandbox.staged("file"), (long("a") + &long("d")).as_bytes());
+    });
 }
 
 #[test]
@@ -264,7 +421,7 @@ fn a_diff_that_is_too_long_to_show_is_not_cut() {
             let lines: usize = sandbox.diff(name, Side::Unstaged).1.iter().map(|hunk| hunk.lines.len()).sum();
             assert!((MOST_SHOWN_LINES + 1..MOST_SHOWN_LINES + 10).contains(&lines), "{lines}");
         }
-        sandbox.apply_hunks("file", Side::Unstaged, &[0]);
+        sandbox.apply_file("file", Side::Unstaged);
         assert_eq!(sandbox.staged("file").len(), 3_000_000);
     });
 }
@@ -1067,7 +1224,7 @@ fn a_new_file_is_one_change() {
 }
 
 #[test]
-fn hunks_chosen_from_an_older_diff_are_refused() {
+fn lines_chosen_from_an_older_diff_are_refused() {
     isolated("", &[], |sandbox| {
         sandbox.commit("file", "old\n");
         for side in [Side::Unstaged, Side::Staged] {
@@ -1076,13 +1233,12 @@ fn hunks_chosen_from_an_older_diff_are_refused() {
             if side == Side::Staged {
                 sandbox.git(&["add", "file"]);
             }
-            let (diff, _) = sandbox.diff("file", side);
+            let request = sandbox.lines_request("file", side, &[(Added, 0)]);
             sandbox.write("file", "changed since\n");
             if side == Side::Staged {
                 sandbox.git(&["add", "file"]);
             }
             let before = sandbox.staged("file");
-            let request = GitRequest::ApplyHunks { path: sandbox.path("file"), side, diff, hunks: vec![0] };
             assert_eq!(sandbox.run(request), Err(Failure::Stale));
             assert_eq!(sandbox.staged("file"), before);
         }

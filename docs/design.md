@@ -208,7 +208,7 @@ pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { t
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
-    ApplyHunks { path: String, side: Side, diff: Stamp, hunks: Vec<usize> }, // stages Unstaged hunks, unstages Staged ones
+    ApplyLines { path: String, side: Side, diff: Stamp, old: BTreeSet<u32>, new: BTreeSet<u32> }, // stages Unstaged lines, unstages Staged ones
     ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
     ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
     Branches, Switch(SwitchTo),
@@ -410,8 +410,11 @@ impl Repo {
   the old name after the question is missed just as if it had done so after the answer.
 - **Staging uses `git apply --cached`, as `git add -p` does.** Git applies its own filters, so CRLF settings just work.
 - **To unstage, we ask Git for the diff that would undo what is staged** (`git diff --cached -R`). The panel shows that same diff with added
-  and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
-  the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
+  and removed swapped, so each line on screen is one in the patch. From there staging and unstaging are the same: one pure function keeps only the lines
+  the user chose, then corrects the start lines of the hunks below, because what was left out no longer moves them.
+  A whole change is all of its lines, so there is no second way.
+- **Part of a file can need another diff than the whole.** A last line without an ending gets one if a line now follows. A file that keeps some lines is not
+  deleted, so that is taken out of the header.
   The diff is recomputed first and must match the stamp the user saw. That also holds for the button for the whole file in the view.
 - **From the list, a file is staged as it is now**, because the list shows only names. There is one call of Git for each kind:
   `update-index --force-remove` for files that are gone, `update-index --remove` for folders in the place of a file, and `add --ignore-errors` for the rest. The last one
@@ -425,6 +428,7 @@ impl Repo {
   them is above or below the file to be moved, and was not chosen too, that file stays, and the reason says what to do first.
   A file is gone only if the system says that there is none. If it may not look, or `ls-files -v` says that Git was told to leave the file alone, it stays too.
 - **Git has no diff for a file that it does not follow.** We make one in which every line is new, so that it is shown, and staged only as it was seen.
+  To stage some of its lines, `git diff --no-index` says how Git would keep it. If a filter changes the lines, only the whole file can be staged.
 - **A commit takes what the panel shows.** `Status` has a stamp of the branch, its commit and what is staged, and `Commit` brings it back.
   Changes that are not staged do not count, and what a hook changes after the check is Git's business. The stamp comes from `diff-index --cached`, which does
   not look at the files in the folder: a slow filter would hold up the check, and an agent could stage something meanwhile.
@@ -451,9 +455,8 @@ impl Repo {
   For the window, a save that waits is a save like any other slow one. Reading and Stop do not wait. Questions to the history wait behind a file that comes back.
   A closing window stops the switch and stays until the saves are done. If the window crashes and a hook ignores Ctrl+C, the backend ends before the save, and the text is in the journal.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
-  the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
-  that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
-  go in below line 1. So we write `-2,0` for that: Git finds the place by the new start. `-U0` is no way to get this. Without unchanged lines around the edits, Git staged
+  the edits, but only to show them. For staging it stays whole, because Git takes a hunk without lines below its edit for the end of the file.
+  `-U0` is no way to get single edits. Without unchanged lines around the edits, Git staged
   something else in 19 of 2,000 random files. A diff of more than 100,000 lines is not shown, so it is not cut either.
 - **The user's Git settings must not change what is staged.** Always run at the top of the work tree, with
   `--literal-pathspecs -c diff.suppressBlankEmpty=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --submodule=short --src-prefix=a/ --dst-prefix=b/ --inter-hunk-context=0 -U3`
@@ -604,7 +607,7 @@ Standard library for the rest: atomic save, locks, threads, channels, state fold
 - **Rename:** real servers, including Rust's shorthand fields, `r#type` and Zig's `@"odd name"`. Files changed, created or deleted on disk just before are treated as they now are, for all five servers. So is a rename straight after opening a large project. A file changed between the answer and reading it rejects the rename. A file whose tab was opened, edited, saved and closed is still renamed. Unsaved uses in ten other open tabs are renamed too, for all five servers. A JavaScript folder without a config file, a C folder whose `compile_commands.json` is missing, empty or unreadable (also with ten unsaved tabs), and one with a broken `build.zig` get an answer with a warning, not a wait. `build/compile_commands.json` and a `build.zig` below the opened folder count as found. All files change or none. Unopened files open as unsaved tabs, so nothing is written silently. Links are resolved before checking that a file is inside the folder. File creation and deletion are refused.
 - **Save:** resolve links. If the disk already holds the text, report success. If the stamp is not the expected one, or a link stands in the resolved place by now, report a conflict before anything is created. A file grown past the size limit is an error. Otherwise write a temporary file beside it, never open to more people than the old file, keep the group and permissions, sync, look at the file again in the same way, rename, sync the folder on Unix. After any error, such as a Windows sharing violation, start again from the links for about a second. If the group cannot be kept, group and others get only the rights that both had. Hard links are broken by the rename, and a small race with other writers remains; `save.rs` documents these and the other limits.
 - **Outside changes:** a clean buffer reloads as an undoable edit. A changed one shows a conflict and is never overwritten without a choice.
-- **Staging, both directions:** repeated identical blocks with an earlier hunk left out, missing final newline, CRLF, spaces, leading dashes, wildcard characters in names, mode changes, added and deleted files, renamed files, and hostile user Git settings. The diff must be one whose forward and reversed hunks differ.
+- **Staging, both directions:** repeated identical blocks with an earlier hunk left out, single lines on their own, missing final newline, CRLF, spaces, leading dashes, wildcard characters in names, mode changes, added and deleted files, renamed files, and hostile user Git settings. The diff must be one whose forward and reversed hunks differ.
 - **Windows addresses:** drive-letter case, `%3A`, network paths, spaces, `#`.
 - **Hostile tool output:** size caps on headers and bodies. Bad JSON, bad ranges or duplicate answers stop that tool, not the backend. Unknown server requests get `MethodNotFound`.
 - **Highlighting:** after random edits, an incremental reparse gives the same colours as a fresh parse.
@@ -627,19 +630,21 @@ theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p �
 theorem normalize_selects (ss : List Sel) (p : Nat) : Selected (normalize ss) p ↔ Selected ss p
 theorem recover_exact (ops : List Op) : replay (journal t ops) = (run (start t) ops).text
 theorem cut_hunks (h : Hunks old (gs.map whole)) : Hunks old (gs.flatMap cut)
-theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = some (rebuild old keep hs) -- milestone 6
+theorem sides_of_ordered : oldLines (ordered first olds news lines) = olds ++ oldLines lines ∧ … -- and the same for the new ones
+theorem stage_exact (h : Hunks old (gs.map whole)) : gitApply old (select choice first gs) = some (rebuild old choice first gs) -- milestone 6
 ```
 
 `gitApply` puts each hunk at its new start line, as Git does, so a wrong shift breaks the proof. It gives `none` if the hunk's old lines
 are not there, so the `some` says that Git never has to look for them elsewhere. Git's rules for the top and the end of a file are not in it;
 a test tries them on every file of up to three lines. `rebuild` is written separately:
-it walks the old file and swaps in exactly the chosen hunks. `Hunks` requires ordered, separate ranges whose old lines match the file,
+it walks the old file and puts in exactly the chosen lines. `Hunks` requires ordered, separate ranges whose old lines match the file,
 and each new start equal to its old start plus the net lines added by the hunks before it.
-`cut_hunks` says that cutting the hunks of a correct diff gives a correct diff, so `stage_exact` holds for what the user sees.
+`cut_hunks` says that cutting the hunks of a correct diff gives a correct diff, so the numbers of the lines that the user sees are right.
+`sides_of_ordered` says that putting new lines beside the old ones whose place they take neither loses nor changes one.
 One theorem serves both directions because Git reverses the diff.
 
 **Tie to Rust:** `lake exe oracle` runs the same definitions the theorems describe. On Linux CI a property test sends 10,000 random
-editing sessions, 10,000 sets of selections and 10,000 hunk choices through both and requires equal answers. CI fails on `sorry` or
+editing sessions, 10,000 sets of selections and 10,000 choices of lines through both and requires equal answers. CI fails on `sorry` or
 a new axiom. Before merging, a planted off-by-one must be caught.
 
 **Not covered:** that Rust equals the model beyond those samples, joining edits into one undo step, ropey, UTF-16 conversion, JSON,
@@ -674,7 +679,7 @@ The Macs are paused since 2026-12-24, because GitHub often has none free. They c
 | --- | --- | --- |
 | 1 Foundation: workspace, all of `protocol`, the data types of `text`, CI with every check above except Lean, `.coderabbit.yaml`, AGENTS.md, `docs/tour.md`, licence | | A real window draws a second frame; damaged and oversized frames return errors |
 | 2 text | 1 | 10,000 random edits undo to the original and redo to the end |
-| 3 git | 1 | Random files and hunk choices match real Git in both directions; part of a file is committed |
+| 3 git | 1 | Random files and choices of lines match real Git in both directions; part of a file is committed |
 | 4 lsp | 1 | A hostile fake server, then one script against the five real servers that are asked questions. Ruff's problems have a test of their own |
 | 5 dap | 1 | A fake adapter, then a breakpoint with variables in all six languages |
 | 6 backend | 1 | Save, watch, conflict and trust over in-memory pipes; killed mid-save leaves the old or new file |

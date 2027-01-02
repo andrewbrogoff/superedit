@@ -7,7 +7,8 @@ use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, point, px};
 use protocol::ChangeKind::Modified;
 use protocol::{Branch, DebugRequest, Failure, FileStatus, GitRequest, Request, Response, SwitchTo, ToBackend};
-use std::{fs, path::Path, process::Command};
+use std::path::{Path, PathBuf};
+use std::{fs, process::Command};
 
 const NOT_SWITCHED: &str = "output:The branch was not switched";
 
@@ -432,7 +433,8 @@ fn closing_during_a_switch_stops_it_before_the_last_text_is_saved() {
     assert!(!screen.is_open() && fake.read("a").unwrap() == "mine a");
 }
 
-fn git(folder: &Path, arguments: &[&str]) {
+/// Runs the real Git, and returns what it printed.
+pub fn git(folder: &Path, arguments: &[&str]) -> Vec<u8> {
     let mut git = Command::new("git");
     // Otherwise a hook that runs the tests could lead this to its own repository.
     for name in backend::GIT_OVERRIDES {
@@ -440,12 +442,12 @@ fn git(folder: &Path, arguments: &[&str]) {
     }
     let output = git.current_dir(folder).args(arguments).output().unwrap();
     assert!(output.status.success(), "{arguments:?}: {output:?}");
+    output.stdout
 }
 
-/// The whole way with the real Git: a file that is another one there, one that is gone, and text that was not saved.
-#[test]
-fn open_files_follow_the_branch_and_unsaved_text_is_never_written_over_it() {
-    let folder = empty_folder("branches-project");
+/// Makes a folder with an empty repository.
+pub fn git_folder(name: &str) -> PathBuf {
+    let folder = empty_folder(name);
     git(&folder, &["init", "--quiet", "--initial-branch=main"]);
     // What is set up for the person who runs the tests must not count.
     for setting in [
@@ -458,6 +460,13 @@ fn open_files_follow_the_branch_and_unsaved_text_is_never_written_over_it() {
         let (key, value) = setting.split_once('=').unwrap();
         git(&folder, &["config", key, value]);
     }
+    folder
+}
+
+/// The whole way with the real Git: a file that is another one there, one that is gone, and text that was not saved.
+#[test]
+fn open_files_follow_the_branch_and_unsaved_text_is_never_written_over_it() {
+    let folder = git_folder("branches-project");
     let commit = |text: &str| {
         fs::write(folder.join("same"), text).unwrap();
         fs::write(folder.join("edited"), format!("edited {text}")).unwrap();

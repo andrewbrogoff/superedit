@@ -59,7 +59,8 @@ fn it_shows_the_file_against_the_text_and_takes_single_changes() {
             "row:your line 6: 6",
         ],
     );
-    screen.press("space");
+    // Only Git goes by single lines. Here the button and its key are about the chosen change, whatever is marked.
+    screen.press("down shift-down shift-down space");
     fake.work(&mut screen);
     assert_eq!(screen.texts(), [MINE.replace("two", "TWO")]);
     sees(&mut screen, &["keyboard:Change 1 of 1, line 6", "changed on disk:a.rs", "row:line 3: three"]);

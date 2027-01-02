@@ -811,13 +811,22 @@ impl Repo {
                 let hunks = self.hunks(&path, side).clone();
                 Ok(Response::Diff { stamp: stamp(&format!("{hunks:?}")), hunks })
             }
-            GitRequest::ApplyHunks { path, side, diff, hunks } => {
+            GitRequest::ApplyLines { path, side, diff, old, new } => {
                 let own = self.hunks(&path, side);
                 if stamp(&format!("{own:?}")) != diff {
                     return Err(Failure::Stale);
                 }
-                let moved: Vec<_> = hunks.iter().map(|index| own[*index].clone()).collect();
-                own.retain(|hunk| !moved.contains(hunk));
+                // To take a part of a change apart is the work of the real one. Here the rest of that change goes along.
+                let is_chosen = |hunk: &Hunk| {
+                    let (mut next_old, mut next_new) = (hunk.old_start, hunk.new_start);
+                    hunk.lines.iter().any(|line| {
+                        let (is_old, is_new) = (line.kind != LineKind::Added, line.kind != LineKind::Removed);
+                        let is_chosen = !is_new && old.contains(&next_old) || !is_old && new.contains(&next_new);
+                        (next_old, next_new) = (next_old + u32::from(is_old), next_new + u32::from(is_new));
+                        is_chosen
+                    })
+                };
+                let moved: Vec<_> = own.extract_if(.., |hunk| is_chosen(hunk)).collect();
                 let is_empty = own.is_empty();
                 let other = if side == Side::Staged { Side::Unstaged } else { Side::Staged };
                 self.hunks(&path, other).extend(moved);

@@ -574,7 +574,8 @@ Language servers and debuggers use a slightly different format, in [`content_len
 
 In the window, this starts in [`staging`](../crates/ui/src/staging.rs). `open_difference` shows a tab with the [`Differences`](../crates/ui/src/differences.rs) of a file, and
 `ask` fills it with the answer to `Diff`. [`rows`](../crates/ui/src/compared.rs) makes lines with colours of that, on another thread. The view knows nothing
-about Git: it gets lines and names for its buttons, and says which button was pressed. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
+about Git: it gets lines and names for its buttons, and says which button was pressed, and for which old and new lines. `marked_lines` finds these from what is
+marked, and [`go_together`](../crates/ui/src/compared.rs) adds the lines that belong to them. A change without marks is all of its lines. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
 file, also with the stamp. If the answer is `Stale`, nothing was staged. The window says so, and the next round of questions shows what the file is like now.
 
 Text in the view can be marked and copied, whatever it shows. `lines` draws a row and tells the view where its letters are, so that `place_at` finds the
@@ -589,9 +590,10 @@ another tab. `marked_in` says what of a row is marked, and `copy` asks each
 2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
    output apart into hunks. Git makes one hunk of edits that are close together, so [`RawHunk::cut`](../crates/git/src/patch.rs) cuts it between them, and each
    run of removed and added lines is a change of its own. The interface gets the changes together with a stamp of the exact output.
-3. The user picks a change, and the interface sends `ApplyHunks` with its position and that stamp.
-4. `Repo` makes and cuts the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
-5. [`select_hunks`](../crates/git/src/patch.rs) drops the changes that were not picked, and corrects the start lines of those below them.
+3. The user picks a change or some lines, and the interface sends `ApplyLines` with the numbers of the old and the new lines and that stamp.
+4. `Repo` makes the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
+5. [`select_lines`](../crates/git/src/patch.rs) goes through Git's own hunks. An old line that was not picked stays as an unchanged one, and a new one is left
+   out. It corrects the start lines of the hunks below. For a file that Git does not follow yet, `diff_of_new` first asks Git for a diff.
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
 
 From the list, `move_files` in [`changes`](../crates/ui/src/changes.rs) sends `ApplyFiles` with the paths of one file or of a group, and no stamp. `Repo::move_files`

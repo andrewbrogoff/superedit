@@ -1,7 +1,7 @@
-//! What changed in one file, as Git says it, in a view of differences. From there, single changes are staged or unstaged.
+//! What changed in one file, as Git says it, in a view of differences. From there, single changes and lines are staged or unstaged.
 //!
 //! The view knows nothing about Git, so this file fills it and does what its buttons say. A [`Stamp`] names the exact diff that was
-//! shown. Git gets it back with each change to stage, and with the whole file, and refuses if the file has changed since. So the view
+//! shown. Git gets it back with the lines to stage, and with the whole file, and refuses if the file has changed since. So the view
 //! stages what it has shown, or nothing. That also holds for a picture, although the view can only say that it has changed. The one
 //! exception is a new file that is too large to open: it is staged as it is by then. Staging from the list is another matter, see
 //! `changes`.
@@ -18,6 +18,7 @@ use crate::two_texts::OnDisk;
 use crate::workspace::{Goal, Workspace};
 use gpui::{AsyncApp, Context, Entity, WeakEntity, Window, prelude::*};
 use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, Request, Response, Side, Stamp};
+use std::collections::BTreeSet;
 use text::Point;
 
 pub(crate) struct Difference {
@@ -141,7 +142,7 @@ impl Workspace {
         let side = *side;
         let shows_conflict = shown.is_some_and(|(.., kind)| kind == Some(ChangeKind::Conflicted));
         match *wish {
-            Wish::Change(hunk) => self.move_seen(Some(hunk), cx),
+            Wish::Lines(ref old, ref new) => self.move_seen(Some((old.clone(), new.clone())), cx),
             // The view shows no lines of it, and there may be a question to ask.
             Wish::Whole(_) if shows_conflict => self.move_files(side, Some(path), window, cx),
             Wish::Whole(_) => self.move_seen(None, cx),
@@ -149,20 +150,21 @@ impl Workspace {
                 let line = follow(line, newer);
                 self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx);
             }
-            Wish::Undo | Wish::Redo => {} // What was staged is unstaged on the other side.
+            // What was staged is unstaged on the other side. And this view goes by lines.
+            Wish::Undo | Wish::Redo | Wish::Change(_) => {}
         }
     }
 
-    /// Moves one change to the other side, or all of them, if the view still shows what there is.
-    fn move_seen(&mut self, hunk: Option<usize>, cx: &mut Context<Self>) {
+    /// Moves some old and new lines to the other side, or the whole file, if the view still shows what there is.
+    fn move_seen(&mut self, lines: Option<(BTreeSet<u32>, BTreeSet<u32>)>, cx: &mut Context<Self>) {
         let Some(Difference { path, source: Source::Git(git), .. }) = &mut self.difference else { return };
         let FromGit { side, shown: Some((Some(diff), ..)), is_moving, .. } = git else { return };
         if std::mem::replace(is_moving, true) {
             return;
         }
         let (path, side, diff) = (path.clone(), *side, *diff);
-        let request = match hunk {
-            Some(hunk) => GitRequest::ApplyHunks { path: path.clone(), side, diff, hunks: vec![hunk] },
+        let request = match lines {
+            Some((old, new)) => GitRequest::ApplyLines { path: path.clone(), side, diff, old, new },
             None => GitRequest::ApplyFile { path: path.clone(), side, diff },
         };
         self.git.move_begins();
@@ -310,5 +312,5 @@ fn content(
     let rows = rows(&hunks, &title, file.as_deref().ok());
     let sides = ["old", "new"];
     let (change_button, whole_buttons) = (Some(change), vec![whole]);
-    Content { title, rows, instead: too_much(), change_button, whole_buttons, sides, has_file: true }
+    Content { title, rows, instead: too_much(), change_button, by_lines: true, whole_buttons, sides, has_file: true }
 }
