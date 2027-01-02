@@ -76,7 +76,8 @@ fn text_of<'tree>(node: Node<'tree>, around: Option<Node<'tree>>) -> Option<Node
     if ["string_start", "string_end", "concatenated_string"].contains(&kind) {
         around // Only quotes, or several strings with blanks between them.
     } else if has(&["string", "comment", "char", "regex", "attribute_value"])
-        || ["text", "jsx_text", "jsx_element", "preproc_arg"].contains(&kind)
+        || ["text", "jsx_text", "jsx_element", "preproc_arg", "heredoc_redirect", "heredoc_start", "quoted_key"]
+            .contains(&kind)
     {
         // One without an end consists of a loose quote and what follows it.
         let mut parts = node.walk();

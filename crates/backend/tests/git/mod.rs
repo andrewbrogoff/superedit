@@ -2,11 +2,15 @@
 //! neither see nor touch the settings of the person who runs the tests.
 
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
-use crate::{end, start, this_program};
-use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, LineChange, Request, Response, Side};
+use crate::{end, history, start, this_program};
+use protocol::{
+    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, Request, Response, Side, SwitchTo,
+    Version,
+};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 use std::{env, fs, process, thread};
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -17,6 +21,9 @@ pub const TESTS: &[(&str, fn())] = &[
     ("git_does_not_run_in_a_folder_that_is_not_trusted", untrusted_repository),
     ("a_slow_hook_holds_up_only_git", slow_hook),
     ("a_commit_can_be_stopped_while_git_is_busy_with_it", stopped_commit),
+    ("a_switch_can_be_stopped_while_git_is_busy_with_it", stopped_switch),
+    ("a_switch_and_what_writes_files_take_turns", turns),
+    ("a_save_that_waits_for_a_switch_is_finished_when_the_backend_ends", end_during_switch),
     ("a_missing_git_is_explained", missing_git),
     #[cfg(unix)]
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
@@ -419,15 +426,24 @@ fn untrusted_repository() {
     interface.open(&folder, false);
     home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=second"]);
     assert!(!settle(&mut interface, &folder, "after the commit"));
+    for request in [GitRequest::Branches, GitRequest::Switch(SwitchTo::New("other".into()))] {
+        assert_eq!(interface.ask(Request::Git(request)), Err(Failure::Untrusted));
+    }
     end(child, interface);
 }
 
 /// From now on a commit in this repository tells that it has `started`, and then waits until there is a file `go`.
 pub fn make_hook_slow(folder: &Path) {
+    make_slow(folder, "pre-commit");
+}
+
+fn make_slow(folder: &Path, hook_name: &str) {
     // It waits for the test, but not for ever, so that a failed test leaves nothing running.
-    let hook = "#!/bin/sh\ntouch started\nfor i in $(seq 600); do [ -e go ] && exit; sleep 0.1; done\n";
+    // Without the trap, Bash goes on after Ctrl+C if the program that it waits for ends well at that moment.
+    let hook =
+        "#!/bin/sh\ntrap 'exit 1' INT\ntouch started\nfor i in $(seq 600); do [ -e go ] && exit; sleep 0.1; done\n";
     fs::create_dir_all(folder.join(".git/hooks")).unwrap();
-    let hook_file = folder.join(".git/hooks/pre-commit");
+    let hook_file = folder.join(".git/hooks").join(hook_name);
     fs::write(&hook_file, hook).unwrap();
     #[cfg(unix)]
     fs::set_permissions(&hook_file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -469,14 +485,14 @@ fn stopped_commit() {
     interface.open(&folder, true);
     stage(&mut interface, &folder.join("file"));
     // It is too early, and must not reach the commit that comes later.
-    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let body = commit_request(&mut interface);
     let commit = interface.request(body.clone());
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
     // Whoever takes back their trust can still stop it.
     interface.open(&folder, false);
     assert!(!interface.is_answered(commit));
-    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let answer = interface.answer(commit);
     assert!(matches!(answer, Ok(Response::CommitStopped { made: Some(false), .. })), "{answer:?}");
 
@@ -484,6 +500,140 @@ fn stopped_commit() {
     fs::write(folder.join("go"), "").unwrap();
     assert_eq!(interface.ask(body), Ok(Response::Done));
     end(child, interface);
+}
+
+/// Also while Git is busy with something else, such as a status that a filter of the user holds up. Neither the answer nor what is saved
+/// then waits for that. The same goes for a commit.
+fn stopped_switch() {
+    let home = Home::new("git-stop-switch", "");
+    let folder = home.repository("project");
+    let slow = "touch started; for i in $(seq 600); do [ -e go ] && break; sleep 0.1; done; cat";
+    home.git(&folder, &["config", "filter.slow.clean", slow]);
+    fs::write(folder.join(".git/info/attributes"), "file filter=slow\n").unwrap();
+    fs::write(folder.join("file"), "a\nb\nd\n").unwrap();
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    let status = interface.request(Request::Git(GitRequest::Status));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
+    let commit = interface.request(Request::Git(commit));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    let stopped = Response::CommitStopped { made: Some(false), said: String::new() };
+    assert_eq!(interface.answer(commit), Ok(stopped));
+    let switch = interface.request(switch_request(SwitchTo::New("other".into())));
+    let save = interface.request(save_request(&folder.join("new"), "mine\n", None));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    assert_eq!(interface.answer(save), saved("mine\n"));
+    let stopped = Response::Switched { switched: false, has_begun: false, said: String::new() };
+    assert_eq!(interface.answer(switch), Ok(stopped));
+    assert!(!interface.is_answered(status));
+    fs::write(folder.join("go"), "").unwrap();
+    // Neither is done later, and a second answer would end this test.
+    let Ok(Response::Branches(branches)) = interface.ask(Request::Git(GitRequest::Branches)) else { panic!() };
+    assert_eq!(branches.len(), 1);
+    end(child, interface);
+}
+
+fn switch_request(to: SwitchTo) -> Request {
+    Request::Git(GitRequest::Switch(to))
+}
+
+/// Makes the branch `other`, on which `file` has other lines. `gone` was there when the folder was recorded.
+fn two_branches(home: &Home, folder: &Path) {
+    home.git(folder, &["switch", "--quiet", "--create", "other"]);
+    fs::write(folder.join("file"), "theirs\n").unwrap();
+    home.git(folder, &["commit", "--quiet", "--all", "--message=other"]);
+    home.git(folder, &["switch", "--quiet", "main"]);
+}
+
+/// The hook runs after the switch, and Git is not finished before that. What is asked for then waits, and what was asked for before is
+/// finished before Git looks at the files.
+fn turns() {
+    let home = Home::new("git-turns", "");
+    let folder = home.repository("project");
+    two_branches(&home, &folder);
+    for name in ["moved", "trashed", "gone"] {
+        fs::write(folder.join(name), name).unwrap();
+    }
+    let (child, mut interface) = start(home.command().env("XDG_DATA_HOME", home.0.join("data")));
+    let state = Some(text_of(&home.0.join("state")));
+    let open = Request::OpenFolder { path: text_of(&folder), trusted: true, chosen: vec![], history: state };
+    assert_eq!(interface.ask(open), Ok(Response::Done));
+    history::next_state(&mut interface);
+    fs::remove_file(folder.join("gone")).unwrap();
+    let [Version { at, path, .. }] = &history::gone(&mut interface)[..] else { panic!() };
+    let put_back = Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() });
+    let place = |name: &str| text_of(&folder.join(name));
+    let Ok(Response::Identity(Some(identity))) = interface.ask(Request::Identity { path: place("trashed") }) else {
+        panic!()
+    };
+
+    make_slow(&folder, "post-checkout");
+    let switch = interface.request(switch_request(SwitchTo::Local("other".into())));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    let second = interface.request(switch_request(SwitchTo::New("third".into())));
+    let waiting = [
+        (save_request(&folder.join("file"), "mine\n", Some(stamp("a\nb\nc\n"))), Err(Failure::Conflict)),
+        (save_request(&folder.join("new"), "mine\n", None), saved("mine\n")),
+        (Request::Create { path: place("made"), folder: false }, Ok(Response::Done)),
+        (Request::Move { from: place("moved"), to: place("there"), open: vec![] }, Ok(Response::Done)),
+        #[cfg(target_os = "linux")]
+        (Request::Trash { path: place("trashed"), identity }, Ok(Response::Done)),
+        (put_back, Ok(Response::Done)),
+        (Request::CheckJavaScript { file: place("main.js"), path: place("jsconfig.json") }, Ok(Response::Done)),
+    ];
+    #[cfg(not(target_os = "linux"))]
+    drop(identity); // Nothing of a test goes to the real trash.
+    let waiting = waiting.map(|(request, right)| (interface.request(request), right));
+    // Only the second switch stops, and all of them still wait for the first one.
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    assert!(matches!(interface.answer(second), Ok(Response::Switched { switched: false, .. })));
+    thread::sleep(Duration::from_millis(300));
+    for (id, right) in &waiting {
+        assert!(!interface.is_answered(*id), "this did not wait: {right:?}");
+    }
+    assert_eq!(names_in(&folder), [".git", "file", "moved", "started", "trashed"]);
+    // Reading goes on.
+    let read = interface.ask(Request::ReadFile { path: place("file") });
+    assert!(matches!(&read, Ok(Response::File { text, .. }) if text == "theirs\n"), "{read:?}");
+
+    fs::write(folder.join("go"), "").unwrap();
+    assert!(matches!(interface.answer(switch), Ok(Response::Switched { switched: true, .. })));
+    for (id, right) in waiting {
+        assert_eq!(interface.answer(id), right);
+    }
+    assert_eq!(fs::read_to_string(folder.join("file")).unwrap(), "theirs\n");
+
+    // The other way round: a long text is not on the disk yet when the switch is asked for.
+    home.git(&folder, &["switch", "--quiet", "main"]);
+    let long = "x".repeat(text::MAX_BYTES);
+    let save = interface.request(save_request(&folder.join("file"), &long, Some(stamp("a\nb\nc\n"))));
+    let switch = interface.request(switch_request(SwitchTo::Local("other".into())));
+    assert!(interface.answer(save) == saved(&long));
+    let answer = interface.answer(switch);
+    assert!(
+        matches!(&answer, Ok(Response::Switched { switched: false, has_begun: false, said }) if said.contains("file")),
+        "{answer:?}"
+    );
+    assert!(fs::read_to_string(folder.join("file")).unwrap() == long);
+    end(child, interface);
+}
+
+/// The end stops the switch, as for a commit.
+fn end_during_switch() {
+    let home = Home::new("git-end-switch", "");
+    let folder = home.repository("project");
+    make_slow(&folder, "post-checkout");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    interface.request(switch_request(SwitchTo::New("other".into())));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    interface.request(Request::Create { path: text_of(&folder.join("made")), folder: true });
+    interface.request(save_request(&folder.join("made/note"), "text", None));
+    thread::sleep(Duration::from_millis(300));
+    assert!(!folder.join("made").exists());
+    end(child, interface);
+    assert_eq!(fs::read_to_string(folder.join("made/note")).unwrap(), "text");
 }
 
 fn missing_git() {

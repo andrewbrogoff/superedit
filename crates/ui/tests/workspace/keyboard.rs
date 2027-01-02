@@ -267,7 +267,7 @@ proptest! {
                     let (message, source, code) = ("wrong".into(), "ty".into(), Some("a-rule".into()));
                     let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source, code };
                     let items = is_there.then_some(found).into_iter().collect();
-                    fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), version: Some(1), items }, &mut screen);
+                    fake.say(Event::Diagnostics { unchecked_types: None, tool: "ty".into(), path: path(file), version: Some(1), items }, &mut screen);
                 }
                 Step::Shells(can_start) => {
                     for id in fake.terminals() {

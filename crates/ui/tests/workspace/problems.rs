@@ -29,7 +29,10 @@ fn error(line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
 
 fn report(fake: &Fake, screen: &mut Screen, tool: &str, file: &str, items: Vec<Diagnostic>) {
     // Which text it is about matters only for what an empty list says. `tools.rs` tests that.
-    fake.say(Event::Diagnostics { tool: tool.into(), path: path(file), version: None, items }, screen);
+    fake.say(
+        Event::Diagnostics { unchecked_types: None, tool: tool.into(), path: path(file), version: None, items },
+        screen,
+    );
 }
 
 /// The wavy lines, each with its line, its first column and its width in columns.

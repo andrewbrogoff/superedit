@@ -212,6 +212,8 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
     story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
     let area = story.screen.cx.debug_bounds("terminal").unwrap();
     assert!(area.size.height > px(0.) && area.size.height < px(24.));
+    // The terminal hears of its new size on a thread of its own, and until then the bar is that of the old one.
+    story.until("the small terminal", |story| story.heard().1.len() <= 1);
     story.drag(point(area.right() - px(7.), area.top() + px(1.)), area.bottom_right());
     story.catch_up(id);
     assert!(!story.sees("button:Latest"));

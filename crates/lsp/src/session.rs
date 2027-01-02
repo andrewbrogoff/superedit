@@ -13,7 +13,7 @@ use crate::message::{DiagnosticReport, Message, PublishedDiagnostics, ServerErro
 use crate::process::Process;
 use crate::server::{Loading, Server};
 use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
-use protocol::{RealPlace, Response, Snapshot, Stamp, ToUi, ToolState};
+use protocol::{RealPlace, Response, Snapshot, Stamp, ToUi, ToolState, UncheckedTypes};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -78,6 +78,9 @@ pub(crate) struct Session {
     reports_when_asked: bool,
     /// Whether a change in one file can cause problems in another. For Ruff it cannot.
     files_depend: bool,
+    /// The native TypeScript diagnostic provider also answers custom/projectInfo.
+    typescript: bool,
+    settings_revision: u64,
     loading: Loading,
 
     documents: HashMap<String, Document>,
@@ -130,8 +133,9 @@ struct Problems {
     /// The saved text at the time when `sent` came, if that is what those are about.
     saved_text: Option<String>,
     asked: Vec<Diagnostic>,
+    unchecked_types: Option<UncheckedTypes>,
     /// What the interface was told last, and which version of the document the server had reported on then.
-    told: (Vec<Diagnostic>, Option<u64>),
+    told: (Vec<Diagnostic>, Option<u64>, Option<UncheckedTypes>),
 }
 
 /// A question from the interface.
@@ -169,6 +173,8 @@ enum Purpose {
     Answer(Question),
     /// The problems of the document with this address.
     Problems(String),
+    /// Keep the report until we know whether it includes JavaScript type errors.
+    Project(String, Value),
 }
 
 impl Session {
@@ -188,6 +194,8 @@ impl Session {
             inputs,
             process: Ok(process),
             initialized: false,
+            typescript: false,
+            settings_revision: 0,
             reports_when_asked: false,
             files_depend: true,
             loading: Loading::default(),
@@ -356,6 +364,11 @@ impl Session {
     fn changed_on_disk(&mut self, paths: &[String]) {
         const CREATED: u8 = 1;
         const DELETED: u8 = 3;
+        // A new package.json can change where we offer to add a configuration, without changing the diagnostics.
+        // Settings can also come from a base.jsonc that they extend.
+        if self.typescript && paths.iter().any(|path| path.contains(".json")) {
+            self.settings_revision += 1;
+        }
         for path in paths {
             if let Some(address) = self.note_change(path) {
                 // Some servers ignore "changed" for files they have not seen, so every file that exists counts as created.
@@ -389,7 +402,8 @@ impl Session {
         if self.documents.remove(&address).is_some() {
             // A late answer is about this document, and not about one that is opened there later.
             self.calls.retain(|number, call| {
-                let is_over = matches!(&call.purpose, Purpose::Problems(about) if *about == address);
+                let is_over =
+                    matches!(&call.purpose, Purpose::Problems(about) | Purpose::Project(about, _) if *about == address);
                 if is_over {
                     self.abandoned.insert(*number);
                 }
@@ -605,7 +619,21 @@ impl Session {
             Purpose::Prepare(question) => self.prepared(question, answer),
             Purpose::Answer(question) => return self.finish(question, answer),
             Purpose::Problems(address) => {
-                self.problems_answered(address, answer.ok()).map_err(|error| unreadable(&error))?;
+                let document = &self.documents[&address];
+                let extension = Path::new(&document.path).extension().and_then(|s| s.to_str());
+                let javascript = self.typescript && matches!(extension, Some("js" | "mjs" | "cjs" | "jsx"));
+                match answer {
+                    Ok(report) if javascript && !document.ask_again => {
+                        let params = json!({ "textDocument": { "uri": address } });
+                        self.call("custom/projectInfo", params, Purpose::Project(address, report));
+                    }
+                    other => self.problems_answered(address, other.ok(), None).map_err(|error| unreadable(&error))?,
+                }
+            }
+            Purpose::Project(address, report) => {
+                let config = answer.as_ref().ok().and_then(|info| info["configFilePath"].as_str());
+                let unchecked = javascript_types(&self.documents[&address].text, config, self.settings_revision);
+                self.problems_answered(address, Some(report), unchecked).map_err(|error| unreadable(&error))?;
             }
         }
         Ok(())
@@ -614,6 +642,8 @@ impl Session {
     /// The server is ready to talk: tell it about every open document.
     fn begin(&mut self, capabilities: &Value) {
         self.initialized = true;
+        self.typescript =
+            self.server == Server::TypeScript && capabilities["diagnosticProvider"]["identifier"] == "typescript";
         self.reports_when_asked = !capabilities["diagnosticProvider"].is_null();
         self.files_depend = capabilities["diagnosticProvider"]["interFileDependencies"] != false;
         self.notify("initialized", json!({}));
@@ -856,6 +886,10 @@ impl Session {
                         Err(Failure::Failed(format!("{} did not answer in time.", self.server.name()))),
                     );
                 }
+                Purpose::Project(address, report) => {
+                    self.problems_answered(address, Some(report), Some(UncheckedTypes::Unknown))
+                        .map_err(|error| unreadable(&error))?;
+                }
                 Purpose::Shutdown | Purpose::Problems(_) => {}
             }
         }
@@ -929,7 +963,12 @@ impl Session {
     }
 
     /// Takes in the answer to [`Self::ask_for_problems`]. There is none if the server could not make a report.
-    fn problems_answered(&mut self, address: String, answer: Option<Value>) -> serde_json::Result<()> {
+    fn problems_answered(
+        &mut self,
+        address: String,
+        answer: Option<Value>,
+        unchecked: Option<UncheckedTypes>,
+    ) -> serde_json::Result<()> {
         let loading = self.loading();
         let Some(document) = self.documents.get_mut(&address) else { return Ok(()) };
         // An unreadable answer ends the session. Until it is decoded the pull is still pending.
@@ -945,7 +984,12 @@ impl Session {
             if !ask_again && !loading {
                 document.reported = Some(document.version);
             }
-            self.change_problems(&address, |problems| problems.asked = found);
+            self.change_problems(&address, |problems| {
+                problems.asked = found;
+                if !ask_again {
+                    problems.unchecked_types = unchecked;
+                }
+            });
         } else if self.agent && !ask_again && !loading {
             self.unchecked(&address);
         }
@@ -1034,13 +1078,14 @@ impl Session {
             items = change::follow(items, old, new.as_deref().unwrap_or(old));
         }
         items.extend_from_slice(&problems.asked);
-        let news = (items, document.and_then(|document| document.reported));
+        let version = document.and_then(|document| document.reported);
+        let news = (items, version, version.and(problems.unchecked_types.clone()));
         if problems.told != news {
             problems.told = news.clone();
             let path = document.map(|document| document.path.clone());
             let path = path.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
             let tool = self.server.name().into();
-            self.tell(ToUi::Event(Event::Diagnostics { tool, path, version: news.1, items: news.0 }));
+            self.tell(ToUi::Event(Event::Diagnostics { tool, path, version, items: news.0, unchecked_types: news.2 }));
         }
     }
 }
@@ -1168,6 +1213,33 @@ fn hello(server: Server, folder_address: &str) -> Value {
             "experimental": { "serverStatusNotification": true },
         },
     })
+}
+
+/// TypeScript identifies the project, but its LSP does not say whether the project checks JavaScript.
+fn javascript_types(text: &str, config: Option<&str>, revision: u64) -> Option<UncheckedTypes> {
+    use UncheckedTypes::*;
+    let directive = answer::check_javascript(text);
+    if directive == Some(false) {
+        return Some(Directive);
+    }
+    let path = match config {
+        Some("") => return directive.is_none().then_some(NoProject(revision)),
+        Some(path) => path,
+        None => return Some(Unknown),
+    };
+    // TypeScript returns forward slashes also on Windows. Use the same name as the file tree.
+    let Some(path) = address::from_path(path, HERE).and_then(|uri| address::to_path(&uri, HERE)) else {
+        return Some(Unknown);
+    };
+    let Ok(source) = read_file(&path) else { return Some(Unknown) };
+    match serde_json::from_str::<Value>(source.text.trim_start_matches('\u{feff}')) {
+        Ok(config) if config.get("extends").is_none() => {
+            let options = &config["compilerOptions"];
+            let is_checked = directive.is_some() || options["checkJs"] == true;
+            (!is_checked || options["noCheck"] == true).then_some(Configure(path))
+        }
+        _ => Some(Unresolved { path, check: directive.is_some(), revision }),
+    }
 }
 
 /// Reads a file from the disk.

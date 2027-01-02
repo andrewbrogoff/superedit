@@ -61,7 +61,7 @@ impl Backend {
         }
     }
 
-    /// A pending read can open a tab before the file worker reaches a rename.
+    /// A pending read can open a tab before the backend reaches a rename.
     pub fn opening_paths(&self) -> impl Iterator<Item = &str> {
         self.asked.values().filter_map(Asked::opening_path)
     }
@@ -79,7 +79,7 @@ impl Backend {
     /// A tab can be discarded before its last save finishes, or still be waiting for its file to be created.
     pub fn is_writing_inside(&self, folder: &str) -> bool {
         self.asked.values().any(|asked| {
-            matches!(asked, Asked::Save { path, .. } | Asked::Create { path, folder: false, .. }
+            matches!(asked, Asked::Save { path, .. } | Asked::Create { path, folder: false, .. } | Asked::CheckJavaScript { path }
                 if std::path::Path::new(path).starts_with(folder))
         })
     }
@@ -130,6 +130,9 @@ pub(crate) enum Asked {
         acts: u64,
         input: crate::file_commands::Input,
     },
+    CheckJavaScript {
+        path: String,
+    },
     Move,
     CheckMove,
     /// A file without a tab that has breakpoints, because it may have changed.
@@ -157,6 +160,7 @@ impl Asked {
             | Self::Environment
             | Self::Save { .. }
             | Self::Create { .. }
+            | Self::CheckJavaScript { .. }
             | Self::Move
             | Self::CheckMove
             | Self::Closed { .. }
@@ -325,7 +329,7 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
-            Asked::Create { path, .. } => {
+            Asked::Create { path, .. } | Asked::CheckJavaScript { path } => {
                 self.tell(format!("The backend ended. Check whether {path} was created."), cx)
             }
             Asked::Move | Asked::CheckMove => (), // Checked when the next backend starts.
@@ -366,8 +370,8 @@ impl Workspace {
                 self.search_missed_changes(cx);
             }
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
-            ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
-                self.problems_were_found(tool, path, version, items, cx);
+            ToUi::Event(Event::Diagnostics { tool, path, version, items, unchecked_types }) => {
+                self.problems_were_found(tool, path, version, items, unchecked_types, cx);
             }
             ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
             ToUi::Event(Event::Found { id, files }) => self.lines_were_found(id, files, cx),
@@ -401,6 +405,13 @@ impl Workspace {
             }
             Asked::Move => self.moved(result, false, window, cx),
             Asked::CheckMove => self.moved(result, true, window, cx),
+            Asked::CheckJavaScript { path } => {
+                match result {
+                    Ok(_) => self.read_for_tab(path, cx),
+                    Err(error) => self.tell(format!("{path} was not created: {}", explain(error)), cx),
+                }
+                self.try_move(cx);
+            }
             Asked::Create { path, folder, acts, input } => {
                 match result {
                     Ok(_) => {

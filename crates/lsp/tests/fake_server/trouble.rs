@@ -187,7 +187,27 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             assert_eq!(fake.answer_to(2), Ok(Response::Locations(vec![])));
             // Nobody waits for the problems, so they are as good now as they would have been then.
             fake.reply(&about_problems, json!({ "items": [] }));
-            assert!(format!("{:?}", fake.next_news()).contains("version: Some(1), items: []"));
+            assert!(matches!(
+                fake.next_news(),
+                ToUi::Event(protocol::Event::Diagnostics { version: Some(1), items, .. }) if items.is_empty()
+            ));
+        });
+        scope.spawn(|| {
+            // The problems do not get lost because nobody knows the project.
+            let about = json!({ "diagnosticProvider": { "identifier": "typescript" } });
+            let mut fake = Fake::start_with("tsc", &folder, about);
+            fake.open(&folder.path("a.js"), 1, "old");
+            let about_problems = fake.expect("textDocument/diagnostic");
+            fake.reply(&about_problems, json!({ "items": [] }));
+            fake.expect("custom/projectInfo");
+            assert!(matches!(
+                fake.next_news(),
+                ToUi::Event(protocol::Event::Diagnostics {
+                    version: Some(1),
+                    unchecked_types: Some(protocol::UncheckedTypes::Unknown),
+                    ..
+                })
+            ));
         });
         scope.spawn(|| {
             // Asking again after an interruption does not start the wait again.

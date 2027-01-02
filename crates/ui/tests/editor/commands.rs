@@ -263,7 +263,9 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     }
     check(None, "tab", "a\n\t[b|", "a\n\t\t[b|");
     check(Some(Language::Python), "tab", "|", "    |");
-    check(Some(Language::Html), "tab", "|", "  |");
+    for language in [Language::Html, Language::Json, Language::Yaml] {
+        check(Some(language), "tab", "|", "  |");
+    }
     check(Some(Language::Rust), "tab", "fn a() {\n\tb\n[c\nd|", "fn a() {\n\tb\n\t[c\n\td|");
     // A selection inside a line is not replaced, and it is enough if one of several carets has one.
     check(None, "tab", "a[b|c", "    a[b|c");

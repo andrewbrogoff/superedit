@@ -26,6 +26,7 @@ pub(crate) const POPUP: &str = "Popup";
 pub(crate) const NEW_NAME: &str = "NewName";
 // The box at the top with a field and a list.
 pub(crate) const PICKER: &str = "Picker";
+pub(crate) const HOME: &str = "Home";
 // Around the bar that finds and replaces.
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
@@ -53,7 +54,7 @@ actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, 
 actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
-actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
+actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit, ChooseBranch]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, ShowDocumentation, CopyDocumentation]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
@@ -140,6 +141,9 @@ pub fn bind_keys(cx: &mut App) {
     // The key that a Mac calls "delete" deletes backwards.
     let remove = if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" };
     bind_in(&format!("{PICKER} > {EDITOR}"), remove, RemoveSelected, cx);
+    // There, the list is not a box that goes away, and these keys must lead to the buttons around it.
+    bind_in(&format!("{HOME} > {EDITOR}"), "tab", NextButton, cx);
+    bind_in(&format!("{HOME} > {EDITOR}"), "shift-tab", PreviousButton, cx);
 
     // From a field of the panel to its list. A field has no line below.
     bind_in(&format!("{SEARCH} > {EDITOR}"), "down", SelectBelow, cx);
@@ -393,6 +397,8 @@ fn bind_workspace_keys(cx: &mut App) {
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
+    // Ctrl+Shift+` on the keyboards that have the two signs on one key, also on a Mac. Every system sends the sign that Shift makes.
+    bind_in(WORKSPACE, "ctrl-~", ChooseBranch, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);
     bind_in(WORKSPACE, "secondary-shift-f", SearchFiles, cx);
     bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);

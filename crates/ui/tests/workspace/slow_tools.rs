@@ -1,11 +1,12 @@
 //! What the user sees and can do while a language server takes long to answer, or never does.
 
+use crate::buttons::hears;
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, point, px};
 use protocol::{
     Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Location, Request, Response, Severity, TextEdit,
-    ToBackend, ToolState,
+    ToBackend, ToolState, UncheckedTypes,
 };
 use text::Point;
 
@@ -250,11 +251,38 @@ fn the_keyboard_can_start_a_tool_again_from_the_list_of_problems() {
     let [start, end] = [0, 3].map(|utf16| Point { line: 0, utf16 });
     let (severity, source, code) = (Severity::Error, "ty".into(), None);
     let items = vec![Diagnostic { start, end, severity, message: "wrong".into(), source, code }];
-    fake.say(Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: Some(0), items }, &mut screen);
+    fake.say(
+        Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: Some(0), items, unchecked_types: None },
+        &mut screen,
+    );
     screen.press("alt-6 shift-tab").press_button();
     assert_eq!(restarted(&fake), ["ruff"]);
     screen.press("shift-tab").press_button();
     assert_eq!(restarted(&fake), ["ruff", "ty"]);
+}
+
+/// JavaScript has a button of its own above the list.
+#[test]
+fn the_smallest_window_has_room_for_the_buttons_of_the_problems() {
+    let (_fake, mut screen) = open();
+    screen.press("alt-6").cx.simulate_resize(ui::LEAST_SIZE);
+    let last = screen.cx.debug_bounds("button:Start ruff again").unwrap();
+    assert!(last.right() <= ui::LEAST_SIZE.width, "{last:?}");
+
+    let fake = Fake::with_files(&[("a.js", "one")]);
+    let mut screen = fake.open(&empty_folder("slow-types"));
+    screen.double_click("tree:a.js");
+    fake.work(&mut screen);
+    let unchecked_types = Some(UncheckedTypes::Create(path("jsconfig.json")));
+    let (tool, path) = ("tsc".into(), path("a.js"));
+    fake.say(Event::Diagnostics { tool, path, version: Some(0), items: vec![], unchecked_types }, &mut screen);
+    screen.press("alt-6").cx.simulate_resize(ui::LEAST_SIZE);
+    let check = screen.cx.debug_bounds("button:Check types…").unwrap();
+    assert!(check.right() <= ui::LEAST_SIZE.width, "{check:?}");
+    screen.press("shift-tab shift-tab").press_button();
+    assert_eq!(restarted(&fake), ["tsc"]);
+    screen.press("tab").press_button();
+    assert!(screen.sees("question:Add jsconfig.json?"));
 }
 
 #[test]
@@ -262,9 +290,9 @@ fn a_screen_reader_says_what_is_cancelled() {
     let (_fake, mut screen) = open();
     rename(&mut screen);
     screen.press("ctrl-alt-l").wait(2_000);
-    let names = screen.button_names();
+    let buttons = hears(&mut screen, "Button");
     for name in ["Cancel: ty is still looking for the uses of one", "Cancel: ruff is still reformatting a.py"] {
-        assert!(names.iter().any(|other| other == name), "{name} is not in {names:?}");
+        assert!(buttons.iter().any(|button| button["label"] == name), "{name} is not in {buttons:?}");
     }
 }
 

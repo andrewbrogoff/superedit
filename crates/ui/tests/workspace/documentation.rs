@@ -34,7 +34,8 @@ impl Page {
         let [start, end] = [columns.0, columns.1].map(|utf16| Point { line, utf16 });
         let (severity, source) = (Severity::Error, "ty".into());
         let items = vec![Diagnostic { start, end, severity, message: message.into(), source, code: None }];
-        let event = Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: None, items };
+        let (tool, path) = ("ty".into(), path("a.py"));
+        let event = Event::Diagnostics { tool, path, version: None, items, unchecked_types: None };
         self.fake.say(event, &mut self.screen);
     }
 

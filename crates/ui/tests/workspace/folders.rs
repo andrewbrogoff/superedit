@@ -1,7 +1,7 @@
 //! The list of the folders that were opened lately, and another folder in the same window.
 
 use crate::fake::{Fake, path};
-use crate::place::drag;
+use crate::place::{drag, open_last};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::{Entity, Modifiers, OperatingSystem, WeakEntity};
@@ -13,14 +13,14 @@ use std::{fs, io, mem, thread};
 use text::Point;
 use ui::{NewWindow, Workspace, real_folder};
 
-const FOLDERS: &str = "folders.json";
+pub const FOLDERS: &str = "folders.json";
 const TRUSTED: &str = "trusted-folders.json";
-const TRUST: &str = "question:Do you trust this folder?";
+pub const TRUST: &str = "question:Do you trust this folder?";
 /// The key that takes a folder off the list. The key that a Mac calls "delete" deletes backwards.
-const REMOVE: &str = if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" };
+pub const REMOVE: &str = if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" };
 
 /// Makes real folders that Git's files call working copies on `main`. So the line of each shows when the folder has answered.
-fn copies<const N: usize>(names: [&str; N]) -> [PathBuf; N] {
+pub fn copies<const N: usize>(names: [&str; N]) -> [PathBuf; N] {
     let home = real_folder(&empty_folder("folders"));
     names.map(|name| {
         let folder = home.join(name);
@@ -30,13 +30,25 @@ fn copies<const N: usize>(names: [&str; N]) -> [PathBuf; N] {
     })
 }
 
-fn name(folder: &Path) -> &str {
+pub fn name(folder: &Path) -> &str {
     folder.file_name().unwrap().to_str().unwrap()
 }
 
 /// The line of a folder of [`copies`] that has answered.
-fn row(folder: &Path) -> String {
+pub fn row(folder: &Path) -> String {
     format!("choice:{}:{} · main", name(folder), folder.display())
+}
+
+/// The last of a chain of links to the folder `first`, which the system takes long to follow.
+#[cfg(unix)]
+pub fn slow_link(first: &Path) -> PathBuf {
+    let mut slow = first.to_path_buf();
+    for number in 0..30 {
+        let link = first.with_file_name(format!("link-{number}"));
+        std::os::unix::fs::symlink(format!("{}{}", "first/../".repeat(100), name(&slow)), &link).unwrap();
+        slow = link;
+    }
+    slow
 }
 
 /// Opens the list, waits until the folder has answered, and presses keys on its line, which its name has chosen.
@@ -47,7 +59,7 @@ fn on_row(screen: &mut Screen, folder: &Path, keys: &str) {
 }
 
 /// Waits for something on the screen without a step of the clock, at which a window that says "Opening…" would stop waiting.
-fn wait_at_once(screen: &mut Screen, name: &str) {
+pub fn wait_at_once(screen: &mut Screen, name: &str) {
     let start = Instant::now();
     while !screen.wait(0).sees(name) {
         assert!(start.elapsed().as_secs() < 60, "{name} is still missing");
@@ -62,7 +74,7 @@ fn choose(screen: &mut Screen, key: &str, folder: &Path) {
     screen.cx.run_until_parked();
 }
 
-fn root(screen: &mut Screen) -> Entity<Workspace> {
+pub fn root(screen: &mut Screen) -> Entity<Workspace> {
     screen.cx.update(|window, _| window.root::<Workspace>().unwrap().unwrap())
 }
 
@@ -80,7 +92,7 @@ fn follow(screen: &mut Screen, folder: &Path) -> WeakEntity<Workspace> {
 }
 
 /// Opens a window on a real folder, with a list that has these folders already.
-fn open(folder: &Path, listed: &[&PathBuf]) -> (Fake, Screen, PathBuf) {
+pub fn open(folder: &Path, listed: &[&PathBuf]) -> (Fake, Screen, PathBuf) {
     let state = folder.parent().unwrap().join("state");
     fs::create_dir(&state).unwrap();
     let listed: Vec<_> = listed.iter().map(|folder| serde_json::json!({ "path": folder })).collect();
@@ -97,9 +109,10 @@ fn open(folder: &Path, listed: &[&PathBuf]) -> (Fake, Screen, PathBuf) {
 fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gone() {
     let [main, kept] = copies(["main", "kept"]);
     let home = main.parent().unwrap();
-    let [copy, plain, gone, tree] = ["copy", "plain", "gone", "kept/tree"].map(|name| home.join(name));
+    let [copy, plain, gone, tree, shop, till] =
+        ["copy", "plain", "gone", "kept/tree", "shop", "till"].map(|name| home.join(name));
     let of_copy = main.join(".git").join("worktrees").join("copy");
-    [&of_copy, &copy, &plain, &tree].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
+    [&of_copy, &copy, &plain, &tree, &shop, &till].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
     fs::write(of_copy.join("HEAD"), "0123456789abcdef\n").unwrap();
     fs::write(of_copy.join("commondir"), "../..\n").unwrap();
     fs::write(copy.join(".git"), format!("gitdir: {}\n", of_copy.display())).unwrap();
@@ -107,7 +120,10 @@ fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gon
     fs::rename(kept.join(".git"), kept.join(".bare")).unwrap();
     fs::write(kept.join(".bare").join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
     fs::write(tree.join(".git"), "gitdir: ../.bare\n").unwrap();
-    let (_fake, mut screen, _) = open(&plain, &[&copy, &gone, &main, &tree]);
+    // One that has its name from its own folder.
+    fs::write(shop.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(till.join(".git"), "gitdir: ../shop\n").unwrap();
+    let (_fake, mut screen, _) = open(&plain, &[&copy, &gone, &main, &tree, &till]);
 
     screen.click("folder:plain");
     let row = |name: &str, folder: &Path, more: &str| format!("choice:{name}:{}{more}", folder.display());
@@ -117,6 +133,7 @@ fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gon
         row("main", &main, " · main"),
         row("gone", &gone, " · not found"),
         row("kept", &tree, ""),
+        row("shop", &till, " · main"),
     ];
     rows.iter().for_each(|row| screen.wait_until_sees(row, true));
     let heights: Vec<_> = rows.iter().map(|row| screen.place(row).unwrap().y).collect();
@@ -128,7 +145,7 @@ fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gon
     // Each path and "Open folder…" have an "e" too, but whoever types it means a folder with that name.
     screen.press("backspace backspace backspace backspace").type_text("e");
     let first = rows[3].replace("choice", "chosen");
-    let order = [&*first, &rows[4], &rows[0], &rows[1], &rows[2], "choice:Open folder…:"];
+    let order = [&*first, &rows[4], &rows[0], &rows[1], &rows[2], &rows[5], "choice:Open folder…:"];
     let heights: Vec<_> = order.iter().map(|row| screen.place(row).unwrap().y).collect();
     assert!(heights.is_sorted(), "{heights:?}");
     screen.press("backspace").type_text("GONE!");
@@ -189,6 +206,25 @@ fn a_long_branch_leaves_room_for_the_path_and_is_found_by_its_end() {
     screen.cx.simulate_resize(ui::LEAST_SIZE);
     let [row, about] = [row, about].map(|name| screen.cx.debug_bounds(name.leak()).unwrap());
     assert!(row.bottom() <= about.top() && about.bottom() <= ui::LEAST_SIZE.height, "{row:?} {about:?}");
+}
+
+/// Now and then the folder has answered before the test presses Enter, so it tries a few times.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_has_not_answered_yet_is_not_opened_from_the_list() {
+    for _ in 0..50 {
+        let [here, first] = copies(["here", "first"]);
+        let slow = slow_link(&first);
+        let (_fake, mut screen, _) = open(&here, &[&slow]);
+        screen.press("alt-shift-o");
+        wait_at_once(&mut screen, &row(&here));
+        screen.type_text("link").press("enter");
+        if screen.sees(&format!("notice:{} cannot be opened: it has not answered yet", slow.display())) {
+            return assert!(screen.sees("folder:here"));
+        }
+        screen.kill();
+    }
+    panic!("the folder always answered at once");
 }
 
 /// A pipe that nobody writes to would never answer, so one in the place of a file of Git is not read.
@@ -279,6 +315,9 @@ fn shift_enter_opens_a_new_window_and_delete_takes_a_folder_off_the_list() {
     screen.press("escape alt-shift-o");
     let gone = format!("choice:third:{} · not found", third.display());
     [&row(&open_one), &row(&other), &gone].iter().for_each(|row| screen.wait_until_sees(row, true));
+    // Nor does it take off a command or the open folder.
+    screen.press("down").press(REMOVE);
+    assert!(screen.sees("chosen:Close project:"));
     screen.press("down");
     let open = format!("news:{} · main\nThis folder is open in this window.", open_one.display());
     assert!(screen.press(REMOVE).sees(&open));
@@ -372,11 +411,28 @@ fn a_question_about_the_old_folder_goes_with_it() {
     follow(&mut screen, &third);
 }
 
+#[test]
+fn a_line_about_a_slow_question_goes_with_the_old_folder() {
+    let [other] = copies(["other"]);
+    let fake = Fake::with_files(&[("a.py", "one")]);
+    let mut screen = fake.open(&empty_folder("folders"));
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    screen.press("shift-f6").type_text("new").press("enter");
+    let line = "notice:ty is still looking for the uses of one";
+    assert!(screen.wait(2_000).sees(line));
+    choose(&mut screen, "enter", &other);
+    assert!(follow(&mut screen, &other).upgrade().is_none(), "the question holds the old view");
+    assert!(!screen.sees(line) && !screen.sees("work:Renaming one…"));
+}
+
 /// The answer of a language server and that of the last save can come together.
 #[test]
 fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
     let warning = Some("Some files may be missing.".to_owned());
-    for (is_rename, warning) in [(true, None), (true, warning), (false, None)] {
+    let answers = [(true, None), (true, warning), (false, None)];
+    for case in 0..6 {
+        let (closes, (is_rename, warning)) = (case % 2 == 0, answers[case % 3].clone());
         let [other] = copies(["other"]);
         let fake = Fake::with_files(&[("a.py", "area\n")]);
         let state = empty_folder("folders");
@@ -393,7 +449,11 @@ fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
             screen.press("ctrl-alt-l");
         }
         let base = Base::Version(fake.questions().remove(0).0.version);
-        choose(&mut screen, "enter", &other);
+        if closes {
+            screen.press("alt-shift-o down enter");
+        } else {
+            choose(&mut screen, "enter", &other);
+        }
         screen.click("button:Save");
         fake.take_messages();
         assert!(fake.do_file_work());
@@ -408,7 +468,11 @@ fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
         screen.cx.run_until_parked();
         screen.workspace = root(&mut screen);
         assert!(!screen.sees("question:Rename 1area to size anyway?"));
-        follow(&mut screen, &other);
+        if closes {
+            assert!(screen.sees("button:Open…"));
+        } else {
+            follow(&mut screen, &other);
+        }
         screen.kill();
         assert_eq!(fake.read("a.py").unwrap(), "1area\n");
         let mut screen = fake.open(&state);
@@ -498,8 +562,9 @@ fn a_window_that_closes_before_the_next_folder_is_open_waits_for_the_answers_abo
         lock.unlock().unwrap();
     });
     screen.kill();
-    let trusted = fs::read_to_string(state.join(TRUSTED)).unwrap_or_default();
-    assert!(trusted.contains(first.to_str().unwrap()), "the answer about trust was still waiting for the disk");
+    // Before, the file has the answer "no".
+    let trusted: serde_json::Value = serde_json::from_slice(&fs::read(state.join(TRUSTED)).unwrap()).unwrap();
+    assert_eq!(trusted[first.to_str().unwrap()], true, "the answer about trust was still waiting for the disk");
     disk.join().unwrap();
 }
 
@@ -577,8 +642,8 @@ fn the_folder_that_was_chosen_last_opens_whichever_answers_first() {
     let [first, second] = copies(["first", "second"]);
     for _ in 0..30 {
         let fake = Fake::with_files(&[]);
-        let mut screen = Screen::empty(fake.connect(), &empty_folder("folders"));
-        screen.click("button:Open folder").click("button:Open folder");
+        let mut screen = open_last(&fake, &empty_folder("folders"));
+        screen.click("button:Open…").click("button:Open…");
         for folder in [&first, &second] {
             screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
         }

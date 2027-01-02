@@ -810,3 +810,23 @@ fn retry_after_an_edit(reported: bool) {
     assert!(answer.contains("after edit") && !answer.contains("before edit"), "{answer}");
     assert!(agent.end().is_empty());
 }
+
+#[test]
+fn javascript_type_coverage_is_part_of_the_answer_even_when_nothing_was_found() {
+    let project = Project::trusted("javascript-types");
+    project.write("a.js", "Math.flor(1);");
+    let mut agent = project.agent();
+    for config in [None, Some(false), Some(true)] {
+        if let Some(check) = config {
+            project.write("jsconfig.json", json!({"compilerOptions":{"checkJs":check}}).to_string());
+        }
+        let answer = agent.problems("a.js");
+        assert_eq!(answer.contains("JavaScript types were not checked"), config != Some(true), "{answer}");
+        assert_eq!(answer.contains("2551"), config == Some(true), "{answer}");
+        assert!(!answer.contains("reports no problems"), "{answer}");
+    }
+    project.write("jsconfig.json", "{ broken");
+    let answer = agent.problems("a.js");
+    assert!(answer.contains("Could not tell whether TypeScript checked JavaScript types"), "{answer}");
+    assert!(agent.end().is_empty());
+}

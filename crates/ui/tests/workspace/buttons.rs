@@ -74,7 +74,7 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "Minimise",
             "Mode: System",
             "New file",
-            "Open another folder",
+            "Open another folder, or close this one",
             "Problems",
             "Search",
             "Stop",

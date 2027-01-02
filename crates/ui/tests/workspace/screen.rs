@@ -204,13 +204,6 @@ impl Screen {
         nodes.filter(|[role, _]| role == "Tab").map(|[_, label]| label).collect()
     }
 
-    /// What a screen reader says for each button.
-    pub fn button_names(&mut self) -> Vec<String> {
-        self.fields(); // It has the window drawn for a screen reader.
-        let nodes = self.told(["role", "label"]).into_iter();
-        nodes.filter(|[role, _]| role == "Button").map(|[_, label]| label).collect()
-    }
-
     /// The names of the buttons that look pressed, such as those of the open panels.
     pub fn pressed(&mut self) -> Vec<String> {
         self.fields(); // It has the window drawn for a screen reader.
@@ -355,7 +348,7 @@ fn above_the_letters(key: &str) -> String {
 
 fn on_mac(key: &str) -> String {
     match key {
-        "ctrl-tab" | "ctrl-shift-tab" => key.into(),
+        "ctrl-tab" | "ctrl-shift-tab" | "ctrl-~" => key.into(),
         "ctrl-f4" => "cmd-w".into(),
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
