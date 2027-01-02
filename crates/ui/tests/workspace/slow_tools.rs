@@ -308,6 +308,25 @@ fn a_screen_reader_says_what_is_cancelled() {
     }
 }
 
+/// Otherwise the text would get it, and the next Enter too.
+#[test]
+fn the_keyboard_goes_from_one_cancelled_line_to_the_next() {
+    // The button that closes the tab comes first, and then the two of each line.
+    let tabs = "alt-1 tab tab";
+    for (tabs, first, second) in [(tabs, RENAMING, REFORMATTING), (&format!("{tabs} tab tab"), REFORMATTING, RENAMING)]
+    {
+        let (_fake, mut screen) = open();
+        rename(&mut screen);
+        screen.press("ctrl-alt-l").wait(2_000).press(tabs);
+        assert!(screen.sees(RENAMING) && screen.sees(REFORMATTING));
+        screen.press_button();
+        assert!(!screen.sees(first) && screen.sees(second));
+        screen.press_button();
+        assert!(!screen.sees(second));
+        assert_eq!(screen.text(), "one\none");
+    }
+}
+
 #[test]
 fn the_tools_of_the_file_in_front_can_be_started_again_from_the_problems() {
     let (fake, mut screen) = open();
