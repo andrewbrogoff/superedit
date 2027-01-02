@@ -30,6 +30,11 @@ pub(crate) struct ServerError {
 }
 
 impl ServerError {
+    /// Whether the server understood the question and has a reason not to do this.
+    pub fn is_refusal(&self) -> bool {
+        self.code == -32803
+    }
+
     /// Whether the project changed while the server was working on the answer.
     pub fn is_content_modified(&self) -> bool {
         self.code == -32801
@@ -143,6 +148,24 @@ pub(crate) struct WorkspaceEdit {
     /// The edits of each file, by its address.
     pub changes: BTreeMap<String, Vec<Edit>>,
     pub document_changes: Vec<DocumentChange>,
+}
+
+/// Something that a server can do at a place. What is not here makes no difference for us.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CodeAction {
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub is_preferred: bool,
+    /// Why it cannot be done now.
+    #[serde(default)]
+    pub disabled: Value,
+    pub edit: Option<WorkspaceEdit>,
+    /// What the server wants to run after the edit.
+    #[serde(default)]
+    pub command: Value,
 }
 
 /// Edits to one file, or an order to create, rename or delete one.

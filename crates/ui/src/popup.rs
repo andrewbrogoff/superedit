@@ -9,6 +9,7 @@ use crate::definition::Definition;
 use crate::document::explain;
 use crate::documentation::Known;
 use crate::editor::Editor;
+use crate::fixes::Fixes;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
 use crate::line::column_width;
@@ -16,7 +17,7 @@ use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, AvailableSpace, Canvas, Context, Div, ElementId, Entity, EntityId, Pixels, Role, ScrollStrategy,
-    Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
+    Stateful, Task, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
 };
 use protocol::{Failure, LanguageAsk, Place, Request, Response};
 use std::ops::Range;
@@ -26,6 +27,8 @@ use text::Selection;
 const WIDTH: Pixels = px(460.0);
 pub(crate) const ROW: Pixels = px(24.0);
 pub(crate) const MOST_ROWS: usize = 10;
+/// What the edges of a list take of its height.
+const EDGES: Pixels = px(10.0);
 /// Between the text of a line and what else is known about it.
 const GAP: Pixels = px(16.0);
 
@@ -63,8 +66,14 @@ pub(crate) enum Content {
     /// What is known about a place.
     Known(Known),
     Suggestions(Suggestions),
+    /// A list is on its way. It ends with the small window, and so does the question.
+    Coming {
+        _task: Task<()>,
+    },
     /// The user has to say which one is meant.
     Definitions(Vec<Definition>),
+    /// What the tools can do about a problem. It is empty until one of them has answered.
+    Fixes(Fixes),
     /// A field for the new name of something. It has the keyboard.
     NewName {
         old: String,
@@ -80,9 +89,19 @@ impl Popup {
     /// The number of lines to choose from.
     fn count(&self) -> usize {
         match &self.content {
-            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => 0,
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } | Content::NewName { .. } => 0,
             Content::Suggestions(suggestions) => suggestions.count(),
             Content::Definitions(definitions) => definitions.len(),
+            Content::Fixes(fixes) => fixes.rows.len(),
+        }
+    }
+
+    /// Whether a list is still to come here.
+    fn is_coming(&self) -> bool {
+        match &self.content {
+            Content::Coming { .. } => true,
+            Content::Fixes(fixes) => fixes.rows.is_empty(),
+            _ => false,
         }
     }
 
@@ -94,18 +113,20 @@ impl Popup {
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {
-            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => None,
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } | Content::NewName { .. } => None,
             Content::Suggestions(suggestions) => suggestions.row(index),
             Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
+            Content::Fixes(fixes) => fixes.rows.get(index).map(|row| (&*row.fix.title, &*row.detail)),
         }
     }
 
     /// The id of a line. It also says what a click does, because two lines can look the same and add different imports.
     fn id(&self, index: usize) -> Option<ElementId> {
         let line = match &self.content {
-            Content::Note(_) | Content::Known(_) | Content::NewName { .. } => return None,
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } | Content::NewName { .. } => return None,
             Content::Suggestions(suggestions) => format!("{:?}", suggestions.get(index)?),
             Content::Definitions(definitions) => format!("{:?}", definitions.get(index)?),
+            Content::Fixes(fixes) => format!("{:?}", fixes.rows.get(index)?),
         };
         Some(line_id(index, line))
     }
@@ -267,13 +288,17 @@ impl Workspace {
 
     fn take_chosen(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         self.close_old_popup(window, cx); // A click can come after the caret has moved and before the next drawing.
+        if self.popup.as_ref().is_some_and(Popup::is_coming) {
+            return; // The key is for the list, which the user expects to be there, and not for the text.
+        }
         let Some(Popup { content, chosen, .. }) = self.popup.take() else { return cx.propagate() };
         cx.notify();
         match content {
-            Content::Note(_) | Content::Known(_) => cx.propagate(),
+            Content::Note(_) | Content::Known(_) | Content::Coming { .. } => cx.propagate(),
             Content::NewName { old, field } => self.name_was_given(old, &field, window, cx),
             Content::Suggestions(suggestions) => self.take_suggestion(&suggestions, chosen, window, cx),
             Content::Definitions(mut definitions) => self.go_to(definitions.swap_remove(chosen), window, cx),
+            Content::Fixes(fixes) => self.make_fix(fixes, chosen, window, cx),
         }
     }
 
@@ -286,9 +311,16 @@ impl Workspace {
             .on_mouse_move(cx.listener(|workspace, _, _, _| workspace.asking.mouse_rest = None))
             .max_w(WIDTH.min(window.viewport_size().width))
             .shadow_md();
-        if let Content::Note(text) = &popup.content {
-            let note = div().debug_selector(|| format!("note:{text}")).child(text.clone());
-            return frame.child(note).into_any_element();
+        let note = match &popup.content {
+            Content::Note(text) => Some(text.clone()),
+            Content::Fixes(fixes) => fixes.waits_for(),
+            _ => None,
+        };
+        if let Some(text) = note {
+            return frame.child(div().debug_selector(|| format!("note:{text}")).child(text)).into_any_element();
+        }
+        if popup.is_coming() {
+            return div().into_any_element();
         }
         if let Content::Known(known) = &popup.content {
             return known.render(frame, room, window, cx);
@@ -306,12 +338,13 @@ impl Workspace {
         let columns = |(label, detail): (&str, &str)| label.chars().count() + detail.chars().count();
         let widest = (0..count).filter_map(|index| popup.row(index)).map(columns).max().unwrap_or(0);
         let width = column_width(window) * widest as f32 + GAP + px(28.0);
+        let is_wide = matches!(&popup.content, Content::Fixes(fixes) if fixes.may_grow);
         frame
             .id("choices")
             .role(Role::ListBox)
             .px_1()
-            .w(width.min(WIDTH))
-            .h((ROW * count.min(MOST_ROWS) as f32 + px(10.0)).min(room))
+            .w(if is_wide { WIDTH } else { width.min(WIDTH) })
+            .h((ROW * count.min(MOST_ROWS) as f32 + EDGES).min(room))
             .font(code_font())
             .child(uniform_list("choice rows", count, rows).size_full().track_scroll(&popup.scroll))
             .into_any_element()
@@ -367,7 +400,7 @@ fn popup_canvas(cx: &mut Context<Workspace>) -> Canvas<()> {
     let show = move |_, window: &mut Window, cx: &mut App| {
         // The list asks the workspace for its lines while it is measured, so the workspace must be free by then.
         let made = workspace.update(cx, |workspace, cx| {
-            let popup = workspace.popup.as_ref()?;
+            let popup = workspace.popup.as_ref().filter(|popup| !matches!(popup.content, Content::Coming { .. }))?;
             let editor = workspace.editor()?.read(cx);
             let line_height = editor.screen.line_height;
             let Some(place) = editor.screen.place_of(popup.at) else {
@@ -376,9 +409,12 @@ fn popup_canvas(cx: &mut Context<Workspace>) -> Canvas<()> {
             };
             let below = place.y + line_height;
             let room_below = window.viewport_size().height - below;
-            let room = place.y.max(room_below);
-            // Documentation can still come. The window must not jump to the other side then.
-            let side = matches!(popup.content, Content::Known(_)).then_some(room_below >= place.y);
+            // More can still come. The window must not jump to the other side then.
+            let side = matches!(popup.content, Content::Known(_) | Content::Fixes(_)).then_some(room_below >= place.y);
+            let room = match &popup.content {
+                Content::Fixes(fixes) if room_below < place.y => place.y.min(fixes.first_height() + EDGES),
+                _ => place.y.max(room_below),
+            };
             Some((place, below, side, workspace.render_popup(popup, room, window, cx)))
         });
         let Some((place, below, side, mut popup)) = made else { return };

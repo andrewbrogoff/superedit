@@ -1042,6 +1042,31 @@ fn uses_leave_out_a_file_that_was_changed_since_the_question() {
     }
 }
 
+/// Each server is asked by its name. A fix in such a file would change a text that the server has never seen.
+#[test]
+fn a_fix_is_left_out_if_its_file_was_changed_since_the_question() {
+    let mut editor = Editor::start("fixes", &["ty", "ruff"]);
+    let other_name = file_with_two_names(&editor, "b.py");
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.py", 1, "text");
+    for mut server in editor.servers(&["ty", "ruff"]) {
+        server.expect("textDocument/didOpen");
+        report(&mut editor, &mut server, "a.py");
+        let id = editor.request("a.py", LanguageAsk::Fixes { server: server.name.clone() });
+        let question = server.expect("textDocument/codeAction");
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        let fix = |name: &str| {
+            let edit = json!({ "range": range, "newText": "x" });
+            json!({ "title": name, "kind": "quickfix", "edit": { "changes": { address(&editor.path(name)): [edit] } } })
+        };
+        fs::write(&other_name, format!("changed for {}", server.name)).unwrap();
+        server.reply(&question, json!([fix("b.py"), fix("a.py")]));
+        let answer = editor.interface.answer(id);
+        let Ok(Response::Fixes(fixes)) = answer else { panic!("{answer:?}") };
+        assert_eq!(fixes.iter().map(|fix| &*fix.title).collect::<Vec<_>>(), ["a.py"], "{}", server.name);
+    }
+}
+
 /// An answer that came too late is no sign that the server is broken.
 #[test]
 fn a_server_whose_answer_came_too_late_has_answered() {

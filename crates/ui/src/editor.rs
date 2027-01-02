@@ -389,7 +389,7 @@ impl Editor {
 
     pub(crate) fn go_to_place(&mut self, place: Goal, cx: &mut Context<Self>) {
         let offset = match place {
-            Goal::Point(point) => self.document.offset(point),
+            Goal::Point(point) | Goal::Problem(point) => self.document.offset(point),
             Goal::Found(found, twins) => found.place_in(&self.document, twins).or_else(|| {
                 // In a line with other words, the old column can be inside a character.
                 let start = Point { utf16: 0, ..found.start };

@@ -431,6 +431,8 @@ pub enum Response {
         /// Why other files may have been missed, and how to fix that. `None` if the server saw the whole project.
         warning: Option<String>,
     },
+    /// What a language server can do about the problems at a place, the best first. Often there is nothing.
+    Fixes(Vec<Fix>),
     /// What Git says about the repository.
     Status {
         /// The name of the branch, also before its first commit. If no branch is checked out, the short hash of the commit.
@@ -850,6 +852,33 @@ pub enum LanguageAsk {
     },
     /// What is known about this name, such as its type and its documentation? Answered with `Documentation`.
     Hover,
+    /// What can be done about the problems here? Answered with `Fixes`. Nothing is changed yet.
+    Fixes {
+        /// Which of the [`language_servers`](crate::language_servers) of this file is asked.
+        server: String,
+    },
+}
+
+/// Something that a language server can do about a problem. It only changes texts, like a rename.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fix {
+    /// What it does, in the words of the server, as one line that is not too long.
+    pub title: String,
+    /// Where it belongs in a list.
+    pub kind: FixKind,
+    /// The edits, file by file.
+    pub files: Vec<FileEdits>,
+}
+
+/// How well a fix suits the problem. The best comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FixKind {
+    /// The server says that this is what most people want.
+    Preferred,
+    /// It solves the problem.
+    Quick,
+    /// Another change that is possible at this place.
+    Other,
 }
 
 /// Replaces the text between two points. It is [`text::Edit`] in a language server's units.

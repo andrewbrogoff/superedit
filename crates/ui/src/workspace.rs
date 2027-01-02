@@ -26,7 +26,7 @@ use crate::git::{Git, Job, Work};
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
-use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
+use crate::keys::{CloseTab, NewFile, NewTerminal, Save, ShowFixes};
 use crate::new_project::NewProject;
 use crate::notice::show_questions;
 use crate::output::Output;
@@ -132,13 +132,15 @@ pub struct Workspace {
     pub(crate) wishes: Wishes,
     /// The files and places from which the user went to a definition. The last one is the newest.
     pub(crate) way_back: Vec<(String, usize)>,
-    /// The name that is being changed, while the answer is awaited.
+    /// What a rename or a fix is doing, such as `Renaming area`, until all texts are changed.
     pub(crate) renaming: Option<String>,
+    /// What the last change of several texts was: a rename or a fix.
+    pub(crate) last_change: &'static str,
     /// The documents that were closed meanwhile. The server may have known what the user typed there.
     pub(crate) closed_while_renaming: Vec<Entity<Editor>>,
-    /// The documents that a rename changed, until they are saved.
+    /// The documents that a rename or a fix changed, until they are saved.
     pub(crate) renamed: Vec<EntityId>,
-    /// All documents that the last rename changed.
+    /// All documents that the last one changed.
     pub(crate) last_rename: Vec<LastRename>,
     /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
     pub(crate) presses: u8,
@@ -180,6 +182,8 @@ pub struct Workspace {
 #[derive(Clone)]
 pub(crate) enum Goal {
     Point(Point),
+    /// The same, and then what can be done about the problem there.
+    Problem(Point),
     /// A line of the Search panel, wherever it is by now.
     Found(Match, Twins),
     Offset(usize),
@@ -295,6 +299,7 @@ impl Workspace {
             wishes: Wishes::default(),
             way_back: Vec::new(),
             renaming: None,
+            last_change: "rename",
             closed_while_renaming: Vec::new(),
             renamed: Vec::new(),
             last_rename: Vec::new(),
@@ -491,8 +496,12 @@ impl Workspace {
         self.keep_open(index);
         self.activate(index, window, cx);
         if let Some(place) = place {
+            let is_problem = matches!(place, Goal::Problem(_));
             self.editors[index].update(cx, |editor, cx| editor.go_to_place(place, cx));
             self.step_arrived(cx);
+            if is_problem {
+                self.show_fixes(&ShowFixes, window, cx);
+            }
         }
     }
 

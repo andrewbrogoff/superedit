@@ -9,6 +9,7 @@
 use crate::address::{self, HERE};
 use crate::answer::{self, Refusal, Source, unreadable};
 use crate::change;
+use crate::fixes;
 use crate::message::{DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
 use crate::process::Process;
 use crate::server::{Loading, Server};
@@ -22,7 +23,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a server may take to stop by itself.
 const PATIENCE_AT_END: Duration = Duration::from_secs(2);
@@ -30,8 +31,9 @@ const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 /// How long a question may wait for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// How long the uses of a name wait for the project. After that, a list that may lack some is better than none.
-const PATIENCE_FOR_USES: Duration = Duration::from_secs(10);
+/// How long the uses of a name wait for the project, and fixes for the problems of the newest text. After that, a list that may lack some
+/// is better than none.
+const PATIENCE_FOR_A_LIST: Duration = Duration::from_secs(10);
 
 /// How long to wait before a definition is asked for again that was not found while the project loads. rust-analyzer can find many long
 /// before it says that it has finished.
@@ -117,6 +119,8 @@ struct Document {
     text: String,
     /// The newest version of which the server has reported the problems, or that there are none.
     reported: Option<u64>,
+    /// The last report as the server wrote it, because it wants to read some of it again when it is asked for fixes.
+    report: Value,
     /// Which texts the server was sent, by their numbers, back to the one in `last_report`. Only for a server that is not asked.
     sent: BTreeMap<i64, Stamp>,
     /// What such a server said last, and about which text. See [`Session::show_last_report`].
@@ -135,6 +139,8 @@ struct Problems {
     sent: Vec<Diagnostic>,
     /// The saved text at the time when `sent` came, if that is what those are about.
     saved_text: Option<String>,
+    /// Whether rustc has seen `saved_text`, and the server knew the newest text when it sent them. Otherwise rustc saw an older one.
+    is_in_time: bool,
     asked: Vec<Diagnostic>,
     unchecked_types: Option<UncheckedTypes>,
     /// What the interface was told last, and which version of the document the server had reported on then.
@@ -327,6 +333,7 @@ impl Session {
                 number,
                 text,
                 reported: None,
+                report: Value::Null,
                 sent: BTreeMap::new(),
                 last_report: None,
                 checked: false,
@@ -455,8 +462,8 @@ impl Session {
             needs_preparation: false,
             project: None,
         };
-        if question.ask == LanguageAsk::Uses {
-            question.ask_again_at = Some(question.since + PATIENCE_FOR_USES);
+        if matches!(question.ask, LanguageAsk::Uses | LanguageAsk::Fixes { .. }) {
+            question.ask_again_at = Some(question.since + PATIENCE_FOR_A_LIST);
         }
         if question.is_about_project() {
             question.project = self.server.project(Path::new(&question.at.path), &self.root);
@@ -574,7 +581,7 @@ impl Session {
                         return Ok(());
                     }
                 }
-                let found = answer::problems(published.diagnostics, self.server.name())?;
+                let found = answer::problems(published.diagnostics.clone(), self.server.name())?;
                 if !self.reports_when_asked
                     && let Some(document) = self.documents.get_mut(&address)
                 {
@@ -586,6 +593,7 @@ impl Session {
                         && let Some(stamp) = document.sent.get(&number)
                     {
                         document.last_report = Some((*stamp, found));
+                        document.report = published.diagnostics;
                         document.sent = document.sent.split_off(&number);
                         self.show_last_report(&address);
                     }
@@ -594,7 +602,14 @@ impl Session {
                 // A server that is asked sends only what an outside tool found in the saved text.
                 let is_about_saved_text = !self.agent && self.reports_when_asked && !found.is_empty();
                 let saved_text = is_about_saved_text.then(|| saved_text(&address)).flatten();
-                self.change_problems(&address, |problems| (problems.sent, problems.saved_text) = (found, saved_text));
+                let newest = self.documents.get(&address).map(|document| document.number);
+                let knows_newest = published.version.is_none() || published.version == newest;
+                // What rustc found before a save can arrive after it, and then names the text that was saved.
+                let is_in_time =
+                    knows_newest && self.loading.rustc_began.is_some_and(|began| is_older(&address, began));
+                self.change_problems(&address, |problems| {
+                    (problems.sent, problems.saved_text, problems.is_in_time) = (found, saved_text, is_in_time);
+                });
             }
         }
         Ok(())
@@ -691,7 +706,10 @@ impl Session {
                 Some(time) => Instant::now() >= time,
                 None => !question.waits_for_project(self.server),
             };
-            question.is_early = !self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            question.is_early = match question.ask {
+                LanguageAsk::Fixes { .. } => self.newest_report(&question.address).is_none(),
+                _ => !self.server.is_ready(&self.loading, question.project.is_some(), all_checked),
+            };
             let ready = may_be_early || !question.is_early;
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
@@ -699,12 +717,23 @@ impl Session {
                 self.prepare(question);
             } else if ready {
                 question.loaded_times = self.loading.times;
-                let (method, params) = question.for_server();
+                let (method, mut params) = question.for_server();
+                if matches!(question.ask, LanguageAsk::Fixes { .. }) {
+                    // Ruff takes its edits from there, so a report on an older text would damage this one.
+                    let report = self.newest_report(&question.address).unwrap_or(&Value::Null);
+                    params["context"]["diagnostics"] = fixes::problems_at(question.at.point, report).into();
+                }
                 self.call(method, params, Purpose::Answer(question));
             } else {
                 self.waiting.push(question);
             }
         }
+    }
+
+    /// What the server has said about the newest text of a document.
+    fn newest_report(&self, address: &str) -> Option<&Value> {
+        let document = self.documents.get(address)?;
+        (document.reported == Some(document.version)).then_some(&document.report)
     }
 
     /// Asks what must be answered before a rename. The other two servers need no such question.
@@ -785,6 +814,9 @@ impl Session {
             {
                 self.answer(question.id, Err(self.still_loading()));
             }
+            Ok(Response::Fixes(fixes)) if fixes.is_empty() && question.is_early => {
+                self.answer(question.id, Err(self.still_loading()));
+            }
             Ok(response) => self.answer(question.id, Ok(response)),
             Err(Refusal::Failed(failure)) => self.answer(question.id, Err(failure)),
             Err(Refusal::Broken(reason)) => {
@@ -809,22 +841,64 @@ impl Session {
                 self.server.warning(&self.loading, file, question.project.as_deref(), &self.root)
             })
             .flatten();
-        let answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
+        let is_about_fixes = matches!(question.ask, LanguageAsk::Fixes { .. });
+        let answer = match answer {
+            // rust-analyzer refuses to answer at all if one of its fixes would make a file.
+            Err(error) if is_about_fixes && error.is_refusal() => Ok(Value::Null),
+            answer => answer,
+        };
+        let mut answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
             (true, _) => Failure::Stale,
             (false, None) => Failure::Failed(error.message),
             (false, Some(warning)) => Failure::Failed(format!("{}\n{warning}", error.message)),
         })?;
+        let is_too_early = is_about_fixes && self.keep_right_fixes(question, &mut answer);
         let find = |path: &str| self.find(path, question);
         let mut response = answer::read(&question.ask, &question.at, answer, &find)?;
         if let Response::Rename { files, warning: shown } = &mut response {
             self.check_files(files)?;
             *shown = warning;
+        } else if let Response::Fixes(fixes) = &mut response {
+            // Before a rename, such a server starts again. A fix is not worth that wait, so other files must not change.
+            let knows_all = |files: &[FileEdits]| {
+                !self.server.loses_track_of_files() || files.iter().all(|file| file.path == question.at.path)
+            };
+            fixes.retain(|fix| knows_all(&fix.files) && self.check_files(&fix.files).is_ok());
+            if fixes.is_empty() && is_too_early {
+                let reason = "rustc has not checked this text yet. Save it, and ask again in a moment.";
+                return Err(Failure::Failed(reason.into()).into());
+            }
         } else if let Response::Uses { warning: shown, .. } = &mut response {
             let name = self.server.name();
             let is_early = || format!("Some uses may be missing, because {name} is still loading the project.");
             *shown = question.is_early.then(is_early).or(warning);
         }
         Ok(response)
+    }
+
+    /// Leaves out of a list of fixes what is not for the caret or not for this text. Each server needs something else. Returns whether rustc
+    /// found a problem here, but in an older text.
+    fn keep_right_fixes(&self, question: &Question, answer: &mut Value) -> bool {
+        let Some(document) = self.documents.get(&question.address) else { return false };
+        match self.server {
+            Server::Zls => {
+                let report = self.newest_report(&question.address).unwrap_or(&Value::Null);
+                fixes::keep_those_about(&fixes::problems_at(question.at.point, report), &document.text, answer);
+            }
+            Server::TypeScript => fixes::keep_those_for_a_problem(answer),
+            Server::RustAnalyzer => {
+                let problems = self.problems.get(&question.address);
+                let saved = problems.and_then(|problems| problems.saved_text.as_deref());
+                let has_seen = problems.is_some_and(|problems| problems.is_in_time) && saved == Some(&document.text);
+                fixes::keep_those_that_fit(&question.address, has_seen, answer);
+                let found = problems.filter(|_| !has_seen).map(|problems| problems.sent.clone()).unwrap_or_default();
+                let found = change::follow(found, saved.unwrap_or(&document.text), &document.text);
+                let is_here = |problem: &Diagnostic| (problem.start..=problem.end).contains(&question.at.point);
+                return found.iter().any(is_here);
+            }
+            Server::Ty | Server::Ruff | Server::Clangd => {}
+        }
+        false
     }
 
     /// Finds the text of a file that an answer names: the open document, or the file on disk.
@@ -840,7 +914,7 @@ impl Session {
         let mut source = read_file(path)?;
         // TypeScript does not count this invisible first character in files it reads itself, so its edits would be off by one.
         source.has_mark = self.server == Server::TypeScript && source.text.starts_with('\u{feff}');
-        if source.has_mark && question.is_rename() {
+        if source.has_mark && (question.is_rename() || matches!(question.ask, LanguageAsk::Fixes { .. })) {
             return Err(Failure::Failed(format!(
                 "{path} starts with a byte order mark. Open that file, then rename again."
             )));
@@ -998,10 +1072,12 @@ impl Session {
             let report: DiagnosticReport = serde_json::from_value(answer)?;
             answer::problems(report.items, self.server.name())
         };
+        let report = answer.as_ref().map_or(Value::Null, |answer| answer["items"].clone());
         let found = answer.map(decode).transpose()?;
         document.asked = false;
         let ask_again = document.ask_again;
         if let Some(found) = found {
+            document.report = report;
             // Otherwise this is about an older text, or not about the whole project.
             if !ask_again && !loading {
                 document.reported = Some(document.version);
@@ -1213,6 +1289,12 @@ impl Question {
                 "textDocument/formatting"
             }
             LanguageAsk::Hover => "textDocument/hover",
+            LanguageAsk::Fixes { .. } => {
+                params["range"] = json!({ "start": params["position"], "end": params["position"] });
+                const INVOKED: u8 = 1;
+                params["context"] = json!({ "diagnostics": [], "triggerKind": INVOKED });
+                "textDocument/codeAction"
+            }
         };
         (method, params)
     }
@@ -1239,6 +1321,11 @@ fn hello(server: Server, folder_address: &str) -> Value {
                 "publishDiagnostics": {},
                 "diagnostic": {},
                 "hover": { "contentFormat": [documentation] },
+                // Nothing here says that edits could be asked for later, so they come at once. Without the kinds, only commands come.
+                "codeAction": {
+                    "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor"] } },
+                    "isPreferredSupport": true,
+                },
             },
             // rust-analyzer reports on its loading only with this.
             "experimental": { "serverStatusNotification": true },
@@ -1296,6 +1383,12 @@ fn read_file(path: &str) -> Result<Source, Failure> {
 /// The text of a file as it is on the disk, if it can be read.
 fn saved_text(address: &str) -> Option<String> {
     Some(read_file(&address::to_path(address, HERE)?).ok()?.text)
+}
+
+/// Whether a file was last written before this moment.
+fn is_older(address: &str, moment: SystemTime) -> bool {
+    let written = address::to_path(address, HERE).and_then(|path| fs::metadata(path).ok()?.modified().ok());
+    written.is_some_and(|written| written < moment)
 }
 
 /// A path as it is, and with links followed. An answer may name a link to a file that changed, and a link can itself change.
