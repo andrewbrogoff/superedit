@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use ui::real_folder;
 use ui::running::{self, OpenFile};
 
-fn post(state: &Path, request: &[u8], screen: &mut Screen) {
+pub fn post(state: &Path, request: &[u8], screen: &mut Screen) {
     claim(state, request, screen);
     screen.cx.run_until_parked();
 }

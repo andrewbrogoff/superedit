@@ -7,7 +7,7 @@
 
 use crate::commit::run;
 use crate::records::{LOCAL, ListedBranch, REMOTE, last_used, listed_branches};
-use crate::{Repo, failed, git};
+use crate::{Repo, failed, git, not_started};
 use protocol::{Branch, Event, Failure, Response, SwitchTo};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -68,7 +68,7 @@ impl Repo {
         // One that is there already belongs to another Git, such as a commit that waits for its message.
         #[cfg(windows)]
         let lock = self.git_folder().ok().map(|folder| folder.join("index.lock")).filter(|lock| !lock.exists());
-        let end = run(command, "", stop, tell)?;
+        let end = run(command, "", stop, tell).map_err(not_started)?;
         // The hook after a switch can fail or hang too.
         let switched = end.status.success() || self.head().is_ok_and(|(now, _)| now != before);
         // Without a switch, 1 says that Git has refused before it touched a file. With any other number it can have been on the way.

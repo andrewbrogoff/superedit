@@ -15,7 +15,7 @@ fn branch(name: &str) -> Branch {
     Branch { name: name.into(), is_remote: false, is_current: false, elsewhere: None }
 }
 
-fn repo() -> Repo {
+pub fn repo() -> Repo {
     let branches = vec![
         Branch { is_current: true, ..branch("main") },
         branch("fix-login"),

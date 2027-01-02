@@ -178,15 +178,15 @@ fn the_key_opens_the_list_on_each_system_also_without_a_folder() {
         let mut screen = Screen::on(os, fake.connect(), &state);
         screen.press_exactly(key);
         screen.wait_until_sees("choice:gone:gone · not found", true);
-        screen.press_exactly("down");
+        screen.press_exactly("down down");
         let hint = format!(
             "with Shift in a new one. {name} in the empty field takes it off this list, and deletes nothing on the disk."
         );
         let hint = format!("news:gone · not found\nEnter or a click opens it in this window, {hint}");
         assert!(screen.sees(&hint), "{key} on {os:?}");
         screen.press_exactly(remove);
-        assert!(!screen.sees("chosen:gone:gone · not found") && screen.sees("chosen:Open folder…:"), "{remove}");
-        screen.press_exactly("enter");
+        assert!(!screen.sees("chosen:gone:gone · not found") && screen.sees("chosen:New project…:"), "{remove}");
+        screen.press_exactly("up enter");
         let [chosen] = copies(["chosen"]);
         screen.cx.simulate_path_prompt_response(|_| Some(vec![chosen.clone()]));
         screen.wait_until_sees("folder:chosen", true);
@@ -326,7 +326,7 @@ fn shift_enter_opens_a_new_window_and_delete_takes_a_folder_off_the_list() {
     let gone = format!("choice:third:{} · not found", third.display());
     [&row(&open_one), &row(&other), &gone].iter().for_each(|row| screen.wait_until_sees(row, true));
     // Nor does it take off a command or the open folder.
-    screen.press("down").press(REMOVE);
+    screen.press("down down").press(REMOVE);
     assert!(screen.sees("chosen:Close project:"));
     screen.press("down");
     let open = format!("news:{} · main\nThis folder is open in this window.", open_one.display());
@@ -460,7 +460,7 @@ fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
         }
         let base = Base::Version(fake.questions().remove(0).0.version);
         if closes {
-            screen.press("alt-shift-o down enter");
+            screen.press("alt-shift-o down down enter");
         } else {
             choose(&mut screen, "enter", &other);
         }
@@ -621,6 +621,15 @@ fn the_letters_keep_their_size_in_the_next_folder() {
 /// Enter must not answer the question about trust.
 #[test]
 fn the_list_keeps_the_keyboard_while_the_folder_behind_it_opens() {
+    keeps_the_keyboard("alt-shift-o", "picker");
+}
+
+#[test]
+fn so_does_the_box_for_a_new_project() {
+    keeps_the_keyboard("alt-shift-o down enter", "new project");
+}
+
+fn keeps_the_keyboard(keys: &str, name: &str) {
     let [first, second] = copies(["first", "second"]);
     let file = second.join("file").to_str().unwrap().to_owned();
     let (fake, mut screen, state) = open(&first, &[]);
@@ -633,16 +642,12 @@ fn the_list_keeps_the_keyboard_while_the_folder_behind_it_opens() {
     screen.press("alt-1");
     on_row(&mut screen, &second, "enter");
     screen.workspace = root(&mut screen);
-    screen.press("alt-shift-o").type_text("fi");
+    screen.press(keys).type_text("fi");
     lock.unlock().unwrap();
     wait_at_once(&mut screen, "folder:second");
     fake.bring_back(&mut screen);
     screen.type_text("rst").shows("text");
-    assert!(
-        screen.sees("picker") && screen.fields().iter().any(|[_, _, value]| value == "first"),
-        "{:?}",
-        screen.fields()
-    );
+    assert!(screen.sees(name) && screen.fields().iter().any(|[_, _, value]| value == "first"), "{:?}", screen.fields());
     assert!(!screen.sees(TRUST) && screen.sees("button:Trust…"));
 }
 

@@ -4,8 +4,8 @@
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, history, start, this_program};
 use protocol::{
-    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, Outcome, Request, Response, Side,
-    SwitchTo, Version,
+    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, NewEnvironment, Outcome,
+    ProjectKind, Request, Response, Side, SwitchTo, Version,
 };
 use std::hash::{BuildHasher, RandomState};
 use std::net::TcpListener;
@@ -95,9 +95,12 @@ impl Home {
 
     /// Lets a program see only this folder's settings. The tests are inside superedit's own repository, which must not be found.
     pub fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
-        // Git sets some for its hooks. If the tests are started by one, these would lead them into the user's repository.
-        for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
-            command.env_remove(name);
+        // Git sets some for its hooks. If the tests are started by one, these would lead them into the user's repository. Those for pip
+        // are the user's own settings.
+        for (name, _) in env::vars_os() {
+            if ["GIT_", "PIP_"].iter().any(|start| name.to_string_lossy().starts_with(start)) {
+                command.env_remove(name);
+            }
         }
         command
             .env("HOME", &self.0)
@@ -519,8 +522,8 @@ fn stopped_switch() {
     interface.open(&folder, true);
     let status = interface.request(Request::Git(GitRequest::Status));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
-    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
-    let commit = interface.request(Request::Git(commit));
+    let to_commit = Request::Git(GitRequest::Commit { message: "none".into(), seen: stamp("") });
+    let commit = interface.request(to_commit.clone());
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let stopped = Response::CommitStopped { made: Some(false), said: String::new() };
     assert_eq!(interface.answer(commit), Ok(stopped));
@@ -530,8 +533,25 @@ fn stopped_switch() {
     assert_eq!(interface.answer(save), saved("mine\n"));
     let stopped = Response::Switched { switched: false, has_begun: false, said: String::new() };
     assert_eq!(interface.answer(switch), Ok(stopped));
+    // Only the last one is stopped, also if that is a new project.
+    let commit = interface.request(to_commit);
+    let path = text_of(&home.0.join("new"));
+    let project = Request::CreateProject {
+        path,
+        kind: ProjectKind::Empty,
+        parent: false,
+        repository: true,
+        environment: NewEnvironment::No,
+    };
+    let project = interface.request(project);
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     assert!(!interface.is_answered(status));
     fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.answer(commit), Err(Failure::Stale));
+    let stopped = Some(Failure::Failed("Git was stopped".into()));
+    let made =
+        Response::ProjectCreated { without_repository: stopped, without_environment: None, without_pytest: None };
+    assert_eq!(interface.answer(project), Ok(made));
     // Neither is done later, and a second answer would end this test.
     let Ok(Response::Branches(branches)) = interface.ask(Request::Git(GitRequest::Branches)) else { panic!() };
     assert_eq!(branches.len(), 1);

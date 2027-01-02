@@ -75,7 +75,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Opening another folder
 
 1. A click on the folder's name in the [`bar`](../crates/ui/src/bar.rs), or its key, calls `recent_folders` in [`folders`](../crates/ui/src/folders.rs).
-   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
+   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…", "New project…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
    Then `look_at` starts a thread for each folder, where [`working_copy`](../crates/ui/src/working_copy.rs) reads the start of `.git`, `HEAD` and `commondir`, if they are files.
    Each answer goes into its line as it comes, so a folder that never answers only stays without a branch. While it has not answered, a list that is opened again
    waits for the same thread. `show_folders` puts the working copies of a repository together.
@@ -104,6 +104,24 @@ They talk through two pipes, one for each direction. The interface does everythi
    window and does not float. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
 3. "Close project" in the list calls `close_project`. It goes the way of another folder, through `end_for`, `may_leave` and `leave`, with `Next::Home` in place of a folder. The new `Workspace` has `is_closed` written by
    `note_closed`, and its list waits for what the old folder still had to write. The first write of a folder that opens takes the flag back. `write_frame` keeps it as it is on the disk, because other windows write the same file.
+
+## Making a new project
+
+1. The button on Home and the line "New project…" in the list call `ask_for_project` in [`new_project`](../crates/ui/src/new_project.rs). While its box is open, the window has the keys of `NEW_PROJECT` in place of its
+   own, and `go_round` keeps Tab inside. `project_name` in [`protocol`](../crates/protocol/src/lib.rs) says whether the typed name is one name and not a path, and the backend asks it again.
+2. Create calls `create_project`, and `make` does the steps one after the other. On another thread, `find_place` finds the real path and looks that nothing is there. Then `forget` takes the answers about trust
+   and the chosen tools for that path and all below it out of their files, because an earlier folder may have had that path. If that fails, nothing is made.
+3. `ask_to_create` starts a backend of its own with the same `connect` as for a folder, and sends one `CreateProject`. Dropping `Making` ends that backend, whether it was done, given up, or went with the window.
+   That backend cannot take turns with a switch of the branch, so nothing is made while this window runs one: the working copy can be larger than the open folder.
+4. `create` in the backend's [`new_project`](../crates/backend/src/new_project.rs) makes the folder, which fails if anything is there, and the starter files. Then `init` in [`commit`](../crates/git/src/commit.rs) runs
+   `git init` in a `Group`, because a template of the user can bring hooks. `StopGit` ends it as it ends a commit. Without Git, the project is whole all the same, and the answer says why it has no repository.
+   No folder is open in this backend, so nobody is asked for trust, and no file of the project runs.
+5. For Python, `make` in [`new_environment`](../crates/backend/src/new_environment.rs) then makes `.venv` with the first Python on `PATH`, and adds pip and pytest with the Python in it. Each step goes through the `run` of `git init`, so `StopGit`
+   ends it and each one after it. They start with `-I` and at the root of the disk, so nothing in or around the project has a say. Until all is done, the file `UNFINISHED` lies in `.venv`, and `python_at` in
+   [`environment`](../crates/backend/src/environment.rs) calls such an environment broken. What fails is removed: the whole environment, or only what pip had put there. `what_helps` turns the usual reasons into advice.
+   The window hears `MakingEnvironment` and `AddingPytest`, and `choose_environment` keeps the new one in `environments.json` before the project opens, because a `VIRTUAL_ENV` from the start of superedit would win otherwise.
+6. `project_was_made` goes the way of another folder, with `Next::Project`. `open_made` gives the main file to `open_at`, which opens it once the question about trust has an answer, as for a file from the command line.
+   `opens_new` has that question asked, whatever the disk says: another window can have answered its own about the earlier folder meanwhile.
 
 ## Opening a file
 

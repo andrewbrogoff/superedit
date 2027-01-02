@@ -1,5 +1,6 @@
 //! A few plain stories with the real backend, real files and real pipes.
 
+use crate::folders::root;
 use crate::screen::{Screen, empty_folder};
 use futures::{SinkExt, channel::mpsc, executor::block_on};
 use gpui::{ScrollDelta, ScrollEvent, point, px};
@@ -211,6 +212,24 @@ fn a_file_that_was_made_just_now_is_gone_to() {
     story.screen.press("ctrl-e").type_text("new");
     story.sees("chosen:new.rs:src").screen.press("enter");
     story.shows("new");
+    story.end();
+}
+
+#[test]
+fn a_new_project_opens_with_its_main_file() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.press("alt-shift-o").type_text("new project").press("enter");
+    let name = format!("{}-new", story.folder.file_name().unwrap().display());
+    story.folder.set_file_name(&name);
+    let _ = fs::remove_dir_all(&story.folder);
+    // The tests of the backend also make a repository, with settings for Git that are not those of the user.
+    story.screen.click("button:JavaScript").click("tick:Create a Git repository:true");
+    story.screen.type_text(&name).press("enter");
+    story.sees(&format!("folder:{name}")).sees("button:Do not trust");
+    story.screen.workspace = root(&mut story.screen);
+    story.screen.click("button:Do not trust");
+    story.sees("front:main.js").sees("tree:package.json");
+    assert!(story.screen.text().contains("greeting") && !story.folder.join(".git").exists());
     story.end();
 }
 

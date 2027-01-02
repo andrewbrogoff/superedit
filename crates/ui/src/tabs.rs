@@ -58,10 +58,11 @@ impl Workspace {
     }
 
     /// Gives the keyboard to the document in front. If there is none, the panel beside it gets it, or else the window itself.
-    /// A question keeps it as long as it is open.
+    /// A question keeps it as long as it is open, and so does the box for a new project.
     pub(crate) fn focus_document(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !window.has_active_prompt() {
             let focus = match self.editor() {
+                _ if let Some(new) = &self.new_project => new.name.read(cx).focus.clone(),
                 Some(editor) => editor.focus_handle(cx),
                 None if let Some(difference) = self.difference_in_front() => difference.view.focus_handle(cx),
                 None if let Some(field) = self.home_field(cx) => field,
@@ -95,6 +96,7 @@ impl Render for Workspace {
         self.forget_unwanted_questions(window, cx);
         self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
+        self.follow_keyboard_in_project(window, cx);
         self.note_front(cx);
         self.follow_front(window, cx);
         self.note_environment(cx);
@@ -110,7 +112,11 @@ impl Render for Workspace {
         if !are_terminals_seen {
             self.terminals.drag = None;
         }
-        context.add(if self.terminals.takes_keys(window) { keys::TERMINAL } else { keys::WORKSPACE });
+        context.add(match self.new_project {
+            Some(_) => keys::NEW_PROJECT,
+            None if self.terminals.takes_keys(window) => keys::TERMINAL,
+            None => keys::WORKSPACE,
+        });
         if self.looks_paused() {
             context.add(keys::PAUSED);
         }
@@ -259,6 +265,7 @@ impl Render for Workspace {
             .child(self.render_status(cx))
             .children(self.picking.as_ref().filter(|_| !self.is_home()).map(|open| open.view.clone()))
             .children(self.file_menu(cx))
+            .children(self.render_new_project(window, cx))
             .children(resize_edges(window))
     }
 }

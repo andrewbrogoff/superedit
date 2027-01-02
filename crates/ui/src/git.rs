@@ -19,7 +19,7 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 /// Most of Git's work is over before this. Until then there is no button to stop it: it would only flicker, and a second click on "Commit"
 /// could hit it.
-const STOPPABLE: Duration = Duration::from_secs(1);
+pub(crate) const STOPPABLE: Duration = Duration::from_secs(1);
 
 /// After this time, the user may ask themselves what Git is waiting for.
 const LONG: Duration = Duration::from_secs(5);

@@ -343,6 +343,11 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.point_at(sign);
     window.studio.cx.advance_clock(Duration::from_secs(1));
     window.is_easy_to_read(&["Close ("]);
+    window.press("alt-shift-o down enter");
+    window.is_easy_to_read(&["New project", "Python", "Choose…", "Create a Git repository", "Give the project"]);
+    // A folder that each system has beside the one that is open here.
+    window.press(if cfg!(windows) { "shift-u s e r s enter" } else { "u s r enter" });
+    window.is_easy_to_read(&["There is a folder", "Open it", "Cancel"]);
 
     let mut window = Window::open(choice);
     window.find_suggestions();

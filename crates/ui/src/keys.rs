@@ -27,6 +27,8 @@ pub(crate) const NEW_NAME: &str = "NewName";
 // The box at the top with a field and a list.
 pub(crate) const PICKER: &str = "Picker";
 pub(crate) const HOME: &str = "Home";
+// The whole window has this name instead while the box for a new project is open. So no other shortcut of the window works meanwhile.
+pub(crate) const NEW_PROJECT: &str = "NewProject";
 // Around the bar that finds and replaces.
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
@@ -147,6 +149,14 @@ pub fn bind_keys(cx: &mut App) {
     // There, the list is not a box that goes away, and these keys must lead to the buttons around it.
     bind_in(&format!("{HOME} > {EDITOR}"), "tab", NextButton, cx);
     bind_in(&format!("{HOME} > {EDITOR}"), "shift-tab", PreviousButton, cx);
+
+    let in_name = format!("{NEW_PROJECT} > {EDITOR}");
+    bind_in(&in_name, "enter", OpenSelected, cx);
+    for context in [NEW_PROJECT, &in_name] {
+        bind_in(context, "tab", NextButton, cx);
+        bind_in(context, "shift-tab", PreviousButton, cx);
+        bind_in(context, "escape", LeavePanel, cx);
+    }
 
     // From a field of the panel to its list. A field has no line below.
     bind_in(&format!("{SEARCH} > {EDITOR}"), "down", SelectBelow, cx);

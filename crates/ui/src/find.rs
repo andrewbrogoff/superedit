@@ -414,18 +414,10 @@ impl Workspace {
 
     fn field_was_edited(&mut self, field: Entity<Editor>, _: &Edited, cx: &mut Context<Self>) {
         self.user_acted(cx); // Input methods write without a key.
-        let text = field.read(cx).document.text();
-        if text.contains(['\n', '\r']) {
-            // It was pasted. The field shows one line, and this comes back here.
-            let without = |text: &str| text.replace(['\n', '\r'], "");
-            return field.update(cx, |field, cx| {
-                let place = without(&text[..field.lead().head]).len();
-                let edit = Edit { range: 0..text.len(), insert: without(&text) };
-                let change = field.document.edit(|buffer| buffer.edit(vec![edit], Group::Join).ok());
-                field.follow(change.expect("the text gets shorter"), cx);
-                field.select(vec![caret(place)]);
-            });
+        if keep_one_line(&field, cx) {
+            return;
         }
+        let text = field.read(cx).document.text();
         if field == self.find.field {
             self.find.query.text = text;
             self.search(vec![Way::Nearest], cx);
@@ -663,6 +655,24 @@ pub(crate) fn switch_button(
 
 fn bar_button(name: &'static str, shortcut: &dyn Action, sign: impl IntoElement, cx: &App) -> Stateful<Div> {
     sign_button(name, name, Some(shortcut), sign, false, cx).size(px(26.0)).rounded_md()
+}
+
+/// Takes pasted line endings out of a field that shows one line. Returns whether there were any. Then the field says once more that it
+/// was edited.
+pub(crate) fn keep_one_line(field: &Entity<Editor>, cx: &mut App) -> bool {
+    let text = field.read(cx).document.text();
+    if !text.contains(['\n', '\r']) {
+        return false;
+    }
+    let without = |text: &str| text.replace(['\n', '\r'], "");
+    field.update(cx, |field, cx| {
+        let place = without(&text[..field.lead().head]).len();
+        let edit = Edit { range: 0..text.len(), insert: without(&text) };
+        let change = field.document.edit(|buffer| buffer.edit(vec![edit], Group::Join).ok());
+        field.follow(change.expect("the text gets shorter"), cx);
+        field.select(vec![caret(place)]);
+    });
+    true
 }
 
 pub(crate) fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {

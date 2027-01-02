@@ -14,7 +14,8 @@
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
 //! - one serves each language server (`language.rs`), and one the debugger and the tests (`debug.rs`);
-//! - one serves Git (`git.rs`), and another one what Git does over the network, so that a slow server holds up nothing else;
+//! - one serves Git (`git.rs`) and new projects (`new_project.rs` and `new_environment.rs`), and another one what Git does over the
+//!   network, so that a slow server holds up nothing else;
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
 //! - one records the local history of the open folder (`history.rs`);
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
@@ -30,6 +31,8 @@ mod git;
 mod history;
 mod language;
 mod names;
+mod new_environment;
+mod new_project;
 mod save;
 mod search;
 #[cfg_attr(windows, path = "terminal/windows.rs")]
@@ -46,6 +49,7 @@ pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, tool_version, toolchain};
 pub use history::history_paths;
 pub use names::{Rights, create_whole};
+pub use new_project::package_name;
 pub use search::{Only, only_in};
 pub use test_run::cargo_selection;
 pub use tools::find_tool;
@@ -53,8 +57,8 @@ pub use tools::find_tool;
 use history::Work;
 use language::{Language, NEVER_POISONED};
 use protocol::{
-    DebugRequest, Failure, GitRequest, HistoryRequest, Outcome, Request, Response, ToBackend, ToUi, UncheckedTypes,
-    frame,
+    DebugRequest, Event, Failure, GitRequest, HistoryRequest, Outcome, Request, Response, ToBackend, ToUi,
+    UncheckedTypes, frame,
 };
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
@@ -137,7 +141,7 @@ struct Dispatcher {
     /// For a fetch. Git itself allows both while it does something else in the same repository.
     network: Worker,
     turns: turns::Turns,
-    /// The last commit or switch of the branch.
+    /// The last commit, switch of the branch or new project.
     last_change: Stoppable,
     /// The last fetch.
     last_remote: Stoppable,
@@ -277,6 +281,13 @@ impl Dispatcher {
                     Ok(saved)
                 });
             }
+            // It runs nothing of a folder, so it needs no trust.
+            Request::CreateProject { path, kind, parent, repository, environment } => {
+                self.last_change = Stoppable::default();
+                let (stop, tell) = (Arc::clone(&self.last_change.stop), self.teller());
+                self.git
+                    .run(id, move || new_project::create(&path, kind, parent, repository, environment, &stop, &tell));
+            }
             // The worker for Git is busy with what is to be stopped. The trust may be gone since that began.
             Request::StopGit => {
                 self.last_change.stop(&self.files);
@@ -332,6 +343,13 @@ impl Dispatcher {
         self.watch = None;
         let (send, language) = (SyncSender::clone(&self.send), Arc::clone(&self.language));
         self.watch = Some(watch::start(id, folder, trusted, send, language, self.history_listener(), state));
+    }
+
+    /// How the work for Git tells which programs it runs.
+    fn teller(&self) -> impl Fn(Event) + Send + 'static {
+        let send = SyncSender::clone(&self.send);
+        // Sending fails only while the backend ends.
+        move |event| drop(send.send(ToUi::Event(event)))
     }
 
     fn history_listener(&self) -> history::Listener {
@@ -421,7 +439,7 @@ impl Dispatcher {
     }
 
     fn git_request(&mut self, id: u64, folder: PathBuf, request: GitRequest) {
-        let said = String::new();
+        let (said, tell) = (String::new(), self.teller());
         let (worker, last, stopped) = match &request {
             GitRequest::Commit { .. } => {
                 let stopped = Response::CommitStopped { made: Some(false), said };
@@ -439,9 +457,6 @@ impl Dispatcher {
         };
         let next = stopped.map(|(turn, stopped)| last.replace(Next { id, turn, stopped }));
         let stop = Arc::clone(&last.stop);
-        let send = SyncSender::clone(&self.send);
-        // Sending fails only while the backend ends.
-        let tell = move |event| drop(send.send(ToUi::Event(event)));
         worker.run_unless_answered(id, move || {
             let mut turn = None;
             if let Some(next) = next {

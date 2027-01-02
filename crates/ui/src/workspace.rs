@@ -27,6 +27,7 @@ use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
 use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
+use crate::new_project::NewProject;
 use crate::notice::show_questions;
 use crate::output::Output;
 use crate::paused::Paused;
@@ -80,6 +81,8 @@ pub struct Workspace {
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
+    /// Whether the next folder is a project that was just made. Whatever the disk says about trust is then about another folder.
+    pub(crate) opens_new: bool,
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
@@ -133,6 +136,7 @@ pub struct Workspace {
     pub(crate) files: Files,
     /// The box for going to a file or a line, or for choosing tools or a branch.
     pub(crate) picking: Option<Picking>,
+    pub(crate) new_project: Option<NewProject>,
     pub(crate) environments: Environments,
     pub(crate) branches: Branches,
     /// What went wrong and was not dismissed yet.
@@ -242,6 +246,7 @@ impl Workspace {
             place,
             store: None,
             trusted: None,
+            opens_new: false,
             tree: Tree::new(panel_width, cx),
             problems: Problems::new(cx),
             git: Git::default(),
@@ -278,6 +283,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            new_project: None,
             environments: Environments::default(),
             branches: Branches::default(),
             messages: Vec::new(),
@@ -298,18 +304,29 @@ impl Workspace {
 
     /// Lets the user pick the folder to open, in a new window if `aside`.
     pub fn choose_folder(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder(window, cx, move |workspace, folder, window, cx| match folder {
+            Ok(folder) => workspace.go_to_folder(folder, aside, window, cx),
+            Err(problem) => workspace.tell(problem, cx),
+        });
+    }
+
+    /// Lets the user pick a folder in the dialog of the system. `then` hears of it, or why there is no dialog, unless they pick none.
+    pub(crate) fn pick_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<PathBuf, String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |workspace, cx| {
             let Ok(chosen) = chosen.await else { return };
-            let _ = workspace.update_in(cx, |workspace, window, cx| match chosen {
-                Ok(paths) => {
-                    if let Some(folder) = paths.into_iter().flatten().next() {
-                        workspace.go_to_folder(folder, aside, window, cx);
-                    }
-                }
-                Err(error) => workspace.tell(format!("No folder can be chosen here: {error}"), cx),
-            });
+            let picked = match chosen {
+                Ok(paths) => paths.into_iter().flatten().next().map(Ok),
+                Err(error) => Some(Err(format!("No folder can be chosen here: {error}"))),
+            };
+            let Some(picked) = picked else { return };
+            let _ = workspace.update_in(cx, |workspace, window, cx| then(workspace, picked, window, cx));
         })
         .detach();
     }
@@ -336,6 +353,9 @@ impl Workspace {
             // answer a question. The button "Trust…" stays for that.
             self.wanted = None;
             window.focus(&open.view.read(cx).field.read(cx).focus.clone(), cx);
+        } else if self.new_project.is_some() {
+            self.wanted = None;
+            self.focus_document(window, cx); // To the box.
         } else if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
@@ -358,7 +378,13 @@ impl Workspace {
         self.show_tree(window, cx);
         self.recover(store, window, cx);
 
-        self.trusted = trust::remembered(&self.state_dir, &folder);
+        if mem::take(&mut self.opens_new) {
+            self.trusted = None;
+            let lost = "An answer about an earlier folder at this place could not be taken back";
+            self.keep(lost, move |state_dir| state_file::forget_folder(state_dir, trust::FILE, &folder), cx);
+        } else {
+            self.trusted = trust::remembered(&self.state_dir, &folder);
+        }
         self.recall_environments(cx);
         self.start_backend(window, cx);
     }

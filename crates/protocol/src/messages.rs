@@ -236,9 +236,23 @@ pub enum Request {
     },
     /// Do something with Git.
     Git(GitRequest),
-    /// Stop the last [`GitRequest::Commit`] or [`GitRequest::Switch`], which can wait for a hook that hangs. Answered with `Done`, also if
-    /// that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`,
-    /// goes on.
+    /// Make a folder with the first files of a project, which nothing has to trust yet. Answered with `ProjectCreated`. What was made before
+    /// a failure stays. Never repeat this after a disconnect.
+    CreateProject {
+        /// The path of the new folder. If anything is there, it fails.
+        path: String,
+        /// What goes into it.
+        kind: ProjectKind,
+        /// Whether to make the folder around it too, if that is missing.
+        parent: bool,
+        /// Whether to make a Git repository of it.
+        repository: bool,
+        /// Whether it gets a Python environment in `.venv`. With pytest, something is downloaded.
+        environment: NewEnvironment,
+    },
+    /// Stop the last [`GitRequest::Commit`], [`GitRequest::Switch`] or `CreateProject`, which can wait for a hook that hangs or for the
+    /// network. Answered with `Done`, also if that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free,
+    /// such as with `setsid`, goes on.
     StopGit,
     /// The same for the last [`GitRequest::Fetch`].
     StopRemote,
@@ -270,6 +284,42 @@ pub enum Request {
     },
     /// Look into the local history of the open folder. `Unsupported` if none is recorded.
     History(HistoryRequest),
+}
+
+/// What a new project starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectKind {
+    /// No files.
+    Empty,
+    /// A program and a test for pytest.
+    Python,
+    /// A program and a test for Node, with types checked.
+    JavaScript,
+    /// A package for Cargo with a test.
+    Rust,
+}
+
+impl ProjectKind {
+    /// The file to begin with, from the project's folder on.
+    pub fn main_file(self) -> Option<&'static str> {
+        match self {
+            Self::Empty => None,
+            Self::Python => Some("main.py"),
+            Self::JavaScript => Some("main.js"),
+            Self::Rust => Some("src/main.rs"),
+        }
+    }
+}
+
+/// Which Python environment a new project gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewEnvironment {
+    /// None.
+    No,
+    /// One with nothing but pip.
+    Empty,
+    /// One with pytest, which is downloaded.
+    WithPytest,
 }
 
 /// The successful answer to a [`Request`].
@@ -361,6 +411,15 @@ pub enum Response {
         made: Option<bool>,
         /// The end of what Git and the hooks have printed.
         said: String,
+    },
+    /// The project has all its files.
+    ProjectCreated {
+        /// Why it has no Git repository, if it should have one.
+        without_repository: Option<Failure>,
+        /// Why it has no Python environment, if it should have one. Nothing of it is left then.
+        without_environment: Option<Failure>,
+        /// Why there is no pytest in the environment that it has, if that should be there.
+        without_pytest: Option<Failure>,
     },
     /// The branches, in the order in which to show them: the one that is checked out, those that were used last, then those with the newest
     /// commits. All local ones come before the remote ones.
@@ -463,6 +522,10 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
+    /// Of a new project, all but its Python environment is done, and that is being made.
+    MakingEnvironment,
+    /// Of a new project, all but pytest is done, and that is being downloaded.
+    AddingPytest,
     /// The system reported more changes than anybody could take in, so any file or folder may be another one now. News is complete again
     /// from here on.
     ChangesMissed,

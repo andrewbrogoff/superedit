@@ -2,6 +2,7 @@
 //!
 //! Git looks only at its start whether a file would be lost. What we wrote after that, it could replace without a word.
 //! So whoever writes waits for an earlier switch, and a switch waits for earlier writes. Another window is another process, and not covered.
+//! So is the backend that makes a new project. There the window looks for a switch itself.
 
 use std::sync::{Arc, Weak};
 use std::thread;
