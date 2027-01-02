@@ -54,7 +54,7 @@ use gpui::{
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
 use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
-use text::{Buffer, Match, Point};
+use text::{Buffer, Match, Point, Twins};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
@@ -172,7 +172,7 @@ pub struct Workspace {
 pub(crate) enum Goal {
     Point(Point),
     /// A line of the Search panel, wherever it is by now.
-    Found(Match),
+    Found(Match, Twins),
     Offset(usize),
     /// As the status bar shows it: both count from one, and a column is a character.
     Shown {

@@ -310,3 +310,12 @@ fn steps_go_through_the_uses_and_each_way_back_leads_to_the_start() {
     screen.press("ctrl-alt-down").click("found:a.py:1:one:def one(): pass").press("ctrl-alt-left");
     assert!(screen.sees("caret:2:1"), "a click has no way back");
 }
+
+#[test]
+fn a_step_does_not_take_another_line_with_the_same_words_for_a_use() {
+    let (fake, mut screen) = open();
+    screen.press("ctrl-end").type_text("def two():\none() + one()\n").press("ctrl-home right right right right alt-f7");
+    fake.answer(uses(vec![found().remove(1)]), &mut screen);
+    screen.press("ctrl-alt-down ctrl-alt-down");
+    assert!(screen.sees("found:2 of 2") && screen.sees("caret:2:1"));
+}

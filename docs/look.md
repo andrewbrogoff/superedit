@@ -539,9 +539,10 @@ Rules for all of it:
   A file that cannot be opened says so in a line, and the next step goes on behind it. Uses are stepped through in the same way, and "Go back" leads to where the user was before the steps.
   GNOME switches workspaces with these keys, and some graphics drivers on Windows turn the screen. So Ctrl+Alt+PageDown and Ctrl+Alt+PageUp do the same, and so do the two buttons in the head of the panel.
   On a Mac, it is Cmd and not Ctrl, because VoiceOver keeps Ctrl+Option.
-- A step, Enter or a click looks for the line in the text as it is then, and goes to the one with the same words that is nearest to the old number. So it does not matter what was added above it, by whom, or whether that was undone.
-  Known limits: if the line itself was changed, the caret goes to its old number, or to another line with the same words. If several lines have the same words and the text has moved, two steps can lead to the same one.
-  Known limits: there is no replacing in all files. "Only in" still walks the whole folder.
+- A step, Enter or a click looks for the line in the text as it is then, and goes to the one with the same words. So it does not matter what was added above it, by whom, or whether that was undone.
+  If several lines have the same words, it counts them from the side to which the user has not been yet, so that each is reached once, also by somebody who deletes or copies them on the way.
+  Known limits: if the line itself was changed, the caret goes to its old number, or to another line with the same words. If the text has more lines with these words than a list of uses, or than a list that was cut short,
+  it is the line nearest to the old number, and two steps can lead to the same one. There is no replacing in all files. "Only in" still walks the whole folder.
   A document whose file is gone or ignored is not searched, and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
   A pattern without `/` at its start, such as `link/lib.rs`, finds nothing behind a link to a folder and does not say why. And with `src/*.rs`,
   a folder beside `src` that cannot be read is counted too.

@@ -67,9 +67,9 @@ impl Match {
         }
     }
 
-    /// Where the match is in a text that may be another one by now: at its old column, in the line that is the same as this one was. Of
-    /// several, that is the nearest to its old number, and of two as near the upper one.
-    pub fn place_in(&self, buffer: &Buffer) -> Option<usize> {
+    /// Where the match is in a text that may be another one by now: at its old column, in the line that is the same as this one was. If
+    /// the `twins` do not tell which of several lines that is, it is the nearest to the old number, and of two as near the upper one.
+    pub fn place_in(&self, buffer: &Buffer, twins: Twins) -> Option<usize> {
         let goes_on = self.text.chars().nth(MOST_SHOWN - 1).is_some();
         let is_same = |line: &str| {
             let mut passed = 0;
@@ -81,14 +81,28 @@ impl Match {
             let shown = first.map_or("", |first| line[first..].trim_end_matches(['\r', '\n']));
             shown == self.text || goes_on && shown.starts_with(&self.text)
         };
-        let old = self.start.line;
-        // This comes first, because it is quick.
-        let is_there = buffer.line(old as usize).is_some_and(|line| is_same(&line));
-        let all = buffer.text.lines().zip(0..).filter(|(line, _)| is_same(&Cow::from(*line)));
-        let line =
-            if is_there { old } else { all.map(|(_, number)| number).min_by_key(|now: &u32| now.abs_diff(old))? };
-        buffer.offset(Point { line, utf16: self.start.utf16 })
+        let same = buffer.text.lines().zip(0..).filter(|(line, _)| is_same(&Cow::from(*line)));
+        let same: Vec<u32> = same.map(|(_, number)| number).collect();
+        let Twins { above, below, from_below, are_all } = twins;
+        let index = if from_below { same.len().checked_sub(below + 1) } else { Some(above) };
+        let told = index.filter(|_| are_all || same.len() <= above + 1 + below).and_then(|index| same.get(index));
+        let nearest = || same.iter().min_by_key(|line| line.abs_diff(self.start.line));
+        buffer.offset(Point { line: *told.or_else(nearest)?, utf16: self.start.utf16 })
     }
+}
+
+/// The lines in the list that have the same words as a [`Match`] and are in the same file. They tell which of several lines it is, even
+/// if the user has added or deleted some of them on the way through the list.
+#[derive(Clone, Copy, Debug)]
+pub struct Twins {
+    /// How many are above it.
+    pub above: usize,
+    /// How many are below it.
+    pub below: usize,
+    /// Whether to count from the last one. The side to which the user has not been yet is still as it was.
+    pub from_below: bool,
+    /// Whether the list had each line with these words. Otherwise the text can have others, and then counting does not help.
+    pub are_all: bool,
 }
 
 /// A [`Query`] that is ready to be used.

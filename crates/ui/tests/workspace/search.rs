@@ -927,8 +927,10 @@ fn a_step_waits_for_a_search_that_runs() {
 
     // The last key comes while the file is being opened.
     screen.press("alt-right ctrl-f4");
-    step(&fake, &mut screen, "ctrl-alt-down ctrl-alt-down ctrl-alt-down", "Still searching");
-    assert!(screen.sees("front:b.rs"));
+    step(&fake, &mut screen, "ctrl-alt-down ctrl-alt-down ctrl-alt-down", &inside("3 of 3, src/b.rs, line 1"));
+    // Nobody opens it again after the user has closed it.
+    step(&fake, &mut screen, "ctrl-f4 ctrl-alt-down", "Still searching");
+    assert!(screen.sees("front:a.rs") && !screen.sees("tab:b.rs"));
     fake.respond(id, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true }));
     screen.cx.run_until_parked();
     assert!(!screen.sees("found:Still searching") && !screen.sees("found:There is no found line to go to"));
@@ -973,4 +975,40 @@ fn a_step_goes_to_the_line_wherever_it_is_by_now() {
     let gone = path("src/b.rs");
     assert!(screen.sees(&format!("notice:{gone} cannot be opened: {gone}: no such file")) && screen.sees("front:a.rs"));
     step(&fake, &mut screen, "ctrl-alt-down", "1 of 3, a.rs, line 1");
+}
+
+#[test]
+fn each_of_several_same_lines_is_reached_while_the_user_edits_them() {
+    let lines = |count: u32| (0..count).map(|number| line(number * 3, "one();", "one")).collect::<Vec<_>>();
+    let code = "one();\na\nb\n".repeat(6);
+    // What the user does at each line, and where the steps lead: to each line once.
+    for (keys, edit, places) in [
+        ("ctrl-alt-down", "ctrl-y", [1, 3, 5, 7, 9, 11]),
+        ("ctrl-alt-down", "home x enter x enter", [1, 6, 11, 16, 21, 26]),
+        ("ctrl-alt-down", "ctrl-d", [1, 5, 9, 13, 17, 21]),
+        ("ctrl-alt-up", "ctrl-y", [16, 13, 10, 7, 4, 1]),
+        ("ctrl-alt-up", "home x enter x enter", [16, 13, 10, 7, 4, 1]),
+    ] {
+        let fake = Fake::with_files(&[("a.rs", &code)]);
+        let mut screen = fake.open(&empty_folder("search"));
+        screen.press("ctrl-shift-f").type_text("one").press("enter");
+        let (id, _) = last(&fake, &mut screen);
+        fake.say(Event::Found { id, files: vec![file("a.rs", lines(6))] }, &mut screen);
+        fake.respond(id, all_searched());
+        screen.cx.run_until_parked();
+        for (index, place) in places.into_iter().enumerate() {
+            let number = if keys.ends_with("up") { 6 - index } else { index + 1 };
+            step(&fake, &mut screen, keys, &format!("{number} of 6, a.rs, line {place}"));
+            screen.press(edit);
+        }
+    }
+}
+
+#[test]
+fn a_step_to_a_changed_line_stays_in_it() {
+    let (fake, mut screen, _) = search_one();
+    step(&fake, &mut screen, "ctrl-alt-down", "1 of 3, a.rs, line 1");
+    screen.press("home shift-end").type_text("ab😀one() {}");
+    step(&fake, &mut screen, "ctrl-alt-down ctrl-alt-up", "1 of 3, a.rs, line 1");
+    assert_eq!(screen.caret(), 0);
 }

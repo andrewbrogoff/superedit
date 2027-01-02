@@ -30,8 +30,8 @@ use gpui::{
 use protocol::{Failure, FileMatches, MOST_FOUND_BYTES, MOST_FOUND_LINES, Request, Response, Stamp};
 use std::collections::{HashMap, HashSet};
 use std::path::{MAIN_SEPARATOR_STR, Path};
-use std::{mem, ops::Range, rc::Rc, sync::Arc, time::Duration};
-use text::{Match, Pattern, Query};
+use std::{cmp::Ordering, mem, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use text::{Match, Pattern, Query, Twins};
 
 /// It searches once nothing was typed for this long, because each letter would start a walk through all files.
 const DELAY: Duration = Duration::from_millis(250);
@@ -502,14 +502,24 @@ impl Workspace {
     /// Opens the file of the chosen row, with the caret at what was found.
     fn open_found(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         self.search_panel.has_way_back = false;
-        self.visit_chosen(window, cx);
+        self.visit_chosen(true, window, cx);
     }
 
-    fn visit_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn visit_chosen(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.search_panel;
         let Some(Row { path, line }) = panel.rows.get(panel.chosen).cloned() else { return };
         panel.visited = Some(panel.chosen);
-        let goal = line.map(Goal::Found);
+        let goal = line.map(|found| {
+            let in_file = panel.rows.iter().filter(|row| row.path == path).filter_map(|row| row.line.as_ref());
+            let same = in_file.filter(|other| (&other.text, other.cut) == (&found.text, found.cut));
+            let places: Vec<_> = same.map(|other| other.start.line.cmp(&found.start.line)).collect();
+            let count = |side| places.iter().filter(|place| **place == side).count();
+            // A use is not each line with the same words.
+            let are_all = panel.uses.is_none() && matches!(panel.state, State::Done { more: false, .. });
+            let twins =
+                Twins { above: count(Ordering::Less), below: count(Ordering::Greater), from_below: forward, are_all };
+            Goal::Found(found, twins)
+        });
         // The user comes from the code that they asked about.
         match panel.uses.is_some() && !mem::replace(&mut panel.has_way_back, true) {
             true => self.leave_for(path.to_string(), goal, window, cx),
@@ -533,12 +543,13 @@ impl Workspace {
             _ => ahead.or(around),
         };
         // This key has cancelled the opening of the file that the last step goes to.
-        let is_coming = was_visited && !panel.are_old && self.position(&panel.rows[chosen].path, cx).is_none();
+        let is_coming = || self.backend.opening_paths().any(|path| *path == *panel.rows[chosen].path);
+        let goal = goal.or_else(|| (was_visited && !panel.are_old && is_coming()).then_some(chosen));
         self.search_panel.news = Some(News { acts: self.acts, has_gone: goal.is_some(), label: None });
         cx.notify();
-        if let Some(goal) = goal.or(is_coming.then_some(chosen)) {
+        if let Some(goal) = goal {
             self.choose_found(goal, cx);
-            self.visit_chosen(window, cx);
+            self.visit_chosen(forward, window, cx);
         }
     }
 
