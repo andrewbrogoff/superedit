@@ -18,7 +18,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, TypeScript, Rust, C, C++, Zig |
 
 Out: findings (phase 3, so that crate is not created), terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML,
-settings screen, soft wrap, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
+settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
@@ -26,8 +26,7 @@ Of a larger file, only the first 8 MiB are shown, and they cannot be changed or 
 To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
 Of a long line, only the part in view is laid out. Widths of letters and words before it tell where it starts. Each editor reuses
 up to 4,096 measured widths. Asking the text system for the places of 8 million letters would take seconds on each key.
-In the commit message, whose lines are wrapped, and in a diff, a line is drawn
-up to 10,000 characters and then marked as cut off.
+In a diff, a line is drawn up to 10,000 characters and then marked as cut off.
 A line of Hebrew or Arabic without a Latin letter, such as JSON, that is longer than 4,096 bytes shows its pieces from left to right, and only the
 words in each from right to left.
 
@@ -48,7 +47,7 @@ words in each from right to left.
 | A program that is being started holds on to our locks | Between its birth and its first own code it has our open files. While other threads started programs, 214 of 1,500 journals were still locked right after their files were closed. With `File::unlock` none were |
 | A server asked to rename too early answers wrongly, without an error | clangd 0 of 200 files, ZLS 1 of 61, rust-analyzer 0 of 200. ZLS says when it is ready: under heavy load, all 147 runs it reported as "Success" were right and all 15 it reported as "Failed" were wrong |
 | Zig 0.17.1 crashes in 3% to 6% of all loads, and in 22% on one busy core | A [known bug](https://codeberg.org/ziglang/zig/issues/37217) in its build server, which is not fixed yet. Another load of the same project often works |
-| clangd refuses renames over 50 files unless told otherwise | `--rename-file-limit=0` lifts it |
+| clangd refuses renames over 50 files, and names only 1,000 uses without a word, unless told otherwise | `--rename-file-limit=0` and `--limit-references=0` lift it. Without, it named 999 of 1,502 uses |
 | Cargo marks the build folder it creates | `target/CACHEDIR.TAG` was there as soon as the folder was |
 | Closing a tool's input, waiting two seconds, then killing leaves nothing running | Frozen lldb-dap and debugpy, each with a program that ignores polite signals; rust-analyzer during a long `cargo check`, which it runs in a group of its own |
 | Git's reversed diff can split hunks differently from the forward one | 13 of 500 random repetitive files |
@@ -70,7 +69,7 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
 after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
 Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
-The backend saves on a thread of its own, one file after the other, so a save never waits for reading or watching, and of Git's work only for a switch to another branch.
+The backend saves on a thread of its own, one file after the other, so a save never waits for reading or watching, and of Git's work only for a switch to another branch and the second half of a pull.
 If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
 After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
 
@@ -194,19 +193,24 @@ pub enum Request {
     Identity { path: String },                       // what is there? Answered after earlier saves
     Trash { path: String, identity: String },        // only if it is still that one. Never repeated: afterwards, Identity says whether anything is still there
     Ignored { root: String, path: String },          // which names in one folder does ListFiles leave out of root? ReadDir does not wait for that
+    Indentation { path: String },                    // what do the .editorconfig files around a file say about it?
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     // The lines with this text in these files; ends an earlier one. unsaved: files that the window searches itself
     Search { path: String, query: Query, only: String, unsaved: Vec<String> },
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
-    StopGit,                                                     // goes past the worker for Git, which is busy with a commit or a switch
+    CreateProject { path: String, kind: ProjectKind, parent: bool, repository: bool, environment: NewEnvironment }, // parent: make the folder around it too. environment: No, Empty or WithPytest
+    // finished: a clone that only has to get its name, from an earlier Cloned
+    Clone { address: String, path: String, parent: bool, finished: Option<String> },
+    StopGit,                                                     // goes past the worker for Git, which is busy with a commit, a switch, a new project or a clone
+    StopRemote,                                                  // the same for Fetch, FastForward and Push
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     RestartTool { name: String },                                // a language server, also one that has ended too often
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
+pub enum LanguageAsk { Complete, Definition, Uses, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -214,6 +218,8 @@ pub enum GitRequest {
     ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
     ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
     Branches, Switch(SwitchTo),
+    Fetch { branch: Option<String> }, FastForward { branch: String }, // together a pull. branch: the one that the user sees; on another one the answer is Stale
+    Push { branch: String, agreed: Option<PushTo> }, // agreed: the place that the user has said yes to, as in AskFirst
 }
 pub enum SwitchTo { Local(String), Remote(String), New(String) } // Remote: makes the local branch that follows it. New: from the current commit
 pub struct Branch { pub name: String, pub is_remote: bool, pub is_current: bool, pub elsewhere: Option<String> } // elsewhere: the folder of another worktree that has it
@@ -229,13 +235,16 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>),
+    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>), Indentation(Indentation),
     Paths { more: bool, left_out: u32 },                         // left_out: folders that were not read
     Searched { left_out: Vec<(String, u32)>, unread: u32, more: bool }, // files not searched for each reason, and folders not read
     File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
+    Uses { files: Vec<FileMatches>, left_out: Vec<(String, u32)>, more: bool, warning: Option<String> }, // with whole paths, and the definition too
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
-    Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    Status { branch: String, follows: Option<Followed>, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    Remote { outcome: Outcome, said: String },                   // to Fetch, FastForward and Push
+    Cloned { folder: String, elsewhere: Option<Failure>, remarks: String }, // elsewhere: why the whole clone is still in a folder with another name
     CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     Branches(Vec<Branch>),                                       // in the order of the list
     Switched { switched: bool, has_begun: bool, said: String }, // has_begun: some files can be those of the other branch, also if not switched. said: what Git and the hooks printed, also after a switch that worked
@@ -249,8 +258,14 @@ pub enum Response {
     Versions(Vec<Version>),                                      // the newest first
     Kept { bytes: u64, left_out: Vec<String> },                  // what the whole history takes, and the paths that the user has left out
 }
+pub struct Followed { pub name: String, pub apart: Option<Apart> } // apart: None if the remote branch is not here, as before the first fetch
+pub enum Outcome { Done, Pushed(PushTo), NothingNew, Apart(Apart), PullFirst, AskFirst { to: PushTo, will_follow: bool }, NotDone { has_begun: bool, was_stopped: bool } } // has_begun: as for Switched
+pub struct Apart { pub ahead: u32, pub behind: u32 }
+pub struct PushTo { pub remote: String, pub branch: String }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
+    MakingEnvironment, AddingPytest,                             // what CreateProject does now
+    Cloning { step: String, percent: u8 },                       // step: in the words of Git or of the server
     ChangesMissed,                                               // look at every open file and folder again
     Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
     Found { id: u64, files: Vec<FileMatches> },                  // a part of the answer to Search, in the order of the paths
@@ -388,9 +403,12 @@ impl Repo {
   | ty | It has started | The `pyproject.toml` above the file is below the open folder and has a `src` next to it. ty does not find `src` then |
   | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json`. For a TypeScript file: add a `tsconfig.json`, or include the file in yours |
   | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
-  | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
+  | clangd | It has sent diagnostics, even an empty list, for the newest text of every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
   | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if `build.zig` has several modules, as `zig init` makes it: ZLS searches only one module of the file, not those that import it |
 
+  The uses of a name wait in the same way, but only ten seconds. Then the list says that some may be missing, because nothing is lost by that.
+  clangd and ZLS are restarted for them only if a file that they read was closed or changed on disk since they started, and not before an open rename has its answer.
+  Measured: after a tab was closed without saving, clangd named a line that was gone, and ZLS left the file out. A file that changes on disk before the answer is left out and counted.
   A definition is asked for at once. While rust-analyzer loads, it finds none and does not say why, so an empty answer is held back and asked for again: each second, and when the project is loaded.
   If the project covers only a part of the open folder, such as `lib` next to `app` with a `tsconfig.json` each, all but ty and rust-analyzer look no further.
   A warning then names that part. It also comes where nothing is missed, such as with `references` between the two.
@@ -449,9 +467,36 @@ impl Repo {
   Stopping works as for a commit. But a switch writes the files first and the branch last, so after a stop, or if a filter fails, some files can be those of the other branch.
   The window says that this may be so, unless Git ended with 1. Then it has refused before it touched a file.
 - **A switch and everything of ours that writes files of the folder take turns.** Git looks only at its start whether a file would be lost, and could replace what we write after that.
-  So `Turns` in the backend puts a switch in order with saves, with new, renamed and trashed files, and with files that come back from the history. The order is that of the requests.
+  So `Turns` in the backend puts a switch in order with saves, with new, renamed and trashed files, and with files that come back from the history. What writes gets its turn with the request, and a switch when Git begins with it: Git can be busy with
+  a commit whose hook takes minutes, and no save waits for that.
   For the window, a save that waits is a save like any other slow one. Reading and Stop do not wait. Questions to the history wait behind a file that comes back.
   A closing window stops the switch and stays until the saves are done. If the window crashes and a hook ignores Ctrl+C, the backend ends before the save, and the text is in the journal.
+- **What needs the network has a worker of its own.** A server can take minutes, and the status, the marks and a commit must not wait for that. Git itself allows both at once, because a
+  fetch writes only objects, remote branches and `FETCH_HEAD`, and each ref has its own lock. A pull is two requests of the window: `Fetch` there, and then `FastForward` on the worker that
+  does all else for Git, in turn with what we write. What can happen between the two: after a commit both sides have commits, and nothing changes. After a switch the answer is `Stale`.
+  A push sends the last commit as it was when Git began. The numbers of the panel can be old until the next question. After a push in a terminal, that is when something else changes or the window gets the keyboard.
+- **A pull only goes forward.** `git merge --ff-only`, without what `branch.*.mergeOptions` adds: `--squash` or `-s ours` there would undo it. It also gets `--no-autostash`, and
+  `--no-overwrite-ignore` as a switch does. Before the first commit, Git ignores that option and replaces the files. So then a switch to a new branch of the same name does the work.
+  Git counts the commits of both sides first, so the numbers are those that it decides by. `merge` also ends with 1 if it could write only some files. So only its own words, where it prints them, tell that it
+  has refused before it touched one: filters and hooks can print the same later. In all other cases the window says that some files may be new.
+- **A pull only goes on to what its own fetch has brought.** Git calls a fetch a success also if the branch is gone on the remote or left out by the settings, and the pull would end at
+  an old commit. So the line of `FETCH_HEAD` that is for merging must be there, and be the commit of `@{upstream}`. Only `@{upstream}` is ever pulled, because another Git can write `FETCH_HEAD` at any time.
+  If another Git fetches between the two requests, the pull goes on to that newer commit, as `git pull` would a moment later.
+  What a branch follows is read from `branch.*.remote` and `branch.*.merge`, because in a clone of a single branch Git's status does not know it. There the pull gives the reason.
+- **Without trust, nothing goes on over the network.** If the folder or the trust changes, a fetch, a pull or a push is stopped as with "Stop", and the window says why.
+- **A push names both branches in full** and never begins with `+`, so nothing is forced and no name is an option or a tag. `--no-follow-tags` keeps tags here, because one that is public cannot be taken
+  back, and `--no-recurse-submodules` leaves submodules alone. The table at `target` in [`push.rs`](../crates/git/src/push.rs) says what goes where. A branch made from `origin/main` follows that, but is not pushed into it:
+  the window asks for a branch of its own name there. Only `push.default=upstream` says that the user wants the other. Whoever pushes to another remote than they pull from
+  (`remote.pushDefault`, `branch.*.pushRemote`) has set that up, so nothing is asked and nothing set.
+  With `push.default=nothing`, `remote.*.push`, `remote.*.mirror`, several addresses of one remote or several `branch.*.merge` a push means something else than this branch, such as `refs/for/main` of Gerrit. Then the window refuses and points to the terminal.
+  The question names the branch and the place, and no other branch is ever pushed after it and nothing to another place, whatever has changed meanwhile.
+- **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
+  is left as it is, because nobody knows its options. An unknown host key ends it too. Credential helpers still run, and the one for Windows opens a window of its own. For the usual reasons, a sentence
+  before Git's own says what to do. Names and passwords in addresses are taken out of everything that is shown.
+- **A clone needs no trust, because nothing of the repository runs.** Git starts filters and hooks only if the user's own settings name them, as Git LFS does for its filter, and never the hooks in the clone that a relative `core.hooksPath` leads to. Submodules are left out.
+  Git starts at the root of the disk, so no repository around the new folder has a say. Only addresses of three forms are taken, because Git would run a program for some others, such as `ext::`.
+  It works in a private folder that is renamed at the end, so nobody meets a half of it, and a clone that is whole is never deleted.
+- **Only silence on HTTP has a limit:** less than one byte a second for five minutes. Git would wait for ever. SSH has its own settings for that, and the user has "Stop" for all.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
@@ -483,7 +528,7 @@ impl Repo {
 
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
-One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
+One dispatcher thread, one worker for Git and one for what it does over the network, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
 One file each for language, Git, debug and history requests.
 Each opened folder that is recorded has a thread of its own for that. The end of the backend does not wait for it.
 Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
@@ -502,7 +547,7 @@ program and pauses it at a signal. Python and Node print into a pipe, as under t
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
 and on Linux `.git` in the open folder, where a repository may be in the making. It tells
-`GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
+`GitChanged` when `HEAD`, `index`, `logs/HEAD`, `FETCH_HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
 a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted,
 and `ChangesMissed` makes the interface read everything that is open again. It also does so whenever its window gets the keyboard, because the system
 says nothing at all about some disks in the network.
@@ -577,6 +622,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
 | Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
+| Rules for the indentation | 200 lines of our own, which make an expression for `regex` of each glob in an `.editorconfig`. `ec4rs` (Apache 2.0) tries all possibilities: 24 times `{a,aa}` took it 1.3 s, and each further one doubles that. `ignore` and `globset` have no `{1..3}`. The worst file of 256 KiB, the most that is read, takes about a second, off the window's thread |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, TypeScript, HTML, CSS, Rust, C, C++, Zig, JSON, TOML, YAML, Markdown and shell scripts, all under the MIT licence |
 | Messages | `serde` 1, `serde_json` 1 |

@@ -918,7 +918,7 @@ fn debugged_like_a_program() {
     // Only a Python that says nothing else has no pytest.
     let test = tell_test("'one'", "''");
     let says = |text| format!("sys.stdout.write('{text}')\nsys.stdout.flush()\n");
-    let (first, second) = (says("first"), says("x: No module named pytest"));
+    let (first, second) = (says("first"), says("\\nx: No module named pytest"));
     pretend(&project, &listener, &format!("{REPORT}{test}{first}{WAITS}\n{second}"));
     debug(&mut interface);
     let mut friend = accept(&listener);
@@ -928,7 +928,7 @@ fn debugged_like_a_program() {
     assert_eq!(interface.ask(debug_test(&file, "test_a", &[])), failed("a program is already being debugged"));
     friend.write_all(b"x").unwrap();
     let (output, told, exit) = everything(&mut interface);
-    assert_eq!(output, "x: No module named pytest");
+    assert_eq!(output, "\nx: No module named pytest");
     assert_eq!((results(&told).count(), told.contains(&TestNews::End), exit), (1, false, Some(0)));
     assert_eq!(private_folders(), 0, "the report has been read");
 
@@ -1313,9 +1313,12 @@ fn pretend(project: &Path, listener: &TcpListener, script: &str) {
     let helpers = format!(
         "import os, signal, socket, subprocess, sys, time\n\
          def meet():\n    return socket.create_connection((\"127.0.0.1\", {port}))\n\
+         def wait(friend):\n    friend.settimeout(0.1)\n    while True:\n        \
+             try: return friend.recv(1)\n        except socket.timeout: pass\n\
          def start(script, **how):\n    \
              return subprocess.Popen([sys.executable, \"-c\", \"from pytest import *\\n\" + script], **how)\n"
     );
+    // Python misses a signal that comes just before `recv`, and would then wait for ever. So it waits again and again.
     // Whoever takes only the helpers from here has another name.
     let script = script.replace('\n', "\n    ");
     write(project, &[("pytest.py", &format!("{helpers}if __name__ == \"__main__\":\n    {script}\n"))]);
@@ -1326,7 +1329,7 @@ fn listen() -> TcpListener {
 }
 
 /// Goes on until somebody ends it, but not for longer than the test is there.
-const WAITS: &str = "friend = meet()\nfriend.recv(1)";
+const WAITS: &str = "friend = meet()\nwait(friend)";
 
 fn one_at_a_time() {
     let (child, mut interface, project) = start_backend("tests-one-at-a-time", &json!({}), None);
@@ -1368,7 +1371,7 @@ fn nothing_is_left() {
         let family = format!("start({:?})", format!("{ignore}start({:?})\n{WAITS}", format!("{ignore}{WAITS}")));
         // Like Node when an interrupted worker exits first, the reporter still writes during shutdown.
         let script = format!(
-            "{REPORT}{family}\ntry:\n    meet().recv(1)\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
+            "{REPORT}{family}\ntry:\n    wait(meet())\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
         );
         pretend(&project, &listener, &script);
         start(&mut interface, TestRunner::Pytest);

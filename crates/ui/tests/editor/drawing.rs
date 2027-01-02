@@ -1,6 +1,6 @@
 //! What is painted: lines, their numbers, carets and selections.
 
-use crate::painted::{Painted, paint, paint_after, paint_wrapped, rows};
+use crate::painted::{Painted, paint, paint_after, rows};
 use crate::picture::{Glyph, Studio, UNDRAWABLE, contrast};
 use crate::screen::{COLUMN, LINE, Screen, document};
 use gpui::{
@@ -50,29 +50,6 @@ fn a_tab_reaches_to_the_next_tab_stop() {
     screen.click(place, Default::default()).shows("\tab|cdef");
 }
 
-#[test]
-fn a_very_long_line_in_several_rows_is_marked_as_cut_off() {
-    let mark = |text: &str| {
-        let characters = paint_wrapped("", text, None, 200_000.0);
-        let first = characters.iter().filter(|painted| painted.line == 0);
-        first.filter(|painted| painted.character == 'é').count()
-    };
-    let end = |text: &str| rows(&paint_wrapped("", text, None, 200_000.0))[0].chars().rev().take(4).collect::<String>();
-    let line = "é".repeat(10_000);
-    assert_eq!((mark(&line), end(&line).as_str()), (10_000, "éééé"));
-    let line = "é".repeat(10_001);
-    assert_eq!((mark(&line), end(&line).as_str()), (10_000, "lluf"));
-}
-
-#[test]
-fn a_cut_never_goes_through_a_character() {
-    // Some of these have a cut in the middle of an emoji, wherever the drawing stops copying.
-    for start in ["", "a", "aa", "aaa"] {
-        let characters = paint_wrapped("", &format!("{start}{}", "😀".repeat(20_000)), None, 400_000.0);
-        assert_eq!(characters.iter().filter(|painted| painted.colour.is_none()).count(), 10_000 - start.len());
-    }
-}
-
 /// Pieces of code that take as many columns as they have characters, or not: tabs, wide ones, and some made of several.
 fn pieces() -> impl Strategy<Value = String> {
     const PIECES: &[&str] = &["let a = 1; ", "é", "\t", "😀", "e\u{301}", "漢字", "नमस्ते ", "=> != "];
@@ -85,20 +62,28 @@ proptest! {
 
     /// Only a part of a long line is drawn, and that changes with each move.
     #[test]
-    fn a_caret_anywhere_in_a_long_line_is_where_a_click_puts_it(line in pieces(), at in any::<prop::sample::Index>()) {
+    fn a_caret_anywhere_in_a_long_line_is_where_a_click_puts_it(
+        line in pieces(),
+        at in any::<prop::sample::Index>(),
+        wraps in any::<bool>(),
+    ) {
         let mut buffer = Buffer::new(&line).unwrap();
         let ends: Vec<_> = line.grapheme_indices(true).map(|(start, whole)| start + whole.len()).collect();
         let at = *at.get(&ends);
         buffer.set_selections(vec![Selection { anchor: at, head: at }]).unwrap();
         let mut screen = Screen::show(OperatingSystem::Linux, buffer, None, size(px(100.0 * COLUMN), px(10.0 * LINE)));
+        screen.editor.update(&mut screen.cx, |editor, cx| {
+            editor.wraps = wraps;
+            cx.notify();
+        });
         let marked = screen.marked();
         screen.press("left right").shows(&marked);
-        let column = screen.carets()[0].1;
-        prop_assert!((0..96).contains(&column), "the caret is in view: {}", column);
-        let place = |column| screen.place(0, column as f32);
+        let (row, column) = screen.carets()[0];
+        prop_assert!((0..96).contains(&column) && (wraps || row == 0), "the caret is in view: {} {}", row, column);
+        let place = |column| screen.place(row, column as f32);
         let (here, elsewhere) = (place(column), place(if column < 50 { column + 40 } else { column - 40 }));
         screen.click(elsewhere, Modifiers::none()).click(here, Modifiers::none()).shows(&marked);
-        prop_assert_eq!(screen.carets(), [(0, column)]);
+        prop_assert_eq!(screen.carets(), [(row, column)]);
     }
 }
 

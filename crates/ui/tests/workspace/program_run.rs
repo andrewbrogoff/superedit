@@ -179,6 +179,10 @@ fn a_quote_that_is_open_keeps_the_box_open() {
     type_arguments("main.py", "'", &mut screen);
     screen.press("escape");
     assert_eq!(starts(RUN, &fake, &mut screen), run_of("main.py", &["its"]), "Escape changes nothing");
+    assert!(!screen.click("program:main.py").click("button:Cancel").sees("picker"));
+    // Only on Windows does a path keep its backslash, and then this quote is closed.
+    type_arguments("main.py", r#""b\""#, &mut screen);
+    assert_eq!(screen.sees("news:A quote in the arguments is still open. Another \" must close it"), !cfg!(windows));
 }
 
 #[test]

@@ -548,6 +548,12 @@ fn a_commit_that_was_made_before_it_was_stopped_is_shown_as_made() {
     assert!(screen.sees("output:The commit was made, and what ran after it was stopped"));
     assert!(screen.sees("output says:Nothing was printed.") && screen.sees("work:Committed: message"));
     assert!(!screen.sees("button:Dismiss"));
+    // However long the title is, its buttons stay in a narrow window.
+    screen.cx.simulate_resize(size(px(420.0), px(400.0)));
+    for button in ["button:Copy", "button:Close"] {
+        let place = screen.cx.debug_bounds(button).unwrap();
+        assert!(place.right() <= px(420.0) && place.size.width > px(20.0), "{button} at {place:?}");
+    }
     message(&mut screen, "");
 }
 

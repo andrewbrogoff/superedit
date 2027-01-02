@@ -12,6 +12,7 @@
 //!
 //! Paths are absolute and must be valid Unicode. Lines and columns start at zero; see [`text::Point`].
 
+mod clone;
 pub mod content_length;
 pub mod frame;
 pub mod line;
@@ -20,6 +21,7 @@ mod outbox;
 mod servers;
 mod stamp;
 
+pub use clone::clone_address;
 pub use messages::*;
 pub use outbox::Outbox;
 pub use servers::{Dialect, asked_server, formatter, is_node_test, language_servers};
@@ -94,6 +96,16 @@ pub fn tree_path<'a>(root: &std::path::Path, path: &'a std::path::Path) -> io::R
         }
     }
     Ok(relative)
+}
+
+/// Whether a new project can have this name. It must be one name and not a path, which could lead to some other place.
+pub fn project_name(name: &str) -> io::Result<()> {
+    let path = std::path::Path::new(name);
+    // Unlike the components of the path, this keeps what the user has typed: of `a/` the name is `a`.
+    if path.file_name() != Some(name.as_ref()) {
+        return Err(io::Error::other("choose a name, not a path"));
+    }
+    tree_path("".as_ref(), path).map(drop)
 }
 
 /// Whether a single name avoids Windows device names and forbidden characters.

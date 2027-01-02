@@ -11,7 +11,7 @@ use crate::changed_lines;
 use crate::staging;
 use crate::workspace::Workspace;
 use gpui::{App, AsyncApp, Context, Task, WeakEntity};
-use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side, Stamp};
+use protocol::{ChangeKind, Failure, FileStatus, Followed, GitRequest, Request, Response, Side, Stamp};
 use std::time::{Duration, Instant};
 
 /// How long to wait before the next round, if something has changed since the last one began.
@@ -19,7 +19,7 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 /// Most of Git's work is over before this. Until then there is no button to stop it: it would only flicker, and a second click on "Commit"
 /// could hit it.
-const STOPPABLE: Duration = Duration::from_secs(1);
+pub(crate) const STOPPABLE: Duration = Duration::from_secs(1);
 
 /// After this time, the user may ask themselves what Git is waiting for.
 const LONG: Duration = Duration::from_secs(5);
@@ -39,12 +39,39 @@ pub(crate) struct Git {
     moves_shown: usize,
     /// The commit or the switch that is under way. There is one at most, because the user can only stop the last one.
     pub work: Option<Work>,
+    /// The same for a fetch, a pull or a push. It waits for a server, and nothing else waits for it.
+    pub remote: Option<Work>,
 }
 
-/// What Git does for the user that can take long, because it runs their hooks.
+/// What Git does for the user that can take long, because it runs their hooks or uses the network.
+pub(crate) enum Job {
+    Commit,
+    /// To the branch with this name.
+    Switch(String),
+    Fetch,
+    Pull,
+    Push,
+}
+
+impl Job {
+    /// For the button that stops it. The debugger has a button "Stop" too, and whoever only hears them must know which is which.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Commit => "commit",
+            Self::Switch(_) => "switch",
+            Self::Fetch => "fetch",
+            Self::Pull => "pull",
+            Self::Push => "push",
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self, Self::Fetch | Self::Pull | Self::Push)
+    }
+}
+
 pub(crate) struct Work {
-    /// The branch to switch to. `None` for a commit.
-    pub branch: Option<String>,
+    pub job: Job,
     started: Instant,
     /// Whether the user has stopped it. Its hook gets a moment to end.
     pub is_stopping: bool,
@@ -65,23 +92,22 @@ impl Work {
     /// What the status bar says.
     pub fn news(&self, cx: &App) -> String {
         let seconds = self.time(cx).as_secs();
-        match &self.branch {
-            _ if self.is_stopping => format!("Stopping the {}…", self.name()),
-            None => format!("Committing… {seconds} s"),
-            Some(branch) => format!("Switching to {branch}… {seconds} s"),
+        match &self.job {
+            job if self.is_stopping => format!("Stopping the {}…", job.name()),
+            Job::Commit => format!("Committing… {seconds} s"),
+            Job::Switch(branch) => format!("Switching to {branch}… {seconds} s"),
+            Job::Fetch => format!("Fetching… {seconds} s"),
+            Job::Pull => format!("Pulling… {seconds} s"),
+            Job::Push => format!("Pushing… {seconds} s"),
         }
     }
 
     /// The same where there is more room.
     pub fn long_news(&self, cx: &App) -> String {
         let is_long = self.time(cx) >= LONG && !self.is_stopping;
-        let hint = ". A hook may still be running, or a password is asked for in another window.";
-        self.news(cx) + if is_long { hint } else { "" }
-    }
-
-    /// For the button that stops it. The debugger has a button "Stop" too, and whoever only hears them must know which is which.
-    pub fn name(&self) -> &'static str {
-        if self.branch.is_some() { "switch" } else { "commit" }
+        let server = if self.job.is_remote() { "The server may be slow, a" } else { "A" };
+        let hint = format!(". {server} hook may still be running, or a password is asked for in another window.");
+        self.news(cx) + if is_long { &hint } else { "" }
     }
 }
 
@@ -89,6 +115,8 @@ impl Work {
 pub(crate) struct Status {
     /// Its name. If no branch is checked out, it is the start of the commit's.
     pub branch: String,
+    /// The remote branch that it follows, and how far it is from that.
+    pub follows: Option<Followed>,
     pub files: Vec<FileStatus>,
     /// Names what a commit would take, and where. A commit is only made of what this stands for.
     pub stamp: Stamp,
@@ -124,9 +152,10 @@ pub(crate) fn kind_on(file: &FileStatus, side: Side) -> Option<ChangeKind> {
 }
 
 impl Workspace {
-    /// Must be called when Git begins a commit, or a switch to this branch.
-    pub(crate) fn work_begins(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
+    /// Must be called when Git begins with it.
+    pub(crate) fn work_begins(&mut self, job: Job, cx: &mut Context<Self>) {
         self.output = None;
+        self.commit.made = None;
         self.stop_closing(); // Or the window would close when a text is saved, and stop the work.
         let clock = cx.spawn(async move |workspace, cx| {
             while workspace.update(cx, |_, cx| cx.notify()).is_ok() {
@@ -134,13 +163,19 @@ impl Workspace {
             }
         });
         let started = cx.background_executor().now();
-        self.git.work = Some(Work { branch, started, is_stopping: false, _clock: clock });
+        let place = if job.is_remote() { &mut self.git.remote } else { &mut self.git.work };
+        *place = Some(Work { job, started, is_stopping: false, _clock: clock });
     }
 
-    pub(crate) fn stop_git(&mut self, cx: &mut Context<Self>) {
-        self.git.work.iter_mut().for_each(|work| work.is_stopping = true);
-        // The answer to the commit or the switch itself says how it went.
-        drop(self.request(Request::StopGit, cx));
+    /// Stops the commit or the switch, or what Git does over the network.
+    pub(crate) fn stop_git(&mut self, is_remote: bool, cx: &mut Context<Self>) {
+        let (work, request) = match is_remote {
+            true => (&mut self.git.remote, Request::StopRemote),
+            false => (&mut self.git.work, Request::StopGit),
+        };
+        work.iter_mut().for_each(|work| work.is_stopping = true);
+        // The answer to the work itself says how it went.
+        drop(self.request(request, cx));
         cx.notify();
     }
 
@@ -187,7 +222,7 @@ async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Opt
     let asked = workspace.update(cx, |workspace, cx| (workspace.git.moves, workspace.request(request, cx)));
     let (moves, answer) = asked.ok()?;
     let status = match answer.await {
-        Ok(Response::Status { branch, files, stamp }) => Ok(Status { branch, files, stamp }),
+        Ok(Response::Status { branch, follows, files, stamp }) => Ok(Status { branch, follows, files, stamp }),
         Ok(_) => return None,
         Err(failure) => Err(failure),
     };

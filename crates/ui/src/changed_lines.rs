@@ -56,29 +56,44 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
         .ok()
 }
 
+/// Of a mark for these lines.
+pub(crate) fn colour_of(change: &LineChange, theme: &Theme) -> u32 {
+    match change {
+        LineChange { added: 0, .. } => theme.removed,
+        LineChange { removed: 0, .. } => theme.added,
+        _ => theme.modified,
+    }
+}
+
 impl Editor {
+    /// The changes, if the text is the one that they are about.
+    pub(crate) fn current_changes(&self) -> &[LineChange] {
+        let is_same = |known: &&ChangedLines| known.state == self.document.state() && !self.document.is_unsaved();
+        self.changed_lines.as_ref().filter(is_same).map_or(&[], |known| &known.changes)
+    }
+
     /// Draws a bar beside the lines that are new or changed, and a sign between two lines where others are gone.
     pub(crate) fn paint_changed_lines(&self, theme: &Theme, window: &mut Window) {
-        let Some(ChangedLines { state, changes }) = &self.changed_lines else { return };
+        let changes = self.current_changes();
         let rows = &self.screen.rows;
         let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
-        if *state != self.document.state() || self.document.is_unsaved() {
-            return;
-        }
         let end = last.number + 1;
         let below = last.top + self.screen.line_height;
         let top_of = |line| rows.iter().find(|row| row.number >= line).map_or(below, |row| row.top);
         let right = self.screen.area.left() - GAP;
         let above = changes.partition_point(|change| change.start + change.added < first.number);
-        for &LineChange { start, added, removed } in changes[above..].iter().take_while(|change| change.start <= end) {
+        for change in changes[above..].iter().take_while(|change| change.start <= end) {
+            let LineChange { start, added, .. } = *change;
+            if added == 0 && start == first.number && !first.is_first {
+                continue; // The place between the two lines is above the view.
+            }
             let top = top_of(start);
-            let (place, colour) = if added == 0 {
-                (Bounds::new(point(right - GONE, top - BAR / 2.0), size(GONE, BAR)), theme.removed)
+            let place = if added == 0 {
+                Bounds::new(point(right - GONE, top - BAR / 2.0), size(GONE, BAR))
             } else {
-                let place = Bounds::from_corners(point(right - BAR, top), point(right, top_of(start + added)));
-                (place, if removed == 0 { theme.added } else { theme.modified })
+                Bounds::from_corners(point(right - BAR, top), point(right, top_of(start + added)))
             };
-            window.paint_quad(fill(place, rgb(colour)));
+            window.paint_quad(fill(place, rgb(colour_of(change, theme))));
         }
     }
 }

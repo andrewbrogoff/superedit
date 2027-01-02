@@ -62,6 +62,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "address_password"
+path = "fuzz_targets/address_password.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "git_branches"
 path = "fuzz_targets/git_branches.rs"
 test = false
@@ -76,6 +82,12 @@ doc = false
 [[bin]]
 name = "git_history"
 path = "fuzz_targets/git_history.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "indentation"
+path = "fuzz_targets/indentation.rs"
 test = false
 doc = false
 
@@ -217,5 +229,23 @@ path = "fuzz_targets/node_name.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "clone"
+path = "fuzz_targets/clone.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "project_name"
+path = "fuzz_targets/project_name.rs"
+test = false
+doc = false
+
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]
+
+[[bin]]
+name = "ssh_command"
+path = "fuzz_targets/ssh_command.rs"
+test = false
+doc = false

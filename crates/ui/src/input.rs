@@ -10,7 +10,7 @@
 //! Copyright 2022 - 2025 Zed Industries, Inc., Apache License 2.0; see `LICENSE-APACHE` in this crate.
 
 use crate::editor::{Editor, Typed, range_of};
-use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, point, size};
+use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, size};
 use std::ops::Range;
 use text::{Buffer, Edit, Group, Selection};
 
@@ -151,9 +151,8 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.bytes(range)?;
-        let start = self.screen.place_of(range.start)?;
-        let end = self.screen.place_of(range.end).filter(|end| end.y == start.y).unwrap_or(start);
-        Some(Bounds::new(point(start.x, start.y), size(end.x - start.x, self.screen.line_height)))
+        let (start, width) = self.screen.place_of_start(range)?;
+        Some(Bounds::new(start, size(width, self.screen.line_height)))
     }
 
     fn character_index_for_point(

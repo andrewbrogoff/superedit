@@ -115,7 +115,7 @@ impl Server {
         }
     }
 
-    /// Why a rename may have missed files, and how to fix that.
+    /// Why a rename or a list of uses may have missed files, and how to fix that.
     pub fn warning(self, loading: &Loading, file: &Path, project: Option<&Path>, open_folder: &Path) -> Option<String> {
         let trouble = loading.trouble.as_ref();
         let has_project = project.is_some();
@@ -130,7 +130,7 @@ impl Server {
                 file.ancestors().skip(1).find(|folder| has_src(folder)).and_then(part).map(|part| {
                     format!(
                         "Other files may have been missed, because ty does not read the pyproject.toml in `{part}`. \
-                         Look for the old name there too. \
+                         Look for the name there too. \
                          Installing it as editable (`pip install -e`) in the .venv of the open folder can help."
                     )
                 })
@@ -161,7 +161,7 @@ impl Server {
             ),
             Self::Zls => has_several_modules(file).then(|| {
                 "Files in other modules may have been missed, because zls does not look for them. \
-                 Save all files and run `zig build` to see whether anything still uses the old name."
+                 Look for the name there too. After a rename, save all files and run `zig build` to see whether anything still uses the old one."
                     .into()
             }),
         };
@@ -170,7 +170,7 @@ impl Server {
             let name = self.name();
             format!(
                 "{NOTE_ABOUT_OTHER_PARTS}`{part}` may have been missed, because {name} may not look outside its project. \
-                 Look for the old name there too."
+                 Look for the name there too."
             )
         });
         let warnings: Vec<String> = reason.into_iter().chain(outside).collect();

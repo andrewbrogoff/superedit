@@ -13,7 +13,7 @@ From top to bottom:
   and the last one behind what fits. A branch that another folder has checked out says where, and cannot be taken. Taking a remote one makes the local branch that follows it.
   If Git refuses, a panel at the bottom shows its reason and the files, and nothing is put away or overwritten. If text is not saved, the window asks before it switches: the text stays
   in its tab, and saving it over a file that is another one by now asks as always. What is saved, made, renamed or deleted during a switch waits until it is over. A switch that takes more than a second has a line with "Stop".
-  Branches are not deleted, renamed or merged here, and nothing is pushed or pulled.
+  Branches are not deleted, renamed or merged here. Fetch, Pull and Push are in the panel Changes.
   Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
   "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
   found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
@@ -57,6 +57,14 @@ From top to bottom:
   `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped,
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
+  Beside the title are Fetch, Pull and Push. The line below says how far the branch is from the remote one that it follows, as of the last fetch: "2 ahead, 3 behind origin/main",
+  "Not fetched: origin/main", or "No remote branch". Nothing is fetched, pulled or pushed without a press. All three run beside everything else, also beside a commit or a switch.
+  The status bar says what runs and for how long, and after a second there is a line with "Stop".
+  Pull fetches and then goes on to the new commits. It never merges: if both sides have commits, nothing changes, and the window gives the numbers and says that this needs a terminal
+  or an agent for now. If a file would be lost, Git refuses and names it. Only while Git writes files does a save wait.
+  Push sends the branch to the one that it follows, and never by force. If it follows none, or one with another name, the window asks once, with the name of the remote and the branch.
+  Tags stay here. If Git is set up to push something else than the branch, it points to the terminal. If the remote has commits that are not here, it says to pull first. What the server prints, such as the address for a pull request, is shown.
+  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do. Only an SSH program of their own can still wait, because nobody knows its options.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
   A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
@@ -89,6 +97,11 @@ From top to bottom:
   A folder that is too large to be recorded gets the line "No room for the local history of …", with the button "Show history" that shows this panel.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
+- **Scrollbar** at the right of a text, if not all of it is in view, also beside the output of programs. The thumb says which part that is.
+  A press or a drag goes elsewhere, and leaves the keyboard and the caret where they are. Marks show what is out of view: changed lines on the left,
+  errors and warnings at the right edge, and in the middle the matches as long as the bar for finding is open. A click on a mark goes to its line.
+  In the mark of many changed lines, the place counts. An error is wider than a warning and hides it where both are.
+  All of it counts lines. So a wrapped line of a thousand rows moves the thumb no further than a short one.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
   It is in the line about that and in the question. "-" is the file on disk, and "+" the own text. "Take theirs" takes a single change from the file,
   "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.
@@ -165,15 +178,15 @@ From top to bottom:
   If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
   named and goes on running.
   A helper of the prompt is named like a program of the user if it starts after the first key, or if it keeps starting programs itself.
-- **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
+- **Status bar**: the path, the caret and the line ending, then soft wrap, the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
 - `superedit` with no argument opens the last folder. Home appears instead at the very first start, after "Close project", if that folder is gone, which a line says, and if another window has it.
   If the last folder has not answered after 0.3 s, Home says that it is still opening and can be used already. Any key, click or scrolling there ends the wait, so the folder never takes the place of what the user has begun.
   A folder that the user chooses on Home opens as soon as it answers. Home says so until then, whatever is typed meanwhile, or until another one is chosen.
-- Home is what a window without a folder shows: the button "Open…" for any folder of the computer, and below it the list of the last folders that Alt+Shift+O opens (Ctrl+Shift+O on macOS), with the same lines and keys
-  and with the keyboard in its field. It has no lines for "Open folder…" and "Close project". Escape leaves it as it is, Shift+Tab goes to the button, and Tab never goes into a folder. A folder that
-  cannot be opened leaves Home as it was. Without such folders there is one sentence. In a low window, the line about the keys gives its room to the folders, and notices always leave room for the button, the field and a folder. With Tab, a notice that is out of sight comes into view.
+- Home is what a window without a folder shows: the button "Open…" for any folder of the computer, "New project…" and "Clone…" beside it, and below them the list of the last folders that Alt+Shift+O (Ctrl+Shift+O on macOS) opens, with the same lines and keys
+  and with the keyboard in its field. It has no lines for "Open folder…", "New project…", "Clone…" and "Close project". Escape leaves it as it is, Shift+Tab goes to the buttons, and Tab never goes into a folder. A folder that
+  cannot be opened leaves Home as it was. Without such folders there is one sentence. In a low window, the line about the keys gives its room to the folders, and notices always leave room for the buttons, the field and a folder. With Tab, a notice that is out of sight comes into view.
 - `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
   A final colon as in `src/main.rs:12:5:` is optional. The longest existing name wins. Use `superedit -- -notes` for a name starting with a dash.
   A new file gets an empty tab and stays off disk until you save it. When a new window opens, the shell waits until it closes.
@@ -191,9 +204,9 @@ What the next start finds again:
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
   Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone, and so does one that writes later what was changed earlier.
-- A click on the name of the folder in the bar, or Alt+Shift+O (Ctrl+Shift+O on macOS), opens a box as for going to a file: "Open folder…" first, "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
+- A click on the name of the folder in the bar, or Alt+Shift+O (Ctrl+Shift+O on macOS), opens a box as for going to a file: "Open folder…" first, "New project…", "Clone…", "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
-  Typing leaves what has the text in its name, branch or path, names first and the two commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
+  Typing leaves what has the text in its name, branch or path, names first and the four commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
   which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. Of a long branch the line has the first 30 characters, and the line below the list has the rest, as far as there is room. One in the network that does not answer holds up nothing else.
   The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
 - Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
@@ -202,10 +215,25 @@ What the next start finds again:
   for what the last folder had to write. The panels stay as wide as they were. While the list is open again, no question about trust comes: the button "Trust…" is there for it. Choosing a folder in the dialog of the system does the same.
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - "Close project" asks the same and ends the folder in the same way, and then the window shows Home. The next start without a folder shows Home too, until a folder is opened in any window.
+- "New project…" opens a box that asks for the kind (Empty, Python, JavaScript or Rust), the name, the folder around it, and whether to create a Git repository. The line below says the whole path, or what is wrong with the name.
+  For Python there are two more ticks, both on: "Create a virtual environment", and below it "Add pytest (downloads it from PyPI)". Without the first, the second is off and says what it needs.
+  The place is beside the folder that was opened last, or `Projects` in the home folder, which is made if it is missing. Enter in the name or "Create" makes the project, Escape closes the box, and Tab stays inside. After a second there is "Stop", and until it is done the form cannot be changed. While this window switches a branch, none is made.
+  The project opens with its main file in front, after the questions of another folder in the same window. Whoever cancels those stays, and a line says where the project is. It asks about trust like any other folder, also if there was a
+  trusted one of that name before. Python and JavaScript get a program for the key that debugs, and all three a test. Only pytest is ever downloaded.
+  While they are made, the box says "Creating the environment…" and "Downloading pytest…". The new `.venv` is then the chosen one for this folder. Stop keeps the project and opens it. If the environment fails or is stopped, nothing of it is
+  left. If only pytest fails, the environment stays without it. Either way a line says what is missing, why, and how to add it in the terminal.
+  "Stop waiting" comes a second after Stop, so that a double click does not give up.
+  Nothing that exists is replaced: if there is a folder already, the box offers to open it. Without Git, the project opens all the same and a line says why it has no repository. If a file cannot be written, the box names it and offers to open what is there.
+- "Clone…" opens the same box with an address in place of the kind and the ticks. The address begins with `https://` or `ssh://`, or is one like `user@host:path`. The line below says what is wrong with another one, and a password in it is refused before Git hears of it.
+  The name comes from the address until the user changes it, and again once the field is empty. The box says how far Git is, such as "Receiving objects: 45%". A screen reader says only the step.
+  Until all is there, it lies in a folder beside the place whose name begins with `.superedit-clone`. If it fails or is stopped, that is removed, the box says what Git said and what helps, and what was typed stays. Git asks nobody for a password or about an unknown server.
+  Settings that Git takes only for some folders, such as the SSH key for work, go by the place. A rule for the name of the new folder itself does not count.
+  If something has taken the name meanwhile, the clone is kept and the box says where. The next try only moves it, and "Open it" opens it there. Closing the window asks while a repository is cloned.
+  Then the folder opens like a new project, and the question about trust comes. Nothing of the repository has run until then. Its submodules are not fetched: a line says so, and which command gets them.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:
-- What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
+- What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its three buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
@@ -231,7 +259,7 @@ Rules for all of it:
   to say, Ctrl+Q says so in one line, and the mouse says nothing.
 - If a language server takes longer than two seconds for something that the user waits for, a line says what it does, such as "ty is still looking for the uses of total".
   It has "Cancel" and "Start ty again". Escape in the text cancels too, and does nothing else then. An open list of suggestions takes Escape first. Without such a line, Escape does what it always does. After "Cancel", "Start ty again" or this Escape, a late answer changes nothing.
-  Going on, for example by typing, also ends the wait for a definition or for documentation, but not for a rename, for reformatting or for the tests of a Rust file. The mouse and suggestions get no line.
+  Going on, for example by typing, also ends the wait for a definition or for documentation, but not for uses, for a rename, for reformatting or for the tests of a Rust file. The mouse and suggestions get no line.
   "Start ty again" is also in the title of the Problems panel, for each tool of the file in front. Shift+Tab goes there from the list, after "Check types…" if that is there.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
@@ -261,6 +289,7 @@ Rules for all of it:
 | Copy what is selected in the terminal | Ctrl+Shift+C | Cmd+C | terminal |
 | Scroll in the terminal by a page, to the oldest and to the newest row | Shift+PageUp, Shift+PageDown, Shift+Home, Shift+End | the same | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
+| Where the name at the caret is used | Alt+F7 | Option+F7 | search |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
 | Reformat the whole file, as its project wants it | Ctrl+Alt+L, Ctrl+Alt+Shift+L | Cmd+Option+L | panels |
@@ -269,6 +298,7 @@ Rules for all of it:
 | Documentation at the caret, and what is wrong there | Ctrl+Q | F1 | documentation |
 | Switch to another branch, or make one | Ctrl+Shift+\` | Ctrl+Shift+\` | branches |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
+| Pull, push | Ctrl+T, Ctrl+Shift+K | Cmd+T, Cmd+Shift+K | remote |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the chosen file, group or change | Space | Space | panels |
 | Show what has changed in the chosen file | Enter | Enter | panels |
@@ -398,8 +428,12 @@ Rules for all of it:
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
-  So Shift+Tab does not leave the editor. One level is what the lines around have, or else what is usual for the language.
-  In a `Makefile` it is always a tab, because `make` takes nothing else.
+  So Shift+Tab does not leave the editor. One level is what the project says in its `.editorconfig`, or else what the lines around have, or else what is usual for the language.
+  A `Makefile` always gets tabs, because `make` takes nothing else.
+- Of an `.editorconfig`, superedit follows `indent_style`, `indent_size` and `tab_width`, also in a folder that is not trusted, and as soon as the file changes. It looks for
+  such files up to the first with `root = true`, also above the open folder, but there it notices a change only when the user comes back to the window or to another tab. What they say counts for Tab, Shift+Tab, Enter, Backspace, "Reformat" with TypeScript, and how wide a tab is drawn.
+  Nothing that is already in the text changes. Line endings, blanks at the end of lines, the last line ending and the encoding stay as they are, also when saving, whatever the file says about them.
+  Known limits: with tabs, one level is always one tab, even if `indent_size` is smaller than `tab_width`. Widths above 16 do not count.
 - Enter goes one level deeper after an opening bracket, and after `:` in Python. Between two brackets, or between the tags of an element, the closing one goes to
   a line of its own. A closing bracket that is typed as the first thing in its line goes back to the indentation of the line with its opening one, except in Python,
   where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
@@ -431,6 +465,14 @@ Rules for all of it:
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments. Scripts and styles of a page have them too.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
+- "Wrap" or "No wrap" in the status bar says whether a line that is too long for the window goes on in the next row. A click changes that for all files with the same
+  ending, now and after the next start. At first, only Markdown is wrapped. Files without an ending count as one kind, and new documents belong to them.
+  - It has no key: Tab reaches the button, and Enter presses it. Differences are never wrapped and have no such button. Nor do fields, except for the message of a commit.
+  - The line at the top stays there when this changes, or the width of the window.
+  - Up, Down, PageUp and PageDown go by rows. Home and End go to the edge of the row first, and pressed again to that of the line. Adding a caret above or below still goes by lines.
+  - Only the first row has a line number and the sign of a breakpoint, and the bar of a change goes along all rows. The other rows start at the left, without the indentation of the line.
+  - Known limit: in a line of more than 16 KB, such as one long word or a text that repeats itself, a row about 150 rows below the last caret can be shorter than the others after an edit.
+    Another width of the window takes about 20 ms for each megabyte of a wrapped line.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
@@ -503,6 +545,15 @@ Rules for all of it:
   A document whose file is gone or ignored is not searched, and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
   A pattern without `/` at its start, such as `link/lib.rs`, finds nothing behind a link to a folder and does not say why. And with `src/*.rs`,
   a folder beside `src` that cannot be read is counted too.
+- Alt+F7 lists where the name at the caret is used, in the same panel under the title "Uses of area". So does its button "Find uses", because GNOME keeps the key.
+  The list is what the language server knows: another thing with the same name is not in it. The definition is, and also the names in imports if the server counts them.
+  The rows, their keys and their limits are those of a search. Files outside the open folder come last, with their whole path. Going to a use notes the way back.
+  The head says "Asking ty…", then "5 lines in 3 files" or "No uses were found". The list gets the keyboard, unless the user has gone on meanwhile.
+  What is known at once, such as that there is no name or that the folder is not trusted, is said at the caret, and no panel opens.
+- While uses are shown, the panel has no fields. "Back to the search" and Ctrl+Shift+F show them again and search, and Alt+3 shows the uses as they were.
+  Lines under the head say why some uses may be missing: the server is still loading the project, for which it gets ten seconds, or it sees only a part of it.
+  "Search again" asks about the same place, which moves with its text, as long as that tab is open. Another search or other uses end the question that is under way.
+  If the document was edited before the answer came, the panel says so and shows no lines. Other files that have changed since are left out and counted.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.
@@ -533,7 +584,7 @@ There are three themes, each dark and light:
 | Dusk | Blue with a coral accent | Joined to the text |
 
 - A theme is one struct of named colours and the shape of its tabs. Everything else is drawn in the same way for all three. A pull request that needs a new colour adds all six values.
-- Two buttons at the right end of the status bar name the theme and the mode: `System`, `Light` or `Dark`. A click goes to the next one, for the whole window at once. The keyboard stays on the button.
+- The last two buttons of the status bar name the theme and the mode: `System`, `Light` or `Dark`. A click goes to the next one, for the whole window at once. The keyboard stays on the button.
 - `System` is the default. It follows the desktop, also while the program runs. If a Linux desktop does not say what it wants, that is light.
 - Both choices are in one small file in the state folder. If it is missing or damaged, they are Slate and System. Other open windows take a change over when they start again.
 - A test computes the contrast of every pair of text and background that is really drawn. Each must be at least 4.5, which is what the accessibility guidelines (WCAG AA) ask for.

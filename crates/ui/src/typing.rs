@@ -53,7 +53,11 @@ impl Editor {
     }
 
     pub(crate) fn backspace(&mut self, group: Group) -> Option<Change> {
-        let unit = self.indent_unit();
+        let mut unit = self.indent_unit();
+        // In a project with tabs, a line can still have spaces. Then it loses as many as Shift+Tab takes.
+        if self.indentation.tabs == Some(true) {
+            unit = " ".repeat(self.tab_columns().into());
+        }
         let is_between_signs = |one: &Selection| {
             code_in(&self.highlighter).is_some_and(|known| known.is_between_signs(&self.document, one.head))
         };

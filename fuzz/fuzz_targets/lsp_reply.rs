@@ -56,14 +56,18 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
 
 fn check(text: &str, caret: Point, answer: Value) {
     let at = Place { path: FILE.into(), version: 1, point: caret };
-    let find =
-        |path: &str| Ok(Source { path: path.into(), text: text.into(), base: Base::Version(1), number: Some(1) });
+    let has_mark = text.starts_with('\u{feff}');
+    let find = |path: &str| {
+        let (path, text, base) = (path.into(), text.into(), Base::Version(1));
+        Ok(Source { path, text, base, number: Some(1), has_mark })
+    };
     // Any text will do, but not one without end.
     if let Ok(Response::Documentation(found)) = read(&LanguageAsk::Hover, &at, answer.clone(), &find) {
         assert!(found.len() < 70_000);
     }
     let (rename, format) = (LanguageAsk::Rename { name: "new".into() }, LanguageAsk::Format { tab: 4, spaces: true });
-    for ask in [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::RustTests, rename, format] {
+    let asks = [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::Uses, LanguageAsk::RustTests, rename, format];
+    for ask in asks {
         let edits = match read(&ask, &at, answer.clone(), &find) {
             Ok(Response::RustTests(tests)) => {
                 assert!(tests.iter().all(|test| exists(text, test.at)));
@@ -71,6 +75,18 @@ fn check(text: &str, caret: Point, answer: Value) {
             }
             Ok(Response::Locations(found)) => {
                 assert!(found.iter().all(|place| exists(text, place.start) && exists(text, place.end)));
+                continue;
+            }
+            Ok(Response::Uses { files, .. }) => {
+                for lines in files.iter().map(|file| &file.lines) {
+                    assert!(lines.windows(2).all(|pair| pair[0].start.line < pair[1].start.line));
+                    for line in lines {
+                        assert!(exists(text, line.start) && exists(text, line.end) && line.start <= line.end);
+                        // What the window marks must be in the text of the row.
+                        let shown = line.cut..=line.cut + line.text.encode_utf16().count() as u32;
+                        assert!(shown.contains(&line.start.utf16) && line.start.line == line.end.line);
+                    }
+                }
                 continue;
             }
             Ok(Response::Completions(found)) => found.into_iter().map(|completion| completion.edits).collect(),

@@ -13,7 +13,7 @@ use crate::backend::Asked;
 use crate::button::{button, tooltip};
 use crate::document::{Document, explain, name_of};
 use crate::editor::{Edited, Editor};
-use crate::git::{Status, Work};
+use crate::git::{Job, Status, Work};
 use crate::keys::{self, ChangesPanel, LeavePanel, MakeCommit, WriteMessage};
 use crate::state_file;
 use crate::theme::theme;
@@ -32,7 +32,7 @@ use text::{Edit, Group};
 /// The file in the state folder. It holds a message for each folder that has one.
 const FILE: &str = "commit-messages.json";
 
-/// How long the status bar names a new commit.
+/// How long the status bar says what has just been done.
 const NAMED: Duration = Duration::from_secs(8);
 
 /// While files go from one side to the other.
@@ -48,7 +48,7 @@ pub(crate) struct Commit {
     kept: Arc<Mutex<String>>,
     /// The newest message, until the disk has time for it. The older ones are not kept, because a user can write much while it is stuck.
     waiting: Arc<Mutex<Option<String>>>,
-    /// What the status bar says about the last commit, for a moment.
+    /// What the status bar says about the last commit, pull or push, for a moment.
     pub made: Option<String>,
     /// Takes back `made`.
     clock: Task<()>,
@@ -154,8 +154,7 @@ impl Workspace {
         let name = first_line(&message);
         let (send, receive) = oneshot::channel();
         self.ask(Request::Git(GitRequest::Commit { message, seen }), Asked::Once(send), cx);
-        self.commit.made = None;
-        self.work_begins(None, cx);
+        self.work_begins(Job::Commit, cx);
         cx.spawn(async move |workspace, cx| {
             let answer = receive.await;
             let _ = workspace.update(cx, |workspace, cx| {
@@ -211,7 +210,12 @@ impl Workspace {
                 field.follow(change.expect("an empty text is not too large"), cx);
             }
         });
-        self.commit.made = Some(format!("Committed: {name}"));
+        self.say_for_a_moment(format!("Committed: {name}"), cx);
+    }
+
+    /// Shows in the status bar what Git has done.
+    pub(crate) fn say_for_a_moment(&mut self, text: String, cx: &mut Context<Self>) {
+        self.commit.made = Some(text);
         self.commit.clock = cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(NAMED).await;
             let _ = workspace.update(cx, |workspace, cx| {
@@ -280,7 +284,7 @@ impl Workspace {
         let text = text.map(|text| says(&text));
         if let Some(work) = &self.git.work {
             // The one for a switch is at the bottom of the window, because that begins elsewhere.
-            let stop = (work.branch.is_none() && work.can_be_stopped(cx)).then(|| stop_button(work, cx));
+            let stop = (matches!(work.job, Job::Commit) && work.can_be_stopped(cx)).then(|| stop_button(work, cx));
             // The button is at the right, because the one for the commit was at the left. It has its room from the start, so nothing
             // jumps when it comes.
             let row = div().flex().items_center().gap_2().min_h(px(32.0));
@@ -332,9 +336,11 @@ impl Workspace {
     }
 }
 
-/// Stops a commit or a switch.
+/// Stops what Git does.
 pub(crate) fn stop_button(work: &Work, cx: &Context<Workspace>) -> Stateful<Div> {
-    let name = format!("Stop the {}", work.name());
-    let stop = button("stop Git", "Stop", cx).aria_label(name.clone()).debug_selector(|| format!("button:{name}"));
-    stop.on_click(cx.listener(|workspace, _, _, cx| workspace.stop_git(cx)))
+    let name = format!("Stop the {}", work.job.name());
+    let is_remote = work.job.is_remote();
+    let stop = button(("stop Git", is_remote as usize), "Stop", cx).aria_label(name.clone());
+    let stop = stop.debug_selector(|| format!("button:{name}"));
+    stop.on_click(cx.listener(move |workspace, _, _, cx| workspace.stop_git(is_remote, cx)))
 }

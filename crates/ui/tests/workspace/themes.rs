@@ -343,6 +343,11 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.point_at(sign);
     window.studio.cx.advance_clock(Duration::from_secs(1));
     window.is_easy_to_read(&["Close ("]);
+    window.press("alt-shift-o down enter");
+    window.is_easy_to_read(&["New project", "Python", "Choose…", "Create a Git repository", "Give the project"]);
+    // A folder that each system has beside the one that is open here.
+    window.press(if cfg!(windows) { "shift-u s e r s enter" } else { "u s r enter" });
+    window.is_easy_to_read(&["There is a folder", "Open it", "Cancel"]);
 
     let mut window = Window::open(choice);
     window.find_suggestions();
@@ -674,8 +679,8 @@ fn the_buttons_leave_the_keyboard_where_it_is() {
     screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.click("button:Theme: Slate").click("button:Mode: System").type_text("1").shows("1a");
-    // From the tree over the button that closes the tab.
-    screen.press("alt-1 tab tab").press_button().press_button();
+    // From the tree over the buttons that close the tab and wrap its lines.
+    screen.press("alt-1 tab tab tab").press_button().press_button();
     assert!(screen.sees("button:Theme: Slate"), "the button keeps the keyboard when it shows another name");
     screen.press("tab").press_button().press_button();
     assert!(screen.sees("button:Mode: System"));

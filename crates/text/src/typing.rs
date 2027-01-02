@@ -6,6 +6,7 @@
 use crate::buffer::check_size;
 use crate::motion::previous;
 use crate::{Buffer, Change, Edit, EditError, Group, Selection};
+use std::mem;
 
 /// What a typed sign does at one selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,7 @@ impl Buffer {
                 let moved = |place| place + added - removed;
                 selections.push(Selection { anchor: moved(selection.anchor), head: moved(selection.head) });
                 added += closing.len();
+                done = range.end;
                 continue;
             }
             let is_itself = typed.companion == Companion::Itself;
@@ -61,10 +63,9 @@ impl Buffer {
             let blanks = self.characters_after(range.end).take_while(is_blank).count();
             let is_there = is_itself && self.characters_after(range.end + blanks).next() == Some(sign);
             let mut stepped = if is_there { blanks + sign.len_utf8() } else { 0 };
-            done = range.end + stepped;
+            let end_before = mem::replace(&mut done, range.end + stepped);
             if typed.indentation_of.is_some() {
-                // Another caret can be in the same blanks.
-                let end_before = edits.last().map_or(0, |edit| edit.range.end);
+                // Another caret can be in the same blanks, or have gone over a sign in this line.
                 range.start = self.indentation(self.text.byte_to_line(range.start)).start.max(end_before);
                 if is_there {
                     range.end += blanks;

@@ -1,4 +1,4 @@
-//! Feeds random text to the readers of Git's list of branches and of the moves between them.
+//! Feeds random text to the readers of Git's list of branches, of the moves between them, of the settings and of what a fetch has brought.
 //! Whatever comes behind a whole record, that record is still read as it is.
 #![no_main]
 
@@ -7,7 +7,7 @@
 mod records;
 
 use libfuzzer_sys::fuzz_target;
-use records::{LOCAL, REMOTE, last_used, listed_branches};
+use records::{LOCAL, REMOTE, Settings, for_merging, last_used, listed_branches};
 
 fuzz_target!(|input: &str| {
     listed_branches(input);
@@ -27,4 +27,13 @@ fuzz_target!(|input: &str| {
     let moves = format!("checkout: moving from old to new\ncommit: {name}\n{input}");
     let used = last_used(&moves);
     assert_eq!((used["new"], used["old"]), (0, 1));
+
+    // Only the last value counts, and it can have any sign in it but the one that ends it.
+    let settings =
+        format!("{input}\0branch.{name}.remote\nold\0branch.{name}.merge\n{name}\0branch.{name}.remote\n{name}\0");
+    let (settings, is_plain) = (Settings::read(&settings), !name.contains('\n'));
+    assert!(!is_plain || settings.followed(name) == Some((name, name)));
+
+    let fetched = format!("{input}\n1a2b\t\tbranch '{name}' of here\n3c4d\tnot-for-merge\tbranch '{name}' of here");
+    assert!(!is_plain || for_merging(&fetched).last() == Some("1a2b"));
 });

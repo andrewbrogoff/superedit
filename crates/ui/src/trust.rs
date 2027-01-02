@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const FILE: &str = "trusted-folders.json";
+pub(crate) const FILE: &str = "trusted-folders.json";
 
 /// The name by which tools know a folder. They follow links, and we must mean the same files.
 pub fn real_folder(folder: &Path) -> PathBuf {

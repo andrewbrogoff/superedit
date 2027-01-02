@@ -68,6 +68,20 @@ fn ty_finds_the_libraries_of_an_environment_that_appears_later() {
     editor.end();
 }
 
+/// By itself, clangd stops at 1,000 and does not say so.
+#[test]
+fn clangd_names_more_than_a_thousand_uses() {
+    let mut editor = Editor::open_as("backend many uses", &project::CPP, |_| {});
+    let calls: String = (0..1_500).map(|number| format!("int g{number}() {{ return foo(); }}\n")).collect();
+    fs::write(editor.path(project::CPP.user), format!("int foo();\n{calls}")).unwrap();
+    editor.sync("a.cpp", project::CPP.text("a.cpp"));
+    editor.until("all uses are found", PATIENCE, |editor| {
+        let Some(Response::Uses { files, .. }) = editor.ask("a.cpp", 4, LanguageAsk::Uses) else { return false };
+        files.iter().map(|file| file.lines.len()).sum::<usize>() == 1_502
+    });
+    editor.end();
+}
+
 /// What a user might do with one project.
 fn script(project: &Project) {
     let mut editor = Editor::open(project);

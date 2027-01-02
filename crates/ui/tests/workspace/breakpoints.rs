@@ -34,7 +34,9 @@ fn mark(screen: &mut Screen) -> Option<Bounds<Pixels>> {
     let is_round = |quad: &&gpui::Quad| quad.corner_radii.top_left.as_f32() > 0.0;
     let round = quads.iter().filter(is_round).map(|quad| quad.bounds.map(|side| px(side.as_f32() / 2.0)));
     // GPUI paints a box with round corners in several parts.
-    let whole = round.filter(|bounds| text.contains(&bounds.origin)).reduce(|one, other| one.union(&other))?;
+    let mut numbers = text;
+    numbers.size.width /= 2.0; // The thumb of the scrollbar, on the right, is round too.
+    let whole = round.filter(|bounds| numbers.contains(&bounds.origin)).reduce(|one, other| one.union(&other))?;
     Some(whole - text.origin)
 }
 
