@@ -556,7 +556,10 @@ impl Highlighter {
         let lines: Vec<_> = buffer.chosen_words().collect();
         let mut embedded = vec![];
         if matches!(self.language, Language::Html | Language::Markdown)
-            && let Some(tree) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref())
+            // Reading a long text again takes longer than a frame.
+            && let Some(tree) = if self.is_read() { self.tree.clone() } else {
+                self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref())
+            }
         {
             embedded = code_around(self.language, &tree, &text, &lines);
             self.unneeded.push((tree, vec![]));
