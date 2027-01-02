@@ -510,3 +510,23 @@ fn a_locked_signing_key_is_unlocked_in_a_window_or_the_commit_fails() {
         assert!(content.contains("BEGIN SSH SIGNATURE"));
     });
 }
+
+/// A new project can begin with a repository. If Git refuses, its own words say why.
+#[test]
+fn a_folder_becomes_a_repository() {
+    isolated("", &[], |sandbox| {
+        let folder = sandbox.home.join("new");
+        fs::create_dir(&folder).unwrap();
+        let init = |stop| git::init(&folder, &AtomicBool::new(stop), &|_| ());
+        assert_eq!(init(false), Ok(()));
+        assert!(folder.join(".git/HEAD").exists());
+
+        fs::remove_dir_all(folder.join(".git")).unwrap();
+        fs::write(folder.join(".git"), "something else").unwrap();
+        let refused = init(false);
+        assert!(
+            matches!(&refused, Err(Failure::Failed(said)) if said.contains("invalid gitfile format")),
+            "{refused:?}"
+        );
+    });
+}
