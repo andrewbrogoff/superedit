@@ -156,6 +156,16 @@ fn the_list_has_the_working_copies_of_a_repository_together_and_says_what_is_gon
 }
 
 #[test]
+fn a_folder_that_is_a_file_by_now_says_that_it_cannot_be_opened() {
+    let [first, other] = copies(["first", "other"]);
+    fs::remove_dir_all(&other).unwrap();
+    fs::write(&other, "").unwrap();
+    let (_fake, mut screen, _) = open(&first, &[&other]);
+    screen.click("folder:first");
+    screen.wait_until_sees(&format!("choice:other:{} · cannot be opened", other.display()), true);
+}
+
+#[test]
 fn the_key_opens_the_list_on_each_system_also_without_a_folder() {
     for (os, key, remove, name) in [
         (OperatingSystem::Linux, "alt-shift-o", "delete", "Delete"),
