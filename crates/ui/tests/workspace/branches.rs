@@ -53,7 +53,7 @@ fn switches(fake: &Fake, expected: &[SwitchTo]) {
 }
 
 fn answer(switched: bool, said: &str) -> Result<Response, Failure> {
-    Ok(Response::Switched { switched, has_begun: false, said: said.into() })
+    Ok(Response::Switched { switched, has_begun: switched, said: said.into() })
 }
 
 /// Opens this file, chooses `fix-login`, and Git takes its time.
@@ -79,6 +79,7 @@ fn a_click_on_the_branch_lists_all_and_enter_switches() {
     let all =
         ["New branch…", "main current", "fix-login", "release in /other/folder", "login", "origin/Login-page remote"];
     assert_eq!(lines(&mut screen), all);
+    assert!(screen.sees("news:From the last commit here. You are asked for its name."));
     screen.press("down down enter");
     assert!(!screen.sees("picker") && screen.sees("work:Switching to fix-login… 0 s"));
     fake.settle(&mut screen);
@@ -432,7 +433,12 @@ fn closing_during_a_switch_stops_it_before_the_last_text_is_saved() {
 }
 
 fn git(folder: &Path, arguments: &[&str]) {
-    let output = Command::new("git").current_dir(folder).args(arguments).output().unwrap();
+    let mut git = Command::new("git");
+    // Otherwise a hook that runs the tests could lead this to its own repository.
+    for name in backend::GIT_OVERRIDES {
+        git.env_remove(name);
+    }
+    let output = git.current_dir(folder).args(arguments).output().unwrap();
     assert!(output.status.success(), "{arguments:?}: {output:?}");
 }
 

@@ -81,4 +81,6 @@ exclude_re = [
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
     # Nor can they be moved or maximised. So nothing checks that `note_window` keeps whether the window is maximised.
     'delete match arm 2 in Workspace::render_title_bar$',
+    # Then more reports may wait for a look at the settings. Only the memory for them grows.
+    'replace - with \+ in settle_types$',
 ]

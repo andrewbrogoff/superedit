@@ -31,7 +31,7 @@ impl Turns {
     }
 }
 
-/// One thread does all of a kind, so they never wait for each other here.
+/// Only switches and writes wait for each other.
 fn next(own_kind: &mut Vec<Weak<()>>, others: &[Weak<()>]) -> Turn {
     let own = Arc::new(());
     own_kind.retain(|turn| turn.strong_count() > 0);

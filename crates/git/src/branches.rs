@@ -94,8 +94,8 @@ impl Repo {
         let end = run(command, "", stop, tell)?;
         // The hook after a switch can fail or hang too.
         let switched = end.status.success() || self.head().is_ok_and(|(now, _)| now != before);
-        // With 1, Git has refused before it touched a file. With any other number it can have been on the way.
-        let has_begun = end.was_stopped || end.status.code() != Some(1);
+        // Without a switch, 1 says that Git has refused before it touched a file. With any other number it can have been on the way.
+        let has_begun = switched || end.was_stopped || end.status.code() != Some(1);
         Ok(Response::Switched { switched, has_begun, said: end.said })
     }
 
