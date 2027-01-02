@@ -546,7 +546,8 @@ impl Highlighter {
     }
 
     /// How the chosen lines are made comments, or `None` if they cannot be: they need different signs, or one of them is inside a
-    /// comment over several lines whose end sign would then come too early.
+    /// comment over several lines whose end sign would then come too early. Nor can lines of two blocks in Markdown: all signs go into
+    /// one column, and a block in a list ends where a line begins before its column.
     pub fn comment_signs(&mut self, buffer: &Buffer) -> Option<CommentSigns> {
         let usual = self.language.comment_signs();
         if usual.end.is_empty() {
@@ -572,15 +573,16 @@ impl Highlighter {
             // The line with the end tag counts too: the tag ends a script even inside a comment of the page.
             let next = embedded.partition_point(|(code, _)| code.end < line.start);
             let around = embedded.get(next).filter(|(code, _)| (code.start..=code.end).contains(&line.start));
-            let signs = around.map_or(usual, |(_, language)| language.comment_signs());
-            if agreed.is_some_and(|agreed| agreed != signs) {
+            let signs = around.map_or(Some(usual), |(_, language)| language.map(Language::comment_signs))?;
+            let start = around.map_or(0, |(code, _)| code.start);
+            let same = (signs, if self.language == Language::Markdown { start } else { 0 });
+            if agreed.is_some_and(|agreed| agreed != same) {
                 return None;
             }
-            agreed = Some(signs);
+            agreed = Some(same);
             if signs.end.is_empty() {
                 continue;
             }
-            let start = around.map_or(0, |(code, _)| code.start);
             if block != start {
                 (block, looked_until) = (start, start);
             }
@@ -596,7 +598,7 @@ impl Highlighter {
                 return None;
             }
         }
-        Some(agreed.unwrap_or(usual))
+        Some(agreed.map_or(usual, |(signs, _)| signs))
     }
 
     /// Returns what each byte in a part of the document is.
@@ -704,7 +706,7 @@ fn searched<'tree>(root: Node<'tree>, part: &Range<usize>) -> Vec<(Node<'tree>, 
         let node = cursor.node();
         if part.start <= node.end_byte() && node.start_byte() <= part.end {
             if around.len() == DEEPEST {
-                return Vec::new();
+                return found;
             }
             // The quick way to the first child can fail. Then there is a plain search.
             if node.byte_range().len() > part.len() && cursor.goto_first_child_for_byte(part.start).is_some() {

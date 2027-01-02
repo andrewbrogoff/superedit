@@ -85,28 +85,38 @@ pub(crate) fn read_embedded(around: Language, tree: &Tree, text: &str, old: &[Em
 
 /// The code in a page or in Markdown that these lines reach into, for their comments. Code whose start tag or opening signs are in the
 /// lines too is a part of the document like any other. In a script that holds neither code nor data, there is most often a template,
-/// so it has the comments of the page.
+/// so it has the comments of the page. The closing signs of such code have no language: a comment around them would leave it open.
 pub(crate) fn code_around(
     around: Language,
     tree: &Tree,
     text: &str,
     lines: &[Range<usize>],
-) -> Vec<(Range<usize>, Language)> {
+) -> Vec<(Range<usize>, Option<Language>)> {
     let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return vec![] };
-    let is_cut = |(opening, ..): &(usize, _, _)| {
-        let next = lines.partition_point(|line| line.end <= *opening);
-        lines.get(next).is_none_or(|line| *opening < line.start)
+    let is_cut = |opening: usize| {
+        let next = lines.partition_point(|line| line.end <= opening);
+        lines.get(next).is_none_or(|line| opening < line.start)
     };
-    let pieces = pieces(around, tree, text, first.start..last.end).filter(is_cut);
-    pieces
+    let part = first.start..last.end;
+    let pieces = pieces(around, tree, text, part.clone()).filter(|(opening, ..)| is_cut(*opening));
+    let mut found: Vec<_> = pieces
         .map(|(_, mut place, language)| {
             if around == Language::Markdown {
                 // The line break at its end would lead to the line with the closing signs.
                 place.end = place.start + text[place.clone()].trim_ascii_end().len();
             }
-            (place, language.unwrap_or(around))
+            (place, Some(language.unwrap_or(around)))
         })
-        .collect()
+        .collect();
+    if around == Language::Markdown {
+        let blocks =
+            outermost(tree, part, &["fenced_code_block"]).into_iter().filter(|block| is_cut(block.start_byte()));
+        let last = blocks.filter_map(|block| block.child(block.child_count().checked_sub(1)?));
+        let closing = last.filter(|last| last.kind() == "fenced_code_block_delimiter");
+        found.extend(closing.map(|signs| (signs.byte_range(), None)));
+        found.sort_by_key(|(place, _)| place.start);
+    }
+    found
 }
 
 /// The places for code of other languages that reach into a part of a document, from top to bottom: where the start tag or the opening

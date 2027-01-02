@@ -109,11 +109,18 @@ fn a_block_of_markdown_has_the_comments_of_its_own_language() {
     }
     check("> ```js\n[> a();|\n> ```", "> ```js\n<!-- [> a(); -->|\n> ```");
     for blank in ["", "\n"] {
-        check(&format!("```js\na();\n{blank}[```|"), &format!("```js\na();\n{blank}<!-- [``` -->|"));
+        // Without its closing signs, a block would go on below them.
+        check(&format!("```js\na();\n{blank}[```|"), &format!("```js\na();\n{blank}[```|"));
         check(&format!("```js\n[a();\n{blank}```|"), &format!("```js\n[a();\n{blank}```|"));
     }
     check("[```js\na();|\n```", "<!-- [```js -->\n<!-- a(); -->|\n```");
+    check("[```js\na();\n```|", "<!-- [```js -->\n<!-- a(); -->\n<!-- ``` -->|");
+    check("- ~~~\n  ~~~|\n", "- ~~~\n  ~~~|\n");
     check("```js\na();\n```\n[b|", "```js\na();\n```\n<!-- [b -->|");
+    // All signs go into one column, and the lower block ends where a line begins before its own.
+    let mut screen = open("```js\nrun();\n```\n- ```js\n  run();\n  ```\n", Language::Markdown);
+    let text = screen.press("down shift-end alt-j").text();
+    assert_eq!(screen.press("ctrl-/").text(), text);
 }
 
 /// It ends the script or style, also inside a comment of the page, which would then be cut in two.

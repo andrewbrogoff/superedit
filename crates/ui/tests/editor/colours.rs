@@ -521,6 +521,14 @@ fn each_of_many_paragraphs_has_its_own_colours() {
     }
 }
 
+/// The way down to the start of a sum goes through all of it.
+#[test]
+fn what_stands_above_very_deep_code_keeps_its_colours() {
+    let screen = open(&format!("const start = 42;\n{}1;", "1+".repeat(60_000)), Language::JavaScript);
+    let syntax = screen.cx.read(|cx| screen.editor.read(cx).syntax(0..16_384));
+    assert_eq!((syntax[0], syntax[16_000]), (Syntax::Keyword, Syntax::Plain));
+}
+
 /// Nobody writes this, but one line of it would end the program in the grammar.
 #[test]
 fn yaml_that_nests_too_deep_is_plain_until_it_does_not() {
