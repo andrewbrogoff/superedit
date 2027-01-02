@@ -555,21 +555,35 @@ fn a_server_that_is_still_missing_is_told_once_more() {
 
 /// Otherwise the status bar would say for ever that it starts.
 #[test]
-fn nobody_is_told_that_a_server_starts_if_the_last_document_is_closed_meanwhile() {
-    let mut editor = Editor::trusted("meanwhile", &["clangd"]);
-    editor.sync("a.c", 1, "text");
-    let mut clangd = editor.server("clangd");
-    clangd.expect("textDocument/didOpen");
-    assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
-    clangd.expect("shutdown");
-    // While the backend waits for the end of this one, both of these come.
-    editor.close("a.c");
-    assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
-    clangd.wait_until_killed();
-    let is_starting = |event: &&Event| matches!(event, Event::Tool { state: ToolState::Starting, .. });
-    let told = editor.change_other_files().iter().filter(is_starting).count();
-    // Each server says it by itself, and the first wish to start it again was told at once.
-    assert_eq!(told, editor.end().len() + 1);
+fn nobody_is_told_that_a_server_starts_if_it_is_not_needed_any_more() {
+    for leaves in [false, true] {
+        let mut editor = Editor::trusted("meanwhile", &["clangd"]);
+        editor.sync("a.c", 1, "text");
+        let mut clangd = editor.server("clangd");
+        clangd.expect("textDocument/didOpen");
+        assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
+        clangd.expect("shutdown");
+        // All this comes while the backend waits for the end of that one.
+        if leaves {
+            editor.interface.open(&editor.folder.clone(), false);
+        } else {
+            editor.close("a.c");
+            assert_eq!(restart(&mut editor, "clangd"), Ok(Response::Done));
+        }
+        clangd.wait_until_killed();
+        // The server says the first two by itself, and the wish to start it again is told at once.
+        let mut told = Vec::new();
+        editor.interface.wait_for(|event| {
+            if let Event::Tool { name, state } = event
+                && name == "clangd"
+            {
+                told.push(state.clone());
+            }
+            told.len() == 4
+        });
+        assert_eq!(told, [ToolState::Starting, ToolState::Ready, ToolState::Starting, ToolState::Ready]);
+        assert_eq!(editor.end().len(), 1);
+    }
 }
 
 /// Plays clangd until it is asked for a rename, and answers that. These are the open documents.

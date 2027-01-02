@@ -202,6 +202,18 @@ fn a_tool_that_is_too_slow_can_be_started_again() {
     }
 }
 
+/// Then there is nothing to start again any more, and the small window must not wait for good.
+#[test]
+fn documentation_can_come_while_the_button_is_held_down() {
+    let (fake, mut screen) = open();
+    screen.press("ctrl-q");
+    assert!(screen.wait(2_000).sees("note:Asking ty…"));
+    screen.click_during("button:Start ty again", |screen| {
+        fake.answer(Ok(Response::Documentation("about one".into())), screen);
+    });
+    assert!(!screen.sees(DOCUMENTING) && !screen.sees("note:Asking ty…"));
+}
+
 #[test]
 fn a_line_goes_away_with_the_backend_or_the_tab() {
     let (fake, mut screen) = open();

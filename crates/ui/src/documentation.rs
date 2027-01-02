@@ -146,6 +146,15 @@ impl Workspace {
         };
         let answer = self.ask_patiently(place, LanguageAsk::Hover, work, wanted, cx);
         Some(cx.spawn_in(window, async move |workspace, cx| {
+            // Nothing more comes, so the window must not say that it is on its way.
+            let give_up = |workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                let is_open = |popup: &Popup| {
+                    matches!(&popup.content, Content::Known(Known { documentation: Some(Err(_)), by_mouse: false, .. }))
+                };
+                if workspace.popup.as_ref().is_some_and(is_open) {
+                    workspace.show_known(spot, at, mouse, None, window, cx);
+                }
+            };
             let show = |said, cx: &mut AsyncWindowContext| {
                 workspace.update_in(cx, |workspace, window, cx| {
                     let is_wanted = match mouse {
@@ -154,6 +163,8 @@ impl Workspace {
                     };
                     if is_wanted {
                         workspace.show_known(spot, at, mouse, Some(said), window, cx);
+                    } else if mouse.is_none() {
+                        give_up(workspace, window, cx); // Such as while the button to start the tool again is held down.
                     }
                 })
             };
@@ -168,15 +179,7 @@ impl Workspace {
             };
             let said = match answer {
                 None => {
-                    // The user has cancelled it, so the window must not say any more that it is on its way.
-                    let is_open = |popup: &Popup| {
-                        matches!(&popup.content, Content::Known(Known { documentation: Some(Err(_)), .. }))
-                    };
-                    let _ = workspace.update_in(cx, |workspace, window, cx| {
-                        if workspace.popup.as_ref().is_some_and(is_open) {
-                            workspace.show_known(spot, at, mouse, None, window, cx);
-                        }
-                    });
+                    let _ = workspace.update_in(cx, give_up);
                     return;
                 }
                 Some(Ok(Response::Documentation(text))) if !text.is_empty() => Ok(text),

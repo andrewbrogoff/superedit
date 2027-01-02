@@ -223,7 +223,7 @@ Rules for all of it:
   Marks such as `**` stay as the server writes them, but not the lines around code, nor signs like `&lt;` for `<`. Code and plain text stay as the user wrote them. A link is text like the rest. If there is nothing
   to say, Ctrl+Q says so in one line, and the mouse says nothing.
 - If a language server takes longer than two seconds for something that the user waits for, a line says what it does, such as "ty is still looking for the uses of total".
-  It has "Cancel" and "Start ty again". Escape in the text cancels too, and does nothing else then. Without such a line, Escape does what it always does. After either of them, a late answer changes nothing.
+  It has "Cancel" and "Start ty again". Escape in the text cancels too, and does nothing else then. An open list of suggestions takes Escape first. Without such a line, Escape does what it always does. After "Cancel", "Start ty again" or this Escape, a late answer changes nothing.
   Going on, for example by typing, also ends the wait for a definition or for documentation, but not for a rename, for reformatting or for the tests of a Rust file. The mouse and suggestions get no line.
   "Start ty again" is also in the title of the Problems panel, for each tool of the file in front. Shift+Tab goes there from the list, after "Check types…" if that is there.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
