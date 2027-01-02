@@ -25,16 +25,16 @@ struct Tool {
 }
 
 impl Tool {
-    /// Whether the server reads this file: one of its language, or one that says how the project is built.
+    /// Whether the server can have read this file: one of its language, or one that says how the project is built.
     fn reads(&self, path: &str) -> bool {
-        const PROJECT_FILES: [&str; 4] = ["compile_commands.json", "compile_flags.txt", ".clangd", "build.zig.zon"];
-        // What C and C++ files include can be named in any way. Of those that we do not open as C, these are usual.
-        const INCLUDED: [&str; 7] = ["", "inc", "def", "inl", "ipp", "tpp", "tcc"];
-        let (path, servers) = (Path::new(path), language_servers(path));
-        let ending = path.extension().map_or("".into(), |ending| ending.to_string_lossy());
-        servers.contains(&self.name)
-            || PROJECT_FILES.iter().any(|name| path.ends_with(name))
-            || self.name == "clangd" && INCLUDED.contains(&&*ending)
+        // C can include a file of any name. So for clangd, all count but those that a build writes again and again.
+        const BUILT: [&str; 13] =
+            ["o", "obj", "d", "a", "lib", "so", "dll", "dylib", "exe", "pdb", "ilk", "log", "tmp"];
+        if self.name == "clangd" {
+            let ending = Path::new(path).extension().and_then(|ending| ending.to_str());
+            return ending.is_none_or(|ending| !BUILT.contains(&ending));
+        }
+        language_servers(path).contains(&self.name) || Path::new(path).ends_with("build.zig.zon")
     }
 }
 

@@ -637,7 +637,7 @@ fn uses_get_a_new_server_only_if_it_has_lost_track_of_a_file() {
     for (server, file, other, read, loses_track) in [
         ("clangd", "a.c", "b.c", "compile_flags.txt", true),
         ("clangd", "a.c", "b.c", "header", true),
-        ("clangd", "a.c", "b.c", "list.inc", true),
+        ("clangd", "a.c", "b.c", "list.H", true),
         ("zls", "a.zig", "b.zig", "b.zig", true),
         ("ty", "a.py", "b.py", "b.py", false),
     ] {
