@@ -503,6 +503,9 @@ impl Workspace {
         self.problems.is_shown = left.lower_panel == LowerPanel::Problems;
         self.debug_panel.is_shown = left.lower_panel == LowerPanel::Debug;
         self.test_panel.is_shown = left.lower_panel == LowerPanel::Tests;
+        if !self.tree.is_shown {
+            self.focus_document(window, cx); // The tree had the keyboard, and would keep it where no key is heard.
+        }
 
         self.place.order = left.tabs.iter().map(|tab| tab.path.clone()).collect();
         let front = left.front.as_ref();
