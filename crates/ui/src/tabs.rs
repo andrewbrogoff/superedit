@@ -44,7 +44,7 @@ impl Workspace {
     /// Shows a tab, and gives it the keyboard.
     pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor() {
-            editor.update(cx, |editor, _| editor.let_go()); // Or it would go on scrolling out of sight.
+            editor.update(cx, |editor, cx| editor.let_go(cx)); // Or it would go on scrolling out of sight.
         }
         if let Some(difference) = self.difference_in_front() {
             difference.view.update(cx, |view, _| view.end_drag()); // The same, and no button is heard there.

@@ -146,7 +146,7 @@ proptest! {
         }));
         let start = thumb(&mut screen).unwrap();
         // Returns where the thumb is when the button is up again. That tells what is in view.
-        let mut pull = |way: &[f32]| {
+        let mut pull = |way: &[f32], is_seen| {
             screen.press("ctrl-home").mouse_down(start.center(), 1, Modifiers::none());
             for y in way {
                 let place = screen.drag(point(px(810.0), px(*y)));
@@ -156,11 +156,16 @@ proptest! {
                 prop_assert!((place.top() - wanted).abs() < px(0.6), "{place:?} at {y}");
                 prop_assert!((place.size.height - start.size.height).abs() < px(1.1), "{place:?} at {y}");
             }
-            Ok(thumb(screen.mouse_up(start.center())).unwrap())
+            if is_seen {
+                screen.mouse_up(start.center());
+            } else {
+                screen.send(MouseMoveEvent { position: start.center(), ..Default::default() });
+            }
+            Ok(thumb(&mut screen).unwrap())
         };
-        prop_assert_eq!(pull(&moves)?, pull(&moves[moves.len() - 1..])?);
-        prop_assert_eq!(pull(&[200.0, -500.0])?.top(), px(0.0));
+        prop_assert_eq!(pull(&moves, true)?, pull(&moves[moves.len() - 1..], false)?);
+        prop_assert_eq!(pull(&[200.0, -500.0], true)?.top(), px(0.0));
         // As soon as the thumb is at the end, the text is too.
-        prop_assert_eq!(pull(&[HEIGHT - start.size.height.as_f32() / 2.0 + 1.0])?.bottom(), px(HEIGHT));
+        prop_assert_eq!(pull(&[HEIGHT - start.size.height.as_f32() / 2.0 + 1.0], true)?.bottom(), px(HEIGHT));
     }
 }
