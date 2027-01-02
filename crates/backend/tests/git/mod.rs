@@ -541,17 +541,26 @@ fn waiting_without_trust() {
     let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
     let commit = interface.request(Request::Git(commit));
     let switch = interface.request(switch_request(SwitchTo::New("other".into())));
-    // It waits for the switch, like everything that writes files.
-    let [file, path] = ["a.js", "jsconfig.json"].map(|name| text_of(&folder.join(name)));
-    let check = interface.request(Request::CheckJavaScript { file, path });
     interface.open(&folder, false);
     fs::write(folder.join("go"), "").unwrap();
-    for request in [staging, commit, switch, check] {
+    for request in [staging, commit, switch] {
         assert_eq!(interface.answer(request), Err(Failure::Untrusted));
     }
     assert_eq!(home.output(&folder, &["diff", "--cached", "--name-only"]), "");
     interface.open(&folder, true);
     stage(&mut interface, &folder.join("file"));
+
+    // What writes files waits for a switch.
+    let folder = home.repository("switching");
+    make_slow(&folder, "post-checkout");
+    interface.open(&folder, true);
+    interface.request(switch_request(SwitchTo::New("other".into())));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    let [file, path] = ["a.js", "jsconfig.json"].map(|name| text_of(&folder.join(name)));
+    let check = interface.request(Request::CheckJavaScript { file, path });
+    interface.open(&folder, false);
+    fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.answer(check), Err(Failure::Untrusted));
     end(child, interface);
 
     // The window can end the backend before it says that the trust is gone.
