@@ -68,11 +68,8 @@ fn the_branches_used_last_come_first_and_remote_ones_at_the_end() {
         // A rebase moves too, but to no branch. The one that is checked out is first, however it came to that.
         sandbox.git(&["symbolic-ref", "HEAD", "refs/heads/c"]);
         assert_eq!(names(&sandbox), ["c", "b", "a", "ünder/way", "main", "newest"]);
-        let current = |sandbox: &Sandbox| {
-            branches(sandbox).into_iter().filter(|branch| branch.is_current).map(|branch| branch.name).collect()
-        };
-        let found: Vec<String> = current(&sandbox);
-        assert_eq!(found, ["c"]);
+        let current: Vec<_> = branches(&sandbox).iter().map(|branch| branch.is_current).collect();
+        assert_eq!(current, [true, false, false, false, false, false]);
 
         // `main` follows its remote one, so that is not there twice.
         sandbox.git(&["switch", "--quiet", "main"]);
@@ -82,16 +79,12 @@ fn the_branches_used_last_come_first_and_remote_ones_at_the_end() {
         let listed = branches(&copy);
         let names: Vec<_> = listed.iter().map(|branch| &*branch.name).collect();
         assert_eq!(names[..2], ["main", "origin/newest"]);
-        assert_eq!(
-            listed.iter().map(|branch| branch.is_remote).collect::<Vec<_>>(),
-            [false, true, true, true, true, true]
-        );
+        assert!(!listed[0].is_remote && listed.len() == 6 && listed[1..].iter().all(|branch| branch.is_remote));
         assert!(!names.contains(&"origin/main") && !names.contains(&"origin") && !names.contains(&"origin/HEAD"));
 
         // No branch is checked out.
         copy.git(&["switch", "--quiet", "--detach"]);
-        let found: Vec<String> = current(&copy);
-        assert_eq!(found, [""; 0]);
+        assert!(branches(&copy).iter().all(|branch| !branch.is_current));
     });
 }
 

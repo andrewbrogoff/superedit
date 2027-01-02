@@ -50,7 +50,7 @@ pub use test_run::cargo_selection;
 pub use tools::find_tool;
 
 use history::Work;
-use language::Language;
+use language::{Language, NEVER_POISONED};
 use protocol::{DebugRequest, Failure, GitRequest, HistoryRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
@@ -131,6 +131,8 @@ struct Dispatcher {
     rules: Worker,
     git: Worker,
     turns: turns::Turns,
+    /// The turn of the last switch, until Git begins with it.
+    next_switch: Arc<Mutex<Option<turns::Turn>>>,
     /// Stops the last commit or switch of the branch when set. Each has its own, so that a late stop never reaches the next one.
     stop_git: Arc<AtomicBool>,
     environments: Worker,
@@ -173,6 +175,7 @@ impl Dispatcher {
             rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             turns: turns::Turns::default(),
+            next_switch: Arc::default(),
             stop_git: Arc::default(),
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
@@ -268,7 +271,7 @@ impl Dispatcher {
             }
             // The worker for Git is busy with what is to be stopped. The trust may be gone since that began.
             Request::StopGit => {
-                self.stop_git.store(true, Relaxed);
+                self.stop_git();
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::StartTerminal { .. }
@@ -327,12 +330,15 @@ impl Dispatcher {
             Request::Git(request) => {
                 if matches!(request, GitRequest::Commit { .. } | GitRequest::Switch(_)) {
                     self.stop_git = Arc::default();
+                    let turn = matches!(request, GitRequest::Switch(_)).then(|| self.turns.for_switch());
+                    self.next_switch = Arc::new(Mutex::new(turn));
                 }
-                let turn = matches!(request, GitRequest::Switch(_)).then(|| self.turns.for_switch());
-                let (stop, send) = (Arc::clone(&self.stop_git), SyncSender::clone(&self.send));
+                let (stop, next_switch) = (Arc::clone(&self.stop_git), Arc::clone(&self.next_switch));
+                let send = SyncSender::clone(&self.send);
                 // Sending fails only while the backend ends.
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 self.git.run(id, move || {
+                    let turn = next_switch.lock().expect(NEVER_POISONED).take();
                     turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
                     git::run(&folder, request, &stop, &tell)
                 });
@@ -391,10 +397,16 @@ impl Dispatcher {
         }
     }
 
+    /// Git may hang with something else, so that a switch does not even begin. What waits for its turn must not wait for that.
+    fn stop_git(&self) {
+        self.stop_git.store(true, Relaxed);
+        self.next_switch.lock().expect(NEVER_POISONED).take();
+    }
+
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
-        self.stop_git.store(true, Relaxed);
+        self.stop_git();
         self.stop_search.store(true, Relaxed);
         self.language.stop();
     }

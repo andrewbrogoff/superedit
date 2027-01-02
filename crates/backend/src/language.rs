@@ -212,4 +212,4 @@ impl Inbox {
 }
 
 /// A lock is poisoned when a thread panics while holding it.
-const NEVER_POISONED: &str = "no code panics while holding this lock";
+pub const NEVER_POISONED: &str = "no code panics while holding this lock";

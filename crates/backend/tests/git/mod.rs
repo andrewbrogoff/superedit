@@ -502,20 +502,26 @@ fn stopped_commit() {
     end(child, interface);
 }
 
+/// Also while Git is busy with something else, such as a status that a filter of the user holds up. What is saved then does not wait for that.
 fn stopped_switch() {
     let home = Home::new("git-stop-switch", "");
     let folder = home.repository("project");
-    make_slow(&folder, "post-checkout");
+    let slow = "touch started; for i in $(seq 600); do [ -e go ] && break; sleep 0.1; done; cat";
+    home.git(&folder, &["config", "filter.slow.clean", slow]);
+    fs::write(folder.join(".git/info/attributes"), "file filter=slow\n").unwrap();
+    fs::write(folder.join("file"), "a\nb\nd\n").unwrap();
     let (child, mut interface) = home.backend();
     interface.open(&folder, true);
-    let switch = interface.request(Request::Git(GitRequest::Switch(SwitchTo::New("other".into()))));
+    let status = interface.request(Request::Git(GitRequest::Status));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
-    assert!(!interface.is_answered(switch));
+    let switch = interface.request(switch_request(SwitchTo::New("other".into())));
+    let save = interface.request(save_request(&folder.join("new"), "mine\n", None));
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
-    // Git runs this hook after the switch.
+    assert_eq!(interface.answer(save), saved("mine\n"));
+    assert!(!interface.is_answered(status) && !interface.is_answered(switch));
+    fs::write(folder.join("go"), "").unwrap();
     let answer = interface.answer(switch);
-    assert!(matches!(answer, Ok(Response::Switched { switched: true, .. })), "{answer:?}");
-    assert_eq!(status(&mut interface).0, "other");
+    assert!(matches!(answer, Ok(Response::Switched { switched: false, .. })), "{answer:?}");
     end(child, interface);
 }
 

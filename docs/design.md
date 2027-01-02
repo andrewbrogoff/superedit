@@ -70,8 +70,7 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
 after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
 Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
-The backend saves on a thread of its own, one file after the other, so a save never waits for reading or watching. Of Git's work it waits only
-for a switch to another branch.
+The backend saves on a thread of its own, one file after the other, so a save never waits for reading or watching, and of Git's work only for a switch to another branch.
 If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
 After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
 
@@ -451,7 +450,6 @@ impl Repo {
   So `Turns` in the backend puts a switch in order with saves, with new, renamed and trashed files, and with files that come back from the history. The order is that of the requests.
   For the window, a save that waits is a save like any other slow one. Reading and Stop do not wait. Questions to the history wait behind a file that comes back.
   A closing window stops the switch and stays until the saves are done. If the window crashes and a hook ignores Ctrl+C, the backend ends before the save, and the text is in the journal.
-  A second window, a terminal and an agent are other programs, and are not covered.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that

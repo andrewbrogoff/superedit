@@ -56,12 +56,8 @@ fn answer(switched: bool, said: &str) -> Result<Response, Failure> {
     Ok(Response::Switched { switched, has_begun: false, said: said.into() })
 }
 
-fn on_the_way(said: &str) -> Result<Response, Failure> {
-    Ok(Response::Switched { switched: false, has_begun: true, said: said.into() })
-}
-
 /// Opens this file, chooses `fix-login`, and Git takes its time.
-fn begin_switch_with(name: &str) -> (Fake, Screen) {
+fn begin_switch(name: &str) -> (Fake, Screen) {
     let (fake, mut screen) = open();
     fake.write(name, Some("a"));
     fake.settle(&mut screen);
@@ -69,14 +65,6 @@ fn begin_switch_with(name: &str) -> (Fake, Screen) {
     fake.settle(&mut screen);
     screen.press("ctrl-~");
     fake.settle(&mut screen);
-    fake.state().git_waits = true;
-    screen.press("down down enter");
-    (fake, screen)
-}
-
-/// Chooses `fix-login`, and Git takes its time.
-fn begin_switch() -> (Fake, Screen) {
-    let (fake, mut screen) = list();
     fake.state().git_waits = true;
     screen.press("down down enter");
     (fake, screen)
@@ -205,7 +193,7 @@ fn without_trust_or_a_repository_the_box_says_why_it_is_empty() {
 
 #[test]
 fn a_switch_that_hangs_can_be_stopped() {
-    let (fake, mut screen) = begin_switch();
+    let (fake, mut screen) = begin_switch("a");
     screen.press("alt-0").wait(990);
     assert!(!screen.sees("button:Stop the switch"));
     screen.wait(1010);
@@ -225,7 +213,7 @@ fn a_switch_that_hangs_can_be_stopped() {
 
 #[test]
 fn nobody_knows_how_it_went_if_the_backend_ends() {
-    let (fake, mut screen) = begin_switch();
+    let (fake, mut screen) = begin_switch("a");
     fake.end(&mut screen);
     let text = "Nobody knows whether the branch was switched, because the backend ended meanwhile. \
         Look at its name in the bar on top.";
@@ -237,7 +225,6 @@ fn nobody_knows_how_it_went_if_the_backend_ends() {
 fn a_second_switch_waits_for_the_first() {
     let (fake, mut screen) = list();
     screen.press("down down");
-    // The list is there before Git is busy.
     fake.state().git_waits = true;
     screen.press("enter ctrl-~").type_text("x");
     assert!(screen.sees("news:Asking Git…"));
@@ -290,7 +277,8 @@ fn a_text_that_is_being_saved_is_not_asked_about() {
 /// A filter of the user fails on the way.
 #[test]
 fn it_is_said_if_files_of_the_other_branch_can_be_left() {
-    let (fake, mut screen) = begin_switch();
+    let on_the_way = |said: &str| Ok(Response::Switched { switched: false, has_begun: true, said: said.into() });
+    let (fake, mut screen) = begin_switch("a");
     fake.end_switch(on_the_way("the filter failed"), &mut screen);
     assert!(screen.sees("output:The branch was not switched. Some files may be those of the other branch already"));
     assert!(screen.sees("output says:the filter failed"));
@@ -353,7 +341,7 @@ fn several_unsaved_texts_are_asked_about_at_once() {
 
 #[test]
 fn closing_the_window_during_a_switch_asks_first() {
-    let (fake, mut screen) = begin_switch();
+    let (fake, mut screen) = begin_switch("a");
     assert!(!screen.cx.simulate_close());
     assert!(screen.sees("question:Git is still switching to another branch"));
     screen.click("button:Keep the window open");
@@ -391,7 +379,7 @@ fn unsaved_text_asks_first_and_stays() {
 #[test]
 fn a_save_during_a_switch_has_the_text_of_that_moment() {
     for theirs in [None, Some("theirs")] {
-        let (fake, mut screen) = begin_switch_with("a");
+        let (fake, mut screen) = begin_switch("a");
         screen.type_text("mine ").press("ctrl-s").type_text("later ");
         let saves = fake.saves();
         assert_eq!(saves.iter().map(|(snapshot, _)| &*snapshot.text).collect::<Vec<_>>(), ["mine a"]);
@@ -408,7 +396,7 @@ fn a_save_during_a_switch_has_the_text_of_that_moment() {
 
 #[test]
 fn a_program_starts_only_after_a_save_that_waits_for_a_switch() {
-    let (fake, mut screen) = begin_switch_with("main.py");
+    let (fake, mut screen) = begin_switch("main.py");
     screen.type_text("1").press("shift-f9");
     assert!(fake.debugging().is_empty() && screen.sees("program is:Starting…"));
     fake.end_switch(answer(true, ""), &mut screen);
@@ -419,7 +407,7 @@ fn a_program_starts_only_after_a_save_that_waits_for_a_switch() {
 /// The save waits for a hook that may hang, and the user has said that it can be stopped.
 #[test]
 fn closing_during_a_switch_stops_it_and_keeps_what_is_being_saved() {
-    let (fake, mut screen) = begin_switch_with("a");
+    let (fake, mut screen) = begin_switch("a");
     screen.type_text("mine ").press("ctrl-s");
     assert!(!screen.cx.simulate_close());
     assert!(!fake.is_told_to_stop());
@@ -432,7 +420,7 @@ fn closing_during_a_switch_stops_it_and_keeps_what_is_being_saved() {
 /// The same for text that is only saved because the user says so while closing.
 #[test]
 fn closing_during_a_switch_stops_it_before_the_last_text_is_saved() {
-    let (fake, mut screen) = begin_switch_with("a");
+    let (fake, mut screen) = begin_switch("a");
     screen.type_text("mine ");
     assert!(!screen.cx.simulate_close());
     screen.click("button:Close");
