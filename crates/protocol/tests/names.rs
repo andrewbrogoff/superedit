@@ -96,3 +96,10 @@ fn a_tool_path_can_be_resolved_before_the_tool_exists() {
         assert_eq!(protocol::chosen_path("~/tools/zig.custom", folder), home.join(tool));
     }
 }
+
+#[test]
+fn installed_packages_are_known_by_the_names_of_their_folders() {
+    let is_in_package = |path: &str| protocol::is_in_package(Path::new(path));
+    assert!(["node_modules/a.js", "web/Node_Modules/b/c.js", "bower_components"].into_iter().all(is_in_package));
+    assert!(!["a.js", "web/my_node_modules/a.js", "node_modules.js"].into_iter().any(is_in_package));
+}
