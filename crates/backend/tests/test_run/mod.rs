@@ -1313,9 +1313,12 @@ fn pretend(project: &Path, listener: &TcpListener, script: &str) {
     let helpers = format!(
         "import os, signal, socket, subprocess, sys, time\n\
          def meet():\n    return socket.create_connection((\"127.0.0.1\", {port}))\n\
+         def wait(friend):\n    friend.settimeout(0.1)\n    while True:\n        \
+             try: return friend.recv(1)\n        except socket.timeout: pass\n\
          def start(script, **how):\n    \
              return subprocess.Popen([sys.executable, \"-c\", \"from pytest import *\\n\" + script], **how)\n"
     );
+    // Python misses a signal that comes just before `recv`, and would then wait for ever. So it waits again and again.
     // Whoever takes only the helpers from here has another name.
     let script = script.replace('\n', "\n    ");
     write(project, &[("pytest.py", &format!("{helpers}if __name__ == \"__main__\":\n    {script}\n"))]);
@@ -1326,7 +1329,7 @@ fn listen() -> TcpListener {
 }
 
 /// Goes on until somebody ends it, but not for longer than the test is there.
-const WAITS: &str = "friend = meet()\nfriend.recv(1)";
+const WAITS: &str = "friend = meet()\nwait(friend)";
 
 fn one_at_a_time() {
     let (child, mut interface, project) = start_backend("tests-one-at-a-time", &json!({}), None);
@@ -1368,7 +1371,7 @@ fn nothing_is_left() {
         let family = format!("start({:?})", format!("{ignore}start({:?})\n{WAITS}", format!("{ignore}{WAITS}")));
         // Like Node when an interrupted worker exits first, the reporter still writes during shutdown.
         let script = format!(
-            "{REPORT}{family}\ntry:\n    meet().recv(1)\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
+            "{REPORT}{family}\ntry:\n    wait(meet())\nfinally:\n    results.write(b'\"End\"\\n')\n    print('tidy')"
         );
         pretend(&project, &listener, &script);
         start(&mut interface, TestRunner::Pytest);
