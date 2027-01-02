@@ -34,6 +34,7 @@ mod file_commands;
 mod find;
 mod first_line;
 mod fit;
+mod fixes;
 mod folders;
 mod font;
 mod format;

@@ -526,6 +526,16 @@ A rename that is still open comes first: until then the question waits in `postp
 6. A line in the window offers to save all of them. That is the normal save, so a file that another program changed since is a conflict as always.
    It also offers to undo the last rename in all of its files. `undo_rename` leaves out each text that is not the renamed one any more.
 
+## Fixing a problem
+
+1. Alt+Enter calls `show_fixes` in [`fixes`](../crates/ui/src/fixes.rs). From the list of problems, `fix_chosen` in [`problems`](../crates/ui/src/problems.rs) opens the file with `Goal::Problem`, which calls it there.
+   It notes the version of every open text in `before`, as a rename does, and asks each server of the file with `LanguageAsk::Fixes`. The small window is there from now on, but shows nothing yet. It holds the task, so closing it gives up the questions.
+2. In `lsp`, the question waits until the server has reported on the newest text, but at most ten seconds. `for_server` and `problems_at` send back what the server itself has said about the caret.
+3. [`fixes::read`](../crates/lsp/src/fixes.rs) leaves out all that is not only a change of text, sorts the rest and has `file_edits` check each, which a rename uses too. `read_answer` in the session then checks the files.
+   What only one server does is handled by `keep_right_fixes`. In the backend, `pass_on` leaves out a fix for a file that has changed on the disk.
+4. `fixes_came` takes all answers of the first half second together and sorts them. Each later one goes to the end of the list.
+5. Enter calls `make_fix`, which passes the edits to `change_files`. From there on it is step 3 of "Renaming something". Only if nothing but the text in front changes, `make_edits` shows no line about unsaved files.
+
 ## Reformatting a file
 
 1. Ctrl+Alt+L calls `reformat` in [`format`](../crates/ui/src/format.rs). `formatter` in `protocol` names the tool for this kind of file. All five are language servers, so
@@ -1268,7 +1278,7 @@ This part is in the window's process.
 ## Asking a language server
 
 A language server is a separate program that knows one programming language. The backend runs one for each language in use,
-and two for Python: ty is asked questions, and Ruff finds problems and reformats. [`language_servers`](../crates/protocol/src/servers.rs) lists them.
+and two for Python: ty is asked questions, and Ruff finds problems, offers fixes for them and reformats. [`language_servers`](../crates/protocol/src/servers.rs) lists them.
 As an example, someone renames a function in a Rust file.
 
 1. The interface sends each text it opens or changes as `Sync`. [`Language`](../crates/backend/src/language.rs) sees by the ending of the name

@@ -111,7 +111,7 @@ impl Workspace {
             let undo = button("undo renamed", format!("Undo in {}", files(self.last_rename.len())), cx)
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.undo_rename(window, cx)));
             let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
-            add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
+            add(format!("The {} is not saved yet in {}.", self.last_change, files(renamed)), buttons);
         }
         let slow = self.slow_questions(cx);
         let count = slow.len();

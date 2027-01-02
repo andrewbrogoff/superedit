@@ -181,6 +181,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
             .on_action(cx.listener(Self::show_problem))
+            .on_action(cx.listener(Self::show_fixes))
             .on_action(cx.listener(Self::show_documentation))
             .capture_action(cx.listener(|workspace, _: &keys::Copy, _, cx| workspace.copy_documentation(cx)))
             .capture_action(

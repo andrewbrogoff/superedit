@@ -8,14 +8,16 @@ use crate::message::{Progress, ServerStatus};
 use protocol::Dialect;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A language server that superedit knows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Server {
     Ty,
-    /// Looks for problems and reformats. Everything else is asked of ty.
+    /// Looks for problems, offers fixes for them and reformats. Everything else is asked of ty.
     Ruff,
     TypeScript,
     RustAnalyzer,
@@ -38,6 +40,10 @@ pub(crate) struct Loading {
     pub times: u64,
     /// What went wrong, in the server's words.
     pub trouble: Option<String>,
+    /// The projects in which rustc looks at the saved files now.
+    rustc_runs: HashSet<String>,
+    /// When the first of those began, or of the last ones. A report does not say from which it is.
+    pub rustc_began: Option<SystemTime>,
     /// Whether Zig crashed since ZLS began to load.
     crashed: bool,
     crashes: u32,
@@ -193,6 +199,19 @@ impl Loading {
                 self.times += u64::from(status.quiescent && self.finished != Some(true));
                 self.finished = Some(status.quiescent);
                 self.trouble = (status.health != "ok").then(|| status.message.unwrap_or_default());
+            }
+            (Server::RustAnalyzer, "$/progress") => {
+                let task = params["token"].as_str().filter(|task| task.starts_with("rust-analyzer/flycheck/"));
+                let kind = &params["value"]["kind"];
+                if let Some(task) = task.filter(|_| kind == "begin" || kind == "end") {
+                    self.rustc_runs.remove(task);
+                    if kind == "begin" {
+                        if self.rustc_runs.is_empty() {
+                            self.rustc_began = Some(SystemTime::now());
+                        }
+                        self.rustc_runs.insert(task.into());
+                    }
+                }
             }
             (Server::Clangd | Server::Zls, "$/progress") => {
                 let progress = Progress::deserialize(params)?.value;

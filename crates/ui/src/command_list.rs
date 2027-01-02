@@ -43,6 +43,8 @@ enum Needs {
     Servers,
     /// The same, or something chosen in the tree.
     Name,
+    /// The same, or a problem that is chosen in the panel Problems.
+    Problem,
     Copied,
     WayBack,
     Program,
@@ -110,6 +112,7 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Search in all files…", &SearchFiles, Folder),
             ("Complete", &Complete, Servers),
             ("Rename…", &Rename, Name),
+            ("Fix the problem…", &ShowFixes, Problem),
             ("Reformat the file", &Reformat, Servers),
             ("Comment the lines", &CommentLines, A_TEXT),
             ("Duplicate the line or selection", &Duplicate, A_TEXT),
@@ -331,6 +334,11 @@ impl Workspace {
             Servers => (self.can_ask(cx), ASKS_A_SERVER),
             Name if in_text => (self.can_ask(cx), ASKS_A_SERVER),
             Name => (has_chosen, "This works on a name in the text of a tab, and on what is chosen in Files."),
+            Problem if in_text => (self.can_ask(cx), ASKS_A_SERVER),
+            Problem => (
+                self.is_at_problem(before, cx),
+                "This works in the text of a tab, and on a problem that is chosen in the panel Problems.",
+            ),
             Copied => (can_copy(), "This works where something is selected."),
             WayBack => (!self.way_back.is_empty(), "There is no place to go back to."),
             Program => (self.debugger.is_active(), "Nothing is running."),

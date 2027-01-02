@@ -284,7 +284,8 @@ impl Server {
 
     fn ask(&self, id: u64, at: Place, ask: LanguageAsk) {
         if let Some(Running { client, health, .. }) = &self.running {
-            let can_edit = matches!(ask, LanguageAsk::Rename { .. } | LanguageAsk::Format { .. });
+            let can_edit =
+                matches!(ask, LanguageAsk::Rename { .. } | LanguageAsk::Format { .. } | LanguageAsk::Fixes { .. });
             if let Some(files) = self.files.as_ref().filter(|_| can_edit || ask == LanguageAsk::Uses) {
                 let documents = self.documents.keys().cloned().collect();
                 let open = Open { files: Arc::clone(files), documents, can_edit };
@@ -436,6 +437,9 @@ fn pass_on<'scope>(
             match result {
                 Ok(Response::Rename { files, .. }) if files.iter().any(|edits| has_changed(&edits.path)) => {
                     *result = Err(Failure::Stale);
+                }
+                Ok(Response::Fixes(fixes)) => {
+                    fixes.retain(|fix| !fix.files.iter().any(|edits| has_changed(&edits.path)));
                 }
                 Ok(Response::Uses { files, left_out, .. }) => {
                     let changed = files.extract_if(.., |file| has_changed(&file.path)).map(|_| 1);
