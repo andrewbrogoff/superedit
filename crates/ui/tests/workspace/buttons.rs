@@ -77,6 +77,7 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "Open another folder",
             "Problems",
             "Search",
+            "Soft wrap in files without an ending: Off",
             "Stop",
             "Terminal",
             "Tests",

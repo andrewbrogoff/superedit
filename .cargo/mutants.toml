@@ -52,6 +52,10 @@ exclude_re = [
     'replace (&& with \|\||> with (==|<|>=)) in searched$',
     # Then plain characters and short words are measured like all others, which is only slower too.
     "(delete match arm (' '|\\.\\.= LONGEST_WORD)|replace match guard .* with false).* in Widths::(end_of|width_of)$",
+    # Then two texts are compared byte by byte, which only takes longer.
+    'ui/src/wrap\.rs:\d+:(88|90): replace == with != in in_common$',
+    # Then the line above is asked for its rows too, and the place is the same.
+    'replace < with <= in Editor::below$',
     # Then the window's thread takes the last trees apart. That takes longer, but nothing goes wrong.
     '<impl Drop for Highlighter>::drop',
     # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.

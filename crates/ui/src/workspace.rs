@@ -43,7 +43,7 @@ use crate::text_size::set_text_size;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
-use crate::{Link, real_folder, state_file, trust};
+use crate::{Link, real_folder, state_file, trust, wrap};
 use futures::channel::oneshot;
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Subscription,
@@ -179,6 +179,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
+        cx.set_global::<wrap::Chosen>(state_file::read(&state_dir, wrap::FILE).unwrap_or_default());
         let workspace = Self::with(Rc::new(connect), state_dir, window, cx);
         set_text_size(workspace.place.text_size(), cx);
         workspace

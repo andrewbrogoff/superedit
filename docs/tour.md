@@ -304,20 +304,30 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Drawing the document
 
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
-2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
+2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
    up the widths of all letters and words, which says where each piece starts. If one grapheme is longer than a piece, the editor
-   measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_line`.
+   measures and draws it as one replacement sign. It keeps the original bytes for editing and clicks. Only the pieces in view get to `lay_out_row`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
-   If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
-   its part of the line, whether that is a wrapped row or some of the pieces, and everything after this step looks at rows only.
+   If long lines are wrapped, `rows_from` in [`wrap`](../crates/ui/src/wrap.rs) says which rows are in view, see below. Each `Row` holds its part of the line,
+   whether that is a wrapped row or some of the pieces, and everything after this step looks at rows only.
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, marked matches, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Wrapping long lines
+
+1. `wrap_button` in [`status`](../crates/ui/src/status.rs) changes what is `Chosen` for files with this ending, and
+   [`state_file`](../crates/ui/src/state_file.rs) keeps it for the next start. The next drawing asks `is_wrapped`. An editor with `wraps` set, such as the commit message, always does it.
+2. [`Wrap::breaks`](../crates/ui/src/wrap.rs) returns where the rows of one line start. GPUI measures that, and it is kept until the text or the width changes.
+   Of a line of more than 16 KB, `measure_again` measures only the rows near an edit and takes over the others.
+3. No one counts all rows of a document. `top` in the `Editor` is a line and a part of it, such as 7.5. `row_of` finds the place of a caret, and `below` a place
+   some rows further on. Whatever scrolls uses these two.
+4. If the width, the letters or the choice change, `follow_look` in [`drawing`](../crates/ui/src/drawing.rs) finds the text at the top among the new rows and scrolls there.
 
 ## Finding and replacing
 
@@ -471,6 +481,7 @@ small window lists them. Each edit moves the places on the way back along with t
 2. `change` notes the size for the whole program and has the window drawn again. Whatever shows such text calls `sized` in each drawing, as it calls `theme` for a colour.
 3. The [`Editor`](../crates/ui/src/drawing.rs), the [`Differences`](../crates/ui/src/differences.rs) and the [`Output`](../crates/ui/src/output.rs) know how high their lines were in the last drawing.
    If that is different now, they scroll so that the line at the top stays, or the one under the mouse in the view that got the wheel, and the editor forgets the widths of letters.
+   In the editor, `follow_look` does that.
 4. A terminal is drawn with the new cells at once, but `fit_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) tells its program only when `is_settling` has ended.
 5. [`place`](../crates/ui/src/place.rs) writes the size with the place of the window.
 

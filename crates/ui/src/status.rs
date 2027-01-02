@@ -1,4 +1,4 @@
-//! The status bar at the bottom of the window. It only informs, except for the two buttons that choose the theme. What the user has to
+//! The status bar at the bottom of the window. It only informs, except for the buttons for soft wrap and the theme. What the user has to
 //! act on is a line above it, see `notice`.
 
 use crate::button::sign_button;
@@ -9,12 +9,15 @@ use crate::state_file;
 use crate::text_size::size_news;
 use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
-use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
+use crate::wrap::{self, Chosen};
+use gpui::{App, Context, Div, Stateful, div, prelude::*, px, rgb};
 use std::path::Path;
 use text::Point;
 
 /// The debugger does not say why. It may still find one when the program has loaded more.
 const REFUSED: &str = "The debugger has no place for this breakpoint yet";
+
+const NOT_KEPT: &str = "The next start will not know your choice, because it could not be kept";
 
 impl Workspace {
     pub(crate) fn render_status(&self, cx: &mut Context<Self>) -> Div {
@@ -36,6 +39,7 @@ impl Workspace {
         let history = self.history.changing.clone().filter(|_| !self.history.is_shown).map(|text| news("work", text));
         let is_refused = |editor: &&Editor| editor.refused_breakpoints().contains(&editor.line_of(editor.lead().head));
         let refused = editor.filter(is_refused).map(|_| news("breakpoint", REFUSED.into()));
+        let ending = editor.map(|editor| wrap::ending(editor.document.path()));
         let Choice { theme, mode } = choice(cx);
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())
             .children(starting)
@@ -47,6 +51,7 @@ impl Workspace {
             .children(size_news(cx).map(|size| part("size", size)))
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
+            .children(ending.map(|ending| wrap_button(&ending, cx)))
             .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))
             .child(choice_button("mode", "Mode", format!("{mode:?}"), Choice::with_next_mode, cx))
     }
@@ -63,6 +68,30 @@ impl Workspace {
     }
 }
 
+/// A button that shows whether the lines of such files are wrapped, and changes that for all of them.
+fn wrap_button(ending: &str, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let (state, label) = if wrap::is_wrapped(ending, cx) { ("On", "Wrap") } else { ("Off", "No wrap") };
+    let files = if ending.is_empty() { "files without an ending".into() } else { format!(".{ending} files") };
+    bar_button("wrap", format!("Soft wrap in {files}: {state}"), label.into(), cx).on_click(cx.listener(
+        |workspace, _, _, cx| {
+            // Not known before the click, because a quick second one comes before the button is drawn again.
+            let Some(editor) = workspace.editor() else { return };
+            let ending = wrap::ending(editor.read(cx).document.path());
+            let wraps = !wrap::is_wrapped(&ending, cx);
+            cx.default_global::<Chosen>().set(ending.clone(), wraps);
+            cx.refresh_windows();
+            // Another window may have chosen something for other files.
+            let keep = move |kept: &mut Chosen| kept.set(ending, wraps);
+            workspace.keep(NOT_KEPT, move |state_dir| state_file::change(state_dir, wrap::FILE, keep), cx);
+        },
+    ))
+}
+
+fn bar_button(id: &'static str, name: String, label: String, cx: &App) -> Stateful<Div> {
+    // All names fit into this, so the button does not move away from the mouse when it shows another one.
+    sign_button(id, name, None, label, false, cx).min_w(px(56.0)).h(px(22.0)).rounded_md()
+}
+
 /// A button that shows what is chosen, and goes on to the next one.
 fn choice_button(
     id: &'static str,
@@ -71,28 +100,22 @@ fn choice_button(
     next: fn(Choice) -> Choice,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    sign_button(id, format!("{what}: {chosen}"), None, chosen, false, cx)
-        // All names fit into this, so the button does not move away from the mouse when it shows another one.
-        .min_w(px(56.0))
-        .h(px(22.0))
-        .rounded_md()
-        .on_click(cx.listener(move |workspace, _, _, cx| {
-            // Not known before the click, because a quick second one comes before the button is drawn again.
-            let before = choice(cx);
-            let next = next(before);
-            choose(next, cx);
-            // Another window may have changed the other one.
-            let keep = move |kept: &mut Choice| {
-                if next.theme != before.theme {
-                    kept.theme = next.theme;
-                }
-                if next.mode != before.mode {
-                    kept.mode = next.mode;
-                }
-            };
-            let lost = "The next start will not know your choice, because it could not be kept";
-            workspace.keep(lost, move |state_dir| state_file::change(state_dir, FILE, keep), cx);
-        }))
+    bar_button(id, format!("{what}: {chosen}"), chosen, cx).on_click(cx.listener(move |workspace, _, _, cx| {
+        // Not known before the click, because a quick second one comes before the button is drawn again.
+        let before = choice(cx);
+        let next = next(before);
+        choose(next, cx);
+        // Another window may have changed the other one.
+        let keep = move |kept: &mut Choice| {
+            if next.theme != before.theme {
+                kept.theme = next.theme;
+            }
+            if next.mode != before.mode {
+                kept.mode = next.mode;
+            }
+        };
+        workspace.keep(NOT_KEPT, move |state_dir| state_file::change(state_dir, FILE, keep), cx);
+    }))
 }
 
 impl Editor {
