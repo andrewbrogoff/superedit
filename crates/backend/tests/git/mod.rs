@@ -4,7 +4,7 @@
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, history, start, this_program};
 use protocol::{
-    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, NewEnvironment, Outcome,
+    ChangeKind, Event, Failure, FileState, FileStatus, GitRequest, HistoryRequest, LineChange, NewEnvironment, Outcome,
     ProjectKind, PushTo, Request, Response, Side, SwitchTo, Version,
 };
 use std::hash::{BuildHasher, RandomState};
@@ -22,6 +22,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("git_does_not_run_in_a_folder_that_is_not_trusted", untrusted_repository),
     ("a_slow_hook_holds_up_only_git", slow_hook),
     ("a_commit_can_be_stopped_while_git_is_busy_with_it", stopped_commit),
+    ("git_begins_with_nothing_more_once_the_trust_is_gone", waiting_without_trust),
     ("a_switch_can_be_stopped_while_git_is_busy_with_it", stopped_switch),
     ("a_switch_and_what_writes_files_take_turns", turns),
     ("a_save_that_waits_for_a_switch_is_finished_when_the_backend_ends", end_during_switch),
@@ -30,6 +31,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_fetch_ends_with_the_trust", fetch_without_trust),
     ("a_push_ends_with_the_trust", push_without_trust),
     ("a_missing_git_is_explained", missing_git),
+    ("all_changes_of_a_file_are_undone_if_they_are_still_those_that_the_user_has_seen", undone_file),
+    ("a_deleted_file_comes_back_as_git_has_it_and_never_over_something", undone_deletion),
     #[cfg(unix)]
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
     #[cfg(unix)]
@@ -219,6 +222,8 @@ fn places() {
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("not in a Git repository")), "{answer:?}");
     for file in [project.join("file"), submodule.join("file"), linked.join("file")] {
         assert_eq!(changed_lines(&mut interface, &file), changed, "{}", file.display());
+        let committed = interface.ask(Request::Git(GitRequest::LastCommit { path: text_of(&file) }));
+        assert!(matches!(&committed, Ok(Response::File { text, .. }) if text == "a\nb\nc\n"), "{committed:?}");
     }
     fs::write(home.0.join("projects/note"), "text\n").unwrap();
     assert_eq!(changed_lines(&mut interface, &home.0.join("projects/note")), marks(&[]));
@@ -511,19 +516,80 @@ fn stopped_commit() {
     end(child, interface);
 }
 
-/// Also while Git is busy with something else, such as a status that a filter of the user holds up. Neither the answer nor what is saved
-/// then waits for that. The same goes for a commit.
-fn stopped_switch() {
-    let home = Home::new("git-stop-switch", "");
+/// Here Git is busy with a status until there is a file `go`, because a filter of the user holds it up.
+fn slow_status(name: &str) -> (Home, PathBuf) {
+    let home = Home::new(name, "");
     let folder = home.repository("project");
     let slow = "touch started; for i in $(seq 600); do [ -e go ] && break; sleep 0.1; done; cat";
     home.git(&folder, &["config", "filter.slow.clean", slow]);
     fs::write(folder.join(".git/info/attributes"), "file filter=slow\n").unwrap();
     fs::write(folder.join("file"), "a\nb\nd\n").unwrap();
-    let (child, mut interface) = home.backend();
-    interface.open(&folder, true);
+    (home, folder)
+}
+
+fn ask_slowly(interface: &mut Interface, folder: &Path) -> u64 {
+    interface.open(folder, true);
     let status = interface.request(Request::Git(GitRequest::Status));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    status
+}
+
+/// What was asked for with trust can still wait behind something else when that is taken back.
+fn waiting_without_trust() {
+    let (home, folder) = slow_status("git-waiting");
+    let (child, mut interface) = home.backend();
+    ask_slowly(&mut interface, &folder);
+    let paths = vec![text_of(&folder.join("file"))];
+    let staging =
+        interface.request(Request::Git(GitRequest::ApplyFiles { paths, side: Side::Unstaged, solved: false }));
+    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
+    let commit = interface.request(Request::Git(commit));
+    let switch = interface.request(switch_request(SwitchTo::New("other".into())));
+    interface.open(&folder, false);
+    fs::write(folder.join("go"), "").unwrap();
+    for request in [staging, commit, switch] {
+        assert_eq!(interface.answer(request), Err(Failure::Untrusted));
+    }
+    assert_eq!(home.output(&folder, &["diff", "--cached", "--name-only"]), "");
+    interface.open(&folder, true);
+    stage(&mut interface, &folder.join("file"));
+
+    // What writes files waits for a switch.
+    let folder = home.repository("switching");
+    make_slow(&folder, "post-checkout");
+    interface.open(&folder, true);
+    interface.request(switch_request(SwitchTo::New("other".into())));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    let [file, path] = ["a.js", "jsconfig.json"].map(|name| text_of(&folder.join(name)));
+    let check = interface.request(Request::CheckJavaScript { file, path });
+    interface.open(&folder, false);
+    fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.answer(check), Err(Failure::Untrusted));
+    end(child, interface);
+
+    // The window can end the backend before it says that the trust is gone.
+    let (home, folder) = slow_status("git-waiting-at-the-end");
+    let (child, mut interface) = home.backend();
+    ask_slowly(&mut interface, &folder);
+    let paths = vec![text_of(&folder.join("file"))];
+    let staging =
+        interface.request(Request::Git(GitRequest::ApplyFiles { paths, side: Side::Unstaged, solved: false }));
+    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
+    let commit = interface.request(Request::Git(commit));
+    interface.close();
+    // This one is answered as soon as the backend begins to end.
+    assert!(matches!(interface.answer(commit), Ok(Response::CommitStopped { .. })));
+    fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.answer(staging), Err(Failure::Untrusted));
+    end(child, interface);
+}
+
+/// Also while Git is busy with something else, such as a status that a filter of the user holds up. Neither the answer nor what is saved
+/// then waits for that. The same goes for a commit.
+fn stopped_switch() {
+    let (home, folder) = slow_status("git-stop-switch");
+    let (child, mut interface) = home.backend();
+    let status = ask_slowly(&mut interface, &folder);
     let to_commit = Request::Git(GitRequest::Commit { message: "none".into(), seen: stamp("") });
     let commit = interface.request(to_commit.clone());
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
@@ -868,5 +934,153 @@ fn opened_through_a_link() {
     assert_ne!(stamp, crate::support::stamp("a\nB\nc\n"));
     let marked = interface.ask(Request::Git(GitRequest::ChangedLines { path }));
     assert_eq!(marked, Ok(Response::ChangedLines { stamp: Some(stamp), changes: marks(&[(1, 1, 1)]).unwrap() }));
+    end(child, interface);
+}
+
+/// What would be lost now.
+pub fn to_undo(interface: &mut Interface, file: &Path) -> FileState {
+    match interface.ask(Request::UndoFile { path: text_of(file), seen: None }) {
+        Ok(Response::ToUndo(seen)) => seen,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn undo(interface: &mut Interface, file: &Path, seen: FileState) -> Result<Response, Failure> {
+    interface.ask(Request::UndoFile { path: text_of(file), seen: Some(seen) })
+}
+
+fn undone_file() {
+    let home = Home::new("git-undo-file", "");
+    let project = home.repository("project");
+    let file = project.join("file");
+    let (child, mut interface) = home.backend();
+    interface.open(&project, false);
+    let request = Request::UndoFile { path: text_of(&file), seen: None };
+    assert_eq!(interface.ask(request.clone()), Err(Failure::Untrusted));
+    interface.open(&project, true);
+
+    // Of a text that cannot be opened here, the window could not show the history.
+    fs::write(&file, b"\xff\xfea\0").unwrap();
+    stage(&mut interface, &file);
+    fs::write(&file, "seen\n").unwrap();
+    assert!(!to_undo(&mut interface, &file).is_text);
+    // What is staged stays staged, and is what the file goes back to.
+    fs::write(&file, "staged\n").unwrap();
+    stage(&mut interface, &file);
+    assert_eq!(interface.ask(request.clone()), Err(Failure::Stale));
+    fs::write(&file, "seen\n").unwrap();
+    let seen = to_undo(&mut interface, &file);
+    assert_eq!((seen.file, seen.is_staged, seen.is_text), (Some(stamp("seen\n")), true, true));
+
+    // Another program writes, or stages, between the question and the answer.
+    fs::write(&file, "never seen\n").unwrap();
+    assert_eq!(undo(&mut interface, &file, seen), Err(Failure::Stale));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "never seen\n");
+    // Git takes both kinds of line endings for the same here, so its changes look like those of before.
+    fs::write(project.join(".git/info/attributes"), "file text eol=lf\n").unwrap();
+    fs::write(&file, "seen\r\n").unwrap();
+    assert_eq!(to_undo(&mut interface, &file).changes, seen.changes);
+    assert_eq!(undo(&mut interface, &file, seen), Err(Failure::Stale));
+    fs::write(&file, "never seen\n").unwrap();
+    stage(&mut interface, &file);
+    fs::write(&file, "seen\n").unwrap();
+    assert_eq!(undo(&mut interface, &file, seen), Err(Failure::Stale));
+    fs::write(&file, "staged\n").unwrap();
+    stage(&mut interface, &file);
+    fs::write(&file, "seen\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let set = |mode| fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        set(0o400);
+        // Root may write everything.
+        if fs::File::options().write(true).open(&file).is_err() {
+            let refused = undo(&mut interface, &file, seen);
+            assert!(matches!(&refused, Err(Failure::Failed(why)) if why.contains("may not change it")), "{refused:?}");
+        }
+        set(0o740);
+        // That the file may be run is a change too.
+        assert_eq!(undo(&mut interface, &file, seen), Err(Failure::Stale));
+        let seen = to_undo(&mut interface, &file);
+        assert_eq!(undo(&mut interface, &file, seen), Ok(Response::Done));
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+        set(0o600);
+    }
+    #[cfg(windows)]
+    assert_eq!(undo(&mut interface, &file, seen), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "staged\n");
+    let staged = FileStatus { path: text_of(&file), staged: Some(ChangeKind::Modified), unstaged: None };
+    assert_eq!(status(&mut interface).1, [staged]);
+
+    // The stamp of a larger file would not name all of it.
+    fs::write(&file, vec![b'a'; text::MAX_BYTES + 1]).unwrap();
+    assert_eq!(interface.ask(request.clone()), Err(Failure::TooLarge));
+    fs::write(&file, vec![b'a'; text::MAX_BYTES]).unwrap();
+    to_undo(&mut interface, &file);
+    let outside = Request::UndoFile { path: text_of(&home.0), seen: None };
+    assert!(matches!(interface.ask(outside), Err(Failure::Unsupported(_))));
+    let without = home.0.join("without");
+    fs::create_dir(&without).unwrap();
+    interface.open(&without, true);
+    let answer = interface.ask(request);
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("not in a Git repository")), "{answer:?}");
+    end(child, interface);
+}
+
+fn undone_deletion() {
+    let home = Home::new("git-undo-deletion", "");
+    let project = home.repository("project");
+    let file = project.join("deep/er/program");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "text\n").unwrap();
+    home.git(&project, &["add", "--chmod=+x", "deep"]);
+    fs::remove_dir_all(project.join("deep")).unwrap();
+    let (child, mut interface) = home.backend();
+    interface.open(&project, true);
+    let seen = to_undo(&mut interface, &file);
+    assert_eq!(seen.file, None);
+
+    // An agent makes it again before the user has answered, or something else with its name.
+    fs::create_dir(project.join("deep")).unwrap();
+    fs::write(project.join("deep/er"), "only here").unwrap();
+    let refused = undo(&mut interface, &file, seen);
+    assert!(matches!(&refused, Err(Failure::Unsupported(why)) if why.contains("has its name")), "{refused:?}");
+    assert_eq!(fs::read_to_string(project.join("deep/er")).unwrap(), "only here");
+    fs::remove_file(project.join("deep/er")).unwrap();
+    fs::create_dir_all(&file).unwrap();
+    let refused = undo(&mut interface, &file, seen);
+    assert!(matches!(&refused, Err(Failure::Unsupported(why)) if why.contains("has its name")), "{refused:?}");
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, "only here").unwrap();
+    assert_eq!(undo(&mut interface, &file, seen), Err(Failure::Stale));
+    fs::remove_dir_all(project.join("deep")).unwrap();
+
+    assert_eq!(undo(&mut interface, &file, seen), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "text\n");
+    assert_eq!(names_in(file.parent().unwrap()), ["program"]);
+    // With the same rights that Git would give it.
+    home.git(&project, &["diff", "--exit-code"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let rights = |file: &Path| fs::metadata(file).unwrap().permissions().mode();
+        let ours = rights(&file);
+        fs::remove_file(&file).unwrap();
+        home.git(&project, &["restore", "deep/er/program"]);
+        assert_eq!(ours, rights(&file));
+        // Only who may read it may run it.
+        fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        let seen = to_undo(&mut interface, &file);
+        assert_eq!(undo(&mut interface, &file, seen), Ok(Response::Done));
+        assert_eq!(rights(&file) & 0o777, 0o700);
+        // It is not gone only because nobody may look. Root may.
+        let folder = file.parent().unwrap();
+        fs::set_permissions(folder, PermissionsExt::from_mode(0o0)).unwrap();
+        if fs::symlink_metadata(&file).is_err() {
+            let refused = interface.ask(Request::UndoFile { path: text_of(&file), seen: None });
+            assert!(matches!(&refused, Err(Failure::Failed(_))), "{refused:?}");
+        }
+        fs::set_permissions(folder, PermissionsExt::from_mode(0o700)).unwrap();
+    }
     end(child, interface);
 }

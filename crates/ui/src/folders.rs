@@ -47,9 +47,10 @@ pub(crate) enum Next {
 const CLOSE: &str = "\0";
 const NEW: &str = "\0new";
 const CLONE: &str = "\0clone";
+const STOP_TRUSTING: &str = "\0trust";
 
 fn is_command(key: &str) -> bool {
-    key.is_empty() || [CLOSE, NEW, CLONE].contains(&key)
+    key.is_empty() || key.starts_with('\0')
 }
 
 /// What Git's files say about a folder, or why the folder cannot be read.
@@ -188,14 +189,15 @@ impl Workspace {
                 });
             }
         });
-        if let Some(open) = &mut self.picking {
+        if let Some(open) = self.home.as_mut().or(self.picking.as_mut()) {
             open.search = Some(looking); // It ends with the box.
         }
     }
 
     /// Shows the folders that fit the text of the field, if their list is open.
     pub(crate) fn show_folders(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = self.picking.as_mut().filter(|open| lists_folders(open)) else { return };
+        let open = self.home.as_mut().or(self.picking.as_mut());
+        let Some(open) = open.filter(|open| lists_folders(open)) else { return };
         let typed = open.view.read(cx).text(cx).trim().to_lowercase();
         let other = Row {
             label: "Open folder…".into(),
@@ -221,6 +223,14 @@ impl Workspace {
                 .into(),
             ..Row::default()
         };
+        let stop_trusting = Row {
+            key: STOP_TRUSTING.into(),
+            label: "Stop trusting this folder".into(),
+            about: "Ends what runs for the open folder, such as terminals and language servers. You are asked first."
+                .into(),
+            ..Row::default()
+        };
+        let stop_trusting = (self.trusted == Some(true)).then_some(stop_trusting);
         // Home has buttons for the first three, and nothing to close.
         let other = (open.purpose == Purpose::Folders).then_some([other, new, clone]);
         let close = self.store.is_some().then_some(close);
@@ -235,8 +245,9 @@ impl Workspace {
         let delete = keys::shortcut(&RemoveSelected, cx);
         folders.retain(|recent| recent.fits(&typed));
         let rows = folders.iter().map(|recent| recent.row(recent.path == self.tree.root, &delete));
-        let commands = other.into_iter().flatten().chain(close).filter(|row| row.label.to_lowercase().contains(&typed));
-        let mut rows: Vec<_> = commands.chain(rows).collect();
+        let fits = |row: &Row| row.label.to_lowercase().contains(&typed);
+        let commands = other.into_iter().flatten().chain(close).filter(fits);
+        let mut rows: Vec<_> = commands.chain(rows).chain(stop_trusting.filter(fits)).collect();
         if !typed.is_empty() {
             // Whoever types "old" means a folder of that name first, then one with it in its path, and no command.
             rows.sort_by_key(|row| (is_command(&row.key), !row.label.to_lowercase().contains(&typed)));
@@ -246,9 +257,14 @@ impl Workspace {
         open.view.update(cx, |view, cx| view.show(rows, news, false, cx));
     }
 
+    /// The list of folders, unless another box is open above it. Then the keys are for that one.
+    fn folder_list(&self) -> Option<&Picking> {
+        self.picking.as_ref().or(self.home.as_ref()).filter(|open| lists_folders(open))
+    }
+
     /// The place and the key of the chosen line, which is the path of a folder.
     fn chosen_folder(&self, cx: &mut Context<Self>) -> Option<(usize, String)> {
-        let open = self.picking.as_ref().filter(|open| lists_folders(open))?;
+        let open = self.folder_list()?;
         let index = open.view.update(cx, |view, _| view.take(false))?;
         Some((index, open.found.get(index)?.clone()))
     }
@@ -256,9 +272,7 @@ impl Workspace {
     /// Opens the chosen folder: in this window, or `aside` in a new one.
     pub(crate) fn take_folder(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, path)) = self.chosen_folder(cx) else { return };
-        if !self.is_home() {
-            self.close_picker(window, cx);
-        }
+        self.close_picker(window, cx);
         if path.is_empty() {
             self.choose_folder(aside, window, cx);
         } else if path == NEW {
@@ -267,6 +281,8 @@ impl Workspace {
             self.ask_for_clone(window, cx);
         } else if path == CLOSE {
             self.close_project(window, cx);
+        } else if path == STOP_TRUSTING {
+            self.ask_to_stop_trusting(window, cx);
         } else if self.is_home()
             || self.recent.iter().flatten().any(|recent| recent.path == path && recent.looked.is_some())
         {
@@ -280,7 +296,7 @@ impl Workspace {
     /// Takes the chosen folder off the list, but not the open one, which would be back with the next change. In other lists, and with
     /// text in the field, the key is for the text: people press it to empty a field.
     pub(crate) fn forget_folder(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
-        let is_empty = self.picking.as_ref().is_some_and(|open| open.view.read(cx).text(cx).is_empty());
+        let is_empty = self.folder_list().is_some_and(|open| open.view.read(cx).text(cx).is_empty());
         let chosen = if is_empty { self.chosen_folder(cx) } else { None };
         let Some((index, path)) = chosen else { return cx.propagate() };
         if is_command(&path) || path == self.tree.root {
@@ -290,7 +306,7 @@ impl Workspace {
         let lost = "The folder will be in the list again, because that could not be kept";
         self.keep(lost, move |state_dir| place::forget(state_dir, &path), cx);
         self.show_folders(cx);
-        if let Some(open) = &self.picking {
+        if let Some(open) = self.folder_list() {
             open.view.update(cx, |view, cx| view.choose_near(index, cx));
         }
     }
@@ -363,7 +379,9 @@ impl Workspace {
     /// [`Self::open_after_writes`], and so does a window that closes before that, because the next view gets the thread that
     /// writes. It also gets the sizes of the window and its panels, which may not be on the disk yet.
     pub(crate) fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(after) = self.next.take() else { return window.remove_window() };
+        let Some(after) = self.next.take() else {
+            return window.remove_window();
+        };
         withdraw_question(cx); // It was about this folder, and nobody is left to hear the answer.
         self.hears.clear(); // Otherwise `finish` would run when this view goes, and wait.
         if let Some(outbox) = self.backend.outbox.take() {
@@ -378,6 +396,7 @@ impl Workspace {
                 old.update(cx, |old, _| {
                     // The thread that writes still has work for the old folder. Whichever view is the last waits for it.
                     mem::swap(&mut old.state_writer, &mut next.state_writer);
+                    next.unwritten_trust = old.unwritten_trust.clone();
                     next.keep_frame_of(old);
                 });
                 match after {

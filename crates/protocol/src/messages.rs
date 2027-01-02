@@ -301,6 +301,15 @@ pub enum Request {
     },
     /// Look into the local history of the open folder. `Unsupported` if none is recorded.
     History(HistoryRequest),
+    /// Write a file as Git has it staged, or else as in the last commit: all its changes that are not staged go. A file that is gone
+    /// comes back. `Unsupported` for what this cannot do, such as a conflict or a file that Git does not follow.
+    UndoFile {
+        /// The file's path.
+        path: String,
+        /// What the user has agreed to lose. If it is another one by now, this is `Stale` and nothing happens. Answered with `Done`.
+        /// With `None` nothing happens either, and the answer is `ToUndo`.
+        seen: Option<FileState>,
+    },
 }
 
 /// What a new project starts with.
@@ -484,11 +493,13 @@ pub enum Response {
     LeftOut(Vec<(String, String)>),
     /// The changes in one file.
     Diff {
-        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`] and [`GitRequest::ApplyFile`].
+        /// The stamp of this diff, to pass to [`GitRequest::ApplyLines`] and [`GitRequest::ApplyFile`].
         stamp: Stamp,
         /// The changed parts, from top to bottom. If they have more than [`MOST_SHOWN_LINES`], they end soon after that.
         hunks: Vec<Hunk>,
     },
+    /// What [`Request::UndoFile`] would replace.
+    ToUndo(FileState),
     /// Where one file on disk differs from the last commit.
     ChangedLines {
         /// The stamp of the file that was compared. `None` if there was nothing to compare.
@@ -991,16 +1002,24 @@ pub enum GitRequest {
         /// The file's path.
         path: String,
     },
-    /// Move some hunks to the other side. Answered with `Done`.
-    ApplyHunks {
+    /// What does the last commit have of one file? Answered with `File`: its text as Git would write it into the folder, so with the
+    /// line endings that Git takes for the same as those of the file now. `Unsupported` if there is none to compare.
+    LastCommit {
         /// The file's path.
         path: String,
-        /// Where the hunks are now: `Unstaged` ones get staged, `Staged` ones get unstaged.
+    },
+    /// Move some changed lines to the other side. Answered with `Done`.
+    ApplyLines {
+        /// The file's path.
+        path: String,
+        /// Where the changes are now: `Unstaged` ones get staged, `Staged` ones get unstaged.
         side: Side,
         /// The stamp of the diff the user chose from. If the diff changed since, nothing happens.
         diff: Stamp,
-        /// The chosen hunks, by their position in that diff.
-        hunks: Vec<usize>,
+        /// The chosen lines that only the old version has, by their number in it, from zero.
+        old: BTreeSet<u32>,
+        /// The chosen lines that only the new version has, by their number in that one.
+        new: BTreeSet<u32>,
     },
     /// Move all changes of a file that the user looks at to the other side. Answered with `Done`.
     ApplyFile {
@@ -1110,6 +1129,19 @@ pub struct Apart {
     pub ahead: u32,
     /// Those that are only in the branch that this one follows.
     pub behind: u32,
+}
+
+/// A changed file as it was when the user was asked about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileState {
+    /// The stamp of the file on disk. `None` if it is gone.
+    pub file: Option<Stamp>,
+    /// The stamp of its changes that are not staged, and of what comes in its place.
+    pub changes: Stamp,
+    /// Whether what comes in its place is only staged. Otherwise the last commit has it.
+    pub is_staged: bool,
+    /// Whether what comes in its place can be opened here, and with it the history of the file.
+    pub is_text: bool,
 }
 
 /// Where a switch goes. The names are as in [`Branch::name`].
@@ -1516,6 +1548,14 @@ pub enum HistoryRequest {
         at: String,
         /// The [`Version::path`].
         path: String,
+    },
+    /// Record the file now, without a pause. Answered with `Done` if its last version is then the one with this stamp, so that the
+    /// user finds it in the list. It is `Stale` if the file has another stamp by now, and otherwise `Unsupported` with the reason.
+    Keep {
+        /// The file's path.
+        path: String,
+        /// The stamp that the file has.
+        stamp: Stamp,
     },
     /// Write a file that is gone back to its place, text or not, with its right to be run. Answered with `Done`. It is
     /// `Unsupported` if something has its name or its folder's by now, or if a folder on the way there is a link: nothing is written over.

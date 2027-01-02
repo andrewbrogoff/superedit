@@ -6,10 +6,11 @@
 //! What it shows can be replaced at any moment. Then the same lines stay in view, and the same line stays chosen. A click counts only
 //! for the content that was there when the button went down.
 //!
-//! Text can be marked and copied, see [`Marked`]. That is apart from the chosen row, which alone says what the buttons and Space do.
+//! Text can be marked and copied, see [`Marked`]. Where single lines can be moved, the marks also say which ones. Otherwise the buttons and
+//! Space are about the change with the chosen row.
 
 use crate::button::{button, sign_button};
-use crate::compared::{Row, RowKind};
+use crate::compared::{Row, RowKind, go_together};
 use crate::drawing::plain_line;
 use crate::editor::Copied;
 use crate::font::{code_font, with_keycaps};
@@ -25,11 +26,11 @@ use crate::theme::{Theme, theme};
 use gpui::{
     App, Bounds, Canvas, ClickEvent, ClipboardItem, ContentMask, Context, CursorStyle, Div, Entity, EventEmitter,
     FocusHandle, Focusable, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, Role, ScrollEvent, ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, canvas, div,
-    fill, point, prelude::*, px, rgb, size, uniform_list,
+    Point, Render, Role, ScrollEvent, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle, Window,
+    canvas, div, fill, point, prelude::*, px, rgb, size, uniform_list,
 };
 use protocol::{LineKind, TAB_COLUMNS};
-use std::{ops::Range, rc::Rc};
+use std::{collections::BTreeSet, ops::Range, rc::Rc};
 
 /// The height of a row with letters of the normal size, which is that of a line of the editor.
 const ROW: Pixels = px(22.0);
@@ -46,6 +47,8 @@ pub(crate) struct Content {
     pub instead: String,
     /// What the button of each change is called, if there is something to do with a single one.
     pub change_button: Option<&'static str>,
+    /// Whether that can also be done with single lines. Then a wish names the lines, also for a whole change.
+    pub by_lines: bool,
     /// What the buttons for everything at once are called.
     pub whole_buttons: Vec<&'static str>,
     /// Whose lines the removed and the added ones are, for a screen reader.
@@ -57,7 +60,8 @@ pub(crate) struct Content {
 impl Content {
     /// Says something in words, because there are no lines to show.
     pub fn words(title: String, instead: String, whole_buttons: Vec<&'static str>) -> Self {
-        Self { title, rows: vec![], instead, change_button: None, whole_buttons, sides: [""; 2], has_file: true }
+        let (change_button, by_lines) = (None, false);
+        Self { title, rows: vec![], instead, change_button, by_lines, whole_buttons, sides: [""; 2], has_file: true }
     }
 }
 
@@ -65,6 +69,8 @@ impl Content {
 pub(crate) enum Wish {
     /// What the button of a change says, for the change at this position.
     Change(usize),
+    /// The same for single lines: those that only the old version has, by their number in it, and those that only the new one has.
+    Lines(BTreeSet<u32>, BTreeSet<u32>),
     /// What the button for everything with this name says.
     Whole(&'static str),
     /// Show the file itself, at this line of the new version.
@@ -246,9 +252,9 @@ impl Differences {
         // The lines that were drawn can be gone by now. Then the place means nothing in those that took their place.
         let Some(place) = self.place_at(event.position).filter(|_| self.is_as_pressed()) else { return };
         let anchor = match self.marked {
+            _ if !event.modifiers.shift => place,
             Some(marked) => marked.anchor,
-            None if event.modifiers.shift => (self.chosen, 0),
-            None => place,
+            None => (self.chosen, 0),
         };
         let scrolling = cx.spawn(async move |view, cx| {
             loop {
@@ -337,15 +343,56 @@ impl Differences {
 
     /// The bytes of a row's text that are marked, and whether its line ending is.
     fn marked_in(&self, marked: &Marked, index: usize) -> Option<(Range<usize>, bool)> {
+        let other = if marked.old { LineKind::Added } else { LineKind::Removed };
+        self.between_marks(marked, index).filter(|_| self.content.rows[index].kind != RowKind::Line(other))
+    }
+
+    /// The same, whichever version the row belongs to.
+    fn between_marks(&self, marked: &Marked, index: usize) -> Option<(Range<usize>, bool)> {
         let (start, end) = marked.range();
         let row = &self.content.rows[index];
-        let other = if marked.old { LineKind::Added } else { LineKind::Removed };
-        let is_marked = (start.0..=end.0).contains(&index) && matches!(row.kind, RowKind::Line(kind) if kind != other);
+        let is_marked = (start.0..=end.0).contains(&index) && matches!(row.kind, RowKind::Line(_));
         let from = if index == start.0 { start.1 } else { 0 };
         let to = if index == end.0 { end.1 } else { row.text.len() };
         // The last line of a file can be without one.
         let ends = self.content.rows.get(index + 1).is_none_or(|next| next.kind != RowKind::NoNewline);
         is_marked.then_some((from..to, index < end.0 && ends))
+    }
+
+    /// The rows that the marks are about where single lines can be moved. Of a line, any part is enough. Both versions count here, because
+    /// the user has gone over both.
+    fn marked_lines(&self) -> Vec<usize> {
+        let Some(marked) = self.marked.filter(|_| self.content.by_lines) else { return vec![] };
+        let is_marked = |index| {
+            self.between_marks(&marked, index).is_some_and(|(part, with_ending)| !part.is_empty() || with_ending)
+        };
+        go_together(&self.content.rows, is_marked)
+    }
+
+    /// The same if some of them are in this change. Its button is about all of them then, and otherwise about the whole change.
+    fn marked_with(&self, hunk: usize) -> Vec<usize> {
+        let marked = self.marked_lines();
+        if has_line_of(hunk, &marked, &self.content.rows) { marked } else { vec![] }
+    }
+
+    /// What to do with the marked lines, or with a whole change if none are.
+    fn wish_for(&self, hunk: usize, marked: Vec<usize>) -> Wish {
+        let rows = &self.content.rows;
+        if !self.content.by_lines {
+            return Wish::Change(hunk);
+        }
+        let is_wanted = |index: &usize| {
+            if marked.is_empty() { rows[*index].hunk == hunk } else { marked.binary_search(index).is_ok() }
+        };
+        let (mut old, mut new) = (BTreeSet::new(), BTreeSet::new());
+        for row in (0..rows.len()).filter(is_wanted).map(|index| &rows[index]) {
+            match row.kind {
+                RowKind::Line(LineKind::Removed) => old.insert(row.old),
+                RowKind::Line(LineKind::Added) => new.insert(row.new),
+                _ => false,
+            };
+        }
+        Wish::Lines(old, new)
     }
 
     /// Copies what is marked. If nothing is, that is the chosen line, and a text takes it in as a line of its own, like one of its own.
@@ -420,12 +467,26 @@ impl Differences {
         }
     }
 
+    /// Goes to the change at a line of the new version, or to the nearest one.
+    pub fn go_to_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        let rows = &self.content.rows;
+        let changed = (0..rows.len()).filter(|index| self.side(*index).is_some());
+        let nearest = changed.min_by_key(|index| rows[*index].new.abs_diff(line));
+        let title = nearest.and_then(|index| rows[..index].iter().rposition(|row| row.kind == RowKind::Title));
+        self.go_to_change(title, cx);
+    }
+
     fn take_change(&mut self, _: &TakeChange, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) {
             return cx.propagate(); // The key is for a button in the view.
         }
+        self.take_chosen(cx);
+    }
+
+    /// Does what the button of a change says: with the marked lines, or else with the chosen change.
+    fn take_chosen(&mut self, cx: &mut Context<Self>) {
         if let Some(row) = self.content.rows.get(self.chosen).filter(|_| self.content.change_button.is_some()) {
-            cx.emit(Wish::Change(row.hunk));
+            cx.emit(self.wish_for(row.hunk, self.marked_lines()));
         }
     }
 
@@ -449,7 +510,7 @@ impl Differences {
     }
 
     /// Goes as far as to the end of the longest line.
-    fn scroll_sideways(&mut self, columns: f32, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_sideways(&mut self, columns: f32, cx: &mut Context<Self>) {
         // A tab goes on to the next stop.
         let stop = usize::from(self.tab);
         let after = |column, character| if character == '\t' { (column / stop + 1) * stop } else { column + 1 };
@@ -505,7 +566,9 @@ impl Render for Differences {
         self.drawn.clear(); // Each line that is painted now says anew where it is.
         let theme = theme(cx);
         let content = self.content.clone();
-        let view = div().size_full().flex().flex_col().bg(rgb(theme.background)).child(self.render_head(cx));
+        let marked = self.marked_lines();
+        let head = self.render_head(marked.len(), cx);
+        let view = div().size_full().flex().flex_col().bg(rgb(theme.background)).child(head);
         if content.rows.is_empty() {
             let text = content.instead.clone();
             let text = div().debug_selector(|| format!("instead:{text}")).text_color(rgb(theme.faint_text)).child(text);
@@ -513,7 +576,7 @@ impl Render for Differences {
         }
         let count = content.rows.len();
         let rows = cx.processor(move |view, range: Range<usize>, window, cx| {
-            range.map(|index| view.render_row(&content, index, window, cx)).collect()
+            range.map(|index| view.render_row(&content, index, &marked, window, cx)).collect()
         });
         let list = div()
             .id("lines")
@@ -537,13 +600,17 @@ impl Differences {
     fn listen(&self, view: Div, cx: &mut Context<Self>) -> Div {
         let (at_mouse_down, at_key_down) = (self.content.clone(), self.content.clone());
         view.debug_selector(|| "differences".into())
-            .capture_any_mouse_down(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                view.pressed = Some(at_mouse_down.clone());
-                if event.button == MouseButton::Left && !event.modifiers.shift {
-                    view.marked = None; // As a click in a text does.
-                    cx.notify();
-                }
-            }))
+            .capture_any_mouse_down(cx.listener(move |view, _, _, _| view.pressed = Some(at_mouse_down.clone())))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                    // As a click in a text does. A press on a line has just begun new marks.
+                    if view.drag.is_none() && !event.modifiers.shift {
+                        view.marked = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(move |view, _, _, _| view.pressed = Some(at_key_down.clone())))
             .key_context(keys::DIFFERENCES)
             .track_focus(&self.focus)
@@ -565,8 +632,9 @@ impl Differences {
             .on_action(cx.listener(|_, _: &Redo, _, cx| cx.emit(Wish::Redo)))
     }
 
-    /// The line above everything: what is compared, and the buttons that are not about a single change.
-    fn render_head(&self, cx: &mut Context<Self>) -> Div {
+    /// The line above everything: what is compared, and the buttons that are not about a single change. The one for the marked lines is
+    /// here too, because the title of their change can be far above them.
+    fn render_head(&self, marked_lines: usize, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
         let title = self.content.title.clone();
         let title = div()
@@ -580,6 +648,13 @@ impl Differences {
             .on_click(cx.listener(|view, _, window, cx| view.previous_change(&PreviousChange, window, cx)));
         let next = sign_button("next", "Next change", Some(&NextChange), sign(ARROW_DOWN), false, cx)
             .on_click(cx.listener(|view, _, window, cx| view.next_change(&NextChange, window, cx)));
+        let marked = self.content.change_button.filter(|_| marked_lines > 0).map(|name| {
+            keeps_marks(button("marked", name_for(name, marked_lines), cx)).on_click(cx.listener(|view, _, _, cx| {
+                if view.is_as_pressed() {
+                    view.take_chosen(cx);
+                }
+            }))
+        });
         let whole = self.content.whole_buttons.iter().map(|name| {
             // The id is the name, so that the keyboard does not go on to another button which takes the place of this one.
             button(*name, *name, cx).on_click(cx.listener(|view, _, _, cx| {
@@ -595,13 +670,14 @@ impl Differences {
             head.children([previous, next].map(|button| button.size(px(24.0)).rounded_md()))
         });
         let open = self.content.has_file.then_some(open);
-        head.child(div().flex().gap_2().text_color(rgb(theme.text)).children(whole).children(open))
+        head.child(div().flex().gap_2().text_color(rgb(theme.text)).children(marked).children(whole).children(open))
     }
 
     fn render_row(
         &self,
         content: &Rc<Content>,
         index: usize,
+        marked_lines: &[usize],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -621,10 +697,12 @@ impl Differences {
             .flex()
             .items_center()
             .when(row.kind == RowKind::Title, |line| {
-                let text = div().flex_1().pl(px(14.0)).text_color(rgb(theme.faint_text)).child(label.clone());
+                let text = div().flex_1().min_w_0().truncate().pl(px(14.0));
+                let text = text.text_color(rgb(theme.faint_text)).child(label.clone());
                 let hunk = row.hunk;
+                let count = if has_line_of(hunk, marked_lines, &content.rows) { marked_lines.len() } else { 0 };
                 let button = content.change_button.map(|name| {
-                    let button = button("change", name, cx)
+                    let button = keeps_marks(button("change", name_for(name, count), cx))
                         .py_0()
                         .text_size(sized(px(13.0), cx))
                         .line_height(sized(px(18.0), cx))
@@ -632,7 +710,7 @@ impl Differences {
                     button.on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation(); // Or the click would also choose the line.
                         if view.is_as_pressed() {
-                            cx.emit(Wish::Change(hunk));
+                            cx.emit(view.wish_for(hunk, view.marked_with(hunk)));
                         }
                     }))
                 });
@@ -640,7 +718,8 @@ impl Differences {
             })
             .when(row.kind != RowKind::Title, |line| {
                 let marked = self.marked.and_then(|marked| self.marked_in(&marked, index));
-                let code = lines(cx.entity(), content.clone(), index, (self.left, self.tab), marked);
+                let is_taken = marked_lines.binary_search(&index).is_ok();
+                let code = lines(cx.entity(), content.clone(), index, (self.left, self.tab), marked, is_taken);
                 // Not on the whole list: a press on a title, on its button or below the last row begins no drag.
                 line.on_mouse_down(MouseButton::Left, cx.listener(Self::press)).child(code)
             })
@@ -681,6 +760,25 @@ impl Differences {
     }
 }
 
+/// Whether some of the marked lines are in a change. They are in the order of the rows, and so are the changes.
+fn has_line_of(hunk: usize, marked: &[usize], rows: &[Row]) -> bool {
+    marked.binary_search_by_key(&hunk, |index| rows[*index].hunk).is_ok()
+}
+
+/// What a button is called that does something with so many marked lines, or with a whole change if there are none.
+fn name_for(name: &'static str, marked_lines: usize) -> SharedString {
+    match marked_lines {
+        0 => name.into(),
+        1 => format!("{name} 1 line").into(),
+        count => format!("{name} {count} lines").into(),
+    }
+}
+
+/// A press anywhere else in the view takes the marks away, but this button is about them.
+fn keeps_marks(button: Stateful<Div>) -> Stateful<Div> {
+    button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// Hears the mouse wherever it is, because it can be beside the lines or outside of the window while it marks.
 fn follow_mouse(view: Entity<Differences>) -> Canvas<()> {
     let paint = move |_, (), window: &mut Window, _: &mut App| {
@@ -700,13 +798,14 @@ fn follow_mouse(view: Entity<Differences>) -> Canvas<()> {
 }
 
 /// Draws one line: its two numbers, a sign for what happened to it, and the code with what is marked of it. It tells the view where
-/// the letters are, for the mouse.
+/// the letters are, for the mouse. A bar at the edge says that the button would take the line, because that is not only what is marked.
 fn lines(
     view: Entity<Differences>,
     content: Rc<Content>,
     index: usize,
     (left, tab): (f32, u8),
     marked: Option<(Range<usize>, bool)>,
+    is_taken: bool,
 ) -> Canvas<Hitbox> {
     // The numbers of the last row are the largest.
     let largest = content.rows.last().map_or(0, |row| row.old.max(row.new) + 1);
@@ -734,6 +833,9 @@ fn lines(
             let number = plain_line(&(number + 1).to_string(), theme.line_number, window);
             let right = bounds.left() + column * ((digits + 1.0) * (index as f32 + 1.0));
             number.paint(point(right - number.width(), bounds.top()), window, cx);
+        }
+        if is_taken {
+            window.paint_quad(fill(Bounds::new(bounds.origin, size(px(3.0), bounds.size.height)), rgb(theme.accent)));
         }
         let area = hitbox.bounds;
         let coloured = Bounds::from_corners(point(area.left() - column * 2.0, bounds.top()), bounds.bottom_right());

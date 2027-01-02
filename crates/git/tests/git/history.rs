@@ -1377,7 +1377,7 @@ fn a_replacement_of_the_same_size_and_time_is_recorded() {
         write("other", "y\n");
         history.record().unwrap();
         fs::rename(sandbox.path("other"), sandbox.path("a/b")).unwrap();
-        history.record_changes(&[sandbox.root.join("other"), sandbox.root.join("a/b")]).unwrap();
+        history.record_changes(&[sandbox.root.join("other"), sandbox.root.join("a/b")], &|| true).unwrap();
         assert_eq!(sandbox.contents("a/b"), [b"y\n", b"x\n"]);
         write("a/b", "z\n");
         history.record().unwrap();
@@ -1385,10 +1385,10 @@ fn a_replacement_of_the_same_size_and_time_is_recorded() {
         // Each unknown ASCII path costs 64 bytes including the literal,icase prefix and a separator.
         let mut paths: Vec<_> = (0..128).map(|number| sandbox.root.join(format!("{number:047}"))).collect();
         write("a/b", "w\n");
-        history.record_changes(&paths).unwrap();
+        history.record_changes(&paths, &|| true).unwrap();
         assert_eq!(sandbox.contents("a/b")[0], b"z\n", "8192 bytes still leave unreported files alone");
         paths[127].as_mut_os_string().push("x");
-        history.record_changes(&paths).unwrap();
+        history.record_changes(&paths, &|| true).unwrap();
         assert_eq!(sandbox.contents("a/b"), [b"w\n", b"z\n", b"y\n", b"x\n"]);
         // Git keeps the indexed spelling on a case-insensitive disk. A hard link gives us the same alias elsewhere.
         sandbox.git(&["config", "core.ignorecase", "true"]);
@@ -1397,19 +1397,19 @@ fn a_replacement_of_the_same_size_and_time_is_recorded() {
             fs::hard_link(sandbox.path("a/b"), sandbox.path("a/B")).unwrap();
         }
         write("a/B", "v\n");
-        history.record_changes(&[sandbox.root.join("a/B")]).unwrap();
+        history.record_changes(&[sandbox.root.join("a/B")], &|| true).unwrap();
         assert_eq!(sandbox.contents("a/b")[0], b"v\n");
         write("δ", "s\n");
         write("unreported", "x\n");
         history.record().unwrap();
         write("δ", "t\n");
         write("unreported", "y\n");
-        history.record_changes(&[sandbox.root.join("δ")]).unwrap();
+        history.record_changes(&[sandbox.root.join("δ")], &|| true).unwrap();
         assert_eq!(sandbox.contents("δ"), [b"t\n", b"s\n"]);
         assert_eq!(sandbox.contents("unreported"), [b"x\n"]);
         // A watcher may report an alias that Git's own case folding does not recognise.
         write("δ", "u\n");
-        history.record_changes(&[sandbox.root.join("Δ")]).unwrap();
+        history.record_changes(&[sandbox.root.join("Δ")], &|| true).unwrap();
         assert_eq!(sandbox.contents("δ"), [b"u\n", b"t\n", b"s\n"]);
         assert_eq!(sandbox.contents("unreported"), [b"y\n", b"x\n"]);
     });

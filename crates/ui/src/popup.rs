@@ -197,22 +197,31 @@ impl Workspace {
         spot.acts == self.acts && self.is_at(spot, window, cx)
     }
 
+    /// Lets the small window stay after the key or the press that is being handled.
+    pub(crate) fn keep_popup(&mut self) {
+        if let Some(popup) = &mut self.popup {
+            popup.spot.acts = self.acts;
+        }
+    }
+
     /// Closes the small window if the user has gone on. This is called before each drawing.
     pub(crate) fn close_old_popup(&mut self, window: &Window, cx: &App) {
         let Some(popup) = &self.popup else { return };
+        let keyboard = self.keyboard(window, cx);
+        let has_keyboard = |editor: &Entity<Editor>| keyboard.as_ref() == Some(&editor.read(cx).focus);
+        let is_same_place = self.spot(cx).is_some_and(|now| now.is_same_place(popup.spot));
         let is_there = match &popup.content {
             // The program has run on, so it can be another value by now.
             Content::Known(Known { value: Some((number, _)), .. }) if *number != self.paused.number => false,
-            Content::NewName { field, .. } => {
-                let is_there = self.spot(cx).is_some_and(|now| now.is_same_place(popup.spot));
-                is_there && field.read(cx).focus.is_focused(window)
-            }
+            Content::NewName { field, .. } => is_same_place && has_keyboard(field),
             // The keyboard can be anywhere, and any key closes it.
             Content::Known(known) if known.by_mouse => {
                 let is_used = known.selected(cx).is_some() || (self.mouse_is_here)(window);
-                self.spot(cx) == Some(popup.spot) && is_used
+                // The keys for the list are no sign that the user has gone on, because a command can be about what is marked here.
+                let lists_commands = keyboard != window.focused(cx);
+                (self.spot(cx) == Some(popup.spot) || lists_commands && is_same_place) && is_used
             }
-            _ => self.is_at(popup.spot, window, cx),
+            _ => is_same_place && self.editor().is_some_and(has_keyboard),
         };
         if !is_there {
             self.popup = None;

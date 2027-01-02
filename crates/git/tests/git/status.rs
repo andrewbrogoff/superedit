@@ -136,7 +136,13 @@ fn a_name_that_is_not_unicode_is_listed_and_never_mistaken_for_another() {
         for side in [Side::Unstaged, Side::Staged] {
             for request in [
                 GitRequest::Diff { path: path.clone(), side },
-                GitRequest::ApplyHunks { path: path.clone(), side, diff: Stamp::of(b""), hunks: vec![0] },
+                GitRequest::ApplyLines {
+                    path: path.clone(),
+                    side,
+                    diff: Stamp::of(b""),
+                    old: [0].into(),
+                    new: [0].into(),
+                },
                 GitRequest::ApplyFile { path: path.clone(), side, diff: Stamp::of(b"") },
             ] {
                 let refused = matches!(sandbox.run(request), Err(Failure::Unsupported(why)) if why.contains("Unicode"));

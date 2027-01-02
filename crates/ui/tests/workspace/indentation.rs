@@ -236,6 +236,10 @@ fn the_end_of_a_long_change_with_wide_tabs_can_be_reached() {
     let delta = ScrollDelta::Lines(point(-9000.0, 0.0));
     window.send(ScrollEvent { position, delta, ..Default::default() });
     assert!(left_of(&mut window, '¶').is_some_and(|place| place > position.x), "its end is out of view");
+    // With narrower tabs, the line ends further to the left.
+    window.fake.write(RULES, Some("[*]\ntab_width = 1"));
+    window.settle();
+    assert!(left_of(&mut window, '¶').is_some(), "nothing of it is in view");
 }
 
 /// Of a very long line, only the part in view is drawn. The tabs in it must end where they would in the whole line.

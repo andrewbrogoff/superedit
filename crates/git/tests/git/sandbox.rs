@@ -4,7 +4,7 @@
 //! the test program again, for itself alone, with a home folder and an environment made for it.
 
 use git::Repo;
-use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, LineChange, Response, Side, Stamp};
+use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, LineChange, LineKind, Response, Side, Stamp};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -203,9 +203,21 @@ impl Sandbox {
 
     /// Moves some hunks of the diff as it is now to the other side.
     pub fn apply_hunks(&self, name: &str, side: Side, hunks: &[usize]) {
+        let (_, shown) = self.diff(name, side);
+        let changes: Vec<_> = hunks.iter().flat_map(|hunk| numbered(&shown[*hunk])).collect();
+        self.apply_lines(name, side, &changes);
+    }
+
+    /// Moves some lines of the diff as it is now to the other side.
+    pub fn apply_lines(&self, name: &str, side: Side, lines: &[(LineKind, u32)]) {
+        assert_eq!(self.run(self.lines_request(name, side, lines)), Ok(Response::Done));
+    }
+
+    pub fn lines_request(&self, name: &str, side: Side, lines: &[(LineKind, u32)]) -> GitRequest {
         let (diff, _) = self.diff(name, side);
-        let request = GitRequest::ApplyHunks { path: self.path(name), side, diff, hunks: hunks.to_vec() };
-        assert_eq!(self.run(request), Ok(Response::Done));
+        let of = |wanted| lines.iter().filter(|(kind, _)| *kind == wanted).map(|(_, number)| *number).collect();
+        let (old, new) = (of(LineKind::Removed), of(LineKind::Added));
+        GitRequest::ApplyLines { path: self.path(name), side, diff, old, new }
     }
 
     pub fn apply_file(&self, name: &str, side: Side) {
@@ -246,6 +258,19 @@ impl Sandbox {
             fs::set_permissions(self.root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
+}
+
+/// The changed lines of a hunk from top to bottom, each with its number in the version that has it.
+pub fn numbered(hunk: &Hunk) -> Vec<(LineKind, u32)> {
+    let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+    let mut lines = Vec::new();
+    for line in &hunk.lines {
+        lines.push((line.kind, if line.kind == LineKind::Removed { old } else { new }));
+        old += u32::from(line.kind != LineKind::Added);
+        new += u32::from(line.kind != LineKind::Removed);
+    }
+    lines.retain(|(kind, _)| *kind != LineKind::Context);
+    lines
 }
 
 fn plain_git(home: &Path, folder: &Path) -> Command {

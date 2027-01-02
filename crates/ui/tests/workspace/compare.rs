@@ -1,6 +1,7 @@
 //! Comparing the file on disk with the text in the window: taking single changes, all of them, or saving the own text.
 
 use crate::buttons::hears;
+use crate::command_list::{run, why_not};
 use crate::fake::{Fake, LARGE, NOT_TEXT, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, MouseButton};
@@ -59,7 +60,8 @@ fn it_shows_the_file_against_the_text_and_takes_single_changes() {
             "row:your line 6: 6",
         ],
     );
-    screen.press("space");
+    // Only Git goes by single lines. Here the button and its key are about the chosen change, whatever is marked.
+    screen.press("down shift-down shift-down space");
     fake.work(&mut screen);
     assert_eq!(screen.texts(), [MINE.replace("two", "TWO")]);
     sees(&mut screen, &["keyboard:Change 1 of 1, line 6", "changed on disk:a.rs", "row:line 3: three"]);
@@ -332,6 +334,14 @@ fn the_shortcut_saves_the_text_that_is_compared() {
     fake.work(&mut screen);
     assert_eq!(fake.read("a.rs").unwrap(), MINE);
     sees(&mut screen, &["front:a.rs (on disk)", SAME]);
+}
+
+#[test]
+fn the_list_of_commands_saves_it_too() {
+    let (_, mut screen) = compare(THEIRS, MINE);
+    assert_eq!(why_not(&mut screen, "Go to a line…"), "No text is in front.");
+    run(&mut screen, "Save");
+    sees(&mut screen, &["question:Another program changed a.rs"]);
 }
 
 #[test]

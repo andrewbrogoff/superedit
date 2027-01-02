@@ -15,7 +15,7 @@ use gpui::{Context, Div, FocusHandle, Pixels, Window, div, prelude::*, px, relat
 
 impl Workspace {
     pub(crate) fn is_home(&self) -> bool {
-        self.picking.as_ref().is_some_and(|open| open.purpose == Purpose::Home)
+        self.home.is_some()
     }
 
     /// Shows Home in a window without a folder. The keyboard goes to the field.
@@ -27,14 +27,15 @@ impl Workspace {
 
     /// Takes Home away, because a folder opens.
     pub(crate) fn leave_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_home() {
-            self.close_picker(window, cx);
+        if self.home.take().is_some() {
+            self.focus_document(window, cx);
+            cx.notify();
         }
     }
 
     /// What has the keyboard on Home, or `None` if there is no folder to look for.
     pub(crate) fn home_field(&self, cx: &Context<Self>) -> Option<FocusHandle> {
-        let open = self.picking.as_ref().filter(|open| open.purpose == Purpose::Home)?;
+        let open = self.home.as_ref()?;
         let is_empty = self.recent.as_ref().is_some_and(Vec::is_empty);
         (!is_empty).then(|| open.view.read(cx).field.read(cx).focus.clone())
     }
@@ -65,7 +66,7 @@ impl Workspace {
         // The folder that the user has chosen, or that of the last time, which comes unless the user does something here.
         let opening =
             self.opening.as_ref().or(self.place.looking_for.as_ref()).map(|folder| hint(format!("Opening {folder}…")));
-        let list = self.home_field(cx).and(self.picking.as_ref()).map(|open| open.view.clone());
+        let list = self.home_field(cx).and(self.home.as_ref()).map(|open| open.view.clone());
         let is_empty = list.is_none();
         let first = div().flex_none().flex().items_center().gap_3().child(open).child(new).child(clone);
         let home = div()

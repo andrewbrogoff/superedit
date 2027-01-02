@@ -59,6 +59,7 @@ fn run_tests(names: &[String]) {
         ("the_end_of_the_backend_ends_the_debugged_program", debug::end_of_the_backend),
         ("a_missing_debugger_is_explained", debug::missing_debuggers),
         ("a_node_that_cannot_run_a_file_is_explained", debug::node_without_types),
+        ("a_program_that_is_stopped_while_node_is_asked_never_starts", debug::stopped_before_the_start),
         ("a_breakpoint_stops_in_all_seven_languages", debug::all_seven_languages),
         ("a_python_program_runs_in_the_environment_of_the_folder", debug::python_environments),
         ("a_javascript_program_ends_even_if_its_debugger_is_lost", debug::lost_js_debug),

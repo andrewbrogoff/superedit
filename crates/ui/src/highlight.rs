@@ -8,6 +8,7 @@
 //! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read_near_carets`] first.
 
 use crate::editor::{clip, range_of};
+use crate::embedded::{Embedded, code_around, read_embedded};
 use crate::first_line::program;
 use crate::walk::Walk;
 use crate::yaml_depth::is_too_deep;
@@ -155,6 +156,21 @@ impl Language {
         })
     }
 
+    /// Tells the language by what people call it, such as `rust`, or by the ending of its files. Capitals do not matter.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let name = name.trim_start_matches('.').to_ascii_lowercase();
+        let ending = match name.as_str() {
+            "python" => "py",
+            "rust" => "rs",
+            "javascript" => "js",
+            "typescript" => "ts",
+            "shell" => "sh",
+            "c++" => "cpp",
+            _ => &name,
+        };
+        Self::of(&format!("a.{ending}"))
+    }
+
     /// Whether programs are written in it. The others are for data and text.
     pub(crate) fn is_code(self) -> bool {
         !matches!(self, Self::Json | Self::Toml | Self::Yaml | Self::Markdown)
@@ -186,6 +202,14 @@ impl Language {
         // That empty tree must not be taken for what the text was.
         let old = old.filter(|old| old.root_node().child(0).is_some());
         self.parser().parse_with_options(&mut |offset, _| text_from(offset), old, None)
+    }
+
+    /// Reads a document, and the code of other languages in it.
+    pub(crate) fn read(self, text: &str, old: Option<Trees>) -> Option<Trees> {
+        let (old_tree, old_embedded) = old.unzip();
+        let tree = self.parse(|offset| text.as_bytes().get(offset..).unwrap_or_default(), old_tree.as_ref())?;
+        let embedded = read_embedded(self, &tree, text, &old_embedded.unwrap_or_default());
+        Some((tree, embedded))
     }
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
@@ -312,7 +336,7 @@ fn read_paragraph(text: &str) -> Vec<Syntax> {
     let mut parser = Parser::new();
     parser.set_language(&grammar.language).expect("the grammars fit this version of tree-sitter");
     if let (Some(tree), Ok(buffer)) = (parser.parse(text, None), Buffer::new(text)) {
-        paint(&mut syntax, grammar, &tree, &buffer, &(0..text.len()));
+        paint(&mut syntax, grammar, tree.root_node(), &buffer, &(0..text.len()));
     }
     syntax
 }
@@ -341,11 +365,16 @@ impl Reader {
     }
 }
 
+/// The tree of a document, and the code of other languages in it.
+pub(crate) type Trees = (Tree, Vec<Embedded>);
+
 /// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
     /// `None` until the document has been read for the first time, and after a change with [`MANY_EDITS`] until it is read again.
     pub tree: Option<Tree>,
+    /// Code of other languages, from top to bottom. It is read and moved along together with the tree.
+    pub embedded: Vec<Embedded>,
     pub rust_tests: std::cell::OnceCell<Vec<crate::test_signs::LikelyTest>>,
     /// Up to where the tree belongs to the text as it is now, or `usize::MAX` if all of it does.
     read_until: usize,
@@ -354,7 +383,7 @@ pub(crate) struct Highlighter {
     /// The changes since the other thread began to read. Its tree is moved along with them.
     pub newer: Vec<Change>,
     /// Trees that the reader must take apart. This can take longer than a frame.
-    pub unneeded: Vec<Tree>,
+    pub unneeded: Vec<Trees>,
     /// `None` until the document is read for the first time.
     pub reader: Option<Reader>,
     /// The paragraphs of Markdown that were drawn, by their text. Reading all in view again for each key would take too long.
@@ -365,7 +394,7 @@ pub(crate) struct Highlighter {
 impl Drop for Highlighter {
     fn drop(&mut self) {
         if let Some(Reader(work)) = self.reader.take() {
-            let trees = (self.tree.take(), std::mem::take(&mut self.unneeded));
+            let trees = (self.tree.take(), std::mem::take(&mut self.embedded), std::mem::take(&mut self.unneeded));
             // This only fails if the reader has crashed. Then a second panic here would end the program at once.
             let _ = work.send(Box::new(|| drop(trees)));
         }
@@ -389,6 +418,7 @@ impl Highlighter {
         Self {
             language,
             tree: None,
+            embedded: Vec::new(),
             rust_tests: Default::default(),
             read_until: 0,
             near: Vec::new(),
@@ -481,18 +511,19 @@ impl Highlighter {
         near.map(|(_, tree)| tree).or(self.tree.as_ref())
     }
 
-    /// Takes a tree of the text as it is now.
-    fn replace_tree(&mut self, tree: Tree) {
-        (self.read_until, self.near) = (usize::MAX, Vec::new());
-        self.newer.clear();
-        self.rust_tests.take();
-        self.unneeded.extend(self.tree.replace(tree));
+    /// The pieces of other languages that reach into a part of the document or begin right behind it.
+    pub fn embedded_in(&self, part: Range<usize>) -> impl Iterator<Item = &Embedded> {
+        let next = self.embedded.partition_point(|code| code.place.end <= part.start);
+        self.embedded[next..].iter().take_while(move |code| code.place.start <= part.end)
     }
 
-    /// Takes a tree of the text as it was before the changes in `newer`.
-    pub fn catch_up(&mut self, tree: Tree) {
+    /// Takes the trees of the text as it was before the changes in `newer`.
+    pub fn catch_up(&mut self, (tree, embedded): Trees) {
+        (self.read_until, self.near) = (usize::MAX, Vec::new());
+        self.rust_tests.take();
+        let old = std::mem::replace(&mut self.embedded, embedded);
+        self.unneeded.extend(self.tree.replace(tree).map(|tree| (tree, old)));
         let newer = std::mem::take(&mut self.newer);
-        self.replace_tree(tree);
         newer.iter().for_each(|change| self.follow(change));
     }
 
@@ -502,23 +533,21 @@ impl Highlighter {
         self.read_until = self.read_until.min(change.edits.first().map_or(usize::MAX, |edit| edit.range.start));
         self.near.clear();
         self.newer.push(change.clone());
-        self.unneeded.extend(self.tree.take_if(|_| change.edits.len() >= MANY_EDITS));
+        if let Some(tree) = self.tree.take_if(|_| change.edits.len() >= MANY_EDITS) {
+            self.unneeded.push((tree, std::mem::take(&mut self.embedded)));
+        }
         let Some(tree) = &mut self.tree else { return };
         // From the last to the first, so that the offsets of the edits still to do stay right.
         for edit in change.edits.iter().rev() {
-            tree.edit(&InputEdit {
-                start_byte: edit.range.start,
-                old_end_byte: edit.range.end,
-                new_end_byte: edit.range.start + edit.insert.len(),
-                start_position: UNUSED,
-                old_end_position: UNUSED,
-                new_end_position: UNUSED,
-            });
+            edit_tree(tree, edit.range.clone(), edit.insert.len());
+            let next = self.embedded.partition_point(|code| code.place.end <= edit.range.start);
+            self.embedded[next..].iter_mut().for_each(|code| code.follow(edit));
         }
     }
 
     /// How the chosen lines are made comments, or `None` if they cannot be: they need different signs, or one of them is inside a
-    /// comment over several lines whose end sign would then come too early.
+    /// comment over several lines whose end sign would then come too early. Nor can lines of two blocks in Markdown: all signs go into
+    /// one column, and a block in a list ends where a line begins before its column.
     pub fn comment_signs(&mut self, buffer: &Buffer) -> Option<CommentSigns> {
         let usual = self.language.comment_signs();
         if usual.end.is_empty() {
@@ -526,14 +555,16 @@ impl Highlighter {
         }
         let text = buffer.text();
         let lines: Vec<_> = buffer.chosen_words().collect();
-        let embedded = if self.language == Language::Html {
-            if let Some(tree) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref()) {
-                self.replace_tree(tree);
+        let mut embedded = vec![];
+        if matches!(self.language, Language::Html | Language::Markdown)
+            // Reading a long text again takes longer than a frame.
+            && let Some(tree) = if self.is_read() { self.tree.clone() } else {
+                self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref())
             }
-            self.embedded_code(&text, &lines)
-        } else {
-            vec![]
-        };
+        {
+            embedded = code_around(self.language, &tree, &text, &lines);
+            self.unneeded.push((tree, vec![]));
+        }
 
         let mut agreed = None;
         // Where the last line's block begins, which is a style or the page, and how far it was looked at. No comment is open there.
@@ -542,15 +573,16 @@ impl Highlighter {
             // The line with the end tag counts too: the tag ends a script even inside a comment of the page.
             let next = embedded.partition_point(|(code, _)| code.end < line.start);
             let around = embedded.get(next).filter(|(code, _)| (code.start..=code.end).contains(&line.start));
-            let signs = around.map_or(usual, |(_, language)| language.comment_signs());
-            if agreed.is_some_and(|agreed| agreed != signs) {
+            let signs = around.map_or(Some(usual), |(_, language)| language.map(Language::comment_signs))?;
+            let start = around.map_or(0, |(code, _)| code.start);
+            let same = (signs, if self.language == Language::Markdown { start } else { 0 });
+            if agreed.is_some_and(|agreed| agreed != same) {
                 return None;
             }
-            agreed = Some(signs);
+            agreed = Some(same);
             if signs.end.is_empty() {
                 continue;
             }
-            let start = around.map_or(0, |(code, _)| code.start);
             if block != start {
                 (block, looked_until) = (start, start);
             }
@@ -566,34 +598,22 @@ impl Highlighter {
                 return None;
             }
         }
-        Some(agreed.unwrap_or(usual))
-    }
-
-    /// The scripts and styles of a page that these lines reach into. One whose start tag is in the lines too is a part of the page like
-    /// any other.
-    fn embedded_code(&self, text: &str, lines: &[Range<usize>]) -> Vec<(Range<usize>, Language)> {
-        let (Some(first), Some(last), Some(tree)) = (lines.first(), lines.last(), &self.tree) else { return vec![] };
-        let mut embedded = Vec::new();
-        for code in outermost(tree, first.start..last.end, &["raw_text"]) {
-            // Not from the element around both, because there is none before the end tag is typed.
-            let Some(tag) = code.prev_sibling() else { continue };
-            let next = lines.partition_point(|line| line.end <= tag.start_byte());
-            if lines.get(next).is_some_and(|line| line.start <= tag.start_byte()) {
-                continue;
-            }
-            let is_style = tag.named_child(0).is_some_and(|name| text[name.byte_range()].eq_ignore_ascii_case("style"));
-            embedded.push((code.byte_range(), if is_style { Language::Css } else { Language::JavaScript }));
-        }
-        embedded
+        Some(agreed.map_or(usual, |(signs, _)| signs))
     }
 
     /// Returns what each byte in a part of the document is.
     pub fn syntax(&self, buffer: &Buffer, part: Range<usize>) -> Vec<Syntax> {
         let mut syntax = vec![Syntax::Plain; part.len()];
         let Some(tree) = &self.tree else { return syntax };
-        paint(&mut syntax, self.language.grammar(), tree, buffer, &part);
+        paint(&mut syntax, self.language.grammar(), tree.root_node(), buffer, &part);
         if self.language == Language::Markdown {
             self.paint_inside_paragraphs(&mut syntax, tree, buffer, &part);
+        }
+        for code in self.embedded_in(part.clone()) {
+            let seen = code.place.start.max(part.start)..code.place.end.min(part.end);
+            let syntax = &mut syntax[clip(&seen, part.clone())];
+            syntax.fill(Syntax::Plain);
+            paint(syntax, code.language.grammar(), code.root(), buffer, &seen);
         }
         syntax
     }
@@ -621,12 +641,24 @@ impl Highlighter {
     }
 }
 
-/// Gives each byte in a part of the document the meaning that the rules of a grammar find for it in a tree.
-fn paint(syntax: &mut [Syntax], grammar: &Grammar, tree: &Tree, buffer: &Buffer, part: &Range<usize>) {
+/// Tells a tree that some of its text was replaced by another one of a length.
+pub(crate) fn edit_tree(tree: &mut Tree, removed: Range<usize>, added: usize) {
+    tree.edit(&InputEdit {
+        start_byte: removed.start,
+        old_end_byte: removed.end,
+        new_end_byte: removed.start + added,
+        start_position: UNUSED,
+        old_end_position: UNUSED,
+        new_end_position: UNUSED,
+    });
+}
+
+/// Gives each byte in a part of the document the meaning that the rules of a grammar find for it in the tree below `root`.
+fn paint(syntax: &mut [Syntax], grammar: &Grammar, root: Node, buffer: &Buffer, part: &Range<usize>) {
     let mut found = Vec::new();
     let mut cursor = QueryCursor::new();
     cursor.set_byte_range(part.clone());
-    for (node, depth) in searched(tree, part) {
+    for (node, depth) in searched(root, part) {
         cursor.set_max_start_depth(depth);
         let text_of = |node: Node| iter::once(start_of(buffer, node.byte_range()));
         let mut captures = cursor.captures(&grammar.query, node, text_of);
@@ -648,12 +680,16 @@ fn paint(syntax: &mut [Syntax], grammar: &Grammar, tree: &Tree, buffer: &Buffer,
 /// A rule about a word can start a few nodes further out. We search this many around it even in a long chain of identical calls.
 const AROUND: usize = 100;
 
+/// Code inside of so many other pieces of code is plain, such as the start of a sum of 50,000 numbers. The way down to it would take longer
+/// than a frame.
+const DEEPEST: usize = 50_000;
+
 /// Finds the nodes in which a part of the document must be searched for colours, and how far down in each a rule may begin to match.
 ///
 /// A plain search goes through all children of a node, and through all nodes around the part. After a mistake, one node can have 100,000s
 /// of children, or as many nodes can be inside of each other. So a node that is larger than the part is only looked at itself, and what is
 /// inside of it is searched one by one, where it is in the part.
-fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, Option<u32>)> {
+fn searched<'tree>(root: Node<'tree>, part: &Range<usize>) -> Vec<(Node<'tree>, Option<u32>)> {
     let mut found = Vec::new();
     // The larger nodes around the cursor, and whether they are near something in view.
     let mut around: Vec<(Node, bool)> = Vec::new();
@@ -665,10 +701,13 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
     let mut search = |(node, is_near): (Node<'tree>, bool)| {
         (is_near || seen.insert((node.kind_id(), clip(&node.byte_range(), part.clone())))).then_some((node, Some(0)))
     };
-    let mut cursor = tree.walk();
+    let mut cursor = root.walk();
     'nodes: loop {
         let node = cursor.node();
         if part.start <= node.end_byte() && node.start_byte() <= part.end {
+            if around.len() == DEEPEST {
+                return found;
+            }
             // The quick way to the first child can fail. Then there is a plain search.
             if node.byte_range().len() > part.len() && cursor.goto_first_child_for_byte(part.start).is_some() {
                 around.push((node, false));
@@ -694,7 +733,7 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
 }
 
 /// Finds the nodes of some kinds that reach into a part of the document or up to it, without those inside of others, from top to bottom.
-fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kinds: &[&str]) -> Vec<Node<'tree>> {
+pub(crate) fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kinds: &[&str]) -> Vec<Node<'tree>> {
     let mut found = Vec::new();
     let mut cursor = tree.walk();
     while cursor.node().start_byte() < part.end {

@@ -460,10 +460,14 @@ fn revocation_cancellation_and_a_killed_agent_end_a_stuck_server() {
             server.report(&document, "idle");
             assert!(agent.next().to_string().contains("idle"));
             server.until("textDocument/didClose");
+            // Nobody knows what a damaged file has said, so the trust goes on.
+            fs::write(project.answers(), "{\"").unwrap();
+            agent.call(2);
+            assert_eq!(agent.next(), tool_answer(2, project.folder.to_str().unwrap(), false));
             fs::remove_file(project.answers()).unwrap();
             server.gone();
-            agent.call(2);
-            assert_eq!(agent.next(), tool_answer(2, NOT_TRUSTED, true));
+            agent.call(3);
+            assert_eq!(agent.next(), tool_answer(3, NOT_TRUSTED, true));
             continue;
         }
         server.until("initialize");
