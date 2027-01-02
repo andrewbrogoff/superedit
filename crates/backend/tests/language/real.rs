@@ -225,7 +225,7 @@ impl Editor {
     fn wait_for_problems(&mut self, name: &str, some: bool) {
         let (wanted, server, newest) = (self.path(name), self.server, self.texts[name].0);
         self.interface.wait_for(|event| {
-            matches!(event, Event::Diagnostics { tool, path, version, items }
+            matches!(event, Event::Diagnostics { tool, path, version, items, .. }
                 if tool == server && *version == Some(newest) && address(path) == address(&wanted) && !items.is_empty() == some)
         });
     }
@@ -253,4 +253,125 @@ impl Drop for Editor {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(self.folder.parent().unwrap());
     }
+}
+
+#[test]
+fn javascript_reports_type_errors_as_soon_as_the_user_adds_the_configuration() {
+    use protocol::UncheckedTypes::*;
+    let project = Project { files: &[("app/src/main.js", "Math.flor(1);")], ..project::JAVASCRIPT };
+    let mut editor = Editor::open_as("javascript configuration", &project, |_| {});
+    let file = editor.path("app/src/main.js");
+    let config = editor.path("app/jsconfig.json");
+    editor.sync("app/src/main.js", "Math.flor(1);");
+    let wait = |editor: &mut Editor, expected: Option<protocol::UncheckedTypes>| {
+        editor.interface.wait_for(|event| {
+            matches!(event, Event::Diagnostics { path, version: Some(1), items, unchecked_types, .. }
+                if address(path) == address(&file) && *unchecked_types == expected &&
+                items.iter().any(|item| item.code.as_deref() == Some("2551")) == expected.is_none())
+        });
+    };
+    let first = editor.path("jsconfig.json");
+    wait(&mut editor, Some(Create(first)));
+    fs::write(editor.path("app/package.json"), "{}").unwrap();
+    wait(&mut editor, Some(Create(config.clone())));
+    let add = Request::CheckJavaScript { file: file.clone(), path: config.clone() };
+    assert_eq!(editor.interface.ask(add), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(&config).unwrap(), protocol::JSCONFIG);
+    wait(&mut editor, None);
+    fs::write(&config, r#"{"compilerOptions":{"checkJs":false}}"#).unwrap();
+    wait(&mut editor, Some(Configure(config.clone())));
+    fs::write(&config, "{ // Use the shared settings\n \"extends\": \"../base.json\", }").unwrap();
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true}}"#).unwrap();
+    wait(&mut editor, None);
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true,"noCheck":true}}"#).unwrap();
+    wait(&mut editor, Some(Configure(config.clone())));
+    fs::write(&config, r#"{"extends":"../base.json"}"#).unwrap();
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":true}}"#).unwrap();
+    wait(&mut editor, None);
+    fs::write(editor.path("base.json"), r#"{"compilerOptions":{"checkJs":false}}"#).unwrap();
+    wait(&mut editor, Some(Configure(config.clone())));
+    // Deleting the file undoes it all.
+    fs::remove_file(&config).unwrap();
+    wait(&mut editor, Some(Create(config.clone())));
+    // A comment in the file itself counts too.
+    fs::write(&config, r#"{"extends":"../base.json"}"#).unwrap();
+    wait(&mut editor, Some(Configure(config)));
+    editor.sync("app/src/main.js", "// @ts-check\nMath.flor(1);");
+    editor.interface.wait_for(|event| {
+        matches!(event, Event::Diagnostics { version: Some(2), items, unchecked_types: None, .. }
+            if items.iter().any(|item| item.code.as_deref() == Some("2551")))
+    });
+    editor.end();
+}
+
+/// A file with one mistake and without any types, as people write it. TypeScript must find the mistake and nothing else.
+/// An installed package declares `provided`.
+const PAGE: &str = "export const One = ({ name }) => <p>{name}</p>;\nprovided.toFixed();\nMath.flor(1);\n";
+
+/// The button must not promise a check that the new file then leaves out.
+#[test]
+fn a_new_javascript_configuration_is_only_offered_to_files_that_it_covers() {
+    use protocol::UncheckedTypes::*;
+    const FILES: &[(&str, &str)] = &[
+        ("src/a.js", PAGE),
+        ("src/building.js", PAGE),
+        ("src/a.min.mjs", PAGE),
+        ("src/a.min.js", PAGE),
+        ("src/.hidden/a.js", PAGE),
+        (".settings.js", PAGE),
+        ("dist/a.js", PAGE),
+        ("tools/build/deep/a.js", PAGE),
+        ("bower_components/a/a.js", PAGE),
+        // TypeScript passes over packages in any letters.
+        ("Jspm_Packages/a/a.js", PAGE),
+        ("node_modules/a/a.js", PAGE),
+        ("lib.min.js/a.js", PAGE),
+        ("src/of_ts.js", PAGE),
+        ("src/of_tsx.js", PAGE),
+        ("src/of_mts.mjs", PAGE),
+        ("src/of_d_mts.mjs", PAGE),
+        ("src/of_cts.cjs", PAGE),
+        ("src/of_d_cts.cjs", PAGE),
+        ("src/of_d_ts.js", PAGE),
+    ];
+    // All but the last win over the script with their name.
+    const SISTERS: [&str; 7] =
+        ["of_ts.ts", "of_tsx.tsx", "of_mts.mts", "of_d_mts.d.mts", "of_cts.cts", "of_d_cts.d.cts", "of_d_ts.d.ts"];
+    let project = Project { files: FILES, ..project::JAVASCRIPT };
+    let mut editor = Editor::open_as("javascript coverage", &project, |_| {});
+    // npm can leave an empty folder behind.
+    for name in ["x", "empty"] {
+        fs::create_dir_all(editor.path(&format!("node_modules/@types/{name}"))).unwrap();
+    }
+    fs::write(editor.path("node_modules/@types/x/index.d.ts"), "declare const provided: number;\n").unwrap();
+    for name in SISTERS {
+        fs::write(editor.path(&format!("src/{name}")), "export {};\n").unwrap();
+    }
+    let names: BTreeMap<_, _> = FILES.iter().map(|(name, _)| (address(&editor.path(name)), *name)).collect();
+    let wait = |editor: &mut Editor, is_done: fn(&Option<protocol::UncheckedTypes>) -> bool| {
+        let mut reports = BTreeMap::new();
+        editor.interface.wait_for(|event| {
+            if let Event::Diagnostics { path, version: Some(1), items, unchecked_types, .. } = event {
+                let errors = items.iter().filter(|item| item.severity == protocol::Severity::Error);
+                let codes: Vec<_> = errors.filter_map(|item| item.code.clone()).collect();
+                if is_done(unchecked_types) {
+                    reports.insert(names[&address(path)], (unchecked_types.clone(), codes));
+                }
+            }
+            reports.len() == FILES.len()
+        });
+        reports
+    };
+    FILES.iter().for_each(|(name, text)| editor.sync(name, text));
+    let before = wait(&mut editor, |_| true);
+    let config = editor.path("jsconfig.json");
+    let add = Request::CheckJavaScript { file: editor.path("src/a.js"), path: config.clone() };
+    assert_eq!(editor.interface.ask(add), Ok(Response::Done));
+    let after = wait(&mut editor, |reason| !matches!(reason, Some(Create(_))));
+    for (name, (offer, _)) in before {
+        let (reason, codes) = &after[name];
+        assert_eq!(offer == Some(Create(config.clone())), reason.is_none(), "{name}: {offer:?}, then {reason:?}");
+        assert_eq!(codes, if reason.is_none() { &["2551"][..] } else { &[] }, "{name}");
+    }
+    editor.end();
 }

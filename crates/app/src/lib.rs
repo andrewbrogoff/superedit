@@ -18,7 +18,7 @@ mod mcp;
 mod startup;
 
 pub use cleanup::{Output, run_backend};
-pub use connection::{connect, finish_cleanup};
+pub use connection::{connect, finish_cleanup, new_window};
 pub use mcp::serve_agent;
 #[cfg(target_os = "linux")]
 pub use startup::restart_with_memory_setting;

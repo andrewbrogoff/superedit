@@ -1,6 +1,7 @@
 //! Scrolling back in a terminal, and selecting and copying its text, with the wheel, the mouse and the keys. The backend is not real.
 
 use crate::terminals::{Story, started};
+use crate::text_size::turn;
 use gpui::{
     ClipboardItem, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta,
     ScrollEvent, point, px,
@@ -211,6 +212,8 @@ fn the_scrollbar_can_be_dragged_and_clicked() {
     story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
     let area = story.screen.cx.debug_bounds("terminal").unwrap();
     assert!(area.size.height > px(0.) && area.size.height < px(24.));
+    // The terminal hears of its new size on a thread of its own, and until then the bar is that of the old one.
+    story.until("the small terminal", |story| story.heard().1.len() <= 1);
     story.drag(point(area.right() - px(7.), area.top() + px(1.)), area.bottom_right());
     story.catch_up(id);
     assert!(!story.sees("button:Latest"));
@@ -521,4 +524,51 @@ fn the_middle_button_pastes_what_is_selected() {
     story.catch_up(id);
     let selected = story.screen.cx.update(|_, cx| cx.read_from_primary());
     assert_eq!(selected, Some(other), "the scrollbar selects nothing");
+}
+
+/// The smallest letters and the largest ones.
+#[test]
+fn the_mouse_finds_its_place_among_letters_of_another_size() {
+    for (size, row) in [(8, 14.0), (32, 54.0)] {
+        let (mut story, id, rows) = with_rows();
+        let column = 0.6 * size as f32;
+        turn(&mut story.screen, "terminal", size - 13);
+        story.screen.wait(200);
+        story.until("another number of rows", |story| story.heard().1.len() != rows);
+        let rows = story.heard().1.len();
+        let top = |back: usize| format!("row {}", 101 - rows - back);
+        let area = story.screen.cx.debug_bounds("terminal").unwrap();
+        assert_eq!(rows, ((area.size.height.as_f32() - 4.0) / row) as usize);
+        story.starts_with(&top(0));
+        // The middle of the left half of a cell.
+        let cell = |line: usize, letter: usize| {
+            let place = point(px((letter as f32 + 0.25) * column), px((line as f32 + 0.5) * row));
+            area.origin + point(px(18.0), px(4.0)) + place
+        };
+
+        story.screen.click_again(cell(rows - 1, 4), 1).click_again(cell(rows - 1, 4), 2);
+        assert_eq!(story.copied(id), "100", "{size}");
+        story.drag(cell(rows - 2, 1), cell(rows - 1, 5));
+        assert_eq!(story.copied(id), "ow 99\nrow 1", "{size}");
+
+        // A touchpad says how far the fingers have moved, and the rows go with them.
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(2.0 * row)));
+        story.screen.cx.simulate_event(ScrollEvent { position: cell(0, 0), delta, ..Default::default() });
+        story.starts_with(&top(2));
+
+        // As many rows beyond the edge as the mouse is.
+        story.screen.cx.simulate_mouse_down(cell(0, 3), MouseButton::Left, Modifiers::none());
+        let above = point(cell(0, 0).x, area.top() - px(row));
+        story.screen.cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+        story.screen.wait(30);
+        story.starts_with(&top(3));
+        story.screen.cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+        assert_eq!(story.copied(id), format!("{}\nrow", top(3)), "{size}");
+
+        let bar = |y| point(area.right() - px(7.0), y);
+        story.drag(bar(area.bottom() - px(8.0)), bar(area.top() - px(50.0)));
+        story.until("the oldest row", |story| story.heard().1.contains(&"row 1".into()));
+        story.drag(bar(area.top() + px(5.0)), bar(area.bottom() + px(50.0)));
+        story.starts_with(&top(0));
+    }
 }

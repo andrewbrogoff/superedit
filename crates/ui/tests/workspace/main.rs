@@ -4,6 +4,7 @@
 //! in `languages` and `debugging` also real language servers and debuggers.
 
 mod bar;
+mod branches;
 mod breakpoints;
 mod buttons;
 mod changed_files;
@@ -20,9 +21,11 @@ mod ending;
 mod environments;
 mod fake;
 mod find;
+mod folders;
 mod format;
 mod go_to;
 mod history;
+mod home;
 mod keyboard;
 mod keys;
 mod languages;
@@ -60,6 +63,7 @@ mod terminals;
 mod test_results;
 mod test_run;
 mod test_signs;
+mod text_size;
 mod themes;
 mod title_bar;
 mod tools;

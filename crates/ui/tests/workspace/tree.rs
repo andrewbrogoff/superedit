@@ -1,6 +1,7 @@
 //! The file tree and the tabs, with keys and clicks.
 
 use crate::fake::{FOLDER, Fake, path};
+use crate::place::open_last;
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::leave;
 use crate::trash::TRASH;
@@ -301,9 +302,31 @@ fn the_name_of_a_file_says_how_to_colour_it() {
         ("css", "p { color: red }"),
         ("rs", "let a = 1;"),
         ("zig", "const a = 1;"),
+        ("json", "{\"a\": 1}"),
+        ("jsonc", "{\"a\": 1}"),
+        ("toml", "a = 1"),
+        ("yaml", "a: 1 # b"),
+        ("yml", "a: 1 # b"),
+        ("md", "# a"),
+        ("markdown", "# a"),
+        ("MD", "# a"),
+        ("sh", "echo 'a'"),
+        ("bash", "echo 'a'"),
+        ("zsh", "echo 'a'"),
     ];
-    for (ending, code) in javascript.into_iter().chain(c).chain(others) {
-        let name = format!("a.{ending}");
+    let with_ending = javascript.into_iter().chain(c).chain(others).map(|(ending, code)| (format!("a.{ending}"), code));
+    // A well known name, or a first line that names the program, is as good as an ending.
+    let without = [
+        ("Cargo.lock", "a = 1"),
+        ("Pipfile", "a = 1"),
+        (".bashrc", "echo 'a'"),
+        (".zshrc", "echo 'a'"),
+        ("run", "#!/bin/sh\necho 'a'"),
+        ("run-bash", "#!/usr/bin/env -S bash -e\necho 'a'"),
+        ("run-python", "#!/usr/bin/env python3.12\na = 'b'"),
+        ("run-node", "#! /usr/local/bin/node\nlet a = 'b';"),
+    ];
+    for (name, code) in with_ending.chain(without.map(|(name, code)| (name.to_owned(), code))) {
         let fake = Fake::with_files(&[(&name, code)]);
         let mut screen = fake.open(&empty_folder("tree"));
         screen.double_click(&format!("tree:{name}"));
@@ -313,6 +336,30 @@ fn the_name_of_a_file_says_how_to_colour_it() {
             editor.syntax(0..code.len())
         });
         assert!(colours.iter().any(|colour| *colour != colours[0]), "{name} has only one colour");
+    }
+}
+
+/// A first line counts only for a name without an ending, and a program that is not known says nothing.
+#[test]
+fn a_file_that_names_no_known_language_is_plain() {
+    let plain = [
+        ("Dockerfile", "FROM a # b 'c' 1"),
+        ("other.lock", "a = 1 # b"),
+        ("notes.txt", "#!/bin/sh\necho 'a'"),
+        ("run-perl", "#!/usr/bin/perl\nprint 'a';"),
+        ("run-env", "#!/usr/bin/env\necho 'a'"),
+        ("no-sign", "/bin/sh\necho 'a'"),
+    ];
+    for (name, code) in plain {
+        let fake = Fake::with_files(&[(name, code)]);
+        let mut screen = fake.open(&empty_folder("tree"));
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+        let colours = screen.cx.read(|cx| {
+            let editor = screen.workspace.read(cx).editor().unwrap().read(cx);
+            editor.syntax(0..code.len())
+        });
+        assert_eq!(colours, vec![ui::Syntax::Plain; code.len()], "{name}");
     }
 }
 
@@ -367,7 +414,9 @@ fn closing_a_tab_shows_its_neighbour() {
 #[test]
 fn without_a_folder_the_user_is_asked_for_one() {
     let fake = Fake::with_files(FILES);
-    let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
+    let mut screen = open_last(&fake, &empty_folder("folder"));
+    screen.wait_until_sees("hint:The folders that you open will be listed here.", true);
+    assert!(!screen.sees("picker") && !screen.sees("button:Dismiss") && !screen.cx.did_prompt_for_paths());
     assert_eq!(fake.state().starts, 0, "there is nothing to do for a backend yet");
     screen.press("alt-insert"); // There is no folder that its journal could belong to.
     screen.press("alt-1");
@@ -378,26 +427,25 @@ fn without_a_folder_the_user_is_asked_for_one() {
         None
     });
     screen.cx.run_until_parked();
-    screen.click("button:Open folder");
+    screen.click("button:Open…");
     // A slash at the end makes no other folder of it.
-    screen.cx.simulate_path_prompt_response(|_| Some(vec![format!("{FOLDER}/").into()]));
-    screen.cx.run_until_parked();
-    fake.work(&mut screen);
-    assert!(screen.sees("tree:a.txt") && !screen.sees("button:Open folder"));
+    let folder = empty_folder("folder");
+    screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.join("")]));
+    screen.wait_until_sees(&format!("folder:{}", folder.file_name().unwrap().display()), true);
+    assert!(!screen.sees("button:Open…"));
 }
 
-/// The dialog of the system can be slow to appear.
+/// The dialog of the system can be slow to appear. The second answer is a wish for another folder.
 #[test]
-fn of_two_dialogs_for_a_folder_only_the_first_answer_counts() {
+fn of_two_dialogs_for_a_folder_each_answer_counts() {
     let fake = Fake::with_files(FILES);
-    let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
-    screen.click("button:Open folder").click("button:Open folder");
-    for folder in [FOLDER.into(), path("src")] {
-        screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.into()]));
-        screen.cx.run_until_parked();
+    let mut screen = open_last(&fake, &empty_folder("folder"));
+    screen.click("button:Open…").click("button:Open…");
+    let [first, second] = ["first", "second"].map(empty_folder);
+    for folder in [&first, &second] {
+        screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+        screen.wait_until_sees(&format!("folder:{}", folder.file_name().unwrap().display()), true);
     }
-    fake.work(&mut screen);
-    assert!(screen.sees("tree:a.txt"));
 }
 
 #[test]

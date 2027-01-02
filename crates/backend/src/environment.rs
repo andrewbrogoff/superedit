@@ -186,6 +186,10 @@ struct Check<'a> {
 impl Check<'_> {
     /// A wrapper may hang, flood either pipe or leave one open in another process.
     fn run(&self, tool: &ToolCommand, args: &[&str]) -> Result<String, Failure> {
+        self.run_with_limit(tool, args, 8192)
+    }
+
+    fn run_with_limit(&self, tool: &ToolCommand, args: &[&str], limit: usize) -> Result<String, Failure> {
         let failed = |error: io::Error| Failure::Failed(format!("Cannot check {}: {error}", tool.program));
         let mut command = Command::new(&tool.program);
         command
@@ -209,8 +213,8 @@ impl Check<'_> {
         let group = child.id();
         (self.tell)(Event::GroupStarted { group });
         let too_long = Arc::new(AtomicBool::new(false));
-        let output = read_pipe(child.stdout().take().expect("stdout was piped"), too_long.clone());
-        let errors = read_pipe(child.stderr().take().expect("stderr was piped"), too_long.clone());
+        let output = read_pipe(child.stdout().take().expect("stdout was piped"), too_long.clone(), limit);
+        let errors = read_pipe(child.stderr().take().expect("stderr was piped"), too_long.clone(), 8192);
         let start = Instant::now();
         let result = loop {
             let finished = output.is_finished() && errors.is_finished();
@@ -247,6 +251,23 @@ impl Check<'_> {
             Failure::Failed(format!("{} gave no version when asked: {said}", tool.program))
         })
     }
+}
+
+/// TypeScript itself resolves inherited configurations, comments and trailing commas.
+/// Its answer also lists the files, so the limit for a version string is too small.
+pub fn javascript_options(
+    folder: &Path,
+    config: &str,
+    cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(Event),
+) -> Option<(bool, bool)> {
+    let mut tool = crate::tools::find_tool("tsc", &["--lsp", "--stdio"]).ok()?;
+    tool.args.truncate(tool.args.iter().position(|s| s == "--lsp")?);
+    let check = Check { folder, cancelled, tell, toolchain: None };
+    let text = check.run_with_limit(&tool, &["--showConfig", "--project", config], text::MAX_BYTES).ok()?;
+    let settings = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let options = settings.get("compilerOptions")?;
+    Some((options["checkJs"] == true, options["noCheck"] == true))
 }
 
 /// Node 21 began expanding file patterns before the reporter had all the fields we need.
@@ -297,11 +318,15 @@ fn asked_python(check: &Check<'_>, chosen: &Chosen) -> Result<Environment, Failu
     Ok(environment)
 }
 
-fn read_pipe(pipe: impl Read + Send + 'static, too_long: Arc<AtomicBool>) -> thread::JoinHandle<io::Result<String>> {
+fn read_pipe(
+    pipe: impl Read + Send + 'static,
+    too_long: Arc<AtomicBool>,
+    limit: usize,
+) -> thread::JoinHandle<io::Result<String>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        pipe.take(8192).read_to_end(&mut bytes)?;
-        if bytes.len() == 8192 {
+        pipe.take(limit as u64).read_to_end(&mut bytes)?;
+        if bytes.len() == limit {
             too_long.store(true, Relaxed);
         }
         String::from_utf8(bytes).map_err(io::Error::other)

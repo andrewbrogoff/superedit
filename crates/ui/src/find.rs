@@ -413,7 +413,7 @@ impl Workspace {
     }
 
     fn field_was_edited(&mut self, field: Entity<Editor>, _: &Edited, cx: &mut Context<Self>) {
-        self.user_acted(); // Input methods write without a key.
+        self.user_acted(cx); // Input methods write without a key.
         let text = field.read(cx).document.text();
         if text.contains(['\n', '\r']) {
             // It was pasted. The field shows one line, and this comes back here.

@@ -8,6 +8,7 @@
 
 mod backend;
 mod bar;
+mod branches;
 mod breakpoints;
 mod button;
 mod changed_lines;
@@ -28,12 +29,14 @@ mod environments;
 mod file_commands;
 mod find;
 mod fit;
+mod folders;
 mod font;
 mod format;
 mod git;
 mod go_to;
 mod highlight;
 mod history;
+mod home;
 mod icon;
 mod input;
 mod keys;
@@ -63,6 +66,7 @@ mod test_panel;
 mod test_results;
 mod test_run;
 mod test_signs;
+mod text_size;
 mod theme;
 mod title_bar;
 mod tools;
@@ -71,12 +75,15 @@ mod trust;
 mod two_texts;
 mod typing;
 mod walk;
+mod working_copy;
 mod workspace;
 mod wrap;
+mod yaml_depth;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
 pub use environments::chosen_environments;
+pub use folders::NewWindow;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
@@ -89,7 +96,7 @@ pub use workspace::Workspace;
 use futures::channel::mpsc::Receiver;
 use gpui::{App, Context, QuitMode, Window, prelude::*};
 use protocol::{Outbox, ToUi};
-use std::{fmt::Display, io, path::PathBuf, sync::Arc};
+use std::{fmt::Display, io, path::Path, path::PathBuf, sync::Arc};
 
 /// A late terminal reply must not overwrite a newer copy from any part of the window.
 #[derive(Default)]
@@ -112,7 +119,7 @@ pub struct Link {
 
 /// How to start the interface.
 pub struct Options {
-    /// The folder to open, as an absolute path. Without one, it is the last one.
+    /// The folder to open, as an absolute path. Without one, it is the last one, or Home if the user has closed that.
     pub folder: Option<PathBuf>,
     /// Open this file after bringing back the other tabs.
     pub file: Option<running::OpenFile>,
@@ -122,6 +129,8 @@ pub struct Options {
     ///
     /// Automated tests use this to check that a real window works, and to take a picture of it.
     pub smoke: bool,
+    /// Starts another window for a folder.
+    pub new_window: fn(&Path) -> io::Result<()>,
 }
 
 /// Opens the window and stays here until it is closed.
@@ -144,6 +153,7 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         #[cfg(windows)]
         cx.set_global(NoTerminals);
         load_fonts(fonts, cx);
+        cx.set_global(NewWindow(options.new_window));
         let place = window_options(&Monitor::all(cx), &options.state_dir);
         let window = cx.open_window(place, move |window, cx| {
             cx.new(|cx| {

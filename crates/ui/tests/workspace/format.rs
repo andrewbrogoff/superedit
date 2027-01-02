@@ -56,7 +56,13 @@ fn everything_stays_in_its_place_and_one_undo_takes_it_back() {
             code: None,
         };
         let path = path("a.py");
-        let news = Event::Diagnostics { tool: "ty".into(), path, version: Some(0), items: vec![problem] };
+        let news = Event::Diagnostics {
+            unchecked_types: None,
+            tool: "ty".into(),
+            path,
+            version: Some(0),
+            items: vec![problem],
+        };
         fake.say(news, &mut screen);
         click_number(&mut screen, 7);
         click_number(&mut screen, 8);

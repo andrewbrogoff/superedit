@@ -100,6 +100,7 @@ impl Window {
             }
         });
         let found = Event::Diagnostics {
+            unchecked_types: None,
             tool: "rust-analyzer".into(),
             path: path("a.rs"),
             version: Some(1),
@@ -115,7 +116,13 @@ impl Window {
         let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
         let (severity, message, source) = (Severity::Error, message.into(), "rustc".into());
         let items = vec![Diagnostic { start, end, severity, message, source, code: None }];
-        self.fake.send(Event::Diagnostics { tool: "rust-analyzer".into(), path: path(name), version: None, items });
+        self.fake.send(Event::Diagnostics {
+            unchecked_types: None,
+            tool: "rust-analyzer".into(),
+            path: path(name),
+            version: None,
+            items,
+        });
         self.press("alt-6");
     }
 
@@ -141,7 +148,7 @@ impl Window {
     }
 
     /// Commits what is staged, which a hook does not let through.
-    fn fail_to_commit(&mut self) {
+    pub fn fail_to_commit(&mut self) {
         self.press("ctrl-k x");
         self.fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("a.rs: too long".into()));
         self.press("ctrl-enter");
@@ -894,6 +901,7 @@ fn icons_are_painted_on_their_buttons() {
         "button:Terminal",
         "arrow:src",
         "button:New file",
+        "arrow beside the folder",
         "button:Debug",
         "button:Stop",
     ];

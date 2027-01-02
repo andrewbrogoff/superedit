@@ -350,6 +350,7 @@ fn many(numbers: impl Iterator<Item = u32>) -> Vec<Hunk> {
 #[test]
 fn it_stays_where_it_is_when_changes_above_come_and_go() {
     let (fake, mut screen) = open(many(0..100));
+    screen.press("alt-> alt-> alt->"); // Its rows are not always as high as usual.
     screen.press("f7 ".repeat(50).trim_end()).press("down down down");
     sees(&mut screen, &["keyboard:new line 502: new 50"]);
     let place = screen.place("row:line 503: after");
@@ -438,18 +439,26 @@ fn the_wheel_and_the_arrow_keys_scroll_sideways() {
     assert_eq!(text(&mut window), "4 5 6 7 ");
     window.press("left left");
     assert_eq!(text(&mut window), start);
-    let mut wheel = |x| {
+    let wheel = |window: &mut Window, x| {
         let delta = ScrollDelta::Pixels(point(px(x), px(0.0)));
         window.send(ScrollEvent { position: place, delta, ..Default::default() });
-        text(&mut window)
+        text(window)
     };
-    let end = wheel(-50_000.0);
+    assert_eq!(wheel(&mut window, -78.0), "5 6 7 8 ", "ten letters");
+    wheel(&mut window, 78.0);
+    let end = wheel(&mut window, -50_000.0);
     assert!(end.ends_with("98 399 "), "it stops at the end of the longest line, not at {end}");
-    assert_eq!(wheel(-50.0), end);
-    assert_eq!(wheel(50_000.0), start);
+    assert_eq!(wheel(&mut window, -50.0), end);
+    assert_eq!(wheel(&mut window, 50_000.0), start);
+
+    // The largest letters are 19.2 pixels wide, and the text still goes as far as the fingers.
+    (0..19).for_each(|_| window.press("alt->"));
+    wheel(&mut window, -192.0);
+    assert_eq!(text(&mut window), "5 6 7 8 ");
+    window.press("alt-?");
 
     // Another content has only short lines. They are not out of view.
-    wheel(-50_000.0);
+    wheel(&mut window, -50_000.0);
     window.fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged)[0] = hunk(0, 0, "+short");
     window.fake.send(Event::GitChanged);
     window.settle();
@@ -936,6 +945,50 @@ fn the_mouse_marks_from_letter_to_letter_and_exactly_that_is_copied() {
         let copied = window.copy().filter(|_| from != to);
         assert_eq!(lines_of(copied), seen, "{from:?} {to:?}");
     }
+
+    // The mouse finds larger letters too.
+    (0..3).for_each(|_| window.press("alt->"));
+    assert_ne!(ends_of(&mut window, "away"), away);
+    let [away, last] = ["away", "last"].map(|word| ends_of(&mut window, word));
+    drag(&mut window, &[away[0], last[1]], none);
+    assert_eq!(window.copy().as_deref(), Some("away();\n} // last"));
+}
+
+/// The letters move away under a mouse that stays where it is. That is no wish to mark something else.
+#[test]
+fn the_marks_wait_for_the_mouse_or_the_wheel() {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let (button, none) = (MouseButton::Left, Modifiers::none());
+    let marked = |then: &dyn Fn(&mut Window, Point<Pixels>) -> Point<Pixels>| {
+        let mut window = open_picture("", vec![hunk(0, 0, &["+away = 1234567890"; 100].join("\n"))]);
+        let [start, end] = ends_of(&mut window, "away");
+        window.send(MouseDownEvent { position: start, button, modifiers: none, click_count: 1, first_mouse: false });
+        window.send(MouseMoveEvent { position: end, pressed_button: Some(button), modifiers: none });
+        let (delta, modifiers) = (ScrollDelta::Lines(point(0.0, 15.0)), Modifiers::control());
+        window.send(ScrollEvent { position: end, delta, modifiers, ..Default::default() });
+        window.picture();
+        let position = then(&mut window, end);
+        window.picture();
+        window.send(MouseUpEvent { position, button, modifiers: none, click_count: 1 });
+        window.copy().unwrap()
+    };
+    assert_eq!(marked(&|_, end| end), "away");
+    let third_letter = |window: &mut Window, _| ends_of(window, "away")[1] - point(px(10.8), px(0.0));
+    assert_eq!(marked(&third_letter), "awa", "the mouse moves again");
+    let scrolled = marked(&|window, position| {
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(-300.0)));
+        window.send(ScrollEvent { position, delta, ..Default::default() });
+        position
+    });
+    assert!(scrolled.lines().count() > 5, "the lines went by under the mouse");
+    let beyond_the_edge = marked(&|window, _| {
+        let position = point(px(300.0), px(700.0));
+        window.send(MouseMoveEvent { position, pressed_button: Some(button), modifiers: none });
+        window.press("alt->");
+        window.settle();
+        position
+    });
+    assert!(beyond_the_edge.lines().count() > 40, "it scrolls on, and fewer lines than that are in view");
 }
 
 #[test]

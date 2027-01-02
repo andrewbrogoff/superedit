@@ -7,14 +7,16 @@ use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use superedit::{connect, finish_cleanup, folder_to_open, run_backend, serve_agent, state_folder, window_to_open};
+use superedit::{
+    connect, finish_cleanup, folder_to_open, new_window, run_backend, serve_agent, state_folder, window_to_open,
+};
 use ui::tell_without_window;
 
 const USAGE: &str = "usage: superedit [--] [folder | file[:line[:column]]]
        superedit mcp [folder]
        superedit --smoke
 
-  With no argument, the last folder opens again. Lines and columns start at 1.
+  With no argument, the last folder opens again, or a list if you closed it. Lines and columns start at 1.
   Use -- before a name that starts with a dash.
   The command ends as soon as a running window takes the file or folder.
   Otherwise it waits until the new window closes.
@@ -49,7 +51,7 @@ fn main() -> ExitCode {
     superedit::restart_with_memory_setting();
     let options = state_folder().and_then(|state_dir| match path {
         Some(path) => window_to_open(Path::new(path), state_dir),
-        None => Ok(Some(ui::Options { folder: None, file: None, state_dir, smoke })),
+        None => Ok(Some(ui::Options { folder: None, file: None, state_dir, smoke, new_window })),
     });
     match options {
         Ok(None) => {

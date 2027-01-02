@@ -10,9 +10,9 @@
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, HistoryRequest, Hunk, HunkLine,
-    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, TerminalAction,
-    ToBackend, ToUi, Version,
+    Branch, ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, HistoryRequest, Hunk, HunkLine,
+    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, SwitchTo,
+    TerminalAction, ToBackend, ToUi, Version,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -79,6 +79,8 @@ pub struct State {
     pub history_waits: bool,
     /// How much room the local history says it takes.
     pub history_bytes: u64,
+    /// What the local history was told to leave out.
+    pub left_out: Vec<String>,
     /// The paths of the files that a link leads to by now.
     pub links: BTreeSet<String>,
     /// What runs in the terminals beside the shells.
@@ -99,6 +101,11 @@ pub struct Repo {
     pub stuck: BTreeSet<String>,
     /// The messages of all commits.
     pub commits: Vec<String>,
+    pub branches: Vec<Branch>,
+    /// Every switch that was asked for.
+    pub switches: Vec<SwitchTo>,
+    /// Why Git does not switch.
+    pub refusal: Option<String>,
     /// Git says this to everything.
     pub failure: Option<Failure>,
 }
@@ -270,7 +277,7 @@ impl Fake {
                     let result = Ok(Response::Running { programs: programs.collect() });
                     let answer = ToUi::Response { id: *id, result };
                     running.from_watcher.extend((!*is_stuck).then_some(answer));
-                } else if *body == Request::StopCommit {
+                } else if *body == Request::StopGit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
                     running.file_work.push_back((*id, body.clone()));
@@ -290,6 +297,10 @@ impl Fake {
             return false;
         };
         let (path, result) = match request {
+            Request::CheckJavaScript { path, .. } if !state.disk.contains_key(&path) => {
+                state.change(path.clone(), Some(protocol::JSCONFIG.into()));
+                (path, Ok(Response::Done))
+            }
             Request::Create { path, .. } if !state.disk.contains_key(&path) => {
                 state.change(path.clone(), Some(String::new()));
                 (path, Ok(Response::Done))
@@ -320,7 +331,9 @@ impl Fake {
                 };
                 (to, identity)
             }
-            Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
+            Request::CheckJavaScript { path, .. } | Request::Create { path, .. } | Request::Move { to: path, .. } => {
+                (path, Err(Failure::Conflict))
+            }
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
             Request::ReadFile { path } => (path.clone(), state.read(&path)),
             Request::Save { snapshot, expected } => (snapshot.path.clone(), state.save(snapshot, expected)),
@@ -349,14 +362,19 @@ impl Fake {
         let state = &mut *self.state();
         let Some(running) = state.running.as_mut().filter(|_| !state.history_waits) else { return false };
         let Some((id, request)) = running.history_work.pop_front() else { return false };
+        if request == HistoryRequest::Kept {
+            let kept = Response::Kept { bytes: state.history_bytes, left_out: state.left_out.clone() };
+            let _ = running.send.try_send(ToUi::Response { id, result: Ok(kept) });
+            return true;
+        }
         let kept = |path: &str| state.history.get(path).into_iter().flatten();
-        let mut put_back = None;
+        let (mut put_back, mut cleared) = (None, false);
         let result = state.history_says.pop_front().unwrap_or_else(|| match request {
             HistoryRequest::Versions { path, text } => {
                 let others = kept(&path).rev().filter(|(_, kept)| Some(kept) != text.as_ref());
                 let version =
                     |(time, _): &(u64, String)| Version { at: time.to_string(), time: *time, path: path.clone() };
-                Ok(Response::Versions { versions: others.map(version).collect(), bytes: state.history_bytes })
+                Ok(Response::Versions(others.map(version).collect()))
             }
             HistoryRequest::Read { at, path } => match kept(&path).find(|(time, _)| time.to_string() == at) {
                 Some((_, text)) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
@@ -370,7 +388,7 @@ impl Fake {
                 let mut versions: Vec<_> =
                     last.map(|(path, time)| Version { at: time.to_string(), time, path: path.clone() }).collect();
                 versions.sort_by_key(|version| std::cmp::Reverse(version.time));
-                Ok(Response::Versions { versions, bytes: state.history_bytes })
+                Ok(Response::Versions(versions))
             }
             HistoryRequest::PutBack { at, path } => {
                 let text = kept(&path).find(|(time, _)| time.to_string() == at).map(|(_, text)| text.clone());
@@ -378,10 +396,24 @@ impl Fake {
                 let refusal = || Failure::Unsupported("something has its name by now".into());
                 put_back.as_ref().map(|_| Response::Done).ok_or_else(refusal)
             }
+            HistoryRequest::LeaveOut { path, leave } => {
+                state.left_out.retain(|out| *out != path);
+                state.left_out.extend(leave.then_some(path));
+                Ok(Response::Done)
+            }
+            HistoryRequest::Clear { leaving_out } => {
+                state.left_out.extend(leaving_out);
+                cleared = true;
+                Ok(Response::Done)
+            }
+            HistoryRequest::Kept => unreachable!("it was answered above"),
         });
         let _ = running.send.try_send(ToUi::Response { id, result });
         if let Some((path, text)) = put_back {
             state.change(path, Some(text));
+        }
+        if cleared {
+            state.history.clear();
         }
         true
     }
@@ -389,7 +421,7 @@ impl Fake {
     /// Whether the interface has asked for the end of a commit.
     pub fn is_told_to_stop(&self) -> bool {
         self.take_messages();
-        let is_stop = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::StopCommit, .. });
+        let is_stop = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::StopGit, .. });
         self.state().received.iter().any(is_stop)
     }
 
@@ -405,6 +437,20 @@ impl Fake {
                 state.repo.as_mut().unwrap().answer(commit, &state.disk).unwrap();
             }
             let result = Ok(Response::CommitStopped { made, said: said.into() });
+            running.send.try_send(ToUi::Response { id, result }).unwrap();
+            state.git_waits = false;
+        }
+        self.settle(screen);
+    }
+
+    /// Ends the switch that Git is busy with.
+    pub fn end_switch(&self, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.take_messages();
+        {
+            let state = &mut *self.state();
+            let running = state.running.as_mut().unwrap();
+            let (id, switch) = running.git_work.pop_front().unwrap();
+            assert!(matches!(switch, GitRequest::Switch(_)));
             running.send.try_send(ToUi::Response { id, result }).unwrap();
             state.git_waits = false;
         }
@@ -783,6 +829,16 @@ impl Repo {
                 *to = *from;
                 from.take_if(|_| is_empty);
                 Ok(Response::Done)
+            }
+            GitRequest::Branches => Ok(Response::Branches(self.branches.clone())),
+            GitRequest::Switch(to) => {
+                self.switches.push(to.clone());
+                if let Some(said) = self.refusal.clone() {
+                    return Ok(Response::Switched { switched: false, has_begun: false, said });
+                }
+                let (SwitchTo::Local(name) | SwitchTo::Remote(name) | SwitchTo::New(name)) = to;
+                self.branch = name;
+                Ok(Response::Switched { switched: true, has_begun: true, said: String::new() })
             }
             GitRequest::Commit { seen, .. } if seen != self.stamp() => Err(Failure::Stale),
             GitRequest::Commit { message, .. } => {

@@ -58,7 +58,7 @@ fn top_line(screen: &mut Screen) -> usize {
     screen.text()[..screen.caret()].matches('\n').count()
 }
 
-fn drag(screen: &mut Screen, edge: &str, x: f32, y: f32) {
+pub fn drag(screen: &mut Screen, edge: &str, x: f32, y: f32) {
     let Some(start) = screen.place(edge) else { return };
     screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     for by in [0.5, 1.0] {
@@ -759,6 +759,8 @@ fn what_could_not_be_written_is_written_when_there_is_room_again() {
         fs::remove_dir(&obstacle).unwrap();
         screen.wait(waits);
         leave(screen, &state_dir);
+        // The window waits only five seconds for a slow disk. Its mark has been gone since the write that failed, and says nothing.
+        wait_for_file(&state_dir.join(FOLDERS), &serde_json::to_string(&path(file)).unwrap());
         let mut screen = fake.open(&state_dir);
         names.push(file);
         assert!(tabs(&screen) == names && !screen.sees("button:Dismiss"));
@@ -847,7 +849,7 @@ fn two_windows_that_close_at_the_same_moment_both_keep_their_tabs() {
 }
 
 /// Opens a window as `superedit` does it without a folder.
-fn open_last(fake: &Fake, state_dir: &Path) -> Screen {
+pub fn open_last(fake: &Fake, state_dir: &Path) -> Screen {
     let mut screen = Screen::empty(fake.connect(), state_dir);
     let workspace = screen.workspace.clone();
     screen.cx.update(|window, cx| workspace.update(cx, |workspace, cx| workspace.open_last_folder(window, cx)));
@@ -856,7 +858,7 @@ fn open_last(fake: &Fake, state_dir: &Path) -> Screen {
 }
 
 /// Real folders, because the window looks whether they are there. The first one is opened first.
-fn two_folders(state_dir: &Path) -> (Fake, [PathBuf; 2]) {
+pub fn two_folders(state_dir: &Path) -> (Fake, [PathBuf; 2]) {
     let folders = ["first", "last"].map(|name| {
         let folder = empty_folder("place-last").join(name);
         fs::create_dir(&folder).unwrap();
@@ -982,21 +984,18 @@ fn a_folder_that_was_opened_in_the_future_does_not_stay_the_last_one() {
 }
 
 #[test]
-fn if_the_last_folder_is_gone_the_window_says_so_and_asks_for_one() {
+fn if_the_last_folder_is_gone_the_window_says_so_and_shows_the_others() {
     let state_dir = empty_folder("place");
     let (fake, [first, last]) = two_folders(&state_dir);
     fs::remove_dir(&last).unwrap();
     let mut screen = open_last(&fake, &state_dir);
-    assert!(screen.sees("button:Dismiss") && screen.sees("button:Open folder"));
-    screen.cx.simulate_path_prompt_response(|_| Some(vec![first.clone()]));
+    let reason = format!("notice:The last folder, {}, cannot be opened: it is not there any more", last.display());
+    assert!(screen.sees(&reason) && screen.sees("button:Open…") && !screen.cx.did_prompt_for_paths());
+    screen.wait_until_sees(&format!("choice:first:{}", first.display()), true);
+    screen.type_text("first").press("enter");
+    screen.wait_until_sees("folder:first", true);
     fake.bring_back(&mut screen);
     assert_eq!(screen.text(), first.to_str().unwrap());
-}
-
-#[test]
-fn at_the_very_first_start_the_window_only_asks_for_a_folder() {
-    let mut screen = open_last(&Fake::default(), &empty_folder("place"));
-    assert!(screen.cx.did_prompt_for_paths() && !screen.sees("button:Dismiss"));
 }
 
 /// The folder can be on a computer that does not answer. Then the user need not wait for it.

@@ -1,6 +1,6 @@
 //! The tabs above the document, and how the parts of the window are put together.
 
-use crate::button::{button, choosable, sign_button};
+use crate::button::{choosable, sign_button};
 use crate::debug_panel::end_selecting;
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
@@ -64,6 +64,7 @@ impl Workspace {
             let focus = match self.editor() {
                 Some(editor) => editor.focus_handle(cx),
                 None if let Some(difference) = self.difference_in_front() => difference.view.focus_handle(cx),
+                None if let Some(field) = self.home_field(cx) => field,
                 None if self.tree.is_shown => self.tree.focus.clone(),
                 None if self.changes.is_shown => self.changes.focus.clone(),
                 None if self.history.is_shown => self.history.focus.clone(),
@@ -134,12 +135,15 @@ impl Render for Workspace {
                     workspace.presses = workspace.presses.saturating_add(1);
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| {
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, cx| {
                 workspace.presses = 0;
-                workspace.user_acted();
+                workspace.user_acted(cx);
             }))
             .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, cx| {
                 workspace.scrolled(cx);
+                if workspace.is_home() {
+                    workspace.user_acted(cx); // Whoever looks through the list does not wait for the last folder.
+                }
                 // One that still turns by itself is not used.
                 if event.modifiers.modified() {
                     workspace.presses = 0;
@@ -177,6 +181,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::choose_tools))
+            .on_action(cx.listener(Self::choose_branch))
+            .on_action(cx.listener(Self::recent_folders))
+            .on_action(cx.listener(Self::forget_folder))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::find_text))
@@ -199,13 +206,15 @@ impl Render for Workspace {
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
-            .when(!has_content && self.panel_width(window).is_none(), |window| window.track_focus(&self.focus))
+            .when(!has_content && self.panel_width(window).is_none() && self.home_field(cx).is_none(), |window| {
+                window.track_focus(&self.focus)
+            })
             .children(self.render_title_bar(window, cx))
             .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(self.least_home(window))
                     .flex()
                     .when(self.store.is_some(), |row| row.child(self.render_stripe(window, cx)))
                     .child(
@@ -243,9 +252,9 @@ impl Render for Workspace {
                             }),
                     ),
             )
-            .child(self.render_notices(cx))
+            .child(self.render_notices(window, cx))
             .child(self.render_status(cx))
-            .children(self.picking.as_ref().map(|open| open.view.clone()))
+            .children(self.picking.as_ref().filter(|_| !self.is_home()).map(|open| open.view.clone()))
             .children(self.file_menu(cx))
             .children(resize_edges(window))
     }
@@ -307,18 +316,16 @@ impl Workspace {
             };
             return column.child(bar).children(self.render_find(false, window, cx)).child(content);
         }
-        let is_open = self.store.is_some();
-        let hint = match (is_open, self.tree.is_shown) {
-            (false, _) if let Some(folder) = &self.place.looking_for => format!("Opening {folder}…"),
-            (false, _) => "Open a folder to see its files.".into(),
-            (true, true) => "Choose a file on the left.".into(),
-            (true, false) => format!("Press {} to see the files.", keys::shortcut(&FilesPanel, cx)),
+        if self.is_home() {
+            return column.relative().child(self.render_home(cx));
+        }
+        let hint = match (&self.place.looking_for, self.tree.is_shown) {
+            (Some(folder), _) => format!("Opening {folder}…"),
+            (None, true) => "Choose a file on the left.".into(),
+            (None, false) => format!("Press {} to see the files.", keys::shortcut(&FilesPanel, cx)),
         };
-        let open = button("open folder", "Open folder", cx).on_click(cx.listener(|workspace, _, window, cx| {
-            workspace.choose_folder(window, cx);
-        }));
         let hint = div().debug_selector(|| format!("hint:{hint}")).text_color(rgb(theme.faint_text)).child(hint);
-        column.items_center().justify_center().gap_3().child(hint).when(!is_open, |column| column.child(open))
+        column.items_center().justify_center().child(hint)
     }
 
     fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<gpui::Div> {

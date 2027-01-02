@@ -1,13 +1,16 @@
-//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, and committing.
+//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, committing, and
+//! switching to another branch.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
 //! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit, which can be stopped.
+//! `branches.rs` lists the branches and switches to one.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
+mod branches;
 mod commit;
 mod group;
 mod history;
@@ -124,11 +127,11 @@ impl Repo {
         }
     }
 
-    /// Carries out one request and waits for it. A commit waits for the user's hooks, so it can take long. It also waits for
+    /// Carries out one request and waits for it. A commit or a switch waits for the user's hooks, so it can take long. It also waits for
     /// programs that a hook leaves running, unless the hook sends their output elsewhere.
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
     ///
-    /// Setting `stop` ends a commit within a few seconds, or keeps it from starting. `tell` hears which process group makes the commit.
+    /// Setting `stop` ends a commit or a switch within a few seconds, or keeps it from starting. `tell` hears which process group does it.
     ///
     /// A diff without hunks means that the file has no changes, or that they can only be staged as a whole:
     /// a binary file, a changed file mode, a file that became a link, or a conflict.
@@ -167,6 +170,8 @@ impl Repo {
                 self.move_files(paths, side, solved).map(Response::LeftOut)
             }
             GitRequest::Commit { message, seen } => self.commit(&message, seen, stop, tell),
+            GitRequest::Branches => self.branches(),
+            GitRequest::Switch(to) => self.switch(&to, stop, tell),
         }
     }
 

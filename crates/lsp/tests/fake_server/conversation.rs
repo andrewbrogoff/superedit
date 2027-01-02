@@ -406,7 +406,7 @@ fn shown(tool: &str, path: &str, version: Option<u64>, messages: &[&str]) -> ToU
         code: None,
     };
     let items = messages.iter().map(item).collect();
-    ToUi::Event(Event::Diagnostics { tool: tool.into(), path: path.into(), version, items })
+    ToUi::Event(Event::Diagnostics { unchecked_types: None, tool: tool.into(), path: path.into(), version, items })
 }
 
 #[test]

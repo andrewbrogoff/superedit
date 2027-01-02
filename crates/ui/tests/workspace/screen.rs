@@ -348,7 +348,7 @@ fn above_the_letters(key: &str) -> String {
 
 fn on_mac(key: &str) -> String {
     match key {
-        "ctrl-tab" | "ctrl-shift-tab" => key.into(),
+        "ctrl-tab" | "ctrl-shift-tab" | "ctrl-~" => key.into(),
         "ctrl-f4" => "cmd-w".into(),
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
@@ -365,9 +365,11 @@ fn on_mac(key: &str) -> String {
         "ctrl-q" => "f1".into(),
         "f3" => "cmd-g".into(),
         "shift-f3" => "cmd-shift-g".into(),
+        "alt->" | "alt-<" | "alt-?" | "alt-." | "alt-," | "alt-/" | "alt-:" | "alt-;" => key.replace("alt", "ctrl"),
         "alt-c" | "alt-w" | "alt-x" => format!("cmd-{key}"),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-alt-s" => "cmd-,".into(),
+        "alt-shift-o" => "ctrl-shift-o".into(),
         "ctrl-home" => "cmd-up".into(),
         "ctrl-end" => "cmd-down".into(),
         "ctrl-right" => "alt-right".into(),

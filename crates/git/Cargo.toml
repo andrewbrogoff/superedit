@@ -12,8 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 process-wrap = { workspace = true, features = ["job-object", "process-group"] }
 protocol.workspace = true
+serde_json.workspace = true
 text.workspace = true
 
 [target.'cfg(unix)'.dependencies]

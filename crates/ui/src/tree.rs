@@ -399,6 +399,7 @@ impl Workspace {
             .on_action(cx.listener(|workspace, _: &keys::NewFile, window, cx| workspace.new_entry(window, cx)))
             .on_action(cx.listener(|workspace, _: &keys::Rename, window, cx| workspace.rename_entry(window, cx)))
             .on_action(cx.listener(|workspace, _: &keys::MoveToTrash, window, cx| workspace.ask_to_trash(window, cx)))
+            .on_action(cx.listener(|workspace, _: &keys::LeaveOut, window, cx| workspace.leave_out_entry(window, cx)))
             .on_action(cx.listener(Self::hide_tree))
             .on_action(cx.listener(Self::leave_tree))
             .on_action(cx.listener(Self::select_above))

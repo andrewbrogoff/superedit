@@ -8,6 +8,7 @@
 //! nor another folder wait for it. The end of the backend does not wait for it either: the thread then has nobody to talk to, and its
 //! Git is killed with everything else that the backend has started.
 
+use crate::turns::Turn;
 use crate::{files, names, save};
 use ::git::History;
 use protocol::{Event, Failure, HistoryRequest, Response, Stamp, ToUi, ToolState};
@@ -41,8 +42,8 @@ pub fn history_paths(mut pending: Vec<PathBuf>, more: impl ExactSizeIterator<Ite
 pub enum Work {
     /// An empty list asks for a full check. A save does not wait for the folder to go quiet.
     Record { paths: Vec<PathBuf>, immediate: bool },
-    /// Answer the request with this number.
-    Answer(u64, HistoryRequest),
+    /// Answer the request with this number. One that writes a file takes its turn, and the questions after it wait too.
+    Answer(u64, HistoryRequest, Option<Turn>),
 }
 
 /// Keeps the recording going. When it is dropped, nothing new is recorded, and the thread ends after the last question.
@@ -96,13 +97,20 @@ impl Recorder {
                     let latest = if immediate { now } else { due.map_or(now + LONGEST_WAIT, |(_, latest)| latest) };
                     due = Some((latest.min(now + PAUSE), latest));
                 }
-                Ok(Work::Answer(id, request)) => {
+                Ok(Work::Answer(id, request, turn)) => {
                     // Whoever asks right after a save finds it.
                     if due.take_if(|(due, _)| *due <= now).is_some() {
                         self.record();
                     }
+                    let changes = matches!(request, HistoryRequest::LeaveOut { .. } | HistoryRequest::Clear { .. });
+                    turn.iter().for_each(|turn| turn.wait(|| false));
                     let result = self.answer(request);
+                    drop(turn);
                     self.send(ToUi::Response { id, result });
+                    if changes {
+                        // The next question finds the folder as it is kept from now on.
+                        due = Some((now, now));
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     due = None;
@@ -148,7 +156,6 @@ impl Recorder {
 
     fn answer(&mut self, request: HistoryRequest) -> Result<Response, Failure> {
         let history = self.history()?;
-        let listed = |versions| Ok(Response::Versions { versions, bytes: history.size()? });
         match request {
             HistoryRequest::Versions { path, text } => {
                 let versions = history.versions(&path, text.as_deref());
@@ -156,10 +163,10 @@ impl Recorder {
                 let is_listed = versions.as_ref().is_ok_and(|versions| !versions.is_empty());
                 match (!is_listed).then(|| history.why_not(&path)).flatten() {
                     Some(reason) => Err(Failure::Unsupported(reason)),
-                    None => listed(versions?),
+                    None => versions.map(Response::Versions),
                 }
             }
-            HistoryRequest::Deleted => listed(history.deleted()?),
+            HistoryRequest::Deleted => history.deleted().map(Response::Versions),
             HistoryRequest::Read { at, path } => {
                 // A window may still show the list from before the link. What it put back from there, a save would write into
                 // the file behind the link. This is the one way to a version, so nothing of the old list can be compared.
@@ -181,10 +188,17 @@ impl Recorder {
                     }
                     _ => Failure::Failed(save::reason(&error, &file)),
                 };
-                names::create_whole(history.root(), &file, content.as_slice(), may_run)
+                let rights = if may_run { names::Rights::PrivateProgram } else { names::Rights::Private };
+                names::create_whole(history.root(), &file, content.as_slice(), rights)
                     .map(|()| Response::Done)
                     .map_err(refused)
             }
+            HistoryRequest::LeaveOut { path, leave } => history.leave_out(&path, leave).map(|()| Response::Done),
+            HistoryRequest::Clear { leaving_out } => {
+                leaving_out.map_or(Ok(()), |path| history.leave_out(&path, true))?;
+                history.clear().map(|()| Response::Done)
+            }
+            HistoryRequest::Kept => Ok(Response::Kept { bytes: history.size()?, left_out: history.left_out()? }),
         }
     }
 

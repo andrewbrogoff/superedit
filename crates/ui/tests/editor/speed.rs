@@ -11,7 +11,10 @@
 //! On Linux, only the time counts in which the thread was working, so that other programs do not matter. Elsewhere it is the clock.
 
 use crate::screen::document;
-use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
+use gpui::{
+    AnyWindowHandle, App, Focusable, HeadlessAppContext, InputEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent,
+    Window, point, px, size,
+};
 #[cfg(target_os = "linux")]
 use gpui::{AppContext, AsyncApp, Entity};
 use std::{
@@ -146,6 +149,45 @@ fn a_hundred_thousand_lines_are_drawn_in_time() {
     assert!(measure("100,000 lines", &lines_of_code(100_000), 0, Some(Language::Rust), KEYS, 300, 20) < FRAME);
 }
 
+/// A hundred thousand lines of each language without a server, but no more than 4 MB, as large as so much Python: the last line has colours a
+/// second after the file is opened, and no key takes longer than a frame. YAML's grammar counts lines in 16 bits and gives up behind line 32,768.
+#[test]
+#[ignore = "needs a release build"]
+fn large_files_of_data_and_text_have_colours_and_take_keys_in_time() {
+    let json = tree_sitter_bash::NODE_TYPES.trim_end();
+    let files = [
+        // One list of many copies, because two documents in one file would be a mistake.
+        (Language::Json, format!("[\n{json}{}\n]\n", format!(",\n{json}").repeat(100_000 / json.lines().count() - 1))),
+        (Language::Toml, include_str!("../../../../Cargo.lock").into()),
+        (Language::Yaml, include_str!("../../../../.github/workflows/ci.yml").into()),
+        (Language::Markdown, include_str!("../../../../docs/look.md").into()),
+        // So many paragraphs beside each other that looking at each of them would take too long.
+        (Language::Markdown, "a `b`\n\n".into()),
+        (Language::Shell, include_str!("../../../../ci/install-debuggers.sh").into()),
+    ];
+    // All of them are measured before any is judged, so that one run says everything.
+    let mut late = Vec::new();
+    for (language, file) in files {
+        let most_lines = if language == Language::Yaml { 32_000 } else { 100_000 };
+        let copies = (most_lines / file.lines().count()).min(4_000_000 / file.len()).max(1);
+        let text = file.repeat(copies);
+        let mut cx = program();
+        let mut window = None;
+        let [_, until_text] = time_of(|| window = Some(open(&text, &[0], Some(language), &mut cx)));
+        let [_, until_colours] = time_of(|| cx.run_until_parked());
+        let editor = window.unwrap().downcast::<Editor>().unwrap();
+        let end = cx.update(|cx| editor.read(cx).unwrap().syntax(text.len() - 2000..text.len()));
+        let name = format!("{language:?}, {} lines, {} bytes", text.lines().count(), text.len());
+        println!("{name}: colours after {:.1?}", until_text + until_colours);
+        assert!(end.iter().any(|kind| *kind != ui::Syntax::Plain), "{name}: no colours at its end");
+        let typing = measure(&name, &text, 0, Some(language), KEYS, 300, 20);
+        if until_text + until_colours >= Duration::from_secs(1) || typing >= FRAME {
+            late.push((name, until_text + until_colours, typing));
+        }
+    }
+    assert!(late.is_empty(), "{late:?}");
+}
+
 #[test]
 #[ignore = "needs a release build"]
 fn the_largest_documents_stay_usable() {
@@ -162,6 +204,37 @@ fn the_largest_documents_stay_usable() {
     ];
     for (name, text, language) in documents {
         assert!(measure(name, &text, 0, language, KEYS, 60, 20) < 2 * FRAME, "{name}");
+    }
+}
+
+/// Each letter has another width then.
+#[test]
+#[ignore = "needs a release build"]
+fn another_size_of_the_letters_is_drawn_in_time() {
+    let fill = |piece: &str| piece.repeat(8 * 1024 * 1024 / piece.len());
+    let documents = [
+        ("100,000 lines", lines_of_code(100_000)),
+        ("one line of 8 MiB", fill("let a = \"b\"; ")),
+        ("one line of Greek", fill("αβγ δέ ")),
+        ("one line of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é")),
+    ];
+    for (name, text) in documents {
+        let mut cx = program();
+        let window = open(&text, &[0], None, &mut cx);
+        cx.run_until_parked();
+        for steps in [1.0, 18.0, -24.0, 5.0] {
+            let (position, delta) =
+                (point(px(900.0), px(600.0)), ScrollDelta::Pixels(point(px(0.0), px(66.0 * steps))));
+            let turn = ScrollEvent { position, delta, modifiers: Modifiers::control(), ..Default::default() };
+            // In a test, GPUI draws right after the event. One more drawing here would count twice.
+            let [at_work, by_clock] = time_of(|| {
+                let send =
+                    |_, window: &mut Window, cx: &mut App| _ = window.dispatch_event(turn.to_platform_input(), cx);
+                cx.update_window(window, send).unwrap();
+            });
+            println!("{name}, {steps} steps: {at_work:.1?} at work, {by_clock:.1?} by the clock");
+            assert!(at_work < Duration::from_millis(100), "{name}");
+        }
     }
 }
 
