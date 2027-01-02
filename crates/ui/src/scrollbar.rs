@@ -48,6 +48,8 @@ pub(crate) struct HeldThumb {
     /// As it was then. If lines are wrapped, another number of them is in view at each place. With the newest one, the text would jump to
     /// and fro.
     scrollbar: Scrollbar,
+    /// The same with the thumb where the mouse is. At the place that is now in view it can have another length, and would slip away.
+    drawn: Scrollbar,
     /// How far below the upper end of the thumb.
     held: Pixels,
     /// Of the text. In another one, the thumb is elsewhere.
@@ -79,22 +81,26 @@ impl Scrollbar {
         Some(if is_held { pointer.y - thumb.top() } else { thumb.size.height / 2.0 })
     }
 
-    /// Returns how much is above the view when the thumb has followed the mouse. One that fills its strip stays where it is.
-    /// At its lower end that is everything, and whoever scrolls stops at the end.
+    /// Returns how far down the mouse has taken the thumb. All the way is 1, and it can be more. One that fills its strip stays where it is.
+    fn pulled(&self, pointer: Point<Pixels>, held: Pixels) -> Option<f64> {
+        let travel = self.strip.size.height - self.thumb()?.size.height;
+        let down = (pointer.y - held - self.strip.top()) / travel;
+        (travel > px(0.0)).then_some(f64::from(down.max(0.0)))
+    }
+
+    /// Returns how much is above the view when the thumb has followed the mouse. At its lower end that is everything, and whoever scrolls
+    /// stops at the end.
     ///
     /// Where wrapped lines are longer than here, fewer of them are in view. So the way down can be longer than the thumb says, and is spread
     /// over what is left of the strip. Otherwise the last of them would be skipped.
     pub fn drag(&self, pointer: Point<Pixels>, held: Pixels) -> Option<f64> {
-        let travel = self.strip.size.height - self.thumb()?.size.height;
-        let down = (pointer.y - held - self.strip.top()) / travel;
-        let (down, rest) = (f64::from(down.max(0.0)), 1.0 - self.shown);
+        let (down, rest) = (self.pulled(pointer, held)?, 1.0 - self.shown);
         let start = self.above / rest;
-        let above = match down {
+        Some(match down {
             1.0.. => 1.0,
             _ if down <= start => down * rest,
             _ => self.above + (down - start) / (1.0 - start) * (self.most.max(rest) - self.above),
-        };
-        (travel > px(0.0)).then_some(above)
+        })
     }
 
     pub fn paint(&self, theme: &Theme, window: &mut Window) {
@@ -116,7 +122,8 @@ struct Mark {
 
 impl Editor {
     pub(crate) fn paint_scrollbar(&self, theme: &Theme, window: &mut Window) {
-        self.screen.scrollbar.paint(theme, window);
+        let held = self.held_thumb.as_ref().filter(|thumb| thumb.version == self.document.version());
+        held.map_or(self.screen.scrollbar, |thumb| thumb.drawn).paint(theme, window);
         for Mark { place, colour, .. } in self.scrollbar_marks(theme) {
             window.paint_quad(fill(place, rgb(colour)));
         }
@@ -140,14 +147,16 @@ impl Editor {
             return self.go_to(mark.goal.max(Groups::new(scrollbar.strip, &self.document).start_at(place)), cx);
         }
         let version = self.document.version();
-        self.held_thumb = scrollbar.press(pointer).map(|held| HeldThumb { scrollbar, held, version });
+        self.held_thumb = scrollbar.press(pointer).map(|held| HeldThumb { scrollbar, drawn: scrollbar, held, version });
         self.drag_thumb(pointer, cx);
     }
 
     pub(crate) fn drag_thumb(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         let version = self.document.version();
-        let Some(thumb) = self.held_thumb.as_ref().filter(|thumb| thumb.version == version) else { return };
-        if let Some(above) = thumb.scrollbar.drag(pointer, thumb.held) {
+        let Some(thumb) = self.held_thumb.as_mut().filter(|thumb| thumb.version == version) else { return };
+        let HeldThumb { scrollbar, held, .. } = *thumb;
+        if let (Some(down), Some(above)) = (scrollbar.pulled(pointer, held), scrollbar.drag(pointer, held)) {
+            thumb.drawn.above = down.min(1.0) * (1.0 - scrollbar.shown);
             self.top = above * self.document.line_count() as f64;
             cx.notify();
         }
