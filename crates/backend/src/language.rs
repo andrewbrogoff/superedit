@@ -28,7 +28,13 @@ impl Tool {
     /// Whether the server reads this file: one of its language, or one that says how the project is built.
     fn reads(&self, path: &str) -> bool {
         const PROJECT_FILES: [&str; 4] = ["compile_commands.json", "compile_flags.txt", ".clangd", "build.zig.zon"];
-        language_servers(path).contains(&self.name) || PROJECT_FILES.iter().any(|name| Path::new(path).ends_with(name))
+        // What C and C++ files include can be named in any way. Of those that we do not open as C, these are usual.
+        const INCLUDED: [&str; 7] = ["", "inc", "def", "inl", "ipp", "tpp", "tcc"];
+        let (path, servers) = (Path::new(path), language_servers(path));
+        let ending = path.extension().map_or("".into(), |ending| ending.to_string_lossy());
+        servers.contains(&self.name)
+            || PROJECT_FILES.iter().any(|name| path.ends_with(name))
+            || self.name == "clangd" && INCLUDED.contains(&&*ending)
     }
 }
 
