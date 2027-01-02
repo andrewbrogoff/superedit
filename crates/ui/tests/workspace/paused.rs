@@ -1,5 +1,6 @@
 //! A paused program: its line, the functions, the variables and the steps. And what happens when any of that ends or comes too late.
 
+use crate::command_list::choose;
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use crate::starting::REFUSED;
@@ -152,6 +153,20 @@ fn the_keys_and_the_buttons_go_through_the_program_whatever_has_the_keyboard() {
         story.screen.click(&format!("button:{button}"));
         assert_eq!(story.asked(), [step(expected.1)]);
     }
+}
+
+#[test]
+fn the_list_of_commands_has_those_for_a_paused_program() {
+    let mut story = Story::stopped();
+    for name in ["Stop", "Resume", "Step over"] {
+        assert_eq!(choose(&mut story.screen, name).1, None, "{name}");
+        story.screen.press("escape");
+    }
+    story.screen.press(PANEL).press("tab");
+    assert_eq!(choose(&mut story.screen, "Copy").1, None, "a variable can be copied");
+    story.screen.press("escape").click("close:a.py");
+    assert!(!story.sees("front:a.py"));
+    assert_eq!(choose(&mut story.screen, "Find…").1, None, "what the program prints can be searched");
 }
 
 #[test]

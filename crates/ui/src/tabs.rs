@@ -179,6 +179,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::all_commands))
+            .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
@@ -257,7 +259,7 @@ impl Render for Workspace {
             )
             .child(self.render_notices(window, cx))
             .child(self.render_status(cx))
-            .children(self.picking.as_ref().filter(|_| !self.is_home()).map(|open| open.view.clone()))
+            .children(self.picking.as_ref().map(|open| open.view.clone()))
             .children(self.file_menu(cx))
             .children(resize_edges(window))
     }

@@ -1,6 +1,7 @@
 //! Comparing the file on disk with the text in the window: taking single changes, all of them, or saving the own text.
 
 use crate::buttons::hears;
+use crate::command_list::choose;
 use crate::fake::{Fake, LARGE, NOT_TEXT, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, MouseButton};
@@ -332,6 +333,14 @@ fn the_shortcut_saves_the_text_that_is_compared() {
     fake.work(&mut screen);
     assert_eq!(fake.read("a.rs").unwrap(), MINE);
     sees(&mut screen, &["front:a.rs (on disk)", SAME]);
+}
+
+#[test]
+fn the_list_of_commands_saves_it_too() {
+    let (_, mut screen) = compare(THEIRS, MINE);
+    assert_eq!(choose(&mut screen, "Save").1, None);
+    screen.press("enter");
+    sees(&mut screen, &["question:Another program changed a.rs"]);
 }
 
 #[test]

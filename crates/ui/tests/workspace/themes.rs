@@ -891,6 +891,7 @@ fn icons_are_painted_on_their_buttons() {
     window.fake.work(&mut screen);
     screen.cx.simulate_resize(WINDOW);
     let buttons = [
+        "button:All commands",
         "button:Files",
         "button:Changes",
         "button:History",

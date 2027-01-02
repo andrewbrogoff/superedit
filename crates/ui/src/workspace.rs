@@ -133,6 +133,8 @@ pub struct Workspace {
     pub(crate) files: Files,
     /// The box for going to a file or a line, or for choosing tools or a branch.
     pub(crate) picking: Option<Picking>,
+    /// The list of folders on Home, as long as that is shown. A box can be open above it.
+    pub(crate) home: Option<Picking>,
     pub(crate) environments: Environments,
     pub(crate) branches: Branches,
     /// What went wrong and was not dismissed yet.
@@ -278,6 +280,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            home: None,
             environments: Environments::default(),
             branches: Branches::default(),
             messages: Vec::new(),

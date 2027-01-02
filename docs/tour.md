@@ -101,7 +101,7 @@ They talk through two pipes, one for each direction. The interface does everythi
    [`home`](../crates/ui/src/home.rs) shows Home. It does so too while the folder has not answered after `HOME_COMES`. From then on `user_acted` clears `looking_for`, and a late answer does nothing.
    A folder that the user chooses there is in `opening` until `go_to_folder` has its answer, and no key clears that.
 2. Home is the same box as in "Opening another folder", opened by `open_folders` for `Purpose::Home`. So `show_folders`, `take_folder` and `forget_folder` do their work for both. The `Picker` is then a part of the
-   window and does not float. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
+   window and does not float. It has a place of its own in the `Workspace`, `home`, so another box can open above it. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
 3. "Close project" in the list calls `close_project`. It goes the way of another folder, through `end_for`, `may_leave` and `leave`, with `Next::Home` in place of a folder. The new `Workspace` has `is_closed` written by
    `note_closed`, and its list waits for what the old folder still had to write. The first write of a folder that opens takes the flag back. `write_frame` keeps it as it is on the disk, because other windows write the same file.
 
@@ -256,6 +256,10 @@ Diagnostics can quote source text, including secrets, and the host may send them
    leads to `add_caret_above` in [`editor`](../crates/ui/src/editor.rs). From then on the editor also has the name `AddingCarets`, for which Ctrl+Up
    (Option+Up on a Mac) does the same, as long as that key is held. `stop_adding_carets` takes the name away when the key is let go, or when
    the editor or the window loses the keyboard.
+5. The list of all commands comes from the table in [`command_list`](../crates/ui/src/command_list.rs): a name, an action and what that needs.
+   `show_commands` asks the tables of keys for the key that works where the keyboard was, and `why_not` for the reason if the command cannot be done now.
+   Enter calls `take_command`. It gives the keyboard back and sends the action, so from there on everything is as after the key.
+   On a Mac, `fill_menu_bar` gives the same table to the system. An action that has a key but no name in the table makes a test fail.
 
 ## Typing a character
 

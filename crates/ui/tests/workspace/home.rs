@@ -136,6 +136,21 @@ fn a_folder_from_the_command_line_whose_name_cannot_be_used_leads_home() {
     assert!(screen.sees(&format!("notice:{}: a name that is not valid Unicode cannot be used", odd.display())));
 }
 
+/// Its folders go on answering behind the list of all commands, which gets the keys.
+#[test]
+#[cfg(unix)] // For the folder that answers late.
+fn the_list_of_commands_above_home_takes_no_folder_off() {
+    let [first] = copies(["first"]);
+    let slow = crate::folders::slow_link(&first);
+    let answered = format!("chosen:first:{} · main", slow.display());
+    let (_fake, mut screen, _) = start(&[&slow]);
+    screen.wait_until_sees(OPEN, true);
+    screen.press("ctrl-shift-p");
+    screen.wait_until_sees(&answered, true);
+    assert!(screen.press(REMOVE).sees(&answered));
+    assert!(!screen.press("escape").press(REMOVE).sees(&answered));
+}
+
 #[test]
 fn home_works_with_the_keyboard_alone_and_a_click_beside_the_list_changes_nothing() {
     let [first, second] = copies(["first", "second"]);

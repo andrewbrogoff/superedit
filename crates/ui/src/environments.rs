@@ -99,7 +99,7 @@ impl Workspace {
     }
 
     /// The language of the document in front, if its tools can be chosen.
-    fn tools_language(&self, cx: &Context<Self>) -> Option<&'static str> {
+    pub(crate) fn tools_language(&self, cx: &Context<Self>) -> Option<&'static str> {
         let language = Language::of(&self.front_path(cx)?)?;
         LANGUAGES.iter().find(|(known, ..)| *known == language).map(|(_, name, _)| *name)
     }
