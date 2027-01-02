@@ -137,7 +137,7 @@ fn questions_name_the_place_and_get_the_answer() {
     let question = fake.expect("textDocument/rename");
     assert_eq!(question["params"]["newName"], "new");
     assert_eq!(question["params"]["position"], place["position"]);
-    fake.reply(&question, json!({ "changes": { &address: [edit(1, 0, 3)] } }));
+    fake.reply(&question, json!({ "changes": { address: [edit(1, 0, 3)] } }));
     assert_eq!(renamed(fake.answer_to(3)), [(path.clone(), Base::Version(1))]);
 
     fake.ask(4, &path, (1, 2), LanguageAsk::Format { tab: 2, spaces: false });
@@ -154,13 +154,6 @@ fn questions_name_the_place_and_get_the_answer() {
     assert_eq!(question["params"], place);
     fake.reply(&question, json!({ "contents": "about it" }));
     assert_eq!(fake.answer_to(5), Ok(Response::Documentation("about it".into())));
-
-    fake.ask(6, &path, (1, 2), LanguageAsk::Uses);
-    let question = fake.expect("textDocument/references");
-    assert_eq!(question["params"]["position"], place["position"]);
-    assert_eq!(question["params"]["context"], json!({ "includeDeclaration": true }));
-    fake.reply(&question, json!([{ "uri": address, "range": range(1, 0, 3) }]));
-    assert_eq!(used_lines(fake.answer_to(6)), [(path, 1, "old".into())]);
 }
 
 #[test]
@@ -250,8 +243,10 @@ fn uses_are_shown_in_the_newest_text_or_left_out() {
     fake.open(&path("b.py"), 1, "in b, not saved");
     let places =
         ["a.py", "b.py", "c.py", "d.py"].map(|name| json!({ "uri": folder.address(name), "range": range(0, 0, 3) }));
-    fake.ask(1, &path("a.py"), (0, 0), LanguageAsk::Uses);
+    fake.ask(1, &path("a.py"), (0, 2), LanguageAsk::Uses);
     let question = fake.expect("textDocument/references");
+    assert_eq!(question["params"]["position"], json!({ "line": 0, "character": 2 }));
+    assert_eq!(question["params"]["context"], json!({ "includeDeclaration": true }));
     fake.reply(&question, json!(places));
     let line = |name: &str, text: &str| (path(name), 0, text.to_owned());
     let all = [line("a.py", "old"), line("b.py", "in b, not saved"), line("c.py", "in c"), line("d.py", "in d")];

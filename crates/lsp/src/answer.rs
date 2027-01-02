@@ -27,7 +27,12 @@ pub struct Source {
     pub base: Base,
     /// The number that the server knows this text by, if the file is open.
     pub number: Option<i64>,
+    /// Whether the text starts with a byte order mark that the server does not count.
+    pub has_mark: bool,
 }
+
+/// Why uses in a file are not shown if it is not what the server has read.
+pub const CHANGED: &str = "changed in the meantime";
 
 /// Why an answer is not passed on.
 #[derive(Debug, PartialEq, Eq)]
@@ -157,8 +162,14 @@ fn uses(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result
     }
     let (mut files, mut left_out, mut more) = (Vec::new(), BTreeMap::<_, u32>::new(), false);
     let (mut count, mut size) = (0, 0);
-    for (path, places) in places {
-        match find(&path).and_then(|source| Ok((source.path, used_lines(&source.text, places)?))) {
+    for (path, mut places) in places {
+        let lines = find(&path).and_then(|source| {
+            let points = places.iter_mut().flat_map(|(start, end)| [start, end]);
+            let moved = points.filter(|point| source.has_mark && point.line == 0);
+            moved.for_each(|point| point.utf16 = point.utf16.saturating_add(1));
+            Ok((source.path, used_lines(&source.text, places)?))
+        });
+        match lines {
             Ok((path, mut lines)) => {
                 size += path.len();
                 let fits = |line: &&Match| {
@@ -175,7 +186,7 @@ fn uses(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result
             }
             Err(failure) => {
                 let reason = match failure {
-                    Failure::Stale => "changed in the meantime",
+                    Failure::Stale => CHANGED,
                     Failure::TooLarge => "larger than 8 MiB",
                     _ => "could not be read",
                 };
@@ -208,9 +219,8 @@ fn used_lines(text: &str, mut places: Vec<(Point, Point)>) -> Result<Vec<Match>,
 fn byte(line: &str, utf16: u32) -> usize {
     let mut column = 0;
     let is_there = |character: char| {
-        let is_there = column >= utf16;
         column += character.len_utf16() as u32;
-        is_there
+        column > utf16
     };
     line.find(is_there).unwrap_or(line.len())
 }

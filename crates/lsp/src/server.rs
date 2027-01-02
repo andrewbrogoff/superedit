@@ -110,16 +110,7 @@ impl Server {
     }
 
     /// Why a rename or a list of uses may have missed files, and how to fix that.
-    pub fn warning(
-        self,
-        loading: &Loading,
-        file: &Path,
-        project: Option<&Path>,
-        open_folder: &Path,
-        is_rename: bool,
-    ) -> Option<String> {
-        let advice =
-            |for_rename| if is_rename { for_rename } else { "A search for the text of the name finds those too." };
+    pub fn warning(self, loading: &Loading, file: &Path, project: Option<&Path>, open_folder: &Path) -> Option<String> {
         let trouble = loading.trouble.as_ref();
         let has_project = project.is_some();
         // The name of a folder, if it is only a part of the open one. Windows has two ways to write the same path.
@@ -131,10 +122,10 @@ impl Server {
             Self::Ty => {
                 let has_src = |folder: &Path| folder.join("pyproject.toml").is_file() && folder.join("src").is_dir();
                 file.ancestors().skip(1).find(|folder| has_src(folder)).and_then(part).map(|part| {
-                    let advice = advice("Look for the old name there too.");
                     format!(
                         "Other files may have been missed, because ty does not read the pyproject.toml in `{part}`. \
-                         {advice} Installing it as editable (`pip install -e`) in the .venv of the open folder can help."
+                         Look for the name there too. \
+                         Installing it as editable (`pip install -e`) in the .venv of the open folder can help."
                     )
                 })
             }
@@ -159,17 +150,17 @@ impl Server {
                     .into(),
             ),
             Self::Zls => has_several_modules(file).then(|| {
-                let advice =
-                    advice("Save all files and run `zig build` to see whether anything still uses the old name.");
-                format!("Files in other modules may have been missed, because zls does not look for them. {advice}")
+                "Files in other modules may have been missed, because zls does not look for them. \
+                 Look for the name there too. After a rename, save all files and run `zig build` to see whether anything still uses the old one."
+                    .into()
             }),
         };
         // With a project of its own, a folder next to this one can use the name too.
         let outside = project.and_then(part).map(|part| {
-            let (name, advice) = (self.name(), advice("Look for the old name there too."));
+            let name = self.name();
             format!(
                 "{NOTE_ABOUT_OTHER_PARTS}`{part}` may have been missed, because {name} may not look outside its project. \
-                 {advice}"
+                 Look for the name there too."
             )
         });
         let warnings: Vec<String> = reason.into_iter().chain(outside).collect();

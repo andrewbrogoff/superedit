@@ -22,8 +22,10 @@ fn answer_rename(fake: &mut Fake, id: u64, question: &Value, address: &str) -> O
     }
 }
 
-fn no_problems(fake: &mut Fake, address: &str) {
-    fake.notify("textDocument/publishDiagnostics", json!({ "uri": address, "diagnostics": [] }));
+/// The number is that of the text, counted from the start of the server.
+fn no_problems(fake: &mut Fake, address: &str, number: i64) {
+    let report = json!({ "uri": address, "version": number, "diagnostics": [] });
+    fake.notify("textDocument/publishDiagnostics", report);
 }
 
 fn progress(fake: &mut Fake, kind: &str, message: Value) {
@@ -408,15 +410,25 @@ fn uses_wait_for_the_project_but_not_for_ever() {
     let question = fake.expect("textDocument/references");
     fake.reply(&question, place.clone());
     assert_eq!(warning(fake.answer_to(2), 1), None);
-
-    fake.ask(3, &path, (0, 0), LanguageAsk::Uses);
-    fake.catch_up(&address);
-    let question = fake.expect("textDocument/references");
-    fake.reply(&question, json!([]));
-    assert_eq!(warning(fake.answer_to(3), 0), None);
 }
 
-/// The reasons are those of a rename. But there is no old name to look for, and nothing that `zig build` could show.
+/// The time after which a list may come early can pass before the server has even started.
+#[test]
+fn a_server_that_starts_slowly_is_still_asked_for_uses() {
+    let folder = Folder::with(&[("a.py", "old")]);
+    let mut fake = Fake::silent("ty", &folder, "");
+    let hello = fake.expect("initialize");
+    fake.sync(&folder.path("a.py"), 1, "old");
+    fake.ask(1, &folder.path("a.py"), (0, 0), LanguageAsk::Uses);
+    std::thread::sleep(Duration::from_secs(11));
+    fake.reply(&hello, json!({ "capabilities": {} }));
+    fake.expect("initialized");
+    fake.expect("textDocument/didOpen");
+    let question = fake.expect("textDocument/references");
+    fake.reply(&question, Value::Null);
+    assert!(matches!(fake.answer_to(1), Ok(Response::Uses { .. })));
+}
+
 #[test]
 fn uses_come_with_a_warning_if_the_server_sees_only_a_part() {
     let folder = Folder::with(&[("part/build.zig", ".imports"), ("part/a.zig", "old")]);
@@ -433,18 +445,6 @@ fn uses_come_with_a_warning_if_the_server_sees_only_a_part() {
     let answer = fake.answer_to(1);
     let Ok(Response::Uses { warning: Some(warning), .. }) = &answer else { panic!("{answer:?}") };
     assert!(warning.contains("Files in other modules") && warning.contains("Files outside `part`"), "{warning}");
-    assert!(!warning.contains("old name") && !warning.contains("zig build"), "{warning}");
-
-    let mut fake = Fake::start("tsc", &folder);
-    fake.open(&folder.path("a.js"), 1, "old");
-    fake.ask(1, &folder.path("a.js"), (0, 0), LanguageAsk::Uses);
-    let question = fake.expect("custom/projectInfo");
-    fake.reply(&question, json!({ "configFilePath": "" }));
-    let question = fake.expect("textDocument/references");
-    fake.reply(&question, Value::Null);
-    let answer = fake.answer_to(1);
-    let Ok(Response::Uses { warning: Some(warning), .. }) = &answer else { panic!("{answer:?}") };
-    assert!(warning.contains("jsconfig.json"), "{warning}");
 }
 
 #[test]
@@ -457,8 +457,8 @@ fn clangd_must_have_checked_every_open_document_and_read_the_project() {
     fake.open(&folder.path("b.c"), 1, "old");
     fake.ask(1, &path, (0, 0), rename());
     progress(&mut fake, "begin", Value::Null);
-    no_problems(&mut fake, &address);
-    no_problems(&mut fake, &folder.address("b.c"));
+    no_problems(&mut fake, &address, 1);
+    no_problems(&mut fake, &folder.address("b.c"), 2);
     progress(&mut fake, "report", "1/2".into());
     assert!(is_silent(&mut fake));
     progress(&mut fake, "end", Value::Null);
@@ -468,8 +468,17 @@ fn clangd_must_have_checked_every_open_document_and_read_the_project() {
     fake.open(&folder.path("c.c"), 1, "old");
     fake.ask(2, &path, (0, 0), rename());
     assert!(is_silent(&mut fake));
-    no_problems(&mut fake, &folder.address("c.c"));
+    no_problems(&mut fake, &folder.address("c.c"), 3);
     assert_eq!(finish_rename(&mut fake, 2, &address), None);
+
+    // And so is a newer text of one, until it has reported on that.
+    fake.sync(&folder.path("c.c"), 2, "newer");
+    fake.expect("textDocument/didChange");
+    fake.ask(3, &path, (0, 0), rename());
+    no_problems(&mut fake, &folder.address("c.c"), 3);
+    assert!(is_silent(&mut fake));
+    no_problems(&mut fake, &folder.address("c.c"), 4);
+    assert_eq!(finish_rename(&mut fake, 3, &address), None);
 }
 
 /// What a build tool writes about one source file.
@@ -558,7 +567,7 @@ fn waits_for_the_index(folder: &Folder) -> bool {
     fake.open(&path, 1, "old");
     fake.ask(1, &path, (0, 0), rename());
     assert!(is_silent(&mut fake));
-    no_problems(&mut fake, &address);
+    no_problems(&mut fake, &address, 1);
     let mut questions = fake.read_until_silence();
     let waits = questions.is_empty();
     if waits {

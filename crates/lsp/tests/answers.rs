@@ -16,7 +16,7 @@ const FORMAT: LanguageAsk = LanguageAsk::Format { tab: 4, spaces: true };
 fn read_with(ask: &LanguageAsk, caret: Point, answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
     let at = Place { path: FILE.into(), version: 1, point: caret };
     let number = matches!(base, Base::Version(_)).then_some(7); // Not the interface's own number.
-    read(ask, &at, answer, &|path| Ok(Source { path: path.into(), text: text.into(), base, number }))
+    read(ask, &at, answer, &|path| Ok(Source { path: path.into(), text: text.into(), base, number, has_mark: false }))
 }
 
 fn rename_with(answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
@@ -216,7 +216,13 @@ fn uses_in(files: &[(&str, Result<&str, Failure>)], places: &[(&str, Value)]) ->
     let at = Place { path: FILE.into(), version: 1, point: point(0, 0) };
     read(&LanguageAsk::Uses, &at, places.collect(), &|wanted| {
         let (_, text) = files.iter().find(|(name, _)| path(name) == wanted).unwrap();
-        text.clone().map(|text| Source { path: wanted.into(), text: text.into(), base: OPEN, number: None })
+        text.clone().map(|text| Source {
+            path: wanted.into(),
+            text: text.into(),
+            base: OPEN,
+            number: None,
+            has_mark: false,
+        })
     })
 }
 

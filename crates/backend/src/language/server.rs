@@ -7,9 +7,9 @@ use super::known_files::KnownFiles;
 use super::{Inbox, NEVER_POISONED, News, Tool};
 use crate::environment::{self, Chosen, Environment};
 use crate::tools::find_tool;
-use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
-use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState, UncheckedTypes};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use lsp::{Client, NOTE_ABOUT_OTHER_PARTS, answer::CHANGED};
+use protocol::{Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState, UncheckedTypes};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -40,6 +40,8 @@ pub struct Server {
     files: Option<Arc<KnownFiles>>,
     /// This stays here when the server has ended, because it then answers each question with the reason.
     running: Option<Running>,
+    /// Questions about uses that need another server, but this one is still busy with a change to the user's text.
+    postponed: Vec<(u64, Place, LanguageAsk)>,
     /// How many servers in a row ended before they answered anything.
     failures: u32,
     /// Why no server could be started, once the user was told.
@@ -56,7 +58,7 @@ type ShownNotes = Arc<Mutex<HashSet<(PathBuf, String)>>>;
 /// A server that was started.
 struct Running {
     client: Client,
-    /// Whether a file changed or was closed that it does not have as a document. Some servers lose track of those.
+    /// Whether a file that it reads changed or was closed, and is no open document. Some servers lose track of those.
     has_other_files: bool,
     /// What it was started with.
     environment: Environment,
@@ -72,8 +74,18 @@ struct Health {
     has_answered: AtomicBool,
     /// Whether it ended by itself.
     has_ended: AtomicBool,
-    /// The files as they were just before each rename was asked, by the number of the question.
-    renames: Mutex<HashMap<u64, Arc<KnownFiles>>>,
+    /// The questions without an answer about more than what is on the screen, by their numbers.
+    open: Mutex<HashMap<u64, Open>>,
+}
+
+/// What an answer is compared with, because files can change before it comes.
+struct Open {
+    /// The files as they were just before the question was asked.
+    files: Arc<KnownFiles>,
+    /// The documents that were open. Their text does not come from the disk.
+    documents: BTreeSet<String>,
+    /// Whether the answer changes the user's text. Then no other question may take it away by a restart.
+    can_edit: bool,
 }
 
 impl Server {
@@ -88,6 +100,7 @@ impl Server {
             documents: BTreeMap::new(),
             files: None,
             running: None,
+            postponed: Vec::new(),
             failures: 0,
             missing: None,
             is_announced: false,
@@ -105,6 +118,8 @@ impl Server {
     }
 
     fn handle(&mut self, mut news: News) {
+        news.questions.splice(..0, std::mem::take(&mut self.postponed));
+        news.is_edit_over = false;
         // Before anything that looks whether there are questions. Otherwise a start could be left to one that is not asked any more.
         let cancelled = std::mem::take(&mut news.cancelled);
         for (id, ..) in news.questions.extract_if(.., |(id, ..)| cancelled.contains(id)) {
@@ -179,7 +194,8 @@ impl Server {
         };
         if let Some(Running { client, has_other_files, .. }) = &mut self.running {
             let is_open = |path: &String| self.documents.contains_key(path) || news.texts.contains_key(path);
-            *has_other_files |= !news.closed.is_empty() || !changed.iter().all(is_open);
+            *has_other_files |=
+                !news.closed.is_empty() || changed.iter().any(|path| self.tool.reads(path) && !is_open(path));
             news.closed.iter().for_each(|path| client.close(path));
             // An agent needs imports before the question. A window announces its own save before the disk change.
             if self.agent && !changed.is_empty() {
@@ -215,11 +231,17 @@ impl Server {
         for (id, at, ask) in news.questions {
             if !failed {
                 if matches!(ask, LanguageAsk::Rename { .. }) {
-                    self.prepare_rename(id);
+                    self.prepare_rename();
                 } else {
                     let knows_too_little =
-                        |running: &Running| running.has_other_files && running.client.must_restart_before_rename();
-                    if ask == LanguageAsk::Uses && self.alive().is_some_and(knows_too_little) {
+                        |running: &&Running| running.has_other_files && running.client.must_restart_before_rename();
+                    if ask == LanguageAsk::Uses
+                        && let Some(running) = self.alive().filter(knows_too_little)
+                    {
+                        if running.health.open.lock().expect(NEVER_POISONED).values().any(|open| open.can_edit) {
+                            self.postponed.push((id, at, ask));
+                            continue;
+                        }
                         self.stop();
                     }
                     self.start_if_needed();
@@ -242,7 +264,7 @@ impl Server {
 
     /// Makes sure that the server knows every file as it is on disk now. The watcher tells of a change only after a moment, and until
     /// then a rename would be answered from the old text. A file that changes after this is noticed by [`pass_on`].
-    fn prepare_rename(&mut self, id: u64) {
+    fn prepare_rename(&mut self) {
         if self.alive().is_some_and(|running| running.client.must_restart_before_rename()) {
             self.stop();
         }
@@ -255,15 +277,20 @@ impl Server {
             _ => Vec::new(),
         };
         self.start_if_needed();
-        if let (Some(Running { client, health, .. }), Some(files)) = (&self.running, &self.files) {
+        if let Some(Running { client, .. }) = &self.running {
             client.changed_on_disk(&changed);
-            health.renames.lock().expect(NEVER_POISONED).insert(id, Arc::clone(files));
         }
     }
 
     fn ask(&self, id: u64, at: Place, ask: LanguageAsk) {
-        if let Some(running) = &self.running {
-            return running.client.request(id, at, ask);
+        if let Some(Running { client, health, .. }) = &self.running {
+            let can_edit = matches!(ask, LanguageAsk::Rename { .. } | LanguageAsk::Format { .. });
+            if let Some(files) = self.files.as_ref().filter(|_| can_edit || ask == LanguageAsk::Uses) {
+                let documents = self.documents.keys().cloned().collect();
+                let open = Open { files: Arc::clone(files), documents, can_edit };
+                health.open.lock().expect(NEVER_POISONED).insert(id, open);
+            }
+            return client.request(id, at, ask);
         }
         // If none is missing, there is no document to ask about, or the folder was closed.
         let failure = self.missing.clone().unwrap_or(Failure::Stale);
@@ -357,9 +384,9 @@ impl Server {
             Client::start(self.tool.name, &command, folder, &environment.variables, options, send, self.agent)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
-            let (send, health) = (self.send.clone(), Arc::clone(&health));
+            let (send, health, inbox) = (self.send.clone(), Arc::clone(&health), Arc::clone(&self.inbox));
             let (shown, folder) = ((!self.agent).then(|| Arc::clone(&self.shown_notes)), folder.to_owned());
-            move || thread::scope(|scope| pass_on(scope, messages, &send, &health, shown.as_ref(), &folder))
+            move || thread::scope(|scope| pass_on(scope, messages, &send, &health, &inbox, shown.as_ref(), &folder))
         });
         Ok(Running { client, has_other_files: false, environment, health, messages })
     }
@@ -388,6 +415,7 @@ fn pass_on<'scope>(
     messages: Receiver<ToUi>,
     send: &'scope SyncSender<ToUi>,
     health: &'scope Health,
+    inbox: &Inbox,
     shown: Option<&ShownNotes>,
     folder: &'scope Path,
 ) {
@@ -401,14 +429,27 @@ fn pass_on<'scope>(
             health.has_answered.store(true, Relaxed);
         }
         if let ToUi::Response { id, result } = &mut message
-            && let Some(files) = health.renames.lock().expect(NEVER_POISONED).remove(id)
-            && let Ok(Response::Rename { files: edited, .. }) = result
-            && edited
-                .iter()
-                .any(|edits| matches!(edits.base, Base::Disk(_)) && files.has_changed(Path::new(&edits.path)))
+            && let Some(open) = health.open.lock().expect(NEVER_POISONED).remove(id)
         {
-            // Nobody can say whether the server read the file before or after it changed.
-            *result = Err(Failure::Stale);
+            // Nobody can say whether the server read such a file before or after it changed.
+            let has_changed = |path: &String| !open.documents.contains(path) && open.files.has_changed(Path::new(path));
+            match result {
+                Ok(Response::Rename { files, .. }) if files.iter().any(|edits| has_changed(&edits.path)) => {
+                    *result = Err(Failure::Stale);
+                }
+                Ok(Response::Uses { files, left_out, .. }) => {
+                    let changed = files.extract_if(.., |file| has_changed(&file.path)).map(|_| 1);
+                    let known = left_out.extract_if(.., |(reason, _)| reason == CHANGED).map(|(_, count)| count);
+                    let count = changed.chain(known).sum();
+                    if count > 0 {
+                        left_out.push((CHANGED.into(), count));
+                    }
+                }
+                _ => {}
+            }
+            if open.can_edit {
+                inbox.put(|news| news.is_edit_over = true);
+            }
         }
         match &mut message {
             ToUi::Event(Event::Diagnostics { path, unchecked_types, .. }) => {
@@ -426,9 +467,7 @@ fn pass_on<'scope>(
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
                 health.has_ended.store(true, Relaxed);
             }
-            ToUi::Response {
-                result: Ok(Response::Rename { warning, .. } | Response::Uses { warning, .. }), ..
-            } => {
+            ToUi::Response { result: Ok(Response::Rename { warning, .. }), .. } => {
                 if let Some(shown) = shown {
                     *warning = warning.take().and_then(|warning| without_repeated_note(warning, shown, folder));
                 }

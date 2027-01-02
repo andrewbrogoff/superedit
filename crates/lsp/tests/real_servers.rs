@@ -240,7 +240,7 @@ struct Language {
     wrong: (&'static str, &'static str),
 }
 
-const CLANGD: &str = "clangd --background-index --rename-file-limit=0";
+const CLANGD: &str = "clangd --background-index --rename-file-limit=0 --limit-references=0";
 
 const PYTHON: Language = Language {
     command: "ty server",
@@ -514,8 +514,10 @@ fn uses(language: &Language) {
         assert_eq!(editor.uses(name, word), (expected, None));
     };
     check(&mut editor, definition, "foo", &[0, 1, 2]);
-    editor.type_text(&user(0), &format!("\n{}", (language.user_text)(0, true)));
-    check(&mut editor, definition, "foo", &[0, 1, 2]);
+    for lines in ["\n", "\n\n\n"] {
+        editor.type_text(&user(0), &format!("{lines}{}", (language.user_text)(0, true)));
+        check(&mut editor, definition, "foo", &[0, 1, 2]);
+    }
     let text = editor.open[&user(0)].text.clone();
     check(&mut editor, &user(0), &text[text.rfind("foo()").unwrap()..], &[0, 1, 2]);
 
@@ -671,6 +673,8 @@ fn a_byte_order_mark_never_puts_an_edit_in_the_wrong_place() {
     editor.open(&["a.js"]);
     let refused = editor.ask("a.js", "foo", LanguageAsk::Rename { name: "bar".into() });
     assert!(matches!(&refused, Err(Failure::Failed(reason)) if reason.contains("b.js")), "{refused:?}");
+    let places = ["a.js:0:foo", "b.js:0:foo", "b.js:1:foo"].map(String::from).to_vec();
+    assert_eq!(editor.uses("a.js", "foo"), (places, None));
     editor.open(&["b.js"]);
     editor.rename_everywhere("a.js", "foo", "bar", &["a.js", "b.js"]);
 

@@ -23,8 +23,8 @@ use crate::uses::Uses;
 use crate::workspace::{Goal, Workspace};
 use futures::channel::oneshot;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, Role, ScrollStrategy, Stateful, StyledText,
-    Task, Window, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, Role, ScrollStrategy, Stateful,
+    StyledText, Task, Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, FileMatches, MOST_FOUND_BYTES, MOST_FOUND_LINES, Request, Response, Stamp};
 use std::collections::{HashMap, HashSet};
@@ -291,6 +291,7 @@ impl Workspace {
         }
         let panel = &mut self.search_panel;
         (panel.wanted, panel.adding, panel.task) = (Arc::default(), Task::ready(()), Task::ready(()));
+        panel.texts = HashMap::new(); // Each holds the whole text of a document.
         panel.are_old = true;
         panel.state = State::Searching;
         cx.notify();
@@ -584,12 +585,18 @@ impl Workspace {
         // More can be there as soon as the server has read more, and nobody says when that is.
         let can_ask_again = !matches!(panel.state, State::Searching) && self.place_of_uses().is_some();
         let again = (can_ask_again || changed.is_some() && panel.uses.is_none()).then(|| {
-            button("search again", "Search again", cx).flex_none().on_click(cx.listener(|workspace, _, window, cx| {
-                match workspace.search_panel.uses {
-                    Some(_) => workspace.show_uses_again(window, cx),
-                    None => workspace.search_all(Duration::ZERO, cx),
-                }
-            }))
+            button("search again", "Search again", cx).flex_none().on_click(cx.listener(
+                |workspace, event, window, cx| {
+                    // The button goes away during the search, and would take the keyboard along.
+                    if let ClickEvent::Keyboard(_) = event {
+                        window.focus(&workspace.search_panel.list.focus.clone(), cx);
+                    }
+                    match workspace.search_panel.uses {
+                        Some(_) => workspace.show_uses_again(window, cx),
+                        None => workspace.search_all(Duration::ZERO, cx),
+                    }
+                },
+            ))
         });
         // GNOME keeps the key for itself.
         let uses = (panel.uses.is_none() && self.editor().is_some()).then(|| {

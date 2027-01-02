@@ -405,7 +405,8 @@ small window lists them. Each edit moves the places on the way back along with t
 Looking for the uses of a name, in [`uses`](../crates/ui/src/uses.rs), asks in this way too, but for the Search panel. `look_for_uses` ends what runs
 there, and its task waits for the answer, so whatever takes the place of that task cancels the question. In `lsp`, `uses` of
 [`answer`](../crates/lsp/src/answer.rs) makes the lines from the text of each file, the unsaved one if it is open. `uses_came` hands them to `add_found`, like those of a search.
-If a file was closed or has changed on the disk since clangd or ZLS started, the backend first starts a new one, as before each rename.
+If a file that clangd or ZLS reads was closed or has changed on the disk since it started, the backend first starts a new one, as before each rename.
+A rename that is still open comes first: until then the question waits in `postponed`.
 
 ## Going to a file
 

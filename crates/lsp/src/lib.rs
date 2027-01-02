@@ -14,8 +14,9 @@
 //! 1. **Give paths without links**, for the folder and for each file. Some servers answer with the real path,
 //!    and then an open document would be taken for a different file.
 //! 2. **Start servers with the right arguments:** `ty server`, `ruff server`, `tsc --lsp --stdio`, `rust-analyzer`,
-//!    `clangd --background-index --rename-file-limit=0` and `zls`. Without `--rename-file-limit=0`, clangd refuses renames
-//!    in many files. ZLS needs Zig on PATH or in `zig_exe_path` in the first message. Without it a rename may miss files and comes with a warning.
+//!    `clangd --background-index --rename-file-limit=0 --limit-references=0` and `zls`. Without the limits of 0, clangd refuses
+//!    renames in many files, and names only 1,000 uses without a word. ZLS needs Zig on PATH or in `zig_exe_path` in the first
+//!    message. Without it a rename may miss files and comes with a warning.
 //! 3. **Report changes on disk at once** with [`Client::changed_on_disk`], including new and deleted files.
 //! 4. **Before each rename, ask [`Client::must_restart_before_rename`].** clangd and ZLS lose track of changed and closed files,
 //!    but a new server reads them all. Before [`LanguageAsk::Uses`] it is enough to do that if there were such files.
@@ -53,8 +54,8 @@ use std::path::Path;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 
-/// How the note begins that ends a warning if the project covers only a part of the open folder. It comes with every rename
-/// and every list of uses there, also if nothing was missed. So the backend shows it only once.
+/// How the note begins that ends a rename's warning if the project covers only a part of the open folder. It comes with every
+/// rename there, also if nothing was missed. So the backend shows it only once.
 pub const NOTE_ABOUT_OTHER_PARTS: &str = "Files outside ";
 
 /// How many inputs may wait for the session. More than a few pile up only if the interface reads nothing.

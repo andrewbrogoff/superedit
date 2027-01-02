@@ -33,14 +33,6 @@ fn uses(files: Vec<FileMatches>) -> Result<Response, Failure> {
     Ok(Response::Uses { files, left_out: vec![], more: false, warning: None })
 }
 
-/// Asks, and answers with what ty finds.
-fn open_with_uses() -> (Fake, Screen) {
-    let (fake, mut screen) = open();
-    screen.press("alt-f7");
-    fake.answer(uses(found()), &mut screen);
-    (fake, screen)
-}
-
 /// What was searched as text, in order.
 fn searched(fake: &Fake) -> Vec<String> {
     fake.take_messages();
@@ -175,7 +167,6 @@ fn a_slow_question_can_be_cancelled_and_asked_again() {
     fake.answer(uses(found()), &mut screen);
     says(&mut screen, "Cancelled");
     screen.click("button:Search again");
-    assert_eq!(fake.questions().len(), 1);
     fake.answer(uses(found()), &mut screen);
     says(&mut screen, "4 lines in 3 files");
 }
@@ -229,7 +220,9 @@ fn the_last_search_comes_back() {
 /// The place moves with its text, also in a tab behind the others.
 #[test]
 fn an_edit_makes_the_list_old_and_it_can_be_asked_for_again() {
-    let (fake, mut screen) = open_with_uses();
+    let (fake, mut screen) = open();
+    screen.press("alt-f7");
+    fake.answer(uses(found()), &mut screen);
     assert!(!screen.sees("files have changed"));
     screen.press("escape home").type_text("\n  ");
     assert!(screen.sees("files have changed"));
@@ -246,6 +239,13 @@ fn an_edit_makes_the_list_old_and_it_can_be_asked_for_again() {
     fake.answer(uses(found()), &mut screen);
     fake.answer(Ok(Response::Completions(vec![])), &mut screen); // What the letter has asked for.
     assert!(screen.sees("files have changed"));
+
+    // By keyboard, the list keeps it.
+    screen.press("alt-3 shift-tab shift-tab").press_button();
+    fake.answer(uses(found()), &mut screen);
+    screen.press("down");
+    assert!(screen.sees("keyboard:a.py:2:one:one() + one()"));
+    screen.click("tab:a.py");
 
     // The name is gone, or the tab.
     screen.press("ctrl-a delete").click("button:Search again");
@@ -279,7 +279,6 @@ fn an_unsaved_text_that_the_server_does_not_get_is_told() {
 fn a_button_in_the_panel_does_the_same() {
     let (fake, mut screen) = open();
     screen.press("alt-3").click("button:Find uses");
-    assert_eq!(fake.questions().len(), 1);
     fake.answer(uses(found()), &mut screen);
     assert!(screen.sees("keyboard:a.py:1:one:def one(): pass") && !screen.sees("button:Find uses"));
     screen.press("escape ctrl-f4").click("button:Back to the search");

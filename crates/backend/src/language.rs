@@ -24,6 +24,14 @@ struct Tool {
     how_to_install: &'static str,
 }
 
+impl Tool {
+    /// Whether the server reads this file: one of its language, or one that says how the project is built.
+    fn reads(&self, path: &str) -> bool {
+        const PROJECT_FILES: [&str; 4] = ["compile_commands.json", "compile_flags.txt", ".clangd", "build.zig.zon"];
+        language_servers(path).contains(&self.name) || PROJECT_FILES.iter().any(|name| Path::new(path).ends_with(name))
+    }
+}
+
 /// The opening note of the crate `lsp` says why the arguments must be these.
 const TOOLS: [Tool; 6] = [
     Tool { name: "ty", args: &["server"], how_to_install: "Install it with `uv tool install ty` or `pip install ty`." },
@@ -40,7 +48,7 @@ const TOOLS: [Tool; 6] = [
     Tool { name: "rust-analyzer", args: &[], how_to_install: "Install it with `rustup component add rust-analyzer`." },
     Tool {
         name: "clangd",
-        args: &["--background-index", "--rename-file-limit=0"],
+        args: &["--background-index", "--rename-file-limit=0", "--limit-references=0"],
         how_to_install: "https://clangd.llvm.org/installation says how to install it.",
     },
     Tool {
@@ -186,6 +194,8 @@ struct News {
     questions: Vec<(u64, Place, LanguageAsk)>,
     /// Questions that nobody waits for any more, by their numbers. They can be among the `questions`, or have been asked before.
     cancelled: BTreeSet<u64>,
+    /// Whether the server has answered a question that can change the user's text. Another may have waited for that.
+    is_edit_over: bool,
     /// Whether the thread must end.
     is_over: bool,
 }
