@@ -119,7 +119,8 @@ impl Repo {
     pub fn source_copy(&self, path: &Path) -> Result<Option<[PathBuf; 2]>, Failure> {
         let relative = path.strip_prefix(&self.root).map_err(|_| Failure::Stale)?;
         let mut command = git(&self.root);
-        command.args(["check-ignore", "-q", "--"]).arg(relative);
+        // A name can begin like one of Git's patterns, with a colon.
+        command.args(["check-ignore", "-q", "--"]).arg(Path::new(".").join(relative));
         match command.output().map_err(not_started)?.status.code() {
             Some(1) => Ok(Some([self.root.clone(), self.git_folder()?])),
             Some(0) => Ok(None),
@@ -373,10 +374,15 @@ impl Repo {
         if self.source_copy(Path::new(path))?.is_none() {
             return Err(failed("Git ignores it"));
         }
-        // A file with the name `-` would be the standard input. `apply` takes the first folder off each name, which is the dot here.
-        let inside = format!("./{}", self.inside(path)).replace(MAIN_SEPARATOR, "/");
+        let inside = self.inside(path).to_string().replace(MAIN_SEPARATOR, "/");
+        // `apply` takes the first folder off each name. A file with the name `-` would be the standard input, so that one gets a dot
+        // itself. The others do not, because the user's filters get the name too.
+        let (prefixes, inside) = match &*inside {
+            "-" => (["--src-prefix=", "--dst-prefix="], "./-"),
+            inside => (["--src-prefix=a/", "--dst-prefix=b/"], inside),
+        };
         let mut command = git(&self.root);
-        command.args(DIFF).args(["--src-prefix=", "--dst-prefix=", "--no-index", "--", "/dev/null", &inside]);
+        command.args(DIFF).args(prefixes).args(["--no-index", "--", "/dev/null", inside]);
         let said = command.output().map_err(not_started)?;
         // Here 1 means that there are differences.
         if said.status.code() != Some(1) {

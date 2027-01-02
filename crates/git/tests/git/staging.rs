@@ -307,25 +307,26 @@ fn some_lines_of_a_new_or_deleted_file_can_be_moved_both_ways() {
 /// Git may keep another text of a new file than the one in the folder, which is what the user sees.
 #[test]
 fn lines_of_a_new_file_are_staged_as_git_would_keep_them() {
-    let settings = "[core]\nautocrlf = true\n[filter \"upper\"]\nclean = tr a-z A-Z";
+    let settings =
+        "[core]\nautocrlf = true\n[filter \"upper\"]\nclean = \"case %f in dir/*) tr a-z A-Z;; *) cat;; esac\"";
     isolated(settings, &[], |sandbox| {
         sandbox.write("windows", "one\r\ntwo\r\nend");
         sandbox.apply_lines("windows", Side::Unstaged, &[(Added, 1), (Added, 2)]);
         assert_eq!(sandbox.staged("windows"), b"two\nend");
 
         sandbox.write(".gitattributes", "*.upper filter=upper\n");
-        sandbox.write("new.upper", "one\ntwo\n");
+        sandbox.write("dir/new.upper", "one\ntwo\n");
         let before = sandbox.status();
-        let request = sandbox.lines_request("new.upper", Side::Unstaged, &[(Added, 1)]);
+        let request = sandbox.lines_request("dir/new.upper", Side::Unstaged, &[(Added, 1)]);
         let reason = sandbox.failure(request);
         assert!(reason.starts_with("Git does not show its lines as they are here"), "{reason}");
         assert_eq!(sandbox.status(), before);
-        sandbox.apply_hunks("new.upper", Side::Unstaged, &[0]);
-        assert_eq!(sandbox.staged("new.upper"), b"ONE\nTWO\n");
+        sandbox.apply_hunks("dir/new.upper", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.staged("dir/new.upper"), b"ONE\nTWO\n");
         // From then on Git compares what it keeps.
-        sandbox.write("new.upper", "one\ntwo\nthree\nfour\n");
-        sandbox.apply_lines("new.upper", Side::Unstaged, &[(Added, 3)]);
-        assert_eq!(sandbox.staged("new.upper"), b"ONE\nTWO\nFOUR\n");
+        sandbox.write("dir/new.upper", "one\ntwo\nthree\nfour\n");
+        sandbox.apply_lines("dir/new.upper", Side::Unstaged, &[(Added, 3)]);
+        assert_eq!(sandbox.staged("dir/new.upper"), b"ONE\nTWO\nFOUR\n");
 
         sandbox.write(".gitattributes", "*.hidden -diff\n");
         sandbox.write("new.hidden", "one\ntwo\n");
@@ -343,7 +344,7 @@ fn lines_of_a_new_file_that_git_ignores_by_now_are_not_staged() {
             sandbox.write(".git/info/exclude", "");
             sandbox.write(name, "one\ntwo\n");
             let request = sandbox.lines_request(name, Side::Unstaged, &[(Added, 0)]);
-            sandbox.write(".git/info/exclude", "*new\n");
+            sandbox.write(".git/info/exclude", format!("{name}\n"));
             assert_eq!(sandbox.failure(request), "Git ignores it");
             assert_eq!(sandbox.git(&["ls-files"]), b"");
         }
