@@ -502,7 +502,8 @@ fn stopped_commit() {
     end(child, interface);
 }
 
-/// Also while Git is busy with something else, such as a status that a filter of the user holds up. What is saved then does not wait for that.
+/// Also while Git is busy with something else, such as a status that a filter of the user holds up. Neither the answer nor what is saved
+/// then waits for that. The same goes for a commit.
 fn stopped_switch() {
     let home = Home::new("git-stop-switch", "");
     let folder = home.repository("project");
@@ -514,14 +515,22 @@ fn stopped_switch() {
     interface.open(&folder, true);
     let status = interface.request(Request::Git(GitRequest::Status));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
+    let commit = interface.request(Request::Git(commit));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    let stopped = Response::CommitStopped { made: Some(false), said: String::new() };
+    assert_eq!(interface.answer(commit), Ok(stopped));
     let switch = interface.request(switch_request(SwitchTo::New("other".into())));
     let save = interface.request(save_request(&folder.join("new"), "mine\n", None));
     assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     assert_eq!(interface.answer(save), saved("mine\n"));
-    assert!(!interface.is_answered(status) && !interface.is_answered(switch));
+    let stopped = Response::Switched { switched: false, has_begun: false, said: String::new() };
+    assert_eq!(interface.answer(switch), Ok(stopped));
+    assert!(!interface.is_answered(status));
     fs::write(folder.join("go"), "").unwrap();
-    let answer = interface.answer(switch);
-    assert!(matches!(answer, Ok(Response::Switched { switched: false, .. })), "{answer:?}");
+    // Neither is done later, and a second answer would end this test.
+    let Ok(Response::Branches(branches)) = interface.ask(Request::Git(GitRequest::Branches)) else { panic!() };
+    assert_eq!(branches.len(), 1);
     end(child, interface);
 }
 
@@ -562,6 +571,7 @@ fn turns() {
     make_slow(&folder, "post-checkout");
     let switch = interface.request(switch_request(SwitchTo::Local("other".into())));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+    let second = interface.request(switch_request(SwitchTo::New("third".into())));
     let waiting = [
         (save_request(&folder.join("file"), "mine\n", Some(stamp("a\nb\nc\n"))), Err(Failure::Conflict)),
         (save_request(&folder.join("new"), "mine\n", None), saved("mine\n")),
@@ -575,6 +585,9 @@ fn turns() {
     #[cfg(not(target_os = "linux"))]
     drop(identity); // Nothing of a test goes to the real trash.
     let waiting = waiting.map(|(request, right)| (interface.request(request), right));
+    // Only the second switch stops, and all of them still wait for the first one.
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
+    assert!(matches!(interface.answer(second), Ok(Response::Switched { switched: false, .. })));
     thread::sleep(Duration::from_millis(300));
     for (id, right) in &waiting {
         assert!(!interface.is_answered(*id), "this did not wait: {right:?}");

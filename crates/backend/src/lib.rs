@@ -133,8 +133,8 @@ struct Dispatcher {
     rules: Worker,
     git: Worker,
     turns: turns::Turns,
-    /// The turn of the last switch, until Git begins with it.
-    next_switch: Arc<Mutex<Option<turns::Turn>>>,
+    /// The last commit or switch of the branch, until Git begins with it. Whoever takes it out answers the request.
+    next_change: Arc<Mutex<Option<NextChange>>>,
     /// Stops the last commit or switch of the branch when set. Each has its own, so that a late stop never reaches the next one.
     stop_git: Arc<AtomicBool>,
     environments: Worker,
@@ -177,7 +177,7 @@ impl Dispatcher {
             rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             turns: turns::Turns::default(),
-            next_switch: Arc::default(),
+            next_change: Arc::default(),
             stop_git: Arc::default(),
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
@@ -347,19 +347,31 @@ impl Dispatcher {
                 });
             }
             Request::Git(request) => {
-                if matches!(request, GitRequest::Commit { .. } | GitRequest::Switch(_)) {
+                let said = String::new();
+                let change = match &request {
+                    GitRequest::Commit { .. } => Some((None, Response::CommitStopped { made: Some(false), said })),
+                    GitRequest::Switch(_) => {
+                        let stopped = Response::Switched { switched: false, has_begun: false, said };
+                        Some((Some(self.turns.for_switch()), stopped))
+                    }
+                    _ => None,
+                };
+                let next = change.map(|(turn, stopped)| Arc::new(Mutex::new(Some(NextChange { id, turn, stopped }))));
+                if let Some(next) = &next {
                     self.stop_git = Arc::default();
-                    let turn = matches!(request, GitRequest::Switch(_)).then(|| self.turns.for_switch());
-                    self.next_switch = Arc::new(Mutex::new(turn));
+                    self.next_change = Arc::clone(next);
                 }
-                let (stop, next_switch) = (Arc::clone(&self.stop_git), Arc::clone(&self.next_switch));
+                let stop = Arc::clone(&self.stop_git);
                 let send = SyncSender::clone(&self.send);
                 // Sending fails only while the backend ends.
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
-                self.git.run(id, move || {
-                    let turn = next_switch.lock().expect(NEVER_POISONED).take();
+                self.git.run_unless_answered(id, move || {
+                    let mut turn = None;
+                    if let Some(next) = next {
+                        turn = next.lock().expect(NEVER_POISONED).take()?.turn;
+                    }
                     turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
-                    git::run(&folder, request, &stop, &tell)
+                    Some(git::run(&folder, request, &stop, &tell))
                 });
             }
             Request::StartTerminal { size } => {
@@ -416,10 +428,13 @@ impl Dispatcher {
         }
     }
 
-    /// Git may hang with something else, so that a switch does not even begin. What waits for its turn must not wait for that.
+    /// Git may hang with something else, so that a commit or switch does not even begin. Its answer and what waits for a switch must not
+    /// wait for that.
     fn stop_git(&self) {
         self.stop_git.store(true, Relaxed);
-        self.next_switch.lock().expect(NEVER_POISONED).take();
+        if let Some(NextChange { id, stopped, .. }) = self.next_change.lock().expect(NEVER_POISONED).take() {
+            self.files.run(id, || Ok(stopped));
+        }
     }
 
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
@@ -434,7 +449,17 @@ impl Dispatcher {
 /// Without this thread its requests would never be answered. The backend ends too, and the interface starts a new one.
 const WORKER_CRASHED: &str = "a worker thread crashed";
 
-type Job = Box<dyn FnOnce() -> Result<Response, Failure> + Send>;
+/// A commit or a switch of the branch that Git has not begun.
+struct NextChange {
+    id: u64,
+    /// Only a switch has one.
+    turn: Option<turns::Turn>,
+    /// The answer if it is stopped now.
+    stopped: Response,
+}
+
+/// `None` if the request has its answer already.
+type Job = Box<dyn FnOnce() -> Option<Result<Response, Failure>> + Send>;
 
 /// A thread that does one job after the other, and answers the request that each belongs to.
 struct Worker {
@@ -446,14 +471,20 @@ impl Worker {
         let (jobs, queue) = mpsc::channel::<(u64, Job)>();
         thread::spawn(move || {
             for (id, job) in queue {
-                // Sending fails only while the backend ends. Work already asked for, such as a save, is still finished.
-                let _ = send.send(ToUi::Response { id, result: job() });
+                if let Some(result) = job() {
+                    // Sending fails only while the backend ends. Work already asked for, such as a save, is still finished.
+                    let _ = send.send(ToUi::Response { id, result });
+                }
             }
         });
         Self { jobs }
     }
 
     fn run(&self, id: u64, job: impl FnOnce() -> Result<Response, Failure> + Send + 'static) {
+        self.run_unless_answered(id, || Some(job()));
+    }
+
+    fn run_unless_answered(&self, id: u64, job: impl FnOnce() -> Option<Result<Response, Failure>> + Send + 'static) {
         self.jobs.send((id, Box::new(job))).expect(WORKER_CRASHED);
     }
 }

@@ -11,7 +11,7 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct Turns {
     writes: Vec<Weak<()>>,
-    switch: Weak<()>,
+    switches: Vec<Weak<()>>,
 }
 
 /// It is over when this is dropped.
@@ -22,18 +22,20 @@ pub struct Turn {
 
 impl Turns {
     pub fn for_write(&mut self) -> Turn {
-        let own = Arc::new(());
-        self.writes.retain(|write| write.strong_count() > 0);
-        self.writes.push(Arc::downgrade(&own));
-        Turn { earlier: vec![self.switch.clone()], _own: own }
+        next(&mut self.writes, &self.switches)
     }
 
     pub fn for_switch(&mut self) -> Turn {
-        let own = Arc::new(());
-        self.switch = Arc::downgrade(&own);
-        // An earlier switch is over when this one begins, because one thread does both.
-        Turn { earlier: self.writes.clone(), _own: own }
+        next(&mut self.switches, &self.writes)
     }
+}
+
+/// One thread does all of a kind, so they never wait for each other here.
+fn next(own_kind: &mut Vec<Weak<()>>, others: &[Weak<()>]) -> Turn {
+    let own = Arc::new(());
+    own_kind.retain(|turn| turn.strong_count() > 0);
+    own_kind.push(Arc::downgrade(&own));
+    Turn { earlier: others.to_vec(), _own: own }
 }
 
 impl Turn {
