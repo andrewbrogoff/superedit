@@ -398,6 +398,15 @@ fn what_is_there_already_is_neither_replaced_nor_forgotten() {
         says(&mut screen, &format!("There is {is} {} already.", around.join(name).display()));
         assert_eq!(screen.sees("button:Open it"), name == "folder", "{name}");
     }
+    #[cfg(target_os = "linux")]
+    {
+        let (long, screen) = ("a".repeat(300), &mut screen);
+        screen.press("ctrl-a").type_text(&long);
+        create(&maker, screen);
+        says(screen, &format!("{} cannot be used: File name too long (os error 36)", around.join(long).display()));
+        screen.press("ctrl-a").type_text("folder");
+        create(&maker, screen);
+    }
     assert!(maker.hear().is_empty() && fs::read_to_string(state.join(TRUSTED)).unwrap() == trusted);
     // What is said goes with the name that it is about.
     screen.type_text("s");
