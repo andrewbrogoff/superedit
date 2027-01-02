@@ -467,6 +467,7 @@ impl Repo {
   has refused before it touched one: filters and hooks can print the same later. In all other cases the window says that some files may be new.
 - **A pull only goes on to what its own fetch has brought.** Git calls a fetch a success also if the branch is gone on the remote or left out by the settings, and the pull would end at
   an old commit. So the line of `FETCH_HEAD` that is for merging must be there, and be the commit of `@{upstream}`. Only `@{upstream}` is ever pulled, because another Git can write `FETCH_HEAD` at any time.
+  If another Git fetches between the two requests, the pull goes on to that newer commit, as `git pull` would a moment later.
   What a branch follows is read from `branch.*.remote` and `branch.*.merge`, because in a clone of a single branch Git's status does not know it. There the pull gives the reason.
 - **Without trust, nothing goes on over the network.** If the folder or the trust changes, a fetch or a pull is stopped as with "Stop", and the window says why.
 - **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
