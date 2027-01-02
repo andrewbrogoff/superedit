@@ -112,11 +112,7 @@ From top to bottom:
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   A program can also run without the debugger. No breakpoint stops it, and the same panel is called "Run" then and has only its output and "Stop".
-  Without the debugger, a program that is ended by a signal says so in its last line. A program gets no input either way.
-- **The next program** has its name in the bar, before the buttons "Run" and "Debug". A click on it asks which program they start next, and starts none. The same box has
-  "Arguments of main.py…", which opens a field for them. They are typed as in a shell, `--name "two words" -v`, but variables, `~` and `*` stand for themselves, and on Windows a
-  backslash does too. While a quote is open, Enter only says so. Both buttons use them, and tests get none. The bar says "· 3 arguments" and never what they are, because one of
-  them can be a password. They are kept for each program of a folder, outside the project. A program renamed in superedit keeps its own, and so does one that is gone, for when it is built again.
+  Without the debugger, a program that is ended by a signal says so in its last line. A program gets no input either way, so one that waits for a key, such as a pager, waits until "Stop".
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
   Beside them is how many tests failed, passed or were skipped, and the time. With pytest it also says how many there are while they run and after Stop.
   A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
@@ -150,6 +146,10 @@ From top to bottom:
   If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched, or if the backend has ended.
   What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
+- **The next program** has its name in the bar, before the buttons "Run" and "Debug". A click on it asks which program they start next, and starts none. The same box has
+  "Arguments of main.py…", which opens a field for them. They are typed as in a shell, `--name "two words" -v`, but variables, `~` and `*` stand for themselves, and on Windows a
+  backslash does too. While a quote is open, Enter only says so. Both buttons use them, and tests get none. The bar says "· 3 arguments" and never what they are, because one of
+  them can be a password. They are kept for each program of a folder, outside the project. A program renamed in superedit keeps its own, and so does one that is gone, for when it is built again.
 - **Terminal**, which is not offered on Windows yet, starts the user's shell in the open folder when it is opened for the first time, and asks for trust in the folder before that. Nothing else starts one:
   not a restart of superedit, and not one of its second process. Each shell has a tab, `bash`, `bash 2` and so on, at most eight, and "+" opens another one.
   The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again",

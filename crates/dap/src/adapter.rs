@@ -98,10 +98,11 @@ impl Adapter {
                 }
                 configuration
             }
-            // Without `outputCapture`, js-debug passes on `console.log` but not `process.stdout.write`.
+            // Without `outputCapture`, js-debug passes on `console.log` but not `process.stdout.write`. It leaves out an empty argument in
+            // `args`, but not behind the program in what it gives to Node.
             Self::JsDebug(_) => json!({
-                "type": "pwa-node", "request": "launch", "program": program, "args": args, "cwd": cwd,
-                "outputCapture": "std", "autoAttachChildProcesses": false,
+                "type": "pwa-node", "request": "launch", "cwd": cwd,
+                "runtimeArgs": ([&[program.clone()], &args[..]].concat()), "outputCapture": "std", "autoAttachChildProcesses": false,
             }),
             Self::Lldb(_) => json!({ "program": program, "args": args, "cwd": cwd }),
         }

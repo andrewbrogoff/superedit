@@ -528,8 +528,10 @@ impl Workspace {
             1 => Some("1 argument".to_owned()),
             _ => Some(format!("{count} arguments")),
         };
-        let hint =
-            ["Program: ", &name].concat() + &count.iter().map(|count| format!(" with {count}")).collect::<String>();
+        let hint = match &count {
+            None => format!("Program: {name}"),
+            Some(count) => format!("Program: {name} with {count}"),
+        };
         let label = div().debug_selector(|| format!("program:{name}")).max_w(px(200.0)).truncate();
         let label = label.child(with_keycaps(name.clone()));
         let count = count.map(|count| div().debug_selector(|| count.clone()).flex_none().child(format!("· {count}")));

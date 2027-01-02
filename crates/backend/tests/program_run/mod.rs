@@ -57,7 +57,7 @@ const C_SOURCE: &str = r#"#include <stdio.h>
 int main(int count, char **args) {
   printf("[%s] [%s] %d\n", args[1], args[2], getchar());
   while (access("go-on", F_OK) != 0) usleep(10000);
-  if (strcmp(args[1], "crash") == 0) { printf("last words\n"); abort(); }
+  if (strcmp(args[1], "crash") == 0) { printf("last words\n"); fprintf(stderr, "of both\n"); abort(); }
   return 3;
 }
 "#;
@@ -84,19 +84,23 @@ fn without_debuggers() {
             "built",
             &["crash", ""],
             "[crash] [] -1",
-            "last words\n\nThe program was ended by a signal: 6",
+            "last words\nof both\n\nThe program was ended by a signal: 6",
             None,
         ));
     }
     for (name, args, first, last, exit) in cases {
         assert_eq!(interface.ask(run(&project.join(name), args)), Ok(Response::Done), "{name}");
         // This comes while the program still runs.
-        let mut output = String::new();
+        let (mut output, mut has_number) = (String::new(), false);
         while !output.contains('\n') {
-            if let Event::Output { text } = interface.next_news() {
-                output += &text;
+            match interface.next_news() {
+                Event::Output { text } => output += &text,
+                // With this number, the interface ends the program if the backend cannot.
+                Event::DebugStarted { pid } => has_number = pid.is_some(),
+                _ => {}
             }
         }
+        assert!(has_number, "{name}");
         assert_eq!(output.trim_end(), first, "{name}");
         assert_eq!(interface.ask(run(&project.join(name), args)), failed("a program is still running"));
         assert_eq!(interface.ask(stack()), failed("no program is being debugged"));

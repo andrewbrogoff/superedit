@@ -12,6 +12,7 @@ fn quotes_and_backslashes_hold_an_argument_together() {
     assert_eq!(split(r#"--name "two words"  -v"#), ["--name", "two words", "-v"]);
     assert_eq!(split(r#"a\ b --x='1 "2"' "" \" "\"\a""#), ["a b", "--x=1 \"2\"", "", "\"", "\"\\a"]);
     assert_eq!(split("$HOME ~ *.py ; rm $(x) # no"), ["$HOME", "~", "*.py", ";", "rm", "$(x)", "#", "no"]);
+    assert_eq!(split(r#""\$HOME \`""#), ["$HOME `"]);
     assert!(split(" \t ").is_empty());
 }
 

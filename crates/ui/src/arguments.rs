@@ -69,12 +69,13 @@ impl Workspace {
         };
         self.close_picker(window, cx);
         let Some(program) = self.debugger.choices.pop() else { return };
+        let before = self.debugger.arguments.clone();
         if are_none {
             self.debugger.arguments.remove(&program);
         } else {
             self.debugger.arguments.insert(program, typed);
         }
-        self.keep_arguments(cx);
+        self.keep_arguments(&before, cx);
     }
 
     /// Something was moved to `to`, and `destination` gives the new name of what was in it.
@@ -90,16 +91,23 @@ impl Workspace {
             (destination(program).unwrap_or_else(|| program.clone()), typed.clone())
         };
         self.debugger.arguments = stays.map(follow).collect();
-        if self.debugger.arguments != before {
-            self.keep_arguments(cx);
-        }
+        self.keep_arguments(&before, cx);
     }
 
-    fn keep_arguments(&self, cx: &mut Context<Self>) {
-        let (folder, arguments) = (self.tree.root.clone(), self.debugger.arguments.clone());
+    /// Writes only what has changed, because another window can have the same folder open.
+    fn keep_arguments(&self, before: &BTreeMap<String, String>, cx: &mut Context<Self>) {
+        let (folder, now) = (self.tree.root.clone(), &self.debugger.arguments);
+        let gone = before.keys().filter(|program| !now.contains_key(*program)).cloned().collect::<Vec<_>>();
+        let mut new = now.clone();
+        new.retain(|program, typed| before.get(program) != Some(typed));
+        if gone.is_empty() && new.is_empty() {
+            return;
+        }
         let write = move |state_dir: &Path| {
             state_file::change(state_dir, FILE, |kept: &mut Kept| {
-                kept.insert(folder, arguments);
+                let of_folder = kept.entry(folder).or_default();
+                of_folder.retain(|program, _| !gone.contains(program));
+                of_folder.extend(new);
                 kept.retain(|_, of_folder| !of_folder.is_empty());
             })
         };

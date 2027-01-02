@@ -152,6 +152,23 @@ fn arguments_are_typed_with_the_keyboard_and_every_start_gets_them() {
 }
 
 #[test]
+fn two_windows_keep_their_arguments_for_the_same_folder() {
+    let state_dir = empty_folder("arguments");
+    let (fake, mut screen) = open(&["a.py", "b.py", "c.py"], &state_dir);
+    screen.click("program:c.py").click("button:c.py");
+    type_arguments("c.py", "-c", &mut screen);
+    wait_for_file(&state_dir.join(FILE), "-c");
+    // This is what the other window has written since.
+    let kept = serde_json::json!({ FOLDER: { path("b.py"): "-b", path("c.py"): "-c" } });
+    fs::write(state_dir.join(FILE), kept.to_string()).unwrap();
+    screen.click("tree:c.py").press("shift-f6").type_text("d").press("enter");
+    fake.work(&mut screen);
+    wait_for_file(&state_dir.join(FILE), "d.py");
+    let kept: serde_json::Value = serde_json::from_slice(&fs::read(state_dir.join(FILE)).unwrap()).unwrap();
+    assert_eq!(kept, serde_json::json!({ FOLDER: { path("b.py"): "-b", path("d.py"): "-c" } }));
+}
+
+#[test]
 fn a_quote_that_is_open_keeps_the_box_open() {
     let (fake, mut screen) = open(&["main.py"], &empty_folder("arguments"));
     type_arguments("main.py", "it's", &mut screen);
