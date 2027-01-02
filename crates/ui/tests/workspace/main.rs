@@ -82,4 +82,5 @@ mod tree;
 mod trust_back;
 mod undo;
 mod uses;
+mod worktrees;
 mod wrap;

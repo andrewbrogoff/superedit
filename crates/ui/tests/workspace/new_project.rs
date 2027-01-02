@@ -31,6 +31,7 @@ const ENVIRONMENT: &str = "tick:Create a virtual environment:true";
 const PYTEST: &str = "tick:Add pytest (downloads it from PyPI):true";
 const NEEDS: &str = "tick:Add pytest (needs the virtual environment):false";
 pub const TRUSTED: &str = "trusted-folders.json";
+pub const REPOSITORIES: &str = "trusted-repositories.json";
 const TOOLS: &str = "environments.json";
 
 /// The two ends that a backend has.
@@ -357,7 +358,15 @@ fn the_new_folder_asks_about_trust_whatever_was_answered_meanwhile() {
         create(&maker, &mut screen);
         let (path, ..) = maker.is_asked(&mut screen);
         fs::create_dir(&path).unwrap();
+        // The earlier one had a repository too, and the user trusted all its worktrees.
+        let git = Path::new(&path).join(".git");
         fs::write(state.join(TRUSTED), serde_json::json!({ path: true }).to_string()).unwrap();
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(state.join(REPOSITORIES), serde_json::json!({ git.to_str().unwrap(): true }).to_string()).unwrap();
+        // The disk still says so when the folder is there.
+        let lock = fs::File::create(state.join(format!("{REPOSITORIES}.lock"))).unwrap();
+        lock.lock().unwrap();
         maker.answers(answer.clone(), &mut screen);
         if answer.is_err() {
             screen.wait_until_sees("button:Open it", true);
@@ -365,7 +374,9 @@ fn the_new_folder_asks_about_trust_whatever_was_answered_meanwhile() {
         }
         screen.wait_until_sees("folder:shop", true);
         assert!(screen.sees(TRUST));
+        lock.unlock().unwrap();
         wait_for_file(&state.join(TRUSTED), "{}"); // For the next start, and for agents.
+        wait_for_file(&state.join(REPOSITORIES), "{}");
     }
 }
 

@@ -3,6 +3,8 @@
 //! The list of recent folders shows this, see `folders.rs`. Those folders are not open, and nobody may have trusted them. So this
 //! reads the start of a few small files and never runs Git, which would run what the folder's settings name.
 //!
+//! Trust in all working copies of a repository needs more, because any folder can name any repository: see [`repository_of`].
+//!
 //! This file uses only the standard library, so that its fuzz target can take it as it is.
 
 use std::fs::{self, File};
@@ -39,16 +41,67 @@ pub fn working_copy(folder: &Path) -> io::Result<Option<WorkingCopy>> {
     let dot_git = folder.join(".git");
     // Each further working copy, and a submodule, has a file there that names its folder in the repository.
     let git_dir = match start_of(&dot_git) {
-        Some(file) => match git_dir_of(&file) {
-            Some(named) => folder.join(named),
+        Some(file) => match git_dir_of(&file).and_then(|name| named(folder, name)) {
+            Some(git_dir) => git_dir,
             None => return Ok(None),
         },
         None => dot_git,
     };
     let Some(head) = start_of(&git_dir.join("HEAD")) else { return Ok(None) };
-    let shared = start_of(&git_dir.join("commondir")).map_or(git_dir.clone(), |shared| git_dir.join(shared.trim()));
+    let shared =
+        start_of(&git_dir.join("commondir")).and_then(|shared| named(&git_dir, shared.trim())).unwrap_or(git_dir);
     let repository = shared.canonicalize().unwrap_or(shared);
     Ok(Some(WorkingCopy { repository, branch: branch_of(&head) }))
+}
+
+/// The Git folder of the repository that has `folder` as a working copy, by its real path. What the folder claims counts for nothing:
+/// either its own `.git` is that Git folder, or the repository names the folder, in a file that Git keeps for each further working copy.
+/// So there is none for a folder that was moved by hand, and none for a submodule.
+pub fn repository_of(folder: &Path) -> Option<String> {
+    let dot_git = folder.join(".git");
+    // A link can lead into any repository, and Git makes none.
+    let kind = fs::symlink_metadata(&dot_git).ok()?;
+    if kind.is_dir() {
+        start_of(&dot_git.join("HEAD"))?;
+        return real_name(&dot_git);
+    }
+    let git_dir = named(folder, git_dir_of(&start_of(&dot_git).filter(|_| kind.is_file())?)?)?.canonicalize().ok()?;
+    let worktrees = git_dir.parent().filter(|around| around.ends_with("worktrees"))?;
+    let named_back = named(&git_dir, start_of(&git_dir.join("gitdir"))?.trim())?;
+    if real_name(&named_back)? != real_name(&dot_git)? {
+        return None;
+    }
+    real_name(worktrees.parent()?)
+}
+
+/// The folders that a repository names as its working copies, as far as they are there.
+pub fn copies_of(repository: &Path) -> Vec<String> {
+    let linked = fs::read_dir(repository.join("worktrees")).into_iter().flatten().flatten().filter_map(|entry| {
+        let git_dir = entry.path();
+        named(&git_dir, start_of(&git_dir.join("gitdir"))?.trim())
+    });
+    let main = repository.ends_with(".git").then(|| repository.to_owned());
+    linked.chain(main).filter_map(|dot_git| real_name(dot_git.parent()?)).collect()
+}
+
+/// The real path of something, without the signs that Windows puts before it. Two names of the same thing become one.
+fn real_name(path: &Path) -> Option<String> {
+    let name = path.canonicalize().ok()?.into_os_string().into_string().ok()?;
+    let Some(plain) = name.strip_prefix(r"\\?\") else { return Some(name) };
+    Some(plain.strip_prefix(r"UNC\").map_or(plain.into(), |share| format!(r"\\{share}")))
+}
+
+/// The path that a file of Git in `folder` names. A name on another computer is none, because Windows would sign the user in there.
+pub fn named(folder: &Path, name: &str) -> Option<PathBuf> {
+    let computer = computer_of(name);
+    (computer.is_none() || computer == computer_of(folder.to_str()?)).then(|| folder.join(name))
+}
+
+/// The `server` of a path such as `\\server\share`, which Git writes with other slashes and Windows also as `\\?\UNC\server\share`.
+fn computer_of(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/").to_lowercase();
+    let path = path.strip_prefix("//")?;
+    path.strip_prefix("?/unc/").unwrap_or(path).split('/').next().map(Into::into)
 }
 
 fn start_of(file: &Path) -> Option<String> {

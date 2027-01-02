@@ -26,7 +26,7 @@ use crate::git::{Git, Job, Work};
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
-use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
+use crate::keys::{CloseTab, NewFile, Save};
 use crate::new_project::NewProject;
 use crate::notice::show_questions;
 use crate::output::Output;
@@ -86,6 +86,10 @@ pub struct Workspace {
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
     pub(crate) unwritten_trust: Unwritten,
+    /// The repository that the open folder is a working copy of, once somebody had to know it for the question of trust.
+    pub(crate) repository: Option<String>,
+    /// Looks for that before the user is asked.
+    pub(crate) asking_trust: Option<Task<()>>,
     /// Writes a "no" that the disk does not have before the window closes.
     pub(crate) keeping_no: Option<Task<()>>,
     /// Whether the next folder is a project that was just made. Whatever the disk says about trust is then about another folder.
@@ -260,6 +264,8 @@ impl Workspace {
             store: None,
             trusted: None,
             unwritten_trust: Unwritten::default(),
+            repository: None,
+            asking_trust: None,
             keeping_no: None,
             opens_new: false,
             tree: Tree::new(panel_width, cx),
@@ -395,12 +401,12 @@ impl Workspace {
         self.show_tree(window, cx);
         self.recover(store, window, cx);
 
-        if mem::take(&mut self.opens_new) {
+        if self.opens_new {
             self.trusted = None;
             let lost = "An answer about an earlier folder at this place could not be taken back";
-            self.keep(lost, move |state_dir| state_file::forget_folder(state_dir, trust::FILE, &folder), cx);
+            self.keep(lost, move |state_dir| trust::forget(state_dir, &folder), cx);
         } else {
-            self.trusted = self.unwritten_trust.or_remembered(&self.state_dir, &folder);
+            self.trusted = self.unwritten_trust.or_remembered(&self.state_dir, trust::FILE, &folder);
         }
         self.recall_environments(cx);
         self.recall_arguments(cx);
@@ -434,29 +440,6 @@ impl Workspace {
             }
             Err(error) => self.tell(format!("Unsaved text of an earlier crash could not be looked for: {error}"), cx),
         }
-    }
-
-    pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let question = "Do you trust this folder?";
-        let detail = format!(
-            "If you do, terminals, language servers, Git, debuggers, tests and programs can run code from it. \
-            superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
-            Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
-            self.tree.root
-        );
-        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, window, cx| {
-            let wants_terminal = mem::take(&mut workspace.terminals.is_wanted);
-            let trusted = match answer {
-                0 => false,
-                1 => true,
-                _ => return,
-            };
-            workspace.set_trust(trusted, cx);
-            workspace.tell_folder(cx);
-            if trusted && wants_terminal {
-                workspace.new_terminal(&NewTerminal, window, cx);
-            }
-        });
     }
 
     /// Must be called for every key, click, typed text and question. Whatever the user waited for, they have gone on.

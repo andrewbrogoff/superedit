@@ -20,7 +20,7 @@ const QUESTION: &str = "question:Stop trusting this folder?";
 const OFF: &str = "button:Trust…";
 
 /// What the backends were told about a folder, in order. The first is from before the user has answered.
-fn told(fake: &Fake, folder: &str) -> Vec<bool> {
+pub fn told(fake: &Fake, folder: &str) -> Vec<bool> {
     fake.take_messages();
     let trust = |message: &ToBackend| match message {
         ToBackend::Request { body: Request::OpenFolder { path, trusted, .. }, .. } if path == folder => Some(*trusted),

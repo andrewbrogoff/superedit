@@ -25,7 +25,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    in the middle of the chosen screen. Wayland names no main screen and chooses the place by itself.
    If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
-   backend, and asks once whether the user trusts the folder. Without a folder, `open_last_folder` takes the one that was open last, and
+   backend, and asks once whether the user trusts the folder. Before that, `ask_for_trust` in [`trust`](../crates/ui/src/trust.rs) has another thread look whether they trust all working copies of its repository.
+   `repository_of` in [`working_copy`](../crates/ui/src/working_copy.rs) finds the repository, and only if that names the folder too. After two seconds without an answer, the question comes without the box for the other worktrees. Without a folder, `open_last_folder` takes the one that was open last, and
    asks for one if that is gone. `bring_back` opens the tabs of the last time, the one in front first. Before the first of them is shown,
    each window locks a small file for the folder and writes "opening". It clears its own mark when all the tabs are there in colour.
    A start that finds a mark without a lock leaves the tabs closed, because one of them may have ended the program.
@@ -96,12 +97,12 @@ They talk through two pipes, one for each direction. The interface does everythi
 
 ## Taking trust back
 
-1. `take_folder` in [`folders`](../crates/ui/src/folders.rs) calls `ask_to_stop_trusting` in [`trust`](../crates/ui/src/trust.rs). After a yes, `set_trust` notes the answer in `Unwritten` and gives
+1. `take_folder` in [`folders`](../crates/ui/src/folders.rs) calls `ask_to_stop_trusting` in [`trust`](../crates/ui/src/trust.rs). For all worktrees, `copies_of` has found those with a yes of their own, and each gets a "no" too. After a yes, `set_trust` notes the answer in `Unwritten` and gives
    it to the thread that writes. Until the disk has it, `Unwritten` counts more than the disk. `leave` hands it to the next view. `keeps_no` holds up a window that closes, before the question about unsaved text, so that whoever keeps the window open there has given up no text.
 2. `end_trust` in [`backend`](../crates/ui/src/backend.rs) takes away what the tools have shown, tells the old backend to stop Git and that the trust is gone, and starts another one.
    The old one begins with nothing more that needs trust: `still_trusted` in [`lib.rs`](../crates/backend/src/lib.rs) is asked when waiting work begins. Only answers to saves, files that are created or moved, and a commit or a switch of the branch are still taken from it, also if the new one ends meanwhile (`last_before`). `end_backend` waits for them for at most seven seconds and closes the way to it.
    Then the guard in [`connection`](../crates/app/src/connection.rs) ends it with all it has started. A save that got no answer goes to the new one.
-3. `watch_trust` looks at the disk every two seconds while the folder is trusted, unless `Unwritten` has a newer answer of this window, and calls `end_trust` if another window has said no.
+3. `watch_trust` looks at the disk every two seconds while the folder is trusted, unless `Unwritten` has a newer answer of this window, and calls `end_trust` if another window has said no. If only the repository is trusted, it looks at that answer.
 
 ## Home, a window without a folder
 
