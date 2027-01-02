@@ -178,15 +178,15 @@ fn the_key_opens_the_list_on_each_system_also_without_a_folder() {
         let mut screen = Screen::on(os, fake.connect(), &state);
         screen.press_exactly(key);
         screen.wait_until_sees("choice:gone:gone · not found", true);
-        screen.press_exactly("down down");
+        screen.press_exactly("down down down");
         let hint = format!(
             "with Shift in a new one. {name} in the empty field takes it off this list, and deletes nothing on the disk."
         );
         let hint = format!("news:gone · not found\nEnter or a click opens it in this window, {hint}");
         assert!(screen.sees(&hint), "{key} on {os:?}");
         screen.press_exactly(remove);
-        assert!(!screen.sees("chosen:gone:gone · not found") && screen.sees("chosen:New project…:"), "{remove}");
-        screen.press_exactly("up enter");
+        assert!(!screen.sees("chosen:gone:gone · not found") && screen.sees("chosen:Clone…:"), "{remove}");
+        screen.press_exactly("up up enter");
         let [chosen] = copies(["chosen"]);
         screen.cx.simulate_path_prompt_response(|_| Some(vec![chosen.clone()]));
         screen.wait_until_sees("folder:chosen", true);
@@ -326,7 +326,7 @@ fn shift_enter_opens_a_new_window_and_delete_takes_a_folder_off_the_list() {
     let gone = format!("choice:third:{} · not found", third.display());
     [&row(&open_one), &row(&other), &gone].iter().for_each(|row| screen.wait_until_sees(row, true));
     // Nor does it take off a command or the open folder.
-    screen.press("down down").press(REMOVE);
+    screen.press("down down down").press(REMOVE);
     assert!(screen.sees("chosen:Close project:"));
     screen.press("down");
     let open = format!("news:{} · main\nThis folder is open in this window.", open_one.display());
@@ -460,7 +460,7 @@ fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
         }
         let base = Base::Version(fake.questions().remove(0).0.version);
         if closes {
-            screen.press("alt-shift-o down down enter");
+            screen.press("alt-shift-o down down down enter");
         } else {
             choose(&mut screen, "enter", &other);
         }

@@ -1191,16 +1191,18 @@ impl Workspace {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
         // A fetch may be lost: it can be done again.
-        let Some(work) = &self.git.work else {
-            return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
+        let (question, may_be) = match self.git.work.as_ref().map(|work| &work.job) {
+            Some(Job::Commit) => ("A commit is still running", "there may be no commit"),
+            Some(_) => ("Git is still switching to another branch", "only some files may be those of that branch"),
+            None if self.is_cloning() => ("A repository is still being cloned", "what was downloaded is removed"),
+            None => return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx),
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
-        let (question, may_be) = match &work.job {
-            Job::Commit => ("A commit is still running", "there may be no commit"),
-            _ => ("Git is still switching to another branch", "only some files may be those of that branch"),
-        };
         self.stop_closing();
-        let detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
+        let mut detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
+        if self.git.work.is_some() && self.is_cloning() {
+            detail += " The repository that is being cloned is removed too.";
+        }
         let keep = format!("Keep the {what} open");
         let hold = self.hold_requests();
         self.ask_user(question, &detail, &[&keep, "Close"], window, cx, move |workspace, answer, window, cx| {

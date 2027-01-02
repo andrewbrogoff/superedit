@@ -14,7 +14,7 @@
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
 //! - one serves each language server (`language.rs`), and one the debugger and the tests (`debug.rs`);
-//! - one serves Git (`git.rs`) and new projects (`new_project.rs` and `new_environment.rs`), and another one what Git does over the
+//! - one serves Git (`git.rs`) and new projects (`new_project.rs`, `new_environment.rs` and `clone.rs`), and another one what Git does over the
 //!   network, so that a slow server holds up nothing else;
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
 //! - one records the local history of the open folder (`history.rs`);
@@ -23,6 +23,7 @@
 
 mod agent;
 pub mod cargo_tests;
+mod clone;
 mod debug;
 mod debugged_test;
 mod environment;
@@ -141,7 +142,7 @@ struct Dispatcher {
     /// For a fetch. Git itself allows both while it does something else in the same repository.
     network: Worker,
     turns: turns::Turns,
-    /// The last commit, switch of the branch or new project.
+    /// The last commit, switch of the branch, new project or clone.
     last_change: Stoppable,
     /// The last fetch.
     last_remote: Stoppable,
@@ -281,12 +282,12 @@ impl Dispatcher {
                     Ok(saved)
                 });
             }
-            // It runs nothing of a folder, so it needs no trust.
-            Request::CreateProject { path, kind, parent, repository, environment } => {
-                self.last_change = Stoppable::default();
-                let (stop, tell) = (Arc::clone(&self.last_change.stop), self.teller());
-                self.git
-                    .run(id, move || new_project::create(&path, kind, parent, repository, environment, &stop, &tell));
+            Request::CreateProject { path, kind, parent, repository, environment } => self
+                .make(id, move |stop, tell| {
+                    new_project::create(&path, kind, parent, repository, environment, stop, tell)
+                }),
+            Request::Clone { address, path, parent, finished } => {
+                self.make(id, move |stop, tell| clone::clone(&address, &path, parent, finished, stop, tell));
             }
             // The worker for Git is busy with what is to be stopped. The trust may be gone since that began.
             Request::StopGit => {
@@ -343,6 +344,17 @@ impl Dispatcher {
         self.watch = None;
         let (send, language) = (SyncSender::clone(&self.send), Arc::clone(&self.language));
         self.watch = Some(watch::start(id, folder, trusted, send, language, self.history_listener(), state));
+    }
+
+    /// Makes a new folder with `make`, which hears when to stop and tells what it does. It runs nothing of a folder, so it needs no trust.
+    fn make(
+        &mut self,
+        id: u64,
+        make: impl FnOnce(&AtomicBool, &dyn Fn(Event)) -> Result<Response, Failure> + Send + 'static,
+    ) {
+        self.last_change = Stoppable::default();
+        let (stop, tell) = (Arc::clone(&self.last_change.stop), self.teller());
+        self.git.run(id, move || make(&stop, &tell));
     }
 
     /// How the work for Git tells which programs it runs.

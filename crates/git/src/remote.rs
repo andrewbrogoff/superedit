@@ -1,4 +1,4 @@
-//! Fetching: all that Git does over the network.
+//! Fetching, and what it shares with `clone.rs`: all that Git does over the network.
 //!
 //! Git gets its passwords and keys from what the user has set up: an SSH agent or a credential helper. If those do not have them, Git and SSH
 //! would ask, and nobody would see the question. So they end at once, and the user reads what to do.
@@ -7,7 +7,7 @@
 
 use crate::commit::{End, run};
 use crate::records::{LOCAL, Settings};
-use crate::{Repo, failed, git};
+use crate::{Repo, failed, git, not_started};
 use protocol::{Event, Failure, Followed, Outcome, Response};
 use std::env;
 use std::mem;
@@ -22,10 +22,11 @@ const SILENCE: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTi
 const NOT_BEGUN: Response = Response::Remote { outcome: Outcome::NotDone { was_stopped: true }, said: String::new() };
 
 /// The words of Git about something that only the user can change, and what they can do about it.
-const ADVICE: [(&str, &str); 4] = [
+const ADVICE: [(&str, &str); 6] = [
     (
         "terminal prompts disabled",
-        "The server wants a name and a password, and Git found none. Set up a credential helper, such as Git Credential Manager, \
+        "The server wants a name and a password, and Git found none. Check the address first: some servers also answer so if there is no \
+        such repository. Otherwise set up a credential helper, such as Git Credential Manager, \
         or run `gh auth login` for GitHub. Then try again.",
     ),
     (
@@ -42,6 +43,17 @@ const ADVICE: [(&str, &str); 4] = [
         "The server took none of your SSH keys. If your key has a password, give it to your SSH agent first: run `ssh-add` in a \
         terminal.",
     ),
+    (
+        "name too long",
+        "The path of a file in it is too long for this system. On Windows, take a folder with a shorter path, or allow long ones first: \
+        run `git config --global core.longpaths true` in a terminal.",
+    ),
+    // Git goes on to say how to repair the clone. But no half of one is kept.
+    (
+        "Clone succeeded, but checkout failed",
+        "All was downloaded, but Git could not write all files. So the folder is removed again. If a program such as Git LFS says why, \
+        help that one first.",
+    ),
 ];
 
 impl Repo {
@@ -57,7 +69,7 @@ impl Repo {
         if stop.load(Relaxed) {
             return Ok(NOT_BEGUN);
         }
-        let end = run(command, "", stop, tell)?;
+        let end = run(command, "", stop, tell).map_err(not_started)?;
         let done = Response::Remote { outcome: Outcome::Done, said: String::new() };
         Ok(if end.status.success() { done } else { not_done(&end) })
     }
@@ -91,26 +103,31 @@ impl Repo {
         Ok(Settings::read(&listing).followed(branch).map(name).map(|name| Followed { name, apart: None }))
     }
 
-    /// Git for a command that needs the network, and that asks nobody for anything.
     fn over_network(&self) -> Command {
-        let mut command = git(&self.root);
-        // Some of its words are looked for here.
-        command.env("LANGUAGE", "en").args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
-        if let Some(ssh) = self.ssh() {
-            command.env("GIT_SSH_COMMAND", ssh);
-        }
-        command
+        without_questions(git(&self.root), || self.git(&SSH_SETTING, b"").ok())
     }
+}
 
-    /// The user's own SSH command, which also gives up instead of asking.
-    fn ssh(&self) -> Option<String> {
-        let setting = || self.git(&["config", "--get", "core.sshCommand"], b"").ok();
-        let setting = || Some(String::from_utf8(setting()?).ok()?.trim_end().to_owned());
-        // This one is a program and not a command, so a space belongs to its path.
-        let program = || Some(format!("'{}'", env::var("GIT_SSH").ok()?.replace('\'', r"'\''")));
-        let command = env::var("GIT_SSH_COMMAND").ok().or_else(setting).or_else(program).unwrap_or("ssh".into());
-        ssh_that_never_asks(&command)
+/// Asks Git for the user's own SSH command.
+pub(crate) const SSH_SETTING: [&str; 3] = ["config", "--get", "core.sshCommand"];
+
+/// Prepares Git for the network, so that it asks nobody for anything. `setting` is the answer to [`SSH_SETTING`].
+pub(crate) fn without_questions(mut command: Command, setting: impl FnOnce() -> Option<Vec<u8>>) -> Command {
+    // Some of its words are looked for here.
+    command.env("LANGUAGE", "en").args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
+    if let Some(ssh) = ssh(setting) {
+        command.env("GIT_SSH_COMMAND", ssh);
     }
+    command
+}
+
+/// The user's own SSH command, which also gives up instead of asking.
+fn ssh(setting: impl FnOnce() -> Option<Vec<u8>>) -> Option<String> {
+    let setting = || Some(String::from_utf8(setting()?).ok()?.trim_end().to_owned());
+    // This one is a program and not a command, so a space belongs to its path.
+    let program = || Some(format!("'{}'", env::var("GIT_SSH").ok()?.replace('\'', r"'\''")));
+    let command = env::var("GIT_SSH_COMMAND").ok().or_else(setting).or_else(program).unwrap_or("ssh".into());
+    ssh_that_never_asks(&command)
 }
 
 /// Adds the option with which SSH gives up instead of asking. Without it, SSH would ask on the terminal that superedit was started from.
@@ -157,9 +174,13 @@ fn first_word(command: &str) -> (&str, &str) {
 
 fn not_done(end: &End) -> Response {
     let said = without_logins(&end.said);
-    let advice = ADVICE.iter().find(|(words, _)| said.contains(words) && !end.was_stopped);
-    let said = advice.map_or(said.clone(), |(_, advice)| format!("{advice}\n\n{said}"));
+    let said = if end.was_stopped { said } else { with_advice(said) };
     Response::Remote { outcome: Outcome::NotDone { was_stopped: end.was_stopped }, said }
+}
+
+pub(crate) fn with_advice(said: String) -> String {
+    let advice = ADVICE.iter().find(|(words, _)| said.contains(words));
+    advice.map_or(said.clone(), |(_, advice)| format!("{advice}\n\n{said}"))
 }
 
 /// Takes the name and the password out of each address, such as `https://name:password@host/`. Git does this in most of its messages, but hooks

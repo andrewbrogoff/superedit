@@ -1,6 +1,7 @@
 //! Tests of the `git` crate against the real Git program, in repositories made for each test.
 
 mod branches;
+mod clone;
 mod commit;
 mod history;
 mod lines;

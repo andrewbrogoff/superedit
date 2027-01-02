@@ -13,6 +13,7 @@ mod breakpoints;
 mod button;
 mod changed_lines;
 mod changes;
+mod clone;
 mod commands;
 mod commit;
 mod compared;

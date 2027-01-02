@@ -218,6 +218,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "clone"
+path = "fuzz_targets/clone.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "project_name"
 path = "fuzz_targets/project_name.rs"
 test = false

@@ -43,12 +43,13 @@ pub(crate) enum Next {
     Home,
 }
 
-/// The keys of the lines "Close project" and "New project…". No path has such a name. That of "Open folder…" is empty.
+/// The keys of the lines "Close project", "New project…" and "Clone…". No path has such a name. That of "Open folder…" is empty.
 const CLOSE: &str = "\0";
 const NEW: &str = "\0new";
+const CLONE: &str = "\0clone";
 
 fn is_command(key: &str) -> bool {
-    key.is_empty() || key == CLOSE || key == NEW
+    key.is_empty() || [CLOSE, NEW, CLONE].contains(&key)
 }
 
 /// What Git's files say about a folder, or why the folder cannot be read.
@@ -207,6 +208,12 @@ impl Workspace {
             about: "Makes a folder with the first files of a project, and opens it.".into(),
             ..Row::default()
         };
+        let clone = Row {
+            key: CLONE.into(),
+            label: "Clone…".into(),
+            about: "Copies a repository from a server into a new folder, and opens it.".into(),
+            ..Row::default()
+        };
         let close = Row {
             key: CLOSE.into(),
             label: "Close project".into(),
@@ -214,8 +221,8 @@ impl Workspace {
                 .into(),
             ..Row::default()
         };
-        // Home has buttons for the first two, and nothing to close.
-        let other = (open.purpose == Purpose::Folders).then_some([other, new]);
+        // Home has buttons for the first three, and nothing to close.
+        let other = (open.purpose == Purpose::Folders).then_some([other, new, clone]);
         let close = self.store.is_some().then_some(close);
         let recent = self.recent.as_deref().unwrap_or_default();
         // The working copies of one repository stand together, where the one stands that was opened last.
@@ -256,6 +263,8 @@ impl Workspace {
             self.choose_folder(aside, window, cx);
         } else if path == NEW {
             self.ask_for_project(window, cx);
+        } else if path == CLONE {
+            self.ask_for_clone(window, cx);
         } else if path == CLOSE {
             self.close_project(window, cx);
         } else if self.is_home()

@@ -174,8 +174,8 @@ What the next start finds again:
 - `superedit` with no argument opens the last folder. Home appears instead at the very first start, after "Close project", if that folder is gone, which a line says, and if another window has it.
   If the last folder has not answered after 0.3 s, Home says that it is still opening and can be used already. Any key, click or scrolling there ends the wait, so the folder never takes the place of what the user has begun.
   A folder that the user chooses on Home opens as soon as it answers. Home says so until then, whatever is typed meanwhile, or until another one is chosen.
-- Home is what a window without a folder shows: the button "Open…" for any folder of the computer, "New project…" beside it, and below them the list of the last folders that Alt+Shift+O (Ctrl+Shift+O on macOS) opens, with the same lines and keys
-  and with the keyboard in its field. It has no lines for "Open folder…", "New project…" and "Close project". Escape leaves it as it is, Shift+Tab goes to the buttons, and Tab never goes into a folder. A folder that
+- Home is what a window without a folder shows: the button "Open…" for any folder of the computer, "New project…" and "Clone…" beside it, and below them the list of the last folders that Alt+Shift+O (Ctrl+Shift+O on macOS) opens, with the same lines and keys
+  and with the keyboard in its field. It has no lines for "Open folder…", "New project…", "Clone…" and "Close project". Escape leaves it as it is, Shift+Tab goes to the buttons, and Tab never goes into a folder. A folder that
   cannot be opened leaves Home as it was. Without such folders there is one sentence. In a low window, the line about the keys gives its room to the folders, and notices always leave room for the buttons, the field and a folder. With Tab, a notice that is out of sight comes into view.
 - `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
   A final colon as in `src/main.rs:12:5:` is optional. The longest existing name wins. Use `superedit -- -notes` for a name starting with a dash.
@@ -194,9 +194,9 @@ What the next start finds again:
 - If superedit ended while it opened a folder or read the texts for their colours, the next start leaves its tabs closed and says why. "Go to file" lists them first.
 - With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
   Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone, and so does one that writes later what was changed earlier.
-- A click on the name of the folder in the bar, or Alt+Shift+O (Ctrl+Shift+O on macOS), opens a box as for going to a file: "Open folder…" first, "New project…", "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
+- A click on the name of the folder in the bar, or Alt+Shift+O (Ctrl+Shift+O on macOS), opens a box as for going to a file: "Open folder…" first, "New project…", "Clone…", "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
-  Typing leaves what has the text in its name, branch or path, names first and the three commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
+  Typing leaves what has the text in its name, branch or path, names first and the four commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
   which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. Of a long branch the line has the first 30 characters, and the line below the list has the rest, as far as there is room. One in the network that does not answer holds up nothing else.
   The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
 - Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
@@ -214,6 +214,12 @@ What the next start finds again:
   left. If only pytest fails, the environment stays without it. Either way a line says what is missing, why, and how to add it in the terminal.
   "Stop waiting" comes a second after Stop, so that a double click does not give up.
   Nothing that exists is replaced: if there is a folder already, the box offers to open it. Without Git, the project opens all the same and a line says why it has no repository. If a file cannot be written, the box names it and offers to open what is there.
+- "Clone…" opens the same box with an address in place of the kind and the ticks. The address begins with `https://` or `ssh://`, or is one like `user@host:path`. The line below says what is wrong with another one, and a password in it is refused before Git hears of it.
+  The name comes from the address until the user changes it, and again once the field is empty. The box says how far Git is, such as "Receiving objects: 45%". A screen reader says only the step.
+  Until all is there, it lies in a folder beside the place whose name begins with `.superedit-clone`. If it fails or is stopped, that is removed, the box says what Git said and what helps, and what was typed stays. Git asks nobody for a password or about an unknown server.
+  Settings that Git takes only for some folders, such as the SSH key for work, go by the place. A rule for the name of the new folder itself does not count.
+  If something has taken the name meanwhile, the clone is kept and the box says where. The next try only moves it, and "Open it" opens it there. Closing the window asks while a repository is cloned.
+  Then the folder opens like a new project, and the question about trust comes. Nothing of the repository has run until then. Its submodules are not fetched: a line says so, and which command gets them.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:

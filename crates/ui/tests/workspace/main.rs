@@ -9,6 +9,7 @@ mod breakpoints;
 mod buttons;
 mod changed_files;
 mod changes;
+mod clone;
 mod closing;
 mod commit;
 mod compare;

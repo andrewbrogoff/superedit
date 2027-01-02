@@ -106,7 +106,7 @@ fn after_ten_other_folders_the_saved_text_is_back_and_one_backend_runs_and_none_
 
     choose(&mut screen, &first, None);
     until(&mut screen, "the tab", |screen| screen.texts() == ["new text\n"]);
-    screen.type_text("more ").press("alt-shift-o down down enter");
+    screen.type_text("more ").press("alt-shift-o down down down enter");
     screen.click("button:Save");
     // Nothing waits behind Home, and the folder comes back from there as it was left.
     until(&mut screen, "the end of all backends", |_| running.load(Ordering::SeqCst) == 0);

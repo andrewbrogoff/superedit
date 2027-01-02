@@ -24,13 +24,13 @@ use std::{env, fs, io, thread};
 use ui::{LEAST_SIZE, Link};
 
 const NEW: &str = "button:New project…";
-const BOX: &str = "new project";
+pub const BOX: &str = "new project";
 const CREATE: &str = "button:Create";
 const TICKED: &str = "tick:Create a Git repository:true";
 const ENVIRONMENT: &str = "tick:Create a virtual environment:true";
 const PYTEST: &str = "tick:Add pytest (downloads it from PyPI):true";
 const NEEDS: &str = "tick:Add pytest (needs the virtual environment):false";
-const TRUSTED: &str = "trusted-folders.json";
+pub const TRUSTED: &str = "trusted-folders.json";
 const TOOLS: &str = "environments.json";
 
 /// The two ends that a backend has.
@@ -38,9 +38,9 @@ type Connection = (Arc<Outbox>, Sender<ToUi>);
 
 /// The backend of the box, as far as the test plays it.
 #[derive(Clone, Default)]
-struct Maker {
+pub struct Maker {
     /// Whether the next backend that starts is this one. The test says so before it presses Create.
-    is_next: Rc<Cell<bool>>,
+    pub is_next: Rc<Cell<bool>>,
     connection: Rc<RefCell<Option<Connection>>>,
     /// What the box has asked for, with all its backends.
     asked: Rc<RefCell<Vec<(u64, Request)>>>,
@@ -49,7 +49,7 @@ struct Maker {
 }
 
 impl Maker {
-    fn connect(&self, fake: &Fake) -> impl Fn() -> io::Result<Link> + 'static {
+    pub fn connect(&self, fake: &Fake) -> impl Fn() -> io::Result<Link> + 'static {
         let (maker, of_folder) = (self.clone(), fake.connect());
         move || {
             if !maker.is_next.take() {
@@ -63,7 +63,7 @@ impl Maker {
     }
 
     /// Takes what the box has sent by now.
-    fn hear(&self) -> Vec<(u64, Request)> {
+    pub fn hear(&self) -> Vec<(u64, Request)> {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         if let Some((outbox, _)) = &*self.connection.borrow() {
             outbox.push(LAST);
@@ -74,15 +74,22 @@ impl Maker {
         self.asked.borrow().clone()
     }
 
-    /// Waits for the request to make a project. Before it, threads look at the real disk and write to it.
     #[track_caller]
     fn is_asked(&self, screen: &mut Screen) -> (String, ProjectKind, bool, bool) {
+        match self.first_request(screen) {
+            Request::CreateProject { path, kind, parent, repository, .. } => (path, kind, parent, repository),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Waits for what the box asks next, unless that is to stop. Before it, threads look at the real disk and write to it.
+    #[track_caller]
+    pub fn first_request(&self, screen: &mut Screen) -> Request {
         let start = Instant::now();
         loop {
-            let new = self.hear().split_off(self.seen.get()).pop();
-            if let Some((1, Request::CreateProject { path, kind, parent, repository, .. })) = new {
+            if let Some((1, request)) = self.hear().split_off(self.seen.get()).pop() {
                 self.seen.set(self.asked.borrow().len());
-                return (path, kind, parent, repository);
+                return request;
             }
             assert!(start.elapsed().as_secs() < 60, "nothing was asked for");
             thread::sleep(Duration::from_millis(5));
@@ -100,22 +107,22 @@ impl Maker {
         environments.into_iter().next().unwrap()
     }
 
-    fn says(&self, message: ToUi, screen: &mut Screen) {
+    pub fn says(&self, message: ToUi, screen: &mut Screen) {
         let mut send = self.connection.borrow().as_ref().unwrap().1.clone();
         send.try_send(message).unwrap();
         screen.cx.run_until_parked();
     }
 
-    fn answers(&self, result: Result<Response, Failure>, screen: &mut Screen) {
+    pub fn answers(&self, result: Result<Response, Failure>, screen: &mut Screen) {
         self.says(ToUi::Response { id: 1, result }, screen);
     }
 
-    fn dies(&self, screen: &mut Screen) {
+    pub fn dies(&self, screen: &mut Screen) {
         drop(self.connection.take());
         screen.cx.run_until_parked();
     }
 
-    fn is_let_go(&self) -> bool {
+    pub fn is_let_go(&self) -> bool {
         self.connection.borrow().as_ref().is_none_or(|(outbox, _)| outbox.is_closed())
     }
 }
@@ -125,7 +132,7 @@ fn made(without_repository: Option<Failure>) -> Result<Response, Failure> {
 }
 
 /// Home, with one folder in the list. The new project will be beside that.
-fn home() -> (Fake, Maker, Screen, PathBuf, PathBuf) {
+pub fn home() -> (Fake, Maker, Screen, PathBuf, PathBuf) {
     let [old] = copies(["old"]);
     let state = empty_folder("new-project");
     fs::write(state.join(FOLDERS), serde_json::json!([{ "path": old }]).to_string()).unwrap();
@@ -149,7 +156,7 @@ fn create(maker: &Maker, screen: &mut Screen) {
 }
 
 #[track_caller]
-fn says(screen: &mut Screen, text: &str) {
+pub fn says(screen: &mut Screen, text: &str) {
     screen.wait_until_sees(&format!("new project news:{text}"), true);
 }
 
@@ -167,7 +174,7 @@ fn marked(screen: &mut Screen) -> Vec<&'static str> {
 #[test]
 fn a_project_is_made_with_the_keyboard_alone_and_opens_with_its_main_file_in_front() {
     let (fake, maker, mut screen, around, _) = home();
-    screen.press("shift-tab").press_button();
+    screen.press("shift-tab shift-tab").press_button();
     assert!(screen.sees(BOX));
     screen.press("escape");
     assert!(!screen.sees(BOX));

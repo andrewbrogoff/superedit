@@ -12,6 +12,7 @@
 //!
 //! Paths are absolute and must be valid Unicode. Lines and columns start at zero; see [`text::Point`].
 
+mod clone;
 pub mod content_length;
 pub mod frame;
 pub mod line;
@@ -20,6 +21,7 @@ mod outbox;
 mod servers;
 mod stamp;
 
+pub use clone::clone_address;
 pub use messages::*;
 pub use outbox::Outbox;
 pub use servers::{asked_server, formatter, language_servers};
