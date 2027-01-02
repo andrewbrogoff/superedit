@@ -416,7 +416,7 @@ fn the_list_says_what_keeps_javascript_from_being_checked() {
             Configure(config()),
             " Set \"checkJs\" to true in compilerOptions in tsconfig.json, and remove \"noCheck\" if it is on.",
         ),
-        (Excluded(path("sub/jsconfig.json")), " Include this file in sub/jsconfig.json."),
+        (Excluded(path("jsconfig.json")), " Include this file in jsconfig.json."),
         (
             Excluded(config()),
             " Include this file in tsconfig.json and set \"allowJs\" and \"checkJs\" to true in compilerOptions.",
