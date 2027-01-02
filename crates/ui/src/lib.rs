@@ -8,6 +8,7 @@
 
 mod backend;
 mod bar;
+mod branches;
 mod breakpoints;
 mod button;
 mod changed_lines;
@@ -35,6 +36,7 @@ mod git;
 mod go_to;
 mod highlight;
 mod history;
+mod home;
 mod icon;
 mod input;
 mod keys;
@@ -76,6 +78,7 @@ mod walk;
 mod working_copy;
 mod workspace;
 mod wrap;
+mod yaml_depth;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
@@ -116,7 +119,7 @@ pub struct Link {
 
 /// How to start the interface.
 pub struct Options {
-    /// The folder to open, as an absolute path. Without one, it is the last one.
+    /// The folder to open, as an absolute path. Without one, it is the last one, or Home if the user has closed that.
     pub folder: Option<PathBuf>,
     /// Open this file after bringing back the other tabs.
     pub file: Option<running::OpenFile>,

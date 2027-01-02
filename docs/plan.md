@@ -73,7 +73,7 @@ What the owner noted comes first. Then, unless those notes say otherwise:
 | Git | Push, pull without a merge, branches, staging single lines, undoing one change from the margin or a whole file, changing the last commit |
 | Debugger | Arguments for the program, evaluating an expression, also the value of a variable under the mouse, running without the debugger, running to the caret, pausing, a list of all breakpoints, attaching to a program, which keeps running when superedit or its backend ends |
 | Language | TypeScript catches mistakes such as `Math.flor(1)` in plain JavaScript with `// @ts-check` in one file or `checkJs` in the project settings. The list of problems says when types are not checked and offers to add a `jsconfig.json` after confirmation. Quick fixes, also those of Ruff, hints for parameters, completion and checks for HTML and CSS, the colours of scripts and styles in a page. Indentation from `.editorconfig` |
-| Window | A start screen with the recent folders, "Open", "Clone" and "New", from which nothing in a folder runs. One list of the programs that superedit has started and the addresses it has contacted. A list of all commands, which also fills the menu on macOS. A scrollbar with marks for problems and changes. Split panes, and one small page of settings once there are enough to need it |
+| Window | The start screen, which has the recent folders and "Open" by now, also gets "New" and "Clone". Nothing in a folder runs from there. One list of the programs that superedit has started and the addresses it has contacted. A list of all commands, which also fills the menu on macOS. A scrollbar with marks for problems and changes. Split panes, and one small page of settings once there are enough to need it |
 | Access | Everything by keyboard. A screen reader reads the line of the caret, the tree, the tabs and the questions, tried on Linux and Windows. Nobody on the project has a Mac, so there it stays untried |
 | Release | The final name, at the latest now. Installers, an icon, a short guide for users with the known limits, a page that says which tools are missing and how to get them. Tools that work in the user's terminal are also found when macOS starts superedit from the Finder or the Dock. GitHub's attestations prove which code each file was built from. At the first start, superedit asks whether it may look for new versions and tell the user. An update is tested with unsaved text |
 
@@ -98,7 +98,7 @@ All of them hold before the release.
 | Promise | Limit |
 | --- | --- |
 | From a warm start to the visible window, with a folder given | 0.5 s |
-| Opening a Python file of 100,000 lines and 4 MB, made of real code | Text in 0.25 s, colours in 1 s |
+| Opening a Python file of 100,000 lines and 4 MB, made of real code | Text in 0.25 s, colours in 1 s. The colours of the other languages take no longer, up to 100,000 lines or 4 MB, whichever comes first. YAML has them up to 32,768 lines |
 | From a key to the end of our own drawing, in that file | 95% within 16 ms, none over 100 ms, also while the disk is stuck |
 | From a key to the moment when the system has taken the frame that shows it, in that file | 95% within 50 ms |
 | Saving a small file while another program makes 12,000 files in the folder | 95% within 150 ms |

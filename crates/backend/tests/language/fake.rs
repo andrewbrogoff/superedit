@@ -5,7 +5,7 @@ use lsp::address::{HERE, from_path};
 use protocol::{Event, Failure, LanguageAsk, Place, Request, Response, Snapshot, ToBackend, ToolState, content_length};
 use serde_json::{Value, json};
 use std::env::consts::EXE_SUFFIX;
-use std::io::{BufReader, ErrorKind};
+use std::io::{BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -250,8 +250,12 @@ impl Fake {
     }
 
     pub fn begin(&mut self) {
+        self.begin_with(json!({}));
+    }
+
+    pub fn begin_with(&mut self, capabilities: Value) {
         let hello = self.expect("initialize");
-        self.reply(&hello, json!({ "capabilities": {} }));
+        self.reply(&hello, json!({ "capabilities": capabilities }));
         self.expect("initialized");
     }
 
@@ -287,6 +291,11 @@ impl Fake {
         let mut documents = [self.expect_text("textDocument/didOpen"), self.expect_text("textDocument/didOpen")];
         documents.sort();
         documents
+    }
+
+    /// Prints this and ends, like a tool that answers one question.
+    pub fn print(mut self, text: &str) {
+        self.output.write_all(text.as_bytes()).unwrap();
     }
 
     fn write(&mut self, message: Value) {

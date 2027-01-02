@@ -70,7 +70,7 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
 after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
 Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
-The backend saves on a thread of its own, one file after the other, so a save never waits for reading, watching or Git.
+The backend saves on a thread of its own, one file after the other, so a save never waits for reading or watching, and of Git's work only for a switch to another branch.
 If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
 After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
 
@@ -199,7 +199,7 @@ pub enum Request {
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
-    StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
+    StopGit,                                                     // goes past the worker for Git, which is busy with a commit or a switch
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
@@ -211,7 +211,10 @@ pub enum GitRequest {
     ApplyHunks { path: String, side: Side, diff: Stamp, hunks: Vec<usize> }, // stages Unstaged hunks, unstages Staged ones
     ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
     ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
+    Branches, Switch(SwitchTo),
 }
+pub enum SwitchTo { Local(String), Remote(String), New(String) } // Remote: makes the local branch that follows it. New: from the current commit
+pub struct Branch { pub name: String, pub is_remote: bool, pub is_current: bool, pub elsewhere: Option<String> } // elsewhere: the folder of another worktree that has it
 pub enum Side { Unstaged, Staged }
 pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
@@ -232,6 +235,8 @@ pub enum Response {
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
     CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
+    Branches(Vec<Branch>),                                       // in the order of the list
+    Switched { switched: bool, has_begun: bool, said: String }, // has_begun: some files can be those of the other branch, also if not switched. said: what Git and the hooks printed, also after a switch that worked
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
@@ -435,6 +440,16 @@ impl Repo {
   last commit has the old one as its first parent, starts with our message and has all that is staged, that is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
   Git and the hooks write into one pipe, which is always read, and only the last MiB is kept. A stop in the moment in which Git makes a lock can leave an empty `index.lock` or
   `HEAD.lock` behind, as Ctrl+C can (5 of 400 stops within the first 40 ms). On Windows, where Git cannot tidy up, any lock that it holds then stays. Git names the file the next time.
+- **A switch to another branch never puts anything away.** Git refuses if a change would be lost, and the user reads which files it names. We never stash, force or merge.
+  Git alone would replace files that it ignores without a word, such as a `.env` that the other branch has, so we pass `--no-overwrite-ignore`. It would also leave commits behind that
+  no branch has, if a single commit was checked out. Then we refuse, and a new branch keeps them. During a rebase that is no help, so Git's own refusal comes first.
+  With `submodule.recurse` Git would overwrite what nobody has added in a submodule, so a switch never goes into those. A name always stands behind `--` or `=`, so it is never an option.
+  Stopping works as for a commit. But a switch writes the files first and the branch last, so after a stop, or if a filter fails, some files can be those of the other branch.
+  The window says that this may be so, unless Git ended with 1. Then it has refused before it touched a file.
+- **A switch and everything of ours that writes files of the folder take turns.** Git looks only at its start whether a file would be lost, and could replace what we write after that.
+  So `Turns` in the backend puts a switch in order with saves, with new, renamed and trashed files, and with files that come back from the history. The order is that of the requests.
+  For the window, a save that waits is a save like any other slow one. Reading and Stop do not wait. Questions to the history wait behind a file that comes back.
+  A closing window stops the switch and stays until the saves are done. If the window crashes and a hook ignores Ctrl+C, the backend ends before the save, and the text is in the journal.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
@@ -533,7 +548,9 @@ reading thread shares one with the window, and the space of its tree stays: 100 
 in the same process, with a setting for more areas. That takes 2 ms. The backend and what it starts do not get the setting.
 Nor may the window free anything that a reading thread allocated: it would keep those few bytes, and with them the space of the tree before them. So that
 thread waits for work at a channel of the standard library, not at one of GPUI, where the sender frees what the waiting thread wrote.
-A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried. A crash in a C grammar
+A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried.
+Markdown has a second grammar for the inside of a paragraph. Over all of a 1.1 MB file it took 84 s, so the window reads only the paragraphs in view, and keeps
+the colours of the last ones by their text. YAML's grammar ends the program if more than 253 levels are open, so such a file is not given to it. A crash in a C grammar
 would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
@@ -555,7 +572,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Cursor movement | `unicode-segmentation` 1 |
 | Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
-| Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
+| Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++, Zig, JSON, TOML, YAML, Markdown and shell scripts, all under the MIT licence |
 | Messages | `serde` 1, `serde_json` 1 |
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |

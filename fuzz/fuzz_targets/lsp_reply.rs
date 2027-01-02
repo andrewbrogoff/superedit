@@ -15,6 +15,7 @@ const FILE: &str = "/a";
 
 fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
     let (text, [line, utf16], ranges, raw) = input;
+    let _ = lsp::answer::check_javascript(&text);
     let caret = Point { line: line.into(), utf16: utf16.into() };
     let raw: Option<Value> = serde_json::from_slice(raw).ok();
     if let Some(answer) = raw.clone() {

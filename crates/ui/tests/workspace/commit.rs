@@ -513,7 +513,7 @@ fn stop() -> (Fake, Screen) {
     screen.wait(990);
     assert!(!screen.sees("button:Stop the commit"), "most commits are over before anybody can read it");
     screen.wait(1010);
-    assert!(!fake.is_told_to_stop());
+    assert!(!fake.is_told_to_stop() && !screen.sees("notice:Committing… 2 s"), "the panel says it");
     screen.click("button:Stop the commit");
     // It takes a moment, and there is nothing more to press.
     screen.wait(6000);

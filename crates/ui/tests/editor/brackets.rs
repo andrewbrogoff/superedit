@@ -4,7 +4,8 @@ use crate::screen::{LINE, Screen, press_key};
 use gpui::{EntityInputHandler, px, size};
 use ui::Language::{self, *};
 
-const ALL: [Language; 8] = [Python, JavaScript, Html, Css, Rust, C, Cpp, Zig];
+/// Without Markdown and YAML, where nothing is closed.
+const ALL: [Language; 11] = [Python, JavaScript, Html, Css, Rust, C, Cpp, Zig, Json, Toml, Shell];
 
 fn open(language: Language, marked: &str) -> Screen {
     Screen::with(marked, Some(language), size(px(800.0), px(10.0 * LINE)))
@@ -22,7 +23,7 @@ fn check(language: Language, keys: &str, before: &str, after: &str) {
 #[test]
 fn enter_goes_a_level_deeper_after_an_opening_bracket() {
     for language in ALL.into_iter().filter(|language| *language != Html) {
-        let unit = if matches!(language, JavaScript | Css) { "  " } else { "    " };
+        let unit = if matches!(language, JavaScript | Css | Json) { "  " } else { "    " };
         for bracket in ["(", "‹", "{"] {
             check(language, "enter", &format!(" a{bracket}|b"), &format!(" a{bracket}\n {unit}|b"));
         }
@@ -120,7 +121,7 @@ fn a_bracket_or_a_quote_is_closed_at_once() {
     for (sign, closed) in [("(", "a(|)"), ("[", "a‹|›"), ("{", "a{|}")] {
         check(JavaScript, sign, "a|", closed); // Also behind a word, unlike a quote.
     }
-    for language in ALL.into_iter().filter(|language| *language != Html) {
+    for language in ALL.into_iter().filter(|language| !matches!(language, Html | Toml)) {
         for (sign, closing) in [("(", ")"), ("[", "›"), ("{", "}"), ("\"", "\"")] {
             let opening = sign.replace('[', "‹");
             check(language, sign, "a |\n", &format!("a {opening}|{closing}\n"));
@@ -131,14 +132,87 @@ fn a_bracket_or_a_quote_is_closed_at_once() {
                 &format!("a {opening}b{closing}|"),
             );
         }
-        let quote = if language == Rust { "a = '|\n" } else { "a = '|'\n" };
+        let quote = if matches!(language, Rust | Json) { "a = '|\n" } else { "a = '|'\n" };
         check(language, "'", "a = |\n", quote);
         let backtick = if language == JavaScript { "a = `|`\n" } else { "a = `|\n" };
         check(language, "`", "a = |\n", backtick);
     }
+    check(Shell, "\"", "ls /* |\n", "ls /* \"|\"\n"); // No comment begins there.
     // Several carets, each with its own.
     check(Rust, "( )", "a|\nb|;\n", "a()|\nb()|;\n");
     Screen::open("|").type_text("(\"").shows("(\"|");
+}
+
+/// Each sign that closes something steps over the one that is there already.
+#[test]
+fn code_that_is_typed_to_its_end_has_no_sign_too_many() {
+    for (language, typed) in [
+        (Json, r#"{"a": ["b", {"c": "it's (d"}], "e\"f": [[1], {}]}"#),
+        (Toml, r#"[tool."a b"]"#),
+        (Toml, r#"[[tool.'a']]"#),
+        (Toml, r#"a = { "b" = ["c", 'd'], e.'f' = "it's (g" } # don't ("#),
+        (Shell, r#"if [[ "$a" == 'b' && -n "${c[0]}" ]]; then d "$(e "f")" $((1 + 2)); fi # don't ("#),
+        (Shell, r#"case "$a" in (b|"c") d=('e' "it's") ;; f) g() { h; } ;; esac"#),
+    ] {
+        let mut screen = open(language, "|");
+        typed.chars().for_each(|sign| _ = screen.type_text(&sign.to_string()));
+        assert_eq!(screen.text(), typed, "{language:?}");
+    }
+}
+
+/// Text needs no quotes there, so nobody can tell whether a sign is code.
+#[test]
+fn in_markdown_and_yaml_there_is_exactly_what_was_typed() {
+    for language in [Markdown, Yaml] {
+        for typed in ["a: \"b\".", "run: echo \"b\" 'c'", "'tis", "${{ a }}", "- ‹ › (b)", "‹b›(c)"] {
+            let typed = typed.replace('‹', "[").replace('›', "]");
+            let mut screen = open(language, "|");
+            typed.chars().for_each(|sign| _ = screen.type_text(&sign.to_string()));
+            assert_eq!(screen.text(), typed, "{language:?}");
+        }
+        check(language, "backspace", "a (|)\n", "a |)\n");
+        check(language, "enter", "a (|)\n", "a (\n|)\n");
+        check(language, "shift-enter", "a (|\n", "a (\n|\n");
+    }
+}
+
+/// The first key is not read by the other thread yet when the second one comes.
+#[test]
+fn nothing_is_closed_in_a_here_document() {
+    for key in ["(", "\"", "'"] {
+        let mut screen = open(Shell, "cat <<E\nit |\nE\n");
+        screen.at_once(|screen, now| {
+            ["a", " ", key].iter().for_each(|key| now.key(screen, if *key == " " { "space" } else { key }))
+        });
+        screen.shows(&format!("cat <<E\nit a {key}|\nE\n"));
+    }
+    check(Shell, "\"", "cat <<E\n$(a |)\nE\n", "cat <<E\n$(a \"|\")\nE\n");
+    // While it is typed, it has no end yet, and its name can stand in quotes.
+    for typed in ["cat <<'EOF'\na (b \"c", "cat <<\"EOF\" > \"d\"\na 'b (", "echo $((1 << 2))\na \"(b)\"\nc"] {
+        let mut screen = open(Shell, "|");
+        typed.chars().for_each(|sign| _ = screen.type_text(&sign.to_string()));
+        assert_eq!(screen.text(), typed);
+    }
+    // Nor has it one if the file came like that, whatever stands in it.
+    for text in [
+        "cat <<EOF\nhello $USER",
+        "cat <<EOF\nhello $USER b",
+        "cat <<EOF\nhello",
+        "cat <<-'E' > b\n\ta $(b)",
+        "a() {\n  cat <<E\n  ${b} c\n",
+    ] {
+        let mut screen = open(Shell, &format!("{text}|"));
+        screen.press("enter");
+        let before = screen.text();
+        for sign in ["(", " ", "\"", "{"] {
+            screen.type_text(sign);
+        }
+        assert_eq!(screen.text(), format!("{before}( \"{{"));
+        let mut screen = open(Shell, &format!("{text}|"));
+        screen.at_once(|screen, now| ["enter", "("].iter().for_each(|key| now.key(screen, key)));
+        assert_eq!(screen.text(), format!("{before}("));
+    }
+    check(Shell, "(", "echo $((1 << 2))\na |\n", "echo $((1 << 2))\na (|)\n");
 }
 
 #[test]

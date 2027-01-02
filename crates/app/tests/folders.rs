@@ -1,11 +1,12 @@
-//! Another folder in the same window, with the real backend program and real files: what was typed is saved and comes back, and no
-//! backend of an earlier folder is left. Only the window is the one that GPUI has for tests.
+//! Another folder in the same window, or none, with the real backend program and real files: what was typed is saved and comes back, and
+//! no backend of an earlier folder is left. Only the window is the one that GPUI has for tests.
 
 #[path = "../../ui/tests/workspace/screen.rs"]
 #[allow(dead_code, reason = "the tests of `ui` need more of it")]
 mod screen;
 
 use futures::{SinkExt, channel::mpsc, executor::block_on};
+use gpui::Entity;
 use protocol::{Outbox, frame};
 use screen::{Screen, empty_folder};
 use std::path::{Path, PathBuf};
@@ -64,11 +65,15 @@ fn choose(screen: &mut Screen, folder: &Path, answer: Option<&str>) {
     }
     let name = format!("folder:{}", folder.file_name().unwrap().to_str().unwrap());
     until(screen, &name, |screen| screen.sees(&name));
-    screen.workspace = screen.cx.update(|window, _| window.root::<Workspace>().unwrap().unwrap());
+    screen.workspace = root(screen);
+}
+
+fn root(screen: &mut Screen) -> Entity<Workspace> {
+    screen.cx.update(|window, _| window.root::<Workspace>().unwrap().unwrap())
 }
 
 #[test]
-fn after_ten_other_folders_the_saved_text_is_back_and_one_backend_runs() {
+fn after_ten_other_folders_the_saved_text_is_back_and_one_backend_runs_and_none_behind_home() {
     let home = ui::real_folder(&empty_folder("folders"));
     let [first, second] = ["first", "second"].map(|name| home.join(name));
     [&first, &second].iter().for_each(|folder| fs::create_dir(folder).unwrap());
@@ -98,6 +103,20 @@ fn after_ten_other_folders_the_saved_text_is_back_and_one_backend_runs() {
         }
     }
     until(&mut screen, "the end of the other backends", |_| running.load(Ordering::SeqCst) == 1);
+
+    choose(&mut screen, &first, None);
+    until(&mut screen, "the tab", |screen| screen.texts() == ["new text\n"]);
+    screen.type_text("more ").press("alt-shift-o down enter");
+    screen.click("button:Save");
+    // Nothing waits behind Home, and the folder comes back from there as it was left.
+    until(&mut screen, "the end of all backends", |_| running.load(Ordering::SeqCst) == 0);
+    assert_eq!(fs::read_to_string(first.join("file")).unwrap(), "new more text\n");
+    screen.workspace = root(&mut screen);
+    let line = format!("chosen:first:{}", first.display());
+    until(&mut screen, &line, |screen| screen.sees("button:Open…") && screen.sees(&line));
+    screen.press("enter");
+    until(&mut screen, "the tab", |screen| screen.texts() == ["new more text\n"]);
+    assert!(screen.sees("folder:first") && !screen.sees("button:Do not trust"));
     screen.kill();
     let start = Instant::now();
     while running.load(Ordering::SeqCst) > 0 {

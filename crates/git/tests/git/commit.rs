@@ -198,7 +198,7 @@ fn a_long_message_and_a_talkative_hook_do_not_block_each_other() {
 }
 
 /// A hook that says so in the file `started`, and then hangs. If nobody stops it, it writes `finished` after a minute.
-const HANGS: &str = "echo working; echo > started; sleep 60; echo > finished";
+pub const HANGS: &str = "echo working; echo > started; sleep 60; echo > finished";
 
 /// Commits what is staged, and stops that as soon as the file `started` is there. Returns whether it was made, and what was said.
 fn stopped_commit(sandbox: &Sandbox) -> (Option<bool>, String) {
@@ -206,9 +206,16 @@ fn stopped_commit(sandbox: &Sandbox) -> (Option<bool>, String) {
 }
 
 fn stopped_commit_of(sandbox: &Sandbox, seen: Stamp) -> (Option<bool>, String) {
+    match stopped(sandbox, GitRequest::Commit { message: " my\n\n\nmessage ".into(), seen }) {
+        Ok(Response::CommitStopped { made, said }) => (made, said),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Stops a request as soon as the file `started` is there, and checks that nothing of it is left.
+pub fn stopped(sandbox: &Sandbox, request: GitRequest) -> Result<Response, Failure> {
     let _ = fs::remove_file(sandbox.path("started"));
     let (stop, events) = (AtomicBool::new(false), RefCell::new(Vec::new()));
-    let request = GitRequest::Commit { message: " my\n\n\nmessage ".into(), seen };
     let answer = thread::scope(|scope| {
         scope.spawn(|| {
             let start = Instant::now();
@@ -234,10 +241,7 @@ fn stopped_commit_of(sandbox: &Sandbox, seen: Stamp) -> (Option<bool>, String) {
     assert!(!runs(&format!("-{group}")), "something is still running");
     let is_lock = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with(".lock");
     assert!(!fs::read_dir(sandbox.path(".git")).unwrap().any(|entry| is_lock(&entry.unwrap().file_name())));
-    match answer {
-        Ok(Response::CommitStopped { made, said }) => (made, said),
-        other => panic!("{other:?}"),
-    }
+    answer
 }
 
 /// Whether a process exists, or a group if there is a minus before the number.

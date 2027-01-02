@@ -70,14 +70,25 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
     Ok(Response::Done)
 }
 
-/// Makes a file with this content, for the user alone, and the folders on the way to it. Whenever the backend ends, the file is
+/// Who may read and run a file from [`create_whole`].
+#[derive(Clone, Copy, PartialEq)]
+pub enum Rights {
+    /// As for any other new file of the user.
+    Usual,
+    /// Only the user may read it.
+    Private,
+    /// Only the user may read and run it.
+    PrivateProgram,
+}
+
+/// Makes a file with this content, and the folders on the way to it. Whenever the backend ends, the file is
 /// whole or not there. It never takes the place of something, and no link leads to it.
-pub fn create_whole(root: &Path, path: &Path, content: impl io::Read, may_run: bool) -> io::Result<()> {
+pub fn create_whole(root: &Path, path: &Path, content: impl io::Read, rights: Rights) -> io::Result<()> {
     let place = Place::new(root, path, true)?;
-    let (temporary, file) = save::create_temporary(path, true)?;
+    let (temporary, file) = save::create_temporary(path, rights != Rights::Usual)?;
     let temporary = Place::new(root, &temporary, false)?;
     let moved = (|| {
-        if may_run {
+        if rights == Rights::PrivateProgram {
             #[cfg(unix)]
             file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         }

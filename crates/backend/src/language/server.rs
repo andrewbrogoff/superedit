@@ -8,14 +8,14 @@ use super::{Inbox, NEVER_POISONED, News, Tool};
 use crate::environment::{self, Chosen, Environment};
 use crate::tools::find_tool;
 use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
-use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState, UncheckedTypes};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, Scope};
 
 /// After this many servers in a row that ended before they answered or reported anything, none is started until a folder is opened again.
 const MOST_FAILURES: u32 = 3;
@@ -318,7 +318,7 @@ impl Server {
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));
             let (shown, folder) = ((!self.agent).then(|| Arc::clone(&self.shown_notes)), folder.to_owned());
-            move || pass_on(messages, &send, &health, shown.as_ref(), &folder)
+            move || thread::scope(|scope| pass_on(scope, messages, &send, &health, shown.as_ref(), &folder))
         });
         Ok(Running { client, environment, health, messages })
     }
@@ -326,6 +326,7 @@ impl Server {
     /// Stops the server and waits until it is gone and everything it said was passed on. So the next one cannot be overtaken by it.
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
+            running.health.has_ended.store(true, Relaxed);
             running.client.stop();
             let _ = running.messages.join();
             if running.health.has_answered.load(Relaxed) {
@@ -341,13 +342,16 @@ impl Server {
 }
 
 /// Passes on what a server says until it was stopped, and notes how it is doing.
-fn pass_on(
+fn pass_on<'scope>(
+    scope: &'scope Scope<'scope, '_>,
     messages: Receiver<ToUi>,
-    send: &SyncSender<ToUi>,
-    health: &Health,
+    send: &'scope SyncSender<ToUi>,
+    health: &'scope Health,
     shown: Option<&ShownNotes>,
-    folder: &Path,
+    folder: &'scope Path,
 ) {
+    // Once one event has to wait for a look at the settings, all later ones go the same way, so that they stay in order.
+    let mut settling: Option<SyncSender<Event>> = None;
     for mut message in messages {
         if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
             &message
@@ -366,6 +370,18 @@ fn pass_on(
             *result = Err(Failure::Stale);
         }
         match &mut message {
+            ToUi::Event(Event::Diagnostics { path, unchecked_types, .. }) => {
+                if matches!(unchecked_types, Some(UncheckedTypes::NoProject(_)))
+                    && let Some(project) = super::javascript_project(folder, path)
+                {
+                    *unchecked_types = Some(project);
+                }
+                if settling.is_none() && matches!(unchecked_types, Some(UncheckedTypes::Unresolved { .. })) {
+                    let (sender, events) = sync_channel(WAITING_MESSAGES);
+                    scope.spawn(move || settle_types(events, send, health, folder));
+                    settling = Some(sender);
+                }
+            }
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
                 health.has_ended.store(true, Relaxed);
             }
@@ -377,7 +393,45 @@ fn pass_on(
             _ => {}
         }
         // Go on even if this fails, because the server waits for us.
-        let _ = send.send(message);
+        let _ = match (message, &settling) {
+            (ToUi::Event(event), Some(events)) => events.send(event).map_err(drop),
+            (message, _) => send.send(message).map_err(drop),
+        };
+    }
+}
+
+/// Asks TypeScript what inherited project files say, before it passes on the events that depend on that. This can take seconds,
+/// and answers to the user must not wait for it.
+fn settle_types(events: Receiver<Event>, send: &SyncSender<ToUi>, health: &Health, folder: &Path) {
+    let tell = |event| drop(send.send(ToUi::Event(event)));
+    let mut settings = HashMap::new();
+    let mut last_revision = 0;
+    let mut waiting = VecDeque::new();
+    while let Some(mut event) = waiting.pop_front().or_else(|| events.recv().ok()) {
+        waiting.extend(events.try_iter());
+        // A newer report on the same file takes the place of this one.
+        if let Event::Diagnostics { path, .. } = &event
+            && waiting.iter().any(|later| matches!(later, Event::Diagnostics { path: same, .. } if same == path))
+        {
+            continue;
+        }
+        if let Event::Diagnostics { unchecked_types, .. } = &mut event
+            && let Some(UncheckedTypes::Unresolved { path, check, revision }) = unchecked_types
+        {
+            // A file that this one inherits from may have changed, and nothing says which project files that touches.
+            if *revision != last_revision {
+                settings.clear();
+                last_revision = *revision;
+            }
+            let options = settings.entry(path.clone()).or_insert_with(|| {
+                environment::javascript_options(folder, path, &|| health.has_ended.load(Relaxed), &tell)
+            });
+            if let Some((enabled, disabled)) = options {
+                let is_checked = (*enabled || *check) && !*disabled;
+                *unchecked_types = (!is_checked).then(|| UncheckedTypes::Configure(path.clone()));
+            }
+        }
+        tell(event);
     }
 }
 
