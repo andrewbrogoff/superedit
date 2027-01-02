@@ -418,7 +418,7 @@ Rules for all of it:
   For Rust, the file itself must be saved. Indentation belongs to the test on its right. A module and a test of the same name on different lines have separate signs.
   On the same line, the sign and the chooser label the module.
   The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
-  For a module with a child in another file or an `include!`, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign.
+  For a module with a child in another file or an `include!`, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign. Nor has a file with more than 20,000 declarations, which only a program writes.
   In a doc comment or `#[doc]` above a test, the key runs that test. In other Rust documentation it starts nothing. Run all tests to include documentation tests.
   When rust-analyzer requests features, the command selects that package and enables those features. Otherwise it keeps `--workspace`. Tests with the same names in other packages can run too. Only the chosen target counts,
   but failures elsewhere still affect the exit code. A missing test never makes a run pass.
