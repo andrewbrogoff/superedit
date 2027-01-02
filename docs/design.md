@@ -526,7 +526,7 @@ impl Repo {
   which every panic goes through, so one that the program catches pauses it too. `sys.exit(3)` is such an error for debugpy, and is let go on.
 - **What is typed is evaluated as `watch`, and a name as `hover`.** With `repl`, or without a context, lldb-dap takes its own commands, such as `platform shell`, and debugpy answers with a traceback of its own code.
   But `hover` protects nobody: js-debug runs even calls and assignments with it. So `Value` carries a list of names, and `dap` refuses anything else. Properties and getters still run, because no adapter says which name is one.
-- **lldb takes `.` or `->` only where it fits.** So `dap` tries both for each name on the way, also in Rust and Zig. It reads `pair.0` as `pair` and the number `.0`, and would answer with a wrong value, so that is refused.
+- **lldb takes `.` or `->` only where it fits.** So `dap` tries both for each name on the way, also in Rust and Zig. Inside a longer expression it reads `pair.0` as `pair` and the number `.0`, and would answer with a wrong value. So that is refused there, and `pair.__0` works.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
 

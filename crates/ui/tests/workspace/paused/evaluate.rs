@@ -235,6 +235,32 @@ fn the_variables_stay_until_all_of_the_new_ones_are_there() {
     assert!(!story.sees("variable:a=5"));
 }
 
+/// The next expression can be a slow one, and then the variables of the last one wait behind it.
+#[test]
+fn what_is_said_about_an_expression_does_not_wait_for_the_variables() {
+    let mut story = in_field();
+    type_in(&mut story, "b");
+    story.answer(one("b", "2", 0));
+    type_in(&mut story, "slow()");
+    story.answer(Response::Variables(vec![variable("Locals", "", 100)]));
+    story.screen.wait(500);
+    assert!(story.sees("expression says:Working it out…") && story.sees("variable:a=1"));
+    story.screen.press("enter");
+    assert!(story.sees("expression says:The last expression is still being worked out…"));
+    story.fake.answer_debugging(Err(Failure::Failed("too slow".into())), &mut story.screen);
+    assert!(story.sees("expression says:too slow") && !story.sees("variable:b=2") && story.sees("variable:a=1"));
+}
+
+#[test]
+fn old_variables_go_if_there_are_no_new_ones() {
+    let mut story = in_field();
+    type_in(&mut story, "a = 99");
+    story.answer(one("a = 99", "99", 0));
+    assert!(story.sees("variable:a=1"));
+    story.fake.answer_debugging(Err(Failure::Failed("not now".into())), &mut story.screen);
+    assert!(!story.sees("variable:a=1") && story.sees("note:There are no variables to see: not now"));
+}
+
 #[test]
 fn a_backend_that_ends_takes_the_question_along() {
     let mut story = in_field();
@@ -376,6 +402,20 @@ fn the_name_that_is_wanted_last_is_looked_up_when_the_debugger_is_free() {
     }
 }
 
+#[test]
+fn escape_also_ends_the_wait_for_a_value() {
+    let mut story = Story::stopped();
+    rest_on(&mut story, 1, 12);
+    rest_on(&mut story, 1, 16);
+    for _ in story.fake.questions() {
+        story.fake.answer(Ok(Response::Documentation("a number".into())), &mut story.screen);
+    }
+    assert!(story.sees("popup"));
+    story.screen.press("escape");
+    story.answer(one("a", "1", 0));
+    assert!(story.asked().is_empty() && !story.sees("popup"));
+}
+
 /// Pauses at a line of a file, and says what is asked about the name behind `|` there.
 fn asked_at(name: &str, marked: &str, line: u32) -> Option<Vec<String>> {
     let at = marked.find('|').unwrap();
@@ -458,6 +498,8 @@ fn in_other_languages_too() {
         ("x.rs", "fn f(a: A) {\n  println!(\"{}\", a.|c);\n}\n", None),
         ("x.rs", "fn f(a: A) {\n  println!(\"{}\", a. /* b */ |c);\n}\n", None),
         ("x.rs", "fn f(a: A) {\n  println!(\"{}\", |a.c);\n}\n", Some("a")),
+        ("x.rs", "fn f(a: A) {\n  println!(\"{c}\", |c = a.c);\n}\n", None),
+        ("x.rs", "fn f(a: A) {\n  vec![Shop { |c: 1 }];\n}\n", None),
         ("x.rs", "fn f(a: A) {\n  io::|stdin();\n}\n", None),
         ("x.cpp", "int f() {\n  N::|c;\n}\n", None),
         ("x.c", "int f(struct a *a) {\n  a->|c;\n}\n", Some("a c")),

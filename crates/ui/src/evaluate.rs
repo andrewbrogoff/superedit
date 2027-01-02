@@ -148,7 +148,11 @@ impl Workspace {
     }
 
     fn wants_value(&self, spot: Spot, at: usize, by_mouse: bool, window: &Window, cx: &App) -> bool {
-        if by_mouse { self.mouse_waits(at, window, cx) } else { self.is_waiting(spot, window, cx) }
+        if by_mouse {
+            self.spot(cx) == Some(spot) && self.mouse_waits(at, window, cx)
+        } else {
+            self.is_waiting(spot, window, cx)
+        }
     }
 
     /// If there is no value, the user hears nothing of it: not every name is a variable.
@@ -197,6 +201,8 @@ impl Editor {
                 self.names(around)
             }
             "keyword_argument" if before.is_none() => None, // In `f(size=1)`, that is a name of the other function.
+            // The same in a macro of Rust, and the field in `vec![Shop { size: 1 }]`.
+            "token_tree" if here.next_sibling().is_some_and(|sign| matches!(sign.kind(), ":" | "=")) => None,
             // `c` alone could be another variable than this one. In a macro of Rust, `a.c` is only a row of words and signs in the tree.
             // And in `import a.c` or `a::c`, it is no variable.
             _ if before.is_some_and(|sign| matches!(sign.kind(), "." | "::")) => None,

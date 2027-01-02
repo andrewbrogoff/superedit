@@ -12,7 +12,7 @@ use crate::keys::{
     self, CloseFolder, Copy, DebugPanel as ShowPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, Resume,
     SelectAbove, SelectBelow, StepInto, StepOut, StepOver,
 };
-use crate::paused::{Row, Shown};
+use crate::paused::Row;
 use crate::printout::Printout;
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -339,7 +339,7 @@ impl Workspace {
     /// The field for an expression, and below it the answer and the variables.
     fn render_looking(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
-        let Shown { said, rows, .. } = &self.paused.shown;
+        let (said, rows) = (&self.paused.said, &self.paused.shown.rows);
         let (text, colour) = match said {
             Some(Ok(news)) => ((*news).into(), theme.faint_text),
             Some(Err(reason)) => (reason.chars().take(MOST_IN_HINT).collect(), theme.error),

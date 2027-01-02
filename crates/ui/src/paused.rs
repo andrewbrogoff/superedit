@@ -44,6 +44,8 @@ pub(crate) struct Paused {
     answer: Option<Node>,
     /// Why there is no answer, or none yet.
     pub said: Option<Result<&'static str, String>>,
+    /// An expression may have changed the variables. These rows of them stay until all of the new ones are there.
+    older_rows: Option<Vec<Row>>,
     /// What the user has opened or closed.
     opened: HashMap<Key, bool>,
     /// The variable that the user has chosen. After a step it is chosen again, as soon as it is there.
@@ -91,12 +93,9 @@ pub(crate) struct Shown {
     pub frames: Vec<Frame>,
     pub chosen_frame: usize,
     pub rows: Vec<Row>,
-    pub said: Option<Result<&'static str, String>>,
     pub chosen_row: usize,
     /// The program has run on since. Nothing in it can be used.
     pub is_old: bool,
-    /// An expression may have changed the variables. The old ones stay until all of the new ones are there.
-    is_refreshed: bool,
 }
 
 /// A line of the tree of variables.
@@ -126,6 +125,7 @@ impl Paused {
             groups: Vec::new(),
             answer: None,
             said: None,
+            older_rows: None,
             opened: HashMap::new(),
             wanted: Key::new(),
             before: Before::default(),
@@ -146,7 +146,7 @@ impl Paused {
 
     fn forget_function(&mut self) {
         self.groups.clear();
-        (self.answer, self.said, self.shown.is_refreshed) = (None, None, false);
+        (self.answer, self.said, self.older_rows) = (None, None, None);
     }
 
     /// Forgets the program. What the user has opened stays open in the next one.
@@ -210,6 +210,10 @@ impl Paused {
                 rows.push(row([&key[..], &[String::new()]].concat(), "", remark));
             }
         });
+        if let Some(older) = &self.older_rows {
+            rows.retain(|row| row.is_answer);
+            rows.extend_from_slice(older);
+        }
         rows
     }
 
@@ -260,9 +264,7 @@ impl Paused {
             chosen_frame: self.chosen,
             chosen_row: chosen.unwrap_or(self.shown.chosen_row.min(rows.len().saturating_sub(1))),
             rows,
-            said: self.said.clone(),
             is_old: false,
-            is_refreshed: false,
         };
     }
 
@@ -436,13 +438,12 @@ impl Workspace {
         if let Some(Variable { name, .. }) = &answer {
             self.paused.wanted = vec![format!("{name} 1")];
         }
+        let variables = self.paused.rows().into_iter().filter(|row| !row.is_answer);
+        self.paused.older_rows = Some(variables.collect());
+        self.paused.groups.clear();
         self.paused.answer = answer.map(|variable| Node { variable, inside: None });
         self.paused.said = refusal;
-        // If not all is there since the last answer, this one comes with it.
-        if !self.paused.shown.is_refreshed {
-            self.paused.show();
-            self.paused.shown.is_refreshed = true;
-        }
+        self.paused.show();
         let row = self.paused.shown.chosen_row;
         self.debug_panel.variables.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         self.paused.next_number();
@@ -497,10 +498,13 @@ impl Workspace {
         }
     }
 
-    /// Puts what is known on the screen. This must follow everything that changes it. Right after a step or an answer, it waits until all is there.
+    /// Puts what is known on the screen. This must follow everything that changes it. Right after a step, it waits until all is there.
     pub(crate) fn show_stop(&mut self, cx: &mut Context<Self>) {
         let is_complete = self.debugger.is_paused() && self.paused.waiting == 0;
-        if is_complete || !(self.paused.shown.is_old || self.paused.shown.is_refreshed) {
+        if is_complete {
+            self.paused.older_rows = None;
+        }
+        if is_complete || !self.paused.shown.is_old {
             let before = self.paused.shown.chosen_frame;
             self.paused.show();
             if self.paused.chosen != before {
@@ -564,7 +568,7 @@ impl Workspace {
         let shown = &self.paused.shown;
         if let Some(Row { key, is_open: Some(is_open), .. }) = shown.rows.get(index).filter(|_| !shown.is_old) {
             self.paused.opened.insert(key.clone(), !is_open);
-            if !shown.is_refreshed {
+            if self.paused.older_rows.is_none() {
                 self.ask_for_opened(cx); // Otherwise that happens when the new variable has taken the place of this one.
             }
             self.show_stop(cx);
