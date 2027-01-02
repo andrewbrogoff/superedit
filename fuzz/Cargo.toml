@@ -44,6 +44,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "first_line"
+path = "fuzz_targets/first_line.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "file_address"
 path = "fuzz_targets/file_address.rs"
 test = false
