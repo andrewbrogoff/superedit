@@ -21,7 +21,7 @@ mod remote;
 
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
-pub use remote::without_passwords;
+pub use remote::{ssh_that_never_asks, without_passwords};
 
 use patch::{Patch, RawHunk, Span, select_hunks};
 use protocol::{
