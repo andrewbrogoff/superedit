@@ -588,6 +588,7 @@ impl Workspace {
             workspace.keep_place_of_uses(&editor, &change.edits);
             workspace.look_for_return(&editor, cx);
             workspace.look_at_edit(&editor, cx);
+            workspace.found_lines_follow(editor.read(cx), change);
             workspace.search_saw_edit(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {

@@ -497,6 +497,8 @@ A rename that is still open comes first: until then the question waits in `postp
    the same limits and adds the rows at the end of the list. `files_were_searched` takes the answer: which files were left out, how many folders were not read, and whether there were more lines.
 7. Enter on a row calls `open_found`, which calls `open_file` with the place of the match. `search_saw_edit` and `search_saw_change` note each file and folder that changes
    from the moment when the search took its texts. If such a file has rows, or a file below such a folder, the head offers "Search again".
+8. Ctrl+Alt+Down, Ctrl+Alt+Up and the two buttons in the head call `step_found`, which chooses the next row with a line and goes there with `visit_chosen`, like `open_found`.
+   `found_news` tells the status bar. After each edit of a document, `found_lines_follow` gives the rows of its file their new line numbers.
 
 ## Renaming something
 

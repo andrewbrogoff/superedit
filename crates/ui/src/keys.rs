@@ -73,7 +73,7 @@ actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit, ChooseBran
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, ShowDocumentation, CopyDocumentation]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
-actions!(find, [SearchFiles, SearchPanel]);
+actions!(find, [SearchFiles, SearchPanel, NextFound, PreviousFound]);
 actions!(text_size, [LargerText, SmallerText, NormalText]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -358,6 +358,9 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-shift-d", DebugTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
         bind_in(WORKSPACE, "cmd-shift-g", PreviousMatch, cx);
+        // Not with Ctrl+Option, which VoiceOver keeps for itself.
+        bind_in(WORKSPACE, "cmd-alt-down", NextFound, cx);
+        bind_in(WORKSPACE, "cmd-alt-up", PreviousFound, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
         // KDE keeps Ctrl+F4 for itself.
@@ -377,6 +380,11 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-shift-f9", DebugTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
+        bind_in(WORKSPACE, "ctrl-alt-down", NextFound, cx);
+        bind_in(WORKSPACE, "ctrl-alt-up", PreviousFound, cx);
+        // GNOME keeps those two for itself, also with Shift.
+        bind_in(WORKSPACE, "ctrl-alt-pagedown", NextFound, cx);
+        bind_in(WORKSPACE, "ctrl-alt-pageup", PreviousFound, cx);
     }
     // Everything else that is pressed in a terminal goes to its program.
     let held = if cx.platform_info().is_mac() { "cmd" } else { "alt" };

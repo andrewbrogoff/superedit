@@ -284,3 +284,17 @@ fn a_button_in_the_panel_does_the_same() {
     screen.press("escape ctrl-f4").click("button:Back to the search");
     assert!(!screen.sees("button:Find uses"), "no document is open");
 }
+
+#[test]
+fn steps_go_through_the_uses_and_one_way_back_leads_to_the_start() {
+    let (fake, mut screen) = open();
+    screen.press("alt-f7");
+    fake.answer(uses(found()), &mut screen);
+    screen.press("ctrl-alt-down");
+    assert!(screen.sees("found:1 of 4") && screen.sees("caret:1:5"));
+    screen.press("ctrl-alt-down ctrl-alt-down");
+    fake.work(&mut screen);
+    assert!(screen.sees("found:3 of 4") && screen.sees("front:b.py") && screen.sees("caret:1:15"));
+    screen.press("ctrl-alt-left");
+    assert!(screen.sees("front:a.py") && screen.sees("caret:1:5") && !screen.sees("button:Go back"));
+}

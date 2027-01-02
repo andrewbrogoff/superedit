@@ -49,6 +49,7 @@ impl Workspace {
             .children([&self.git.work, &self.git.remote].into_iter().flatten().map(|work| news("work", work.news(cx))))
             .children(self.commit.made.clone().map(|text| news("work", text)))
             .children(refused)
+            .children(self.found_news().map(|text| news("found", text)))
             .children(size_news(cx).map(|size| part("size", size)))
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
