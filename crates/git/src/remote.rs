@@ -202,7 +202,7 @@ impl Repo {
     /// The user's own SSH command, which also gives up instead of asking.
     fn ssh(&self) -> Option<String> {
         let setting = || self.git(&["config", "--get", "core.sshCommand"], b"").ok();
-        let setting = || Some(String::from_utf8(setting()?).ok()?.trim_end().to_owned());
+        let setting = || crate::first_line(&setting()?).ok();
         // This one is a program and not a command, so a space belongs to its path.
         let program = || Some(format!("'{}'", env::var("GIT_SSH").ok()?.replace('\'', r"'\''")));
         let command = env::var("GIT_SSH_COMMAND").ok().or_else(setting).or_else(program).unwrap_or("ssh".into());

@@ -195,7 +195,8 @@ fn a_commit_a_save_and_a_switch_go_on_during_a_fetch() {
     screen.press(PULL);
     screen.click("button:Fetch");
     fake.end_remote(FETCH, done(), &mut screen);
-    assert!(screen.sees("work:Fetched") && !was_asked(&fake, Request::Git(fetch())));
+    let pulls = Request::Git(GitRequest::Fetch { branch: Some("new".into()) });
+    assert!(screen.sees("work:Fetched") && !was_asked(&fake, pulls));
 }
 
 #[test]

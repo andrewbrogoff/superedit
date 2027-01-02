@@ -415,7 +415,9 @@ fn a_fetch_asks_the_remote_of_the_branch() {
         let colleague = shared(&sandbox);
         sandbox.git(&["switch", "--quiet", "--create", "fix"]);
         sandbox.git(&["remote", "add", "fork", "../colleague"]);
+        sandbox.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
         assert_eq!(fetch(&sandbox), well(Outcome::Done), "without one, it is origin");
+        assert_eq!(sandbox.git(&["rev-parse", "origin/main"]), colleague.git(&["rev-parse", "main"]));
         sandbox.git(&["config", "branch.fix.remote", "fork"]);
         assert_eq!(fetch(&sandbox), well(Outcome::Done));
         assert_eq!(sandbox.git(&["rev-parse", "fork/main"]), colleague.git(&["rev-parse", "main"]));
@@ -541,12 +543,13 @@ fn ssh_never_asks_and_stays_the_one_of_the_user() {
                 _ if name.contains(' ') => format!("\"{path}\""),
                 _ => format!("KEY=1 OTHER=a\\ b {path}"),
             };
-            sandbox.git(&["config", "core.sshCommand", &format!("{first} -o BatchMode=no")]);
+            sandbox.git(&["config", "core.sshCommand", &format!(r"{first} -o BatchMode=no -i key\ ")]);
             assert_eq!(fetch(&sandbox), well(Outcome::Done), "{name}");
             let calls = fs::read_to_string(&called).unwrap();
             let call = calls.lines().last().unwrap();
             assert!(call.starts_with(options) && call.contains("me@example.invalid"), "{name}: {call}");
             assert_eq!(call.contains("-batch"), options.contains("-batch"));
+            assert!(call.contains("-i key  "), "the space at the end is a part of the name: {call}");
             fs::remove_file(&called).unwrap();
         }
     });

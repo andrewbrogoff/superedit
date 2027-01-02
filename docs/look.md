@@ -64,7 +64,7 @@ From top to bottom:
   or an agent for now. If a file would be lost, Git refuses and names it. Only while Git writes files does a save wait.
   Push sends the branch to the one that it follows, and never by force. If it follows none, or one with another name, the window asks once, with the name of the remote and the branch.
   Tags stay here. If Git is set up to push something else than the branch, it points to the terminal. If the remote has commits that are not here, it says to pull first. What the server prints, such as the address for a pull request, is shown.
-  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do.
+  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do. Only an SSH program of their own can still wait, because nobody knows its options.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
   A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
