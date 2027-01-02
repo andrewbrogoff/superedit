@@ -13,6 +13,7 @@ mod painted;
 #[path = "../shared/picture.rs"]
 mod picture;
 mod screen;
+mod scrollbar;
 mod speed;
 mod terminal;
 mod text_size;

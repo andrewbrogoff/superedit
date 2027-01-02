@@ -3,8 +3,9 @@
 
 use super::{Highlighter, Kind, Language, LikelyTest, start_of};
 use crate::debugger::State;
-use crate::document::explain;
+use crate::document::{explain, name_of};
 use crate::editor::Editor;
+use crate::keys::StopDebugging;
 use crate::test_run::{RustTests, TestSelection};
 use crate::workspace::Workspace;
 use gpui::{Context, Window};
@@ -289,10 +290,12 @@ impl Workspace {
         let version = document.version();
         self.sync_now(cx);
         let at = Place { path: path.clone(), version, point: Point { line: 0, utf16: 0 } };
-        let answer = self.request(Request::Language { at, ask: LanguageAsk::RustTests }, cx);
+        let work = format!("looking for the tests in {}", name_of(Some(&path)));
+        let answer = self.ask_patiently(at, LanguageAsk::RustTests, Some(work), None, cx);
         self.debugger.state = State::Checking(cx.spawn_in(window, async move |workspace, cx| {
             let answer = answer.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
+                let Some(answer) = answer else { return workspace.stop_debugging(&StopDebugging, window, cx) };
                 let cases = match answer {
                     Ok(Response::RustTests(cases)) => cases,
                     Err(error) => {

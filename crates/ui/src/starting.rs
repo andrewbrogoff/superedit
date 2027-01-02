@@ -1,6 +1,6 @@
-//! Starting and stopping a program under the debugger.
+//! Starting and stopping a program, under the debugger or without it.
 //!
-//! The debugger reads the files on disk, so unsaved text is saved first, and files with breakpoints are read again. If a save does not
+//! Both read the files on disk, so unsaved text is saved first, and files with breakpoints are read again. If a save does not
 //! work, nothing starts. Then, for a program that somebody has built, its time is compared with that of its source. `debugger` takes over
 //! once the backend was asked to start it. The tests of `test_run` start and stop here too.
 
@@ -10,12 +10,12 @@ use crate::document::{Document, name_of};
 use crate::editor::{Editor, LastEdit};
 use crate::font::with_keycaps;
 use crate::highlight::Language;
-use crate::icon::{START, STOP, icon};
-use crate::keys::{StartDebugging, StopDebugging};
+use crate::icon::{RUN, START, STOP, icon};
+use crate::keys::{RunProgram, StartDebugging, StopDebugging};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Entity, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
-use protocol::{DebugRequest, Launch, TestRunner, TestScope};
+use protocol::{DebugRequest, Dialect, Launch, TestRunner, TestScope};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -33,9 +33,18 @@ const WIDEST_RESULT: Pixels = px(360.0);
 /// The state of a text that no document ever has, see [`text::Buffer::state`].
 const NEVER: u64 = u64::MAX;
 
-/// Whether the debugger runs the file itself. Other programs must be built.
+/// What happens to the program that the user picks.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Debug,
+    Run,
+    /// It only becomes the next one, and the bar names it.
+    Wait,
+}
+
+/// Whether the file itself can be started. Other programs must be built.
 fn is_script(path: &str) -> bool {
-    matches!(Path::new(path).extension().and_then(|ending| ending.to_str()), Some("py" | "js" | "mjs" | "cjs"))
+    path.ends_with(".py") || Dialect::of(path).is_some_and(Dialect::runs_in_node)
 }
 
 fn is_source_of_built(path: &str) -> bool {
@@ -50,13 +59,23 @@ impl Workspace {
 
     /// The program that starts next, if that is known.
     ///
-    /// It is the one that was started last, also if another file is in front. After a stop in some other file of it, that file is in
-    /// front, but the user wants to start the program again. Its name is always in the bar, and a click there chooses another.
+    /// Unless the user has chosen another one since, it is the one that was started last, also if another file is in front. After a stop
+    /// in some other file of it, that file is in front, but the user wants to start the program again. Its name is always in the bar, and
+    /// a click there chooses another.
     fn next_program(&self, cx: &Context<Self>) -> Option<String> {
-        self.debugger.last.clone().or_else(|| self.front_path(cx).filter(|path| is_script(path)))
+        let known = self.debugger.chosen.as_ref().or(self.debugger.last.as_ref()).cloned();
+        known.or_else(|| self.front_path(cx).filter(|path| is_script(path)))
     }
 
     pub(crate) fn start_debugging(&mut self, _: &StartDebugging, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_next(Then::Debug, window, cx);
+    }
+
+    pub(crate) fn run_program(&mut self, _: &RunProgram, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_next(Then::Run, window, cx);
+    }
+
+    fn start_next(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.is_none() {
             return;
         }
@@ -64,45 +83,76 @@ impl Workspace {
             return self.ask_for_trust(window, cx);
         }
         match self.next_program(cx) {
-            Some(program) => self.start(program, window, cx),
-            None if self.front_path(cx).is_some_and(|path| is_source_of_built(&path)) => self.ask_for_built(window, cx),
-            None => self.ask_for_program(window, cx),
+            Some(program) => self.start(program, then, window, cx),
+            None if self.front_path(cx).is_some_and(|path| is_source_of_built(&path)) => {
+                self.ask_for_built(then, window, cx)
+            }
+            None => self.ask_for_program(then, window, cx),
         }
     }
 
-    /// Lets the user choose what to debug, among what is at hand.
-    fn ask_for_program(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The program that the bar names.
+    fn named_program(&self, cx: &Context<Self>) -> Option<String> {
+        self.next_program(cx).or_else(|| self.debugger.built.clone())
+    }
+
+    /// Lets the user choose a program among those at hand, or type the arguments of the one that the bar names.
+    fn ask_for_program(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         if self.trusted != Some(true) {
             return self.ask_for_trust(window, cx);
         }
         let front = self.front_path(cx).filter(|path| is_script(path));
         let mut programs = Vec::new();
-        for program in [self.debugger.last.clone(), front, self.debugger.built.clone()].into_iter().flatten() {
+        let named = self.named_program(cx);
+        let known = [named.clone(), self.debugger.last.clone(), front, self.debugger.built.clone()];
+        for program in known.into_iter().flatten() {
             if !programs.contains(&program) {
                 programs.push(program);
             }
         }
         let mut answers = vec!["Cancel".to_owned()];
-        answers.extend(programs.iter().map(|program| format!("Debug {}", self.path_inside(program))));
+        let (question, verb) = match then {
+            Then::Debug => ("What do you want to debug?", "Debug "),
+            Then::Run => ("What do you want to run?", "Run "),
+            Then::Wait => ("Which program do you want to start next?", ""),
+        };
+        answers.extend(programs.iter().map(|program| format!("{verb}{}", self.path_inside(program))));
         answers.push("Choose a file…".into());
+        answers.extend(named.iter().map(|program| format!("Arguments of {}…", name_of(Some(program)))));
         let answers: Vec<_> = answers.iter().map(String::as_str).collect();
-        let detail =
-            "A Python or JavaScript file, or a program that you have built. superedit does not build programs yet.";
-        let question = "What do you want to debug?";
+        let detail = "A Python, JavaScript or TypeScript file, or a program that you have built. \
+            superedit does not build programs yet, and Node runs no .jsx or .tsx files.";
+        let choose_file = programs.len() + 1;
         self.debugger.choices = programs;
-        self.ask_user(question, detail, &answers, window, cx, |workspace, answer, window, cx| {
-            let programs = std::mem::take(&mut workspace.debugger.choices);
-            match answer.checked_sub(1).map(|index| programs.get(index)) {
-                Some(Some(program)) => workspace.start(program.clone(), window, cx),
-                Some(None) => workspace.ask_for_built(window, cx),
-                None => {}
+        self.ask_user(question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
+            let mut programs = std::mem::take(&mut workspace.debugger.choices);
+            if (1..choose_file).contains(&answer) && answer <= programs.len() {
+                workspace.picked(programs.swap_remove(answer - 1), then, window, cx);
+            } else if answer == choose_file {
+                workspace.ask_for_built(then, window, cx);
+            } else if answer == choose_file + 1 && !programs.is_empty() {
+                // The one that the bar names is the first of them.
+                workspace.ask_for_arguments(programs.swap_remove(0), window, cx);
             }
         });
     }
 
-    /// Lets the user pick the file of a program, and starts it.
-    fn ask_for_built(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = Some("Debug".into());
+    fn picked(&mut self, program: String, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        if then == Then::Wait {
+            self.debugger.chosen = Some(program);
+            return cx.notify();
+        }
+        self.start(program, then, window, cx);
+    }
+
+    /// Lets the user pick the file of a program.
+    fn ask_for_built(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = match then {
+            Then::Debug => "Debug",
+            Then::Run => "Run",
+            Then::Wait => "Choose",
+        };
+        let prompt = Some(prompt.into());
         let chosen =
             cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
         cx.spawn_in(window, async move |workspace, cx| {
@@ -114,7 +164,7 @@ impl Workspace {
                         if !is_script(&program) {
                             workspace.debugger.built = Some(program.clone());
                         }
-                        workspace.start(program, window, cx);
+                        workspace.picked(program, then, window, cx);
                     }
                 }
                 Err(error) => workspace.tell(format!("No program can be chosen here: {error}"), cx),
@@ -126,7 +176,7 @@ impl Workspace {
 
 /// Starting and stopping.
 impl Workspace {
-    fn start(&mut self, program: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn start(&mut self, program: String, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         // A file dialog can start a program behind another question. Only a new question replaces the old choices.
         let immediate = if self.debugger.is_active() {
             self.debugger.choices = vec![program];
@@ -136,6 +186,8 @@ impl Workspace {
         };
         let choose = move |workspace: &mut Self| {
             workspace.debugger.last = immediate.or_else(|| workspace.debugger.choices.pop());
+            workspace.debugger.chosen = None;
+            workspace.debugger.is_plain = then == Then::Run;
             workspace.debugger.is_testing = false;
         };
         self.start_chosen(choose, window, cx);
@@ -153,7 +205,10 @@ impl Workspace {
             return self.save_and_start(window, cx);
         }
         let question = match (self.debugger.current_tests(), &self.debugger.last) {
-            (None, Some(program)) => format!("{} is still being debugged.", self.path_inside(program)),
+            (None, Some(program)) => {
+                let what = if self.debugger.is_plain { "running" } else { "being debugged" };
+                format!("{} is still {what}.", self.path_inside(program))
+            }
             _ => "The tests are still running.".into(),
         };
         let answers = ["Cancel", "Stop and start again"];
@@ -169,7 +224,7 @@ impl Workspace {
 
     fn save_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Even if nothing starts, or what the last one printed would look like the output of this one.
-        self.current_output().update(cx, |printout, cx| printout.clear(cx));
+        self.current_outputs().for_each(|output| output.update(cx, |printout, cx| printout.clear(cx)));
         self.new_tests_keep_focus(window, cx);
         if self.backend.outbox.is_none() {
             return self.not_started(": the backend ended", cx);
@@ -215,6 +270,13 @@ impl Workspace {
         let must_wait = documents().any(|document| document.saving.is_some() || document.reading);
         if must_wait || self.backend.is_reading_closed() || self.tree.moving.is_some() {
             return;
+        }
+        // The user can have typed on while the files were being saved, and then the breakpoints are at other lines in the file.
+        let has_changed = |document: &&Document| document.path().is_some() && document.is_unsaved();
+        let is_debugged_test = self.debugger.current_tests().is_some_and(|tests| tests.selected.is_debugged);
+        if let Some(document) = documents().find(has_changed).filter(|_| is_debugged_test) {
+            let name = name_of(document.path()).to_owned();
+            return self.give_up_starting(&name, cx);
         }
         // Renames may finish during a question or a save. The tool will report the new names from the start.
         if self.debugger.is_testing
@@ -283,12 +345,17 @@ impl Workspace {
         self.program_is_over("Not started", cx);
         let program = self.debugger.last.clone().unwrap_or_default();
         let question = format!("{} is older than {}.", self.path_inside(&program), self.path_inside(source));
-        let detail = "It may stop at wrong lines. Build it again first.";
+        let is_plain = self.debugger.is_plain;
+        let detail = if is_plain {
+            "It does not do yet what the source says. Build it again first."
+        } else {
+            "It may stop at wrong lines. Build it again first."
+        };
         let answers = ["Cancel", "Start anyway"];
         self.ask_user(&question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
             // The dialog of the system or a shortcut may have started another one in the meantime.
             if answer == 1 && !workspace.debugger.is_active() {
-                workspace.debugger.last = Some(program);
+                (workspace.debugger.last, workspace.debugger.is_plain) = (Some(program), is_plain);
                 workspace.launch(window, cx, None);
             }
         });
@@ -303,9 +370,15 @@ impl Workspace {
         if needs_python && let Some(reason) = self.unusable_python(cx) {
             return self.not_started(&format!(": {reason}\nIt is asked again now."), cx);
         }
+        let program = self.debugger.last.clone().unwrap_or_default();
+        let args = if self.debugger.is_testing { Ok(Vec::new()) } else { self.arguments_of(&program) };
+        let args = match args {
+            Ok(args) => args,
+            Err(reason) => return self.not_started(&format!(". {reason}"), cx),
+        };
         self.debugger.state = State::Starting;
-        let is_debugged = !self.debugger.is_testing;
-        if is_debugged {
+        let is_debugged = self.debugger.uses_debugger();
+        if self.debugger.is_in_debug_panel() {
             self.show_debug_panel(window, cx)
         } else {
             self.show_test_panel(window, cx)
@@ -320,7 +393,13 @@ impl Workspace {
             });
         }
         let mut started = Started { files, at: SystemTime::now(), moves: Vec::new() };
-        let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
+        let breakpoints = if is_debugged { self.all_breakpoints(cx) } else { Vec::new() };
+        if is_debugged {
+            self.debugger.started = started.clone();
+            let closed = self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp));
+            self.debugger.started.files.extend(closed);
+        }
+        let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
             for (path, stamp) in tests.files.files.drain() {
                 started.files.entry(path).or_insert(stamp);
             }
@@ -335,16 +414,15 @@ impl Workspace {
             {
                 tests.features.clone_from(features);
             }
-            DebugRequest::RunTests(tests.runner, scope)
+            if is_debugged {
+                DebugRequest::DebugTest { runner: tests.runner, scope, breakpoints }
+            } else {
+                DebugRequest::RunTests(tests.runner, scope)
+            }
+        } else if is_debugged {
+            DebugRequest::Launch(Launch { program, args, cwd: self.tree.root.clone(), breakpoints })
         } else {
-            started.files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
-            self.debugger.started = started;
-            DebugRequest::Launch(Launch {
-                program: self.debugger.last.clone().unwrap_or_default(),
-                args: Vec::new(),
-                cwd: self.tree.root.clone(),
-                breakpoints: self.all_breakpoints(cx),
-            })
+            DebugRequest::Run { program, args }
         };
         self.ask_debugger(request, DebugAsk::Launch { run: self.debugger.run }, cx);
         self.look_at_new_tests(cx);
@@ -441,17 +519,34 @@ impl Workspace {
 impl Workspace {
     pub(crate) fn render_starting(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
-        let program = self.next_program(cx).or_else(|| self.debugger.built.clone());
+        let program = self.named_program(cx);
         let name = program.as_deref().map_or("Choose a program", |path| name_of(Some(path))).to_owned();
+        // Only how many, because one of them can be a password.
+        let count = program.and_then(|program| self.arguments_of(&program).ok()).map_or(0, |args| args.len());
+        let count = match count {
+            0 => None,
+            1 => Some("1 argument".to_owned()),
+            _ => Some(format!("{count} arguments")),
+        };
+        let hint = match &count {
+            None => format!("Program: {name}"),
+            Some(count) => format!("Program: {name} with {count}"),
+        };
         let label = div().debug_selector(|| format!("program:{name}")).max_w(px(200.0)).truncate();
         let label = label.child(with_keycaps(name.clone()));
-        let choose = sign_button("program", format!("What to debug: {name}"), None, label, false, cx)
+        let count = count.map(|count| div().debug_selector(|| count.clone()).flex_none().child(format!("· {count}")));
+        let label = div().min_w_0().flex().gap_1().child(label.min_w_0()).children(count);
+        let choose = sign_button("program", hint, None, label, false, cx)
             .h(px(24.0))
             .px_2()
             .min_w_0()
             .flex_shrink(self.shrink_of_names())
             .rounded_md()
-            .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_program(window, cx)));
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_program(Then::Wait, window, cx)));
+        let run = sign_button("run", "Run", Some(&RunProgram), icon(RUN, ICON, theme.accent), false, cx)
+            .size(px(24.0))
+            .rounded_md()
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.run_program(&RunProgram, window, cx)));
         let start = sign_button("debug", "Debug", Some(&StartDebugging), icon(START, ICON, theme.accent), false, cx)
             .size(px(24.0))
             .rounded_md()
@@ -470,6 +565,7 @@ impl Workspace {
             .children(self.render_environment(cx))
             .child(doing)
             .child(choose)
+            .child(run)
             .child(start)
             .child(self.stop_button("stop", cx))
     }

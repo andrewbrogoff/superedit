@@ -87,7 +87,7 @@ impl Workspace {
     pub(crate) fn ask_to_undo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.messages.retain(|message| !message.starts_with(&refusal(&path)) && !message.starts_with(&doubt(&path)));
         if let Some(work) = &self.git.work {
-            return self.tell(format!("{}Git is still busy with the {}.", refusal(&path), work.name()), cx);
+            return self.tell(format!("{}Git is still busy with the {}.", refusal(&path), work.job.name()), cx);
         }
         let acts = self.acts;
         let seen = self.request(Request::UndoFile { path: path.clone(), seen: None }, cx);

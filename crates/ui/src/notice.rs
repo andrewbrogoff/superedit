@@ -8,10 +8,12 @@ use crate::button::{button, line_id};
 use crate::commit::stop_button;
 use crate::document::{Conflict, explain, name_of};
 use crate::font::{code_font, window_font};
+use crate::git::Job;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
 use crate::title_bar;
+use crate::tools::start_again_button;
 use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
     App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, Global, PromptButton, PromptResponse,
@@ -96,8 +98,10 @@ impl Workspace {
             }
         }
         // The status bar names it at once. This is for one that takes long.
-        if let Some(work) = self.git.work.as_ref().filter(|work| work.branch.is_some() && work.can_be_stopped(cx)) {
-            add(work.long_news(cx), vec![stop_button(work, cx)]);
+        for work in [&self.git.work, &self.git.remote].into_iter().flatten() {
+            if !matches!(work.job, Job::Commit) && work.can_be_stopped(cx) {
+                add(work.long_news(cx), vec![stop_button(work, cx)]);
+            }
         }
         let renamed = self.unsaved_after_rename(cx).len();
         if renamed > 0 {
@@ -109,11 +113,27 @@ impl Workspace {
             let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
             add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
         }
+        let slow = self.slow_questions(cx);
+        let count = slow.len();
+        for (index, (id, tool, work)) in slow.into_iter().enumerate() {
+            let neighbour = Neighbour::of(index, count, 2, 2);
+            let cancel =
+                button(("cancel", id), "Cancel", cx).on_click(cx.listener(move |workspace, click, window, cx| {
+                    neighbour.take_keyboard(click, window, cx);
+                    workspace.forget_question(id);
+                    cx.notify();
+                }));
+            let text = format!("{tool} is still {work}");
+            // There can be several, and a screen reader says only the button.
+            let cancel = cancel.aria_label(format!("Cancel: {text}"));
+            add(text, vec![cancel, start_again_button(tool, Some(id), cx)]);
+        }
         if self.store.is_some() && self.trusted != Some(true) {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
             }));
-            let text = "Terminals, language servers, Git, debuggers and tests are off until you trust this folder.";
+            let text =
+                "Terminals, language servers, Git, debuggers, tests and programs are off until you trust this folder.";
             add(text.into(), vec![trust]);
         }
         // Those with "Dismiss" come last and together, so that the keyboard can go from one to the next.
@@ -127,7 +147,7 @@ impl Workspace {
                 button("history without room", "Show history", cx)
                     .on_click(cx.listener(|workspace, _, window, cx| workspace.show_history(window, cx)))
             });
-            let neighbour = Neighbour::of(index, count, 1 + history.iter().len());
+            let neighbour = Neighbour::of(index, count, 1, 1 + history.iter().len());
             let dismiss = dismiss_button(&text, cx).on_click(cx.listener(move |workspace, click, window, cx| {
                 neighbour.take_keyboard(click, window, cx);
                 workspace.dismiss_tool(problem.clone(), cx);
@@ -136,7 +156,7 @@ impl Workspace {
         }
         for (index, message) in self.messages.iter().enumerate() {
             let dismissed = message.clone();
-            let neighbour = Neighbour::of(problems.len() + index, count, 1);
+            let neighbour = Neighbour::of(problems.len() + index, count, 1, 1);
             let dismiss = dismiss_button(message, cx).on_click(cx.listener(move |workspace, click, window, cx| {
                 neighbour.take_keyboard(click, window, cx);
                 workspace.messages.retain(|message| *message != dismissed);
@@ -165,27 +185,27 @@ impl Workspace {
     }
 }
 
-/// The notice that gets the keyboard when one is dismissed with it. Otherwise the text would get it, and a second Enter too.
+/// The notice that gets the keyboard when one is dismissed or cancelled with it. Otherwise the text would get it, and a second Enter too.
 #[derive(Clone, Copy)]
 enum Neighbour {
-    Next,
-    /// So many buttons back, because those of the dismissed notice go with it.
+    /// So many buttons on or back, because those of this notice go with it.
+    Next(usize),
     Previous(usize),
     None,
 }
 
 impl Neighbour {
-    fn of(index: usize, count: usize, buttons: usize) -> Self {
+    fn of(index: usize, count: usize, next: usize, previous: usize) -> Self {
         match index {
-            _ if index + 1 < count => Self::Next,
+            _ if index + 1 < count => Self::Next(next),
             0 => Self::None,
-            _ => Self::Previous(buttons),
+            _ => Self::Previous(previous),
         }
     }
 
     fn take_keyboard(self, click: &ClickEvent, window: &mut Window, cx: &mut App) {
         match (click, self) {
-            (ClickEvent::Keyboard(_), Self::Next) => window.focus_next(cx),
+            (ClickEvent::Keyboard(_), Self::Next(buttons)) => (0..buttons).for_each(|_| window.focus_next(cx)),
             (ClickEvent::Keyboard(_), Self::Previous(buttons)) => (0..buttons).for_each(|_| window.focus_prev(cx)),
             _ => {}
         }
@@ -273,9 +293,9 @@ impl Render for Question {
         let row = title_bar::height(window);
         let theme = theme(cx);
         let answers = self.answers.iter().enumerate().map(|(index, (answer, focus))| {
-            button(index, answer.label().clone(), cx).track_focus(focus).on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(PromptResponse(index));
-            }))
+            let answer = button(index, answer.label().clone(), cx).track_focus(focus);
+            // The name of a program in it can be wider than the window.
+            answer.max_w_full().truncate().on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(index))))
         });
         let answers = div().flex().flex_wrap().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
         let detail = self.detail.clone().map(|detail| {

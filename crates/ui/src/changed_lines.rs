@@ -57,20 +57,34 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
         .ok()
 }
 
+/// Of a mark for these lines.
+pub(crate) fn colour_of(change: &LineChange, theme: &Theme) -> u32 {
+    match change {
+        LineChange { added: 0, .. } => theme.removed,
+        LineChange { removed: 0, .. } => theme.added,
+        _ => theme.modified,
+    }
+}
+
 impl Editor {
+    /// The changes, if the text is the one that they are about.
+    pub(crate) fn current_changes(&self) -> &[LineChange] {
+        let is_same = |known: &&ChangedLines| known.state == self.document.state() && !self.document.is_unsaved();
+        self.changed_lines.as_ref().filter(is_same).map_or(&[], |known| &known.changes)
+    }
+
     /// The marks in view: a bar beside the lines that are new or changed, and a sign between two lines where others are gone.
     fn marks(&self) -> Vec<(&LineChange, Bounds<Pixels>)> {
-        let Some(ChangedLines { state, changes }) = &self.changed_lines else { return vec![] };
+        let changes = self.current_changes();
         let rows = &self.screen.rows;
         let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return vec![] };
-        if *state != self.document.state() || self.document.is_unsaved() {
-            return vec![];
-        }
         let end = last.number + 1;
         let below = last.top + self.screen.line_height;
         let top_of = |line| rows.iter().find(|row| row.number >= line).map_or(below, |row| row.top);
         let right = self.screen.area.left() - GAP;
         let above = changes.partition_point(|change| change.start + change.added < first.number);
+        // The place between two lines can be above the view, if the first one in view is wrapped.
+        let is_above = |change: &LineChange| change.added == 0 && change.start == first.number && !first.is_first;
         let place = |change: &LineChange| {
             let top = top_of(change.start);
             if change.added == 0 {
@@ -78,17 +92,13 @@ impl Editor {
             }
             Bounds::from_corners(point(right - BAR, top), point(right, top_of(change.start + change.added)))
         };
-        changes[above..].iter().take_while(|change| change.start <= end).map(|change| (change, place(change))).collect()
+        let in_view = changes[above..].iter().take_while(|change| change.start <= end);
+        in_view.filter(|change| !is_above(change)).map(|change| (change, place(change))).collect()
     }
 
     pub(crate) fn paint_changed_lines(&self, theme: &Theme, window: &mut Window) {
         for (change, place) in self.marks() {
-            let colour = match change {
-                LineChange { added: 0, .. } => theme.removed,
-                LineChange { removed: 0, .. } => theme.added,
-                _ => theme.modified,
-            };
-            window.paint_quad(fill(place, rgb(colour)));
+            window.paint_quad(fill(place, rgb(colour_of(change, theme))));
         }
     }
 

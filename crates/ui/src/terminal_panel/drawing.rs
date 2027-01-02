@@ -8,6 +8,7 @@ use super::Tab;
 use super::mouse::follow_mouse;
 use crate::drawing::plain_line;
 use crate::line::column_width;
+use crate::scrollbar::Scrollbar;
 use crate::terminal::{Cursor, CursorShape, Picture, Place, Run, Style, possible};
 use crate::text_size::{is_settling, size_wheel, sized};
 use crate::theme::{CellColour, cell_colours, theme};
@@ -29,9 +30,8 @@ pub(super) const ROW: Pixels = px(22.0);
 const MARGIN: Pixels = px(18.0);
 const UPPER_MARGIN: Pixels = px(4.0);
 
-/// How wide the scrollbar is. It stands in the margin.
-const THUMB: Pixels = px(6.0);
-const LEAST_THUMB: Pixels = px(24.0);
+/// The part of the margin that the scrollbar stands in.
+const STRIP: Pixels = px(14.0);
 
 impl Workspace {
     pub(super) fn draw_terminal(
@@ -68,9 +68,7 @@ impl Workspace {
                     } else if !is_over {
                         grid.paint_cursor(&picture, cursor, takes_keys, window, cx);
                     }
-                    if let Some(thumb) = grid.thumb(&picture) {
-                        window.paint_quad(fill(thumb, rgb(theme(cx).line_number)).corner_radii(THUMB / 2.0));
-                    }
+                    grid.scrollbar(&picture).paint(theme(cx), window);
                 });
             },
         );
@@ -122,17 +120,12 @@ impl Grid {
         Place { row: (from.y / self.cell.height) as usize, column: column as usize, is_right: column.fract() >= 0.5 }
     }
 
-    /// The part of the scrollbar that stands for the rows in view, if there are others.
-    pub fn thumb(&self, picture: &Picture) -> Option<Bounds<Pixels>> {
-        if picture.history == 0 || self.area.size.height <= px(0.) {
-            return None;
-        }
-        let (rows, history) = (picture.rows.len() as f32, picture.history as f32);
-        let height = self.area.size.height;
-        let length = (height * (rows / (rows + history))).max(LEAST_THUMB.min(height / 2.0));
-        let top = (height - length) * (1.0 - picture.back as f32 / history);
-        let corner = self.area.top_right() + point(-THUMB - px(4.0), top);
-        Some(Bounds::new(corner, size(THUMB, length)))
+    pub fn scrollbar(&self, picture: &Picture) -> Scrollbar {
+        let (rows, history, back) = (picture.rows.len() as f64, picture.history as f64, picture.back as f64);
+        let all = (rows + history).max(1.0); // There are no rows before the first picture.
+        let corner = self.area.top_right() - point(STRIP, px(0.0));
+        let strip = Bounds::new(corner, size(STRIP, self.area.size.height));
+        Scrollbar { strip, above: (history - back) / all, shown: 1.0 - history / all, most: history / all }
     }
 
     fn cells(&self, row: usize, column: usize, count: usize) -> Bounds<Pixels> {

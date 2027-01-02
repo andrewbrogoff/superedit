@@ -6,7 +6,7 @@
 use crate::button::{choosable, floating, line_id};
 use crate::completion::Suggestions;
 use crate::definition::Definition;
-use crate::document::{Document, explain};
+use crate::document::explain;
 use crate::documentation::Known;
 use crate::editor::Editor;
 use crate::font::code_font;
@@ -128,8 +128,12 @@ impl Workspace {
     /// Whether a language server can be asked. It cannot if the user does not trust the folder, or if the document has no file yet. Nor does
     /// it know a text that is only the start of a file.
     pub(crate) fn can_ask(&self, cx: &App) -> bool {
-        let is_known = |document: &Document| document.path().is_some() && document.read_only().is_none();
-        self.trusted == Some(true) && self.editor().is_some_and(|editor| is_known(&editor.read(cx).document))
+        self.editor().is_some_and(|editor| self.can_ask_about(editor, cx))
+    }
+
+    fn can_ask_about(&self, editor: &Entity<Editor>, cx: &App) -> bool {
+        let document = &editor.read(cx).document;
+        self.trusted == Some(true) && document.path().is_some() && document.read_only().is_none()
     }
 
     /// Asks a language server about the caret, or returns `None` if it cannot be asked.
@@ -138,24 +142,26 @@ impl Workspace {
         ask: LanguageAsk,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Result<Response, Failure>> + use<>> {
-        self.ask_language_at(self.editor()?.read(cx).lead().head, ask, cx)
+        let at = self.place_to_ask(self.editor()?.read(cx).lead().head, cx)?;
+        Some(self.request(Request::Language { at, ask }, cx))
     }
 
-    /// Asks about a place in the document in front, or returns `None` if no server can be asked.
-    pub(crate) fn ask_language_at(
-        &mut self,
-        at: usize,
-        ask: LanguageAsk,
-        cx: &mut Context<Self>,
-    ) -> Option<impl Future<Output = Result<Response, Failure>> + use<>> {
-        if !self.can_ask(cx) {
+    /// Makes sure that the servers know the document in front, and returns a place in it. `None` if no server can be asked.
+    pub(crate) fn place_to_ask(&mut self, at: usize, cx: &mut Context<Self>) -> Option<Place> {
+        let editor = self.editor()?.clone();
+        self.place_in(&editor, at, cx)
+    }
+
+    /// The same for any open document.
+    pub(crate) fn place_in(&mut self, editor: &Entity<Editor>, at: usize, cx: &mut Context<Self>) -> Option<Place> {
+        if !self.can_ask_about(editor, cx) {
             return None;
         }
-        let editor = self.editor()?.read(cx);
+        let editor = editor.read(cx);
         let point = editor.document.point(at).expect("it is a place in the document");
         let at = Place { path: editor.document.path()?.into(), version: editor.document.version(), point };
         self.sync_now(cx);
-        Some(self.request(Request::Language { at, ask }, cx))
+        Some(at)
     }
 }
 

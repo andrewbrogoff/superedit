@@ -135,6 +135,24 @@ fn a_large_python_file_opens_in_time() {
     assert!(until_text < Duration::from_millis(250) && until_text + until_colours < Duration::from_secs(1));
 }
 
+const SCRIPT: &str = "// A note.
+export class Basket extends Base {
+  find(name, by = () => true) {
+    const all = this.names.get(name) ?? [];
+    if (all.length > 20 || name === \"(\") {
+      throw new Error(`${name} has (${all.length})`);
+    }
+    return all.filter((one) => by(one)).map(({ price }) => price * 1.2);
+  }
+}
+";
+
+const TYPES: &str = "interface Price<T extends object = {}> { readonly sum: number; note?: string | null }
+export function total(prices: Price<Map<string, number[]>>[], by: (one: Price) => number): number {
+  return prices.map(by).reduce((a: number, b) => a + (b as number), 0);
+}
+";
+
 /// What a user may do, all over the document.
 const KEYS: &[&str] =
     &["pagedown", "x", "down", "enter", "ctrl-end", "y", "pageup", "backspace", "end", "ctrl-z", "ctrl-home"];
@@ -149,7 +167,7 @@ fn a_hundred_thousand_lines_are_drawn_in_time() {
     assert!(measure("100,000 lines", &lines_of_code(100_000), 0, Some(Language::Rust), KEYS, 300, 20) < FRAME);
 }
 
-/// A hundred thousand lines of each language without a server, but no more than 4 MB, as large as so much Python: the last line has colours a
+/// A hundred thousand lines of each language whose grammar came after the first ones, but no more than 4 MB, as large as so much Python: the last line has colours a
 /// second after the file is opened, and no key takes longer than a frame. YAML's grammar counts lines in 16 bits and gives up behind line 32,768.
 #[test]
 #[ignore = "needs a release build"]
@@ -164,6 +182,10 @@ fn large_files_of_data_and_text_have_colours_and_take_keys_in_time() {
         // So many paragraphs beside each other that looking at each of them would take too long.
         (Language::Markdown, "a `b`\n\n".into()),
         (Language::Shell, include_str!("../../../../ci/install-debuggers.sh").into()),
+        (Language::JavaScript, SCRIPT.into()),
+        // The same with types takes no longer.
+        (Language::TypeScript, [SCRIPT, TYPES].concat()),
+        (Language::Tsx, [SCRIPT, TYPES].concat()),
     ];
     // All of them are measured before any is judged, so that one run says everything.
     let mut late = Vec::new();
@@ -205,6 +227,68 @@ fn the_largest_documents_stay_usable() {
     for (name, text, language) in documents {
         assert!(measure(name, &text, 0, language, KEYS, 60, 20) < 2 * FRAME, "{name}");
     }
+}
+
+/// Long lines in several rows, beside the same lines without that. One has a word at each edge, one has no place to break at, and one
+/// has letters that are joined.
+#[test]
+#[ignore = "needs a release build"]
+fn wrapped_lines_are_drawn_in_time() {
+    let fill = |piece: &str| piece.repeat(1_000_000 / piece.len());
+    let code = lines_of_code(100_000);
+    let line_starts: Vec<_> = code.match_indices('\n').map(|(end, _)| end + 1).step_by(100).take(1000).collect();
+    let documents = [
+        ("100,000 lines", code, vec![0]),
+        ("1,000 carets", lines_of_code(100_000), line_starts),
+        ("1 MB of JSON", fill("{\"name\":\"some\",\"count\":12},"), vec![500_000]),
+        ("1 MB of words", fill("let a = \"b\"; "), vec![500_000]),
+        ("one word of 1 MB", fill("x"), vec![500_000]),
+        ("1 MB of Arabic", fill("السلام عليكم "), vec![0]),
+    ];
+    let mut slow = Vec::new();
+    for (name, text, carets) in documents {
+        for wraps in [false, true] {
+            let mut cx = program();
+            let window = open(&text, &carets, None, &mut cx);
+            let editor = window.downcast::<Editor>().unwrap();
+            editor.update(&mut cx, |editor, _, _| editor.wraps = wraps).unwrap();
+            cx.run_until_parked();
+            let mut wide = false;
+            for keys in
+                [&["x"][..], &["enter", "ctrl-z"], &["up", "down"], &["pagedown"], &["ctrl-end", "ctrl-home"], &[]]
+            {
+                let mut times = Vec::new();
+                for turn in 0..40 {
+                    let key = keys.get(turn % keys.len().max(1)).map(|key| Keystroke::parse(key).unwrap());
+                    wide = !wide;
+                    let [at_work, _] = time_of(|| {
+                        cx.update_window(window, |_, window, cx| {
+                            match key {
+                                Some(key) => _ = window.dispatch_keystroke(key, cx),
+                                None => {
+                                    window.resize(size(px(if wide { 1500.0 } else { 1400.0 }), px(1200.0)));
+                                    window.bounds_changed(cx);
+                                }
+                            }
+                            window.draw(cx).clear(cx);
+                        })
+                        .unwrap();
+                    });
+                    times.push(at_work);
+                }
+                times.sort();
+                let what = if keys.is_empty() { "another width".into() } else { keys.join(" ") };
+                let most = times[times.len() * 95 / 100];
+                println!("{name}, wrapped: {wraps}, {what}: middle {:.1?}, 95% {most:.1?}", times[times.len() / 2]);
+                // All rows are measured again in another width, and those of a page below each caret when it gets there first.
+                let is_slow = keys.is_empty() || carets.len() > 1 && keys == ["pagedown"];
+                if most > if is_slow { Duration::from_millis(100) } else { FRAME } {
+                    slow.push(format!("{name}, {wraps}, {what}"));
+                }
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{slow:#?}");
 }
 
 /// Each letter has another width then.

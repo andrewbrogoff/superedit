@@ -31,12 +31,12 @@ const WATCH_EACH_FOLDER: bool = cfg!(target_os = "linux");
 const PAUSE: Duration = Duration::from_millis(50);
 
 /// Git writes one of these when the branch, what is staged or the last commit changes. A commit does not always write `index`.
-/// The last one is for the newer way to store branches, "reftable", which writes neither `HEAD` nor its log.
+/// The fourth is for the newer way to store branches, "reftable", which writes neither `HEAD` nor its log. The last one comes with a fetch.
 ///
 /// Known limits: with `core.logAllRefUpdates=false`, amending, an empty commit and `reset --soft` write none of them. Commits
 /// in a submodule, or in another repository below the open folder, are not looked for, and neither is a repository that is made
-/// above the open folder.
-const GIT_FILES: [&str; 4] = ["HEAD", "index", "logs/HEAD", "reftable/tables.list"];
+/// above the open folder. After a push in a terminal, the old numbers stay until something else changes.
+const GIT_FILES: [&str; 5] = ["HEAD", "index", "logs/HEAD", "reftable/tables.list", "FETCH_HEAD"];
 
 /// The folders that [`GIT_FILES`] are in: Git's folder itself, and two in it. Git makes `logs` with the first commit.
 const GIT_FOLDERS: [&str; 3] = ["", "logs", "reftable"];

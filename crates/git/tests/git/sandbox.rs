@@ -164,7 +164,7 @@ impl Sandbox {
 
     fn whole_status(&self) -> (String, Vec<FileStatus>, Stamp) {
         match self.run(GitRequest::Status) {
-            Ok(Response::Status { branch, files, stamp }) => (branch, files, stamp),
+            Ok(Response::Status { branch, files, stamp, .. }) => (branch, files, stamp),
             other => panic!("{other:?}"),
         }
     }

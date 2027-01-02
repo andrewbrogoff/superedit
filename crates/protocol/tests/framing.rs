@@ -42,6 +42,7 @@ fn any_message() -> impl Strategy<Value = ToBackend> {
         })),
         path().prop_map(|path| ToBackend::Close { path }),
         (any::<u64>(), path()).prop_map(|(id, path)| ToBackend::Request { id, body: Request::ReadFile { path } }),
+        any::<u64>().prop_map(|id| ToBackend::Cancel { id }),
     ]
 }
 

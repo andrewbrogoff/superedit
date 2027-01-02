@@ -1,31 +1,38 @@
-//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single lines, committing, and
-//! switching to another branch.
+//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single lines, committing,
+//! switching to another branch, and fetching, pulling and pushing.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
-//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen lines. `commit.rs` makes a commit, which can be stopped.
-//! `branches.rs` lists the branches and switches to one. `undo.rs` finds what Git has of a file, for taking its changes back.
+//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen lines. `commit.rs` makes a commit or, with [`init`],
+//! a repository. Both can be stopped. `branches.rs` lists the branches and switches to one. `undo.rs` finds what Git has of a file, for
+//! taking its changes back. Only `remote.rs`, `push.rs` and `clone.rs` use the network.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
 mod branches;
+mod clone;
 mod commit;
 mod group;
 mod history;
 pub mod patch;
+mod push;
 mod records;
+mod remote;
 mod undo;
 
+pub use clone::{clone, progress};
+pub use commit::{End, init, run};
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
+pub use remote::{ssh_that_never_asks, without_logins};
 pub use undo::ToUndo;
 
 use patch::{Patch, RawHunk, Span, select_lines, without_ending};
 use protocol::{
-    ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES,
-    RealPlace, Response, Side, Stamp,
+    Apart, ChangeKind, Event, Failure, FileStatus, Followed, GitRequest, Hunk, HunkLine, LineChange, LineKind,
+    MOST_SHOWN_LINES, RealPlace, Response, Side, Stamp,
 };
 use records::entries;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -135,11 +142,11 @@ impl Repo {
         }
     }
 
-    /// Carries out one request and waits for it. A commit or a switch waits for the user's hooks, so it can take long. It also waits for
-    /// programs that a hook leaves running, unless the hook sends their output elsewhere.
+    /// Carries out one request and waits for it. A commit or a switch waits for the user's hooks, and a fetch or a push for the network, so
+    /// it can take long. It also waits for programs that a hook leaves running, unless the hook sends their output elsewhere.
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
     ///
-    /// Setting `stop` ends a commit or a switch within a few seconds, or keeps it from starting. `tell` hears which process group does it.
+    /// Setting `stop` ends any of these within a few seconds, or keeps it from starting. `tell` hears which process group does it.
     ///
     /// A diff without hunks means that the file has no changes, or that they can only be staged as a whole:
     /// a binary file, a changed file mode, a file that became a link, or a conflict.
@@ -148,8 +155,8 @@ impl Repo {
             GitRequest::Status => {
                 // First, so that it is never newer than the list. If something is staged in between, the commit is refused.
                 let stamp = self.stamp(&self.head()?)?;
-                let (branch, files) = self.status()?;
-                Ok(Response::Status { branch, files, stamp })
+                let (branch, files, follows) = self.status()?;
+                Ok(Response::Status { branch, files, stamp, follows })
             }
             GitRequest::Diff { path, side } => {
                 let diff = self.shown_diff(&path, side)?;
@@ -181,6 +188,9 @@ impl Repo {
             GitRequest::Commit { message, seen } => self.commit(&message, seen, stop, tell),
             GitRequest::Branches => self.branches(),
             GitRequest::Switch(to) => self.switch(&to, stop, tell),
+            GitRequest::Fetch { branch } => self.fetch(branch.as_deref(), stop, tell),
+            GitRequest::FastForward { branch } => self.fast_forward(&branch, stop, tell),
+            GitRequest::Push { branch, agreed } => self.push(&branch, agreed.as_ref(), stop, tell),
         }
     }
 
@@ -217,26 +227,29 @@ impl Repo {
         self.git(&[&options[..], &command, format, &[commit]].concat(), b"")
     }
 
-    /// Asks for the branch and the files that changed.
-    fn status(&self) -> Result<(String, Vec<FileStatus>), Failure> {
-        let options =
-            ["--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--no-renames", "--untracked-files=all"];
+    /// Asks for the branch, the files that changed and the branch that this one follows.
+    fn status(&self) -> Result<(String, Vec<FileStatus>, Option<Followed>), Failure> {
+        let options = ["--porcelain=v2", "--branch", "--ahead-behind", "-z", "--no-renames", "--untracked-files=all"];
         let listing = self.git(&[&["status"], &options[..]].concat(), b"")?;
-        let (mut branch, mut files) = (String::new(), Vec::new());
+        let (mut branch, mut files, mut follows) = (String::new(), Vec::new(), None);
         // The last field can have spaces in it: the name of the branch, or the path of a file.
         for entry in entries(&listing) {
             let field_count = match entry[0] {
                 b'1' => 9, // `1 M. N... <mode in the commit> <staged> <in the folder> <hash in the commit> <staged> src/main.rs`
                 b'u' => 11, // The same for a conflict, with one more mode and hash.
-                b'#' => 3, // `# branch.head main`
+                b'#' => 3, // `# branch.head main`, `# branch.upstream origin/main`, and then `# branch.ab +2 -3` if Git has that branch
                 _ => 2,    // `? new.rs`
             };
             let fields: Vec<_> = entry.splitn(field_count, |byte| *byte == b' ').collect();
             let last = fields[fields.len() - 1];
             let (staged, unstaged) = match (entry[0], fields[1]) {
                 (b'#', name) => {
-                    if name == b"branch.head" {
-                        branch = String::from_utf8_lossy(last).into_owned();
+                    let value = String::from_utf8_lossy(last).into_owned();
+                    match (name, &mut follows) {
+                        (b"branch.head", _) => branch = value,
+                        (b"branch.upstream", _) => follows = Some(Followed { name: value, apart: None }),
+                        (b"branch.ab", Some(follows)) => follows.apart = apart(&value),
+                        _ => {}
                     }
                     continue;
                 }
@@ -248,8 +261,10 @@ impl Repo {
         }
         if branch == "(detached)" {
             branch = first_line(&self.git(&["rev-parse", "--short", "HEAD"], b"")?)?;
+        } else if follows.is_none() {
+            follows = self.follows_unseen(&branch)?;
         }
-        Ok((branch, files))
+        Ok((branch, files, follows))
     }
 
     /// The path of a file, as the interface knows it, from the one that Git prints.
@@ -474,7 +489,7 @@ impl Repo {
 
     /// Keeps only the files that a call of Git has left on their side, and returns those that must stay there.
     fn sort_out_moved(&self, paths: &mut Vec<String>, side: Side, solved: bool) -> Result<Vec<LeftOut>, Failure> {
-        let (_, files) = self.status()?;
+        let (_, files, _) = self.status()?;
         let all = |is_meant: &dyn Fn(&FileStatus) -> bool| -> HashSet<_> {
             files.iter().filter(|file| is_meant(file)).map(|file| file.path.as_str()).collect()
         };
@@ -639,6 +654,12 @@ fn first_line(printed: &[u8]) -> Result<String, Failure> {
     let line = printed.strip_suffix(b"\n").unwrap_or(printed);
     let refused = |_| Failure::Unsupported("a folder whose name is not valid Unicode cannot be used".into());
     str::from_utf8(line).map(String::from).map_err(refused)
+}
+
+/// Reads how many commits two branches are apart: `+2 -3`, or `2` and `3` with a tab between them.
+fn apart(counts: &str) -> Option<Apart> {
+    let (ahead, behind) = counts.split_once([' ', '\t'])?;
+    Some(Apart { ahead: ahead.parse().ok()?, behind: behind.trim_start_matches('-').parse().ok()? })
 }
 
 fn change_kind(letter: u8) -> Option<ChangeKind> {

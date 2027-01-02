@@ -136,13 +136,12 @@ impl Buffer {
         self.edit(edits, Group::New)
     }
 
-    /// Takes one tab, or as many spaces as `unit` is wide, from the start of the chosen lines. A line with fewer loses those.
-    pub fn unindent_lines(&mut self, unit: &str) -> Result<Change, EditError> {
-        let width = if unit == "\t" { 4 } else { unit.len() };
+    /// Takes one tab, or this many spaces, from the start of the chosen lines. A line with fewer loses those.
+    pub fn unindent_lines(&mut self, columns: usize) -> Result<Change, EditError> {
         let mut edits = Vec::new();
         for line in self.chosen_lines().into_iter().flatten() {
             let mut blanks = self.text.line(line).chars();
-            let spaces = blanks.clone().take(width).take_while(|character| *character == ' ').count();
+            let spaces = blanks.clone().take(columns).take_while(|character| *character == ' ').count();
             let length = if blanks.next() == Some('\t') { 1 } else { spaces };
             edits.push(deletion(self.start(line)..self.start(line) + length));
         }
