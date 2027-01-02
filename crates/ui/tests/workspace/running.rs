@@ -19,7 +19,7 @@ pub fn post(state: &Path, request: &[u8], screen: &mut Screen) {
     screen.cx.run_until_parked();
 }
 
-fn claim(state: &Path, request: &[u8], screen: &mut Screen) {
+pub fn claim(state: &Path, request: &[u8], screen: &mut Screen) {
     let inbox = fs::read_dir(state.join("windows")).unwrap().next().unwrap().unwrap().path();
     let path = inbox.join("sample.request");
     fs::write(&path, request).unwrap();

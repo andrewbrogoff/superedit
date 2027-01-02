@@ -174,7 +174,7 @@ fn a_shell_needs_a_folder_that_the_user_trusts() {
     screen.open_folder(FOLDER);
     screen.click("button:Do not trust").press("alt-7").click("button:Do not trust");
     fake.work(&mut screen);
-    assert!(!screen.sees("lower panel"));
+    assert!(!screen.sees("lower panel") && !screen.sees("button:Trust"), "a no is not asked about again");
     screen.press("alt-7").click("button:Trust");
     fake.work(&mut screen);
     assert!(screen.sees("lower panel"));

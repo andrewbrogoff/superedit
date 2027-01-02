@@ -10,16 +10,18 @@ use crate::document::{Conflict, explain, name_of};
 use crate::font::{code_font, window_font};
 use crate::git::Job;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
+use crate::new_project::tick;
 use crate::rename::files;
 use crate::theme::theme;
 use crate::title_bar;
 use crate::tools::start_again_button;
 use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
-    App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, Global, PromptButton, PromptResponse,
-    Render, Role, Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
+    App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Global, PromptButton,
+    PromptResponse, Render, Role, Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// The lines at the bottom.
 impl Workspace {
@@ -128,7 +130,8 @@ impl Workspace {
             let cancel = cancel.aria_label(format!("Cancel: {text}"));
             add(text, vec![cancel, start_again_button(tool, Some(id), cx)]);
         }
-        if self.store.is_some() && self.trusted != Some(true) {
+        // While it is looked up whether the folder is trusted with its repository, the line would only flash.
+        if self.store.is_some() && self.trusted != Some(true) && self.asking_trust.is_none() {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
             }));
@@ -222,6 +225,8 @@ pub(crate) struct Question {
     text: String,
     detail: Option<String>,
     answers: Vec<(PromptButton, FocusHandle)>,
+    /// What the user can agree to beside the answer.
+    tick: Option<(&'static str, Rc<Cell<bool>>, FocusHandle)>,
 }
 
 /// Makes every question of the window look and work like [`Question`]. Each also ends the wait for a file, see [`Workspace::open_file`].
@@ -241,6 +246,7 @@ pub(crate) fn show_questions(workspace: WeakEntity<Workspace>, cx: &mut App) {
             text: text.into(),
             detail: detail.map(String::from),
             answers: answers.iter().map(|answer| (answer.clone(), cx.focus_handle())).collect(),
+            tick: None,
         });
         cx.set_global(Open(question.downgrade()));
         handle.with_view(question, window, cx)
@@ -252,25 +258,40 @@ struct Open(WeakEntity<Question>);
 
 impl Global for Open {}
 
+fn open_question(cx: &App) -> Option<Entity<Question>> {
+    cx.try_global::<Open>()?.0.upgrade()
+}
+
 /// Takes the open question away without an answer, when the folder goes that it is about.
 pub(crate) fn withdraw_question(cx: &mut App) {
-    if let Some(question) = cx.try_global::<Open>().and_then(|open| open.0.upgrade()) {
+    if let Some(question) = open_question(cx) {
         question.update(cx, |_, cx| cx.emit(PromptResponse(usize::MAX)));
+    }
+}
+
+/// Gives the question that was just asked a box that can have a tick.
+pub(crate) fn add_tick(label: &'static str, is_on: Rc<Cell<bool>>, cx: &mut App) {
+    if let Some(question) = open_question(cx) {
+        question.update(cx, |question, cx| question.tick = Some((label, is_on, cx.focus_handle())));
     }
 }
 
 impl Question {
     fn next(&mut self, _: &NextAnswer, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_focus(1, window, cx);
+        self.move_focus(true, window, cx);
     }
 
     fn previous(&mut self, _: &PreviousAnswer, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_focus(self.answers.len() - 1, window, cx);
+        self.move_focus(false, window, cx);
     }
 
-    fn move_focus(&mut self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.answers.iter().position(|(_, focus)| focus.is_focused(window)).unwrap_or(0);
-        window.focus(&self.answers[(focused + by) % self.answers.len()].1, cx);
+    fn move_focus(&mut self, is_forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The box is above the answers, and so between the last one and the first.
+        let stops = self.answers.iter().map(|(_, focus)| focus).chain(self.tick.iter().map(|(.., focus)| focus));
+        let stops: Vec<_> = stops.collect();
+        let focused = stops.iter().position(|focus| focus.is_focused(window)).unwrap_or(0);
+        let by = if is_forward { 1 } else { stops.len() - 1 };
+        window.focus(stops[(focused + by) % stops.len()], cx);
         cx.notify();
     }
 
@@ -309,6 +330,13 @@ impl Render for Question {
                 .children(code)
                 .debug_selector(|| format!("detail:{detail}"))
         });
+        let tick = self.tick.as_ref().map(|(label, is_on, focus)| {
+            let flipped = is_on.clone();
+            tick(label, is_on.get(), cx).track_focus(focus).on_click(cx.listener(move |_, _, _, cx| {
+                flipped.set(!flipped.get());
+                cx.notify();
+            }))
+        });
         // They can have a very long path or name, and the answers below them must stay in the window.
         let words = div()
             .id("words")
@@ -324,6 +352,7 @@ impl Render for Question {
             .debug_selector(|| format!("question:{}", self.text))
             .role(Role::AlertDialog)
             .aria_label(self.text.clone())
+            .when_some(self.detail.clone(), |question, detail| question.aria_description(detail))
             .w(px(460.0))
             .max_w_full()
             .max_h_full()
@@ -336,6 +365,7 @@ impl Render for Question {
             .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
             .child(words)
+            .children(tick)
             .child(answers);
         div()
             .absolute()

@@ -149,6 +149,65 @@ fn an_agent_hears_its_folder_only_while_the_user_trusts_it() {
     assert!(agent.end().is_empty());
 }
 
+/// Agents make worktrees all day. Here the real Git makes them, and one of them by hand.
+#[test]
+fn an_agent_in_a_later_worktree_needs_no_further_yes() {
+    let mut project = Project::new("mcp-worktrees");
+    let main = project.folder.clone();
+    let git = |arguments: &[&str]| {
+        let mut git = Command::new("git");
+        git.current_dir(&main).args(["-c", "user.name=Ann", "-c", "user.email=ann@example.invalid"]).args(arguments);
+        for (variable, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
+            git.env_remove(variable);
+        }
+        git.env("HOME", &project.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", project.home.join("none"));
+        git.output().unwrap()
+    };
+    let works = |arguments: &[&str]| {
+        let output = git(arguments);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    works(&["init", "--quiet"]);
+    works(&["commit", "--quiet", "--allow-empty", "--message=First"]);
+    works(&["worktree", "add", "--quiet", "../whole"]);
+    // Git knows this since 2.48.
+    let has_relative = git(&["worktree", "add", "--quiet", "--relative-paths", "../relative"]).status.success();
+    let forged = project.home.join("forged");
+    fs::create_dir(&forged).unwrap();
+    fs::copy(project.home.join("whole/.git"), forged.join(".git")).unwrap();
+
+    let no_backend = || Err(io::Error::other("not needed"));
+    let mut screen = Screen::open(no_backend, &project.state(), project.folder.to_str().unwrap());
+    screen.click("tick:Also trust the other worktrees of this repository, and later ones:false").click("button:Trust");
+    let answers = project.state().join("trusted-folders.json");
+    let start = Instant::now();
+    while !fs::read_to_string(&answers).is_ok_and(|text| text.contains("true")) {
+        screen.wait(0);
+        assert!(start.elapsed() < LIMIT, "the answer was not written");
+        thread::sleep(Duration::from_millis(10));
+    }
+    screen.kill();
+    works(&["worktree", "add", "--quiet", "../later"]);
+    for (name, is_trusted) in [("whole", true), ("relative", has_relative), ("later", true), ("forged", false)] {
+        project.folder = project.home.join(name);
+        if !project.folder.exists() {
+            continue;
+        }
+        let mut agent = project.agent();
+        agent.call(1);
+        let text = if is_trusted { project.folder.to_str().unwrap() } else { NOT_TRUSTED };
+        assert_eq!(agent.next(), tool_answer(1, text, !is_trusted), "{name}");
+        if name == "later" {
+            fs::write(&answers, "{}").unwrap();
+            agent.call(2);
+            assert_eq!(agent.next(), tool_answer(2, NOT_TRUSTED, true));
+        }
+        assert!(agent.end().is_empty());
+    }
+}
+
 /// The program of the agent may start us elsewhere, and may name the folder by a link.
 #[test]
 fn the_folder_can_be_an_argument() {
