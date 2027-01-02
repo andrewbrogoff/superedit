@@ -338,7 +338,7 @@ fn change_folder(screen: &mut Screen, folder: &Path) {
     wait_at_once(screen, &row);
     screen.click(&row);
     screen.workspace = root(screen);
-    assert!(screen.wait(6000).sees(&format!("folder:{}", name(folder))));
+    screen.wait_until_sees(&format!("folder:{}", name(folder)), true);
     look_three_times(screen);
 }
 
