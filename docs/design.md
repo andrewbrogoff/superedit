@@ -215,7 +215,7 @@ pub enum GitRequest {
     LastCommit { path: String },                     // its text there, as Git would write it into the folder. Answered with File
     Branches, Switch(SwitchTo),
 }
-pub struct FileState { pub file: Option<Stamp>, pub changes: Stamp } // file: None if it is gone. changes: of the diff that is not staged
+pub struct FileState { pub file: Option<Stamp>, pub changes: Stamp, pub is_staged: bool, pub is_text: bool } // file: None if it is gone. changes: of the diff that is not staged, and of what will be written. The others are about that too
 pub enum SwitchTo { Local(String), Remote(String), New(String) } // Remote: makes the local branch that follows it. New: from the current commit
 pub struct Branch { pub name: String, pub is_remote: bool, pub is_current: bool, pub elsewhere: Option<String> } // elsewhere: the folder of another worktree that has it
 pub enum Side { Unstaged, Staged }
@@ -475,9 +475,10 @@ impl Repo {
 - **Undoing one change compares with the last commit, as the marks do.** It edits the text and leaves what is staged alone, so a staged part cannot be lost.
 - **Undoing a whole file goes back to what is staged, as `git restore FILE` does.** So only what the list shows under "Changes" goes. But we do not let that program write:
   it takes whatever is there by then, and deletes a folder that has the name of a deleted file. `git cat-file --filters` gives the same bytes, with line endings,
-  encoding and filters, and our own save puts them in place only if the file and its diff still have the stamps of the question.
+  encoding and filters, and our own save puts them in place only if the file, its diff and those bytes still have the stamps of the question.
   The file's stamp is needed besides that of the diff, because a filter can hide from the diff what would be lost, such as the outputs of a notebook.
   The right to run the file is set after that, only if it has changed.
+  The history has to record the text before the question and again after it, because another window can clear it in between. Then nothing is written.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **js-debug shares a process group, or a job on Windows, with its program,** and its own number stands for both, because it never says which
   process it started. So the program ends even if js-debug has crashed or is frozen. For the other two, the program has a group of its own.

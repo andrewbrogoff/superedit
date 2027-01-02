@@ -745,13 +745,18 @@ fn undone_file() {
     assert_eq!(interface.ask(request.clone()), Err(Failure::Untrusted));
     interface.open(&project, true);
 
+    // Of a text that cannot be opened here, the window could not show the history.
+    fs::write(&file, b"\xff\xfea\0").unwrap();
+    stage(&mut interface, &file);
+    fs::write(&file, "seen\n").unwrap();
+    assert!(!to_undo(&mut interface, &file).is_text);
     // What is staged stays staged, and is what the file goes back to.
     fs::write(&file, "staged\n").unwrap();
     stage(&mut interface, &file);
     assert_eq!(interface.ask(request.clone()), Err(Failure::Stale));
     fs::write(&file, "seen\n").unwrap();
     let seen = to_undo(&mut interface, &file);
-    assert_eq!(seen.file, Some(stamp("seen\n")));
+    assert_eq!((seen.file, seen.is_staged, seen.is_text), (Some(stamp("seen\n")), true, true));
 
     // Another program writes, or stages, between the question and the answer.
     fs::write(&file, "never seen\n").unwrap();

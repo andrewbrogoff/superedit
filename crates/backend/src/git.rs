@@ -52,7 +52,8 @@ pub fn undo_file(folder: &Path, path: &str, seen: Option<FileState>) -> Result<R
         }
     };
     let undo = repo.to_undo(path)?;
-    let now = FileState { file: stamp, changes: undo.changes };
+    let is_text = files::to_unicode(undo.content.clone()).is_ok();
+    let now = FileState { file: stamp, changes: undo.changes, is_staged: undo.is_staged, is_text };
     let Some(seen) = seen else { return Ok(Response::ToUndo(now)) };
     if seen != now {
         return Err(Failure::Stale);
@@ -62,8 +63,9 @@ pub fn undo_file(folder: &Path, path: &str, seen: Option<FileState>) -> Result<R
     } else {
         // Without links, because none may lead to the new file.
         let name = file.strip_prefix(repo.root()).map_err(|_| Failure::Stale)?;
-        let place = undo.root.join(name);
-        names::create_whole(&undo.root, &place, undo.content.as_slice(), Rights::Usual)
+        let root = fs::canonicalize(repo.root()).map_err(|error| files::failed(path, error))?;
+        let place = root.join(name);
+        names::create_whole(&root, &place, undo.content.as_slice(), Rights::Usual)
             .map_err(|error| names::not_made(&place, &error))?;
     }
     #[cfg(unix)]

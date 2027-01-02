@@ -57,7 +57,7 @@ fn what_is_written_is_what_git_restore_writes() {
                     fs::remove_dir_all(sandbox.root.join("gone")).unwrap();
                 }
                 let undo = to_undo(&sandbox, name).unwrap();
-                assert_eq!(undo.root, sandbox.root.canonicalize().unwrap());
+                assert!(undo.is_staged);
                 sandbox.git(&["--literal-pathspecs", "restore", "--", name]);
                 let restored = fs::read(sandbox.root.join(name)).unwrap();
                 assert_eq!(undo.content, restored, "{attributes} {autocrlf} {name}");
@@ -74,14 +74,40 @@ fn another_change_or_another_staged_text_gives_another_stamp() {
     isolated("", &[], |sandbox| {
         sandbox.commit("file", "a\nb\nc\n");
         let mut stamps = vec![];
+        let mut are_staged = vec![];
         for (staged, text) in [("a\nb\nc\n", "A\nb\nc\n"), ("a\nb\nc\n", "A\nb\nC\n"), ("a\nB\nc\n", "A\nb\nC\n")] {
             sandbox.write("file", staged);
             sandbox.git(&["add", "file"]);
             sandbox.write("file", text);
-            stamps.push(to_undo(&sandbox, "file").unwrap().changes);
+            let undo = to_undo(&sandbox, "file").unwrap();
+            stamps.push(undo.changes);
+            are_staged.push(undo.is_staged);
         }
+        assert_eq!(are_staged, [false, false, true]);
         assert!(stamps[0] != stamps[1] && stamps[1] != stamps[2], "{stamps:?}");
         assert_eq!(to_undo(&sandbox, "file").unwrap().changes, stamps[2]);
+    });
+}
+
+/// Git runs the filter on what was staged at first. By the end, the diff is that of the question again.
+#[test]
+fn what_is_staged_while_a_filter_is_at_work_gives_another_stamp() {
+    isolated("", &[], |sandbox| {
+        sandbox.write(".gitattributes", "file filter=slow");
+        let hash = |text: &str| {
+            let hash = sandbox.git_with_input(&["hash-object", "-w", "--stdin"], text.as_bytes());
+            String::from_utf8(hash).unwrap().trim().to_string()
+        };
+        let stage = |hash: &str| format!("git update-index --cacheinfo 100644,{hash},file");
+        let (seen, other) = (hash("seen\n"), hash("other\n"));
+        sandbox.commit("file", "seen\n");
+        sandbox.write("file", "mine\n");
+        let question = to_undo(&sandbox, "file").unwrap();
+        sandbox.git(&stage(&other).split(' ').skip(1).collect::<Vec<_>>());
+        sandbox.git(&["config", "filter.slow.smudge", &format!("{} && cat", stage(&seen))]);
+        let answer = to_undo(&sandbox, "file").unwrap();
+        assert_eq!((&*question.content, &*answer.content), (&b"seen\n"[..], &b"other\n"[..]));
+        assert!(answer.changes != question.changes);
     });
 }
 

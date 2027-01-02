@@ -616,8 +616,9 @@ A single change is undone in the text, and all changes of a file are undone on t
    `compare_with_commit` opens the tab that also compares an earlier version, see "Keeping earlier versions", but with the last commit.
 2. In each round of questions, `ask` gets the text of the last commit with `LastCommit`, so the view follows a new commit. `Repo::last_commit` in
    [`undo.rs`](../crates/git/src/undo.rs) has Git write it as it would into the folder. The button edits the text, and nothing else.
-3. For a whole file, `ask_to_undo` first sends `UndoFile` without `seen`. The answer names the file and its changes by their stamps, or says why this cannot be undone.
+3. For a whole file, `ask_to_undo` first sends `UndoFile` without `seen`. The answer names the file, its changes and what comes in their place by their stamps, or says why this cannot be undone.
 4. `Keep` has the local history record the file at once. It says `Done` only if its last version is the file with that stamp. Only then comes the question.
+   After the answer it is asked once more, and nothing is written if the text is no longer kept, or if the text in the tab has changed.
 5. `UndoFile` with the stamps waits for a commit or a switch that is under way. `undo_file` in [`git.rs`](../crates/backend/src/git.rs) looks at both again. Then it writes the bytes that
    `git restore` would write as a save does, or with `create_whole` if the file is gone.
 6. A saved text follows its file as after any other program. One that is not saved follows only if it is still the one that the question was about.

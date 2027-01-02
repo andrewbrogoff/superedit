@@ -166,6 +166,9 @@ impl Recorder {
                 let last = last.map(|version| history.read(&version.at, &path)).transpose()?;
                 let place = RealPlace::of(Path::new(&path)).map_err(|error| files::failed(&path, error))?;
                 let Some(last) = last.filter(|last| Stamp::of_file(&place, last) == stamp) else {
+                    if files::read_with_stamp(Path::new(&path)).is_ok_and(|(_, now)| now != stamp) {
+                        return Err(Failure::Stale);
+                    }
                     let reason = history.why_not(&path);
                     return Err(Failure::Unsupported(
                         reason.unwrap_or("The local history could not record it.".into()),

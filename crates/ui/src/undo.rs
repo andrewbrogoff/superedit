@@ -6,7 +6,7 @@
 //!
 //! For a whole file, the backend writes the file as it is staged, or else as in the last commit. That is a text which the window may
 //! never have had. So it goes into the local history first, and the question says where it can be found, or that nothing keeps it.
-//! The answer counts only for what was on the disk and staged when the question was made.
+//! The answer counts only for what was on the disk, staged and in the tab when the question was made, and if that is still kept.
 
 use crate::document::{explain, name_of};
 use crate::editor::Editor;
@@ -16,7 +16,7 @@ use crate::keys::{HistoryPanel, UndoChanges, shortcut};
 use crate::staging::{Difference, Source};
 use crate::workspace::Workspace;
 use gpui::{AsyncApp, Context, Entity, Task, WeakEntity, Window};
-use protocol::{Failure, FileState, GitRequest, HistoryRequest, Request, Response, Side};
+use protocol::{Failure, FileState, GitRequest, HistoryRequest, Request, Response, Stamp};
 
 /// A single change.
 impl Workspace {
@@ -85,10 +85,9 @@ impl Workspace {
     /// Asks whether to undo all changes of a file that are not staged. Before that, the local history records the file, because the
     /// question says whether the text can be found again.
     pub(crate) fn ask_to_undo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let refusal = refusal(&path);
-        self.messages.retain(|message| !message.starts_with(&refusal));
+        self.messages.retain(|message| !message.starts_with(&refusal(&path)) && !message.starts_with(&doubt(&path)));
         if let Some(work) = &self.git.work {
-            return self.tell(format!("{refusal}Git is still busy with the {}.", work.name()), cx);
+            return self.tell(format!("{}Git is still busy with the {}.", refusal(&path), work.name()), cx);
         }
         let acts = self.acts;
         let seen = self.request(Request::UndoFile { path: path.clone(), seen: None }, cx);
@@ -101,20 +100,16 @@ impl Workspace {
                     return;
                 }
             };
-            let mut kept = Ok(());
-            if let Some(stamp) = seen.file {
-                let recording = format!("Recording {}…", name_of(Some(&path)));
-                let asked = workspace.update(cx, |workspace, cx| {
-                    workspace.history.changing = Some(recording.clone()); // It can take a minute in a large folder.
-                    cx.notify();
-                    workspace.request(Request::History(HistoryRequest::Keep { path: path.clone(), stamp }), cx)
-                });
-                let Ok(answer) = asked else { return };
-                kept = answer.await.map(|_| ()).map_err(explain);
-                let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.history.changing.take_if(|now| *now == recording);
-                    cx.notify();
-                });
+            let kept = match seen.file {
+                Some(_) if !seen.is_text => {
+                    Err(Failure::Unsupported("superedit cannot open what comes in its place".into()))
+                }
+                Some(stamp) => keep(&workspace, &path, stamp, cx).await,
+                None => Ok(()),
+            };
+            if kept == Err(Failure::Stale) {
+                let _ = workspace.update(cx, |workspace, cx| workspace.was_not_undone(&path, Failure::Stale, cx));
+                return;
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 // Whoever has gone on since would answer a question that they do not expect.
@@ -130,35 +125,40 @@ impl Workspace {
         &mut self,
         path: String,
         seen: FileState,
-        kept: Result<(), String>,
+        kept: Result<(), Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let name = name_of(Some(&path));
-        let to = if self.git.kind_of(&path, Side::Staged).is_some() { "is staged" } else { "was in the last commit" };
+        let to = if seen.is_staged { "is staged" } else { "was in the last commit" };
+        let kept_stamp = seen.file.filter(|_| kept.is_ok());
         let (question, button, mut detail) = match (seen.file, kept) {
             (None, _) => (format!("Bring {name} back?"), "Bring back", format!("It comes back as it {to}.")),
             (_, Ok(())) => {
                 let panel = shortcut(&HistoryPanel, cx);
                 let detail = format!(
-                    "The file goes back to what {to}. What is in it now stays in the panel History ({panel}) for 30 days."
+                    "The file goes back to what {to}. What is in it now stays in the panel History ({panel}) for up to 30 days."
                 );
                 (format!("Undo all changes in {name}?"), "Undo changes", detail)
             }
-            (_, Err(reason)) => {
+            (_, Err(failure)) => {
+                let reason = explain(failure);
                 let reason = reason.trim_end_matches('.');
                 let detail =
                     format!("The file goes back to what {to}. What is in it now cannot be found again: {reason}.");
                 (format!("Undo all changes in {name}?"), "Undo changes", detail)
             }
         };
-        if self.unsaved_text(&path, cx).is_some() {
+        let unsaved = self.unsaved_text(&path, cx);
+        if unsaved.is_some() {
             detail +=
                 " The text in its tab is not saved and goes too. Undo in the tab brings that back, until you close it.";
         }
         self.ask_user(&question, &detail, &["Cancel", button], window, cx, move |workspace, answer, _, cx| {
-            if answer == 1 {
-                workspace.undo_file(path, seen, cx);
+            if answer == 1 && workspace.unsaved_text(&path, cx) == unsaved {
+                workspace.undo_file(path, seen, kept_stamp, unsaved, cx);
+            } else if answer == 1 {
+                workspace.was_not_undone(&path, Failure::Stale, cx);
             }
         });
     }
@@ -170,10 +170,24 @@ impl Workspace {
         document.is_unsaved().then(|| (editor.clone(), document.version()))
     }
 
-    fn undo_file(&mut self, path: String, seen: FileState, cx: &mut Context<Self>) {
-        let unsaved = self.unsaved_text(&path, cx);
-        let answer = self.request(Request::UndoFile { path: path.clone(), seen: Some(seen) }, cx);
+    /// `kept` is the stamp of the text that the question has promised to keep. Another window can have cleared the history since.
+    fn undo_file(
+        &mut self,
+        path: String,
+        seen: FileState,
+        kept: Option<Stamp>,
+        unsaved: Option<(Entity<Editor>, u64)>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |workspace, cx| {
+            if let Some(stamp) = kept
+                && let Err(failure) = keep(&workspace, &path, stamp, cx).await
+            {
+                let _ = workspace.update(cx, |workspace, cx| workspace.was_not_undone(&path, failure, cx));
+                return;
+            }
+            let request = Request::UndoFile { path: path.clone(), seen: Some(seen) };
+            let Ok(answer) = workspace.update(cx, |workspace, cx| workspace.request(request, cx)) else { return };
             let answer = answer.await;
             let _ = workspace.update(cx, |workspace, cx| {
                 match answer {
@@ -185,13 +199,14 @@ impl Workspace {
                             workspace.use_theirs(&editor, cx);
                         }
                     }
+                    // It went wrong on the way, or the backend has ended without an answer.
+                    Err(Failure::Failed(reason)) => workspace.tell(doubt(&path) + &reason, cx),
                     Err(failure) => workspace.was_not_undone(&path, failure, cx),
                 }
                 workspace.git_changed(cx);
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn was_not_undone(&mut self, path: &str, failure: Failure, cx: &mut Context<Self>) {
@@ -205,4 +220,24 @@ impl Workspace {
 
 fn refusal(path: &str) -> String {
     format!("Nothing of {} was undone: ", name_of(Some(path)))
+}
+
+fn doubt(path: &str) -> String {
+    format!("{} may not have been undone completely: ", name_of(Some(path)))
+}
+
+/// Has the local history record the file now, and says why if it does not have the text with this stamp then.
+async fn keep(workspace: &WeakEntity<Workspace>, path: &str, stamp: Stamp, cx: &mut AsyncApp) -> Result<(), Failure> {
+    let recording = format!("Recording {}…", name_of(Some(path)));
+    let answer = workspace.update(cx, |workspace, cx| {
+        workspace.history.changing = Some(recording.clone()); // It can take a minute in a large folder.
+        cx.notify();
+        workspace.request(Request::History(HistoryRequest::Keep { path: path.into(), stamp }), cx)
+    });
+    let answer = answer.map_err(|_| Failure::Failed("the window was closed".into()))?.await;
+    let _ = workspace.update(cx, |workspace, cx| {
+        workspace.history.changing.take_if(|now| *now == recording);
+        cx.notify();
+    });
+    answer.map(|_| ())
 }

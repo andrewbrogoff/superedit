@@ -93,11 +93,12 @@ impl Editor {
     }
 
     /// Where a click is for each mark, and the line it is at. The marks are thin, so this is all the room between the numbers or the
-    /// signs of tests and the text, and for lines that are gone half a line above and below.
+    /// signs of tests and the text, and for lines that are gone half a line above and below. Their mark begins before that.
     pub(crate) fn places_of_marks(&self) -> Vec<(u32, Bounds<Pixels>)> {
         let (left, right) = (self.screen.test_signs.end, self.screen.area.left());
         let place = |(change, mark): (&LineChange, Bounds<Pixels>)| {
             let more = if change.added == 0 { (self.screen.line_height - BAR) / 2.0 } else { px(0.0) };
+            let left = left.min(mark.left());
             (change.start, Bounds::from_corners(point(left, mark.top() - more), point(right, mark.bottom() + more)))
         };
         self.marks().into_iter().map(place).collect()

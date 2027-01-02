@@ -212,12 +212,12 @@ fn kept_before_undo() {
     assert_eq!(interface.ask(request), Ok(Response::Done));
     assert!(texts(&mut interface, &file).contains(&"an hour of work".into()));
 
+    // What is there by now is another text than the one that would go.
+    assert_eq!(interface.ask(keep(&file, stamp("an hour of work"))), Err(Failure::Stale));
     let mut refusal = |name: &str, stamp| match interface.ask(keep(&project.join(name), stamp)) {
         Err(Failure::Unsupported(reason)) => reason,
         other => panic!("{other:?}"),
     };
-    // What is there by now is another text than the one that would go.
-    assert!(refusal("file", stamp("an hour of work")).contains("could not record it"));
     let outside = home.0.join("beside");
     fs::write(&outside, "text").unwrap();
     assert!(refusal(&text_of(&outside), stamp("text")).contains("not in the open folder"));

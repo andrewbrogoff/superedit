@@ -418,7 +418,7 @@ impl Fake {
             }
             HistoryRequest::Keep { path, stamp: asked } => {
                 let is_same = kept(&path).next_back().is_some_and(|(_, text)| stamp(text) == asked);
-                if is_same { Ok(Response::Done) } else { Err(Failure::Unsupported("another text is there".into())) }
+                if is_same { Ok(Response::Done) } else { Err(Failure::Stale) }
             }
             HistoryRequest::Kept => unreachable!("it was answered above"),
         });
@@ -719,7 +719,12 @@ impl State {
     fn undo_file(&mut self, path: String, seen: Option<FileState>) -> Result<Response, Failure> {
         let repo = self.repo.as_mut().expect("only then this is asked");
         let staged = repo.index.get(&path).ok_or(Failure::Unsupported("Git does not follow it yet".into()))?;
-        let now = FileState { file: self.disk.get(&path).map(|text| stamp(text)), changes: stamp(staged) };
+        let now = FileState {
+            file: self.disk.get(&path).map(|text| stamp(text)),
+            changes: stamp(staged),
+            is_staged: repo.files.iter().any(|file| file.path == path && file.staged.is_some()),
+            is_text: !staged.contains('\0'),
+        };
         let Some(seen) = seen else { return Ok(Response::ToUndo(now)) };
         if seen != now {
             return Err(Failure::Stale);

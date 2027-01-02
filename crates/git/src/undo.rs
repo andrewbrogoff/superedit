@@ -4,22 +4,23 @@
 //! `git restore` would write the file itself, but it cannot be told what the user has seen: it replaces whatever is there by then, and
 //! deletes a folder that stands in the way. So this only gives the bytes that it would write, and the backend writes them as it saves.
 
+use crate::patch::Patch;
 use crate::records::entries;
-use crate::{LITERAL, Repo, failed, first_line, is_small_file, is_unusable};
+use crate::{LITERAL, Repo, first_line, is_small_file, is_unusable};
 use protocol::{Failure, Response, Side, Stamp};
 use std::fs;
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path};
 use text::MAX_BYTES;
 
 /// What `git restore` would do with a file.
 pub struct ToUndo {
-    /// The top folder of the repository, without links.
-    pub root: PathBuf,
     /// What to write.
     pub content: Vec<u8>,
     /// Whether the file may be run, if that changes too.
     pub may_run: Option<bool>,
-    /// The stamp of the changes that go. It also names what is staged.
+    /// Whether that is only staged. Otherwise the last commit has it.
+    pub is_staged: bool,
+    /// The stamp of the changes that go, and of all that comes in their place.
     pub changes: Stamp,
 }
 
@@ -28,37 +29,34 @@ impl Repo {
     /// change in between would be lost that is not in `changes`.
     pub fn to_undo(&self, path: &str) -> Result<ToUndo, Failure> {
         let name = self.name(path)?;
-        let (mode, blob) = self.staged_entry(&name)?.ok_or_else(|| unsupported("Git does not follow it yet"))?;
+        let entry = self.staged_entry(&name)?.ok_or_else(|| unsupported("Git does not follow it yet"))?;
+        let is_staged = self.committed_entry(&name)?.as_ref() != Some(&entry);
+        let (mode, blob) = entry;
         let content = self.content(&name, &mode, &blob)?;
-        // After the content, so that it is the one that these changes start from.
+        // After the content, because something else can be staged while a filter is at work.
         let diff = self.diff(path, Side::Unstaged)?;
-        let header = diff.split(|byte| *byte == b'\n').take_while(|line| !line.starts_with(b"@@"));
-        let says = |what: &[&str]| header.clone().any(|line| what.iter().any(|what| line.starts_with(what.as_bytes())));
         if diff.is_empty() {
             return Err(Failure::Stale); // Nothing is changed any more.
         }
+        let header = Patch::parse(&diff).ok_or(Failure::Stale)?.header;
+        let says = |what: &[&str]| header.iter().any(|line| what.iter().any(|what| line.starts_with(what.as_bytes())));
         // With `git add --intent-to-add`, only the name is staged. An empty file would take the place of the text.
         if says(&["new file mode "]) {
             return Err(unsupported("nothing of it is staged or committed yet"));
         }
         let may_run = says(&["old mode ", "deleted file mode "]).then_some(mode == "100755");
-        let root = fs::canonicalize(&self.root).map_err(failed)?;
-        Ok(ToUndo { root, content, may_run, changes: Stamp::of(&diff) })
+        let changes = Stamp::of(&[mode.as_bytes(), &diff, &content].concat());
+        Ok(ToUndo { content, may_run, is_staged, changes })
     }
 
     /// The text of a file in the last commit, for comparing it with the one in the window.
     pub(crate) fn last_commit(&self, path: &str) -> Result<Response, Failure> {
         let name = self.name(path)?;
         self.staged_entry(&name)?; // Not in a conflict: the last commit is only one of its sides.
-        let (_, commit) = self.head()?;
-        // `100644 blob <hash><Tab><name>`
-        let listing = self.git(&[LITERAL, "ls-tree", "-z", &commit, "--", &name], b"")?;
-        let entry = entries(&listing).next().map(String::from_utf8_lossy);
-        let entry = entry.as_deref().and_then(|entry| entry.split_once('\t')?.0.split_once(" blob "));
-        let (mode, blob) = entry.ok_or_else(|| unsupported("it is not in the last commit"))?;
-        let text = String::from_utf8(self.content(&name, mode, blob)?).ok().filter(|text| !text.contains('\0'));
+        let (mode, blob) = self.committed_entry(&name)?.ok_or_else(|| unsupported("it is not in the last commit"))?;
+        let text = String::from_utf8(self.content(&name, &mode, &blob)?).ok().filter(|text| !text.contains('\0'));
         let text = text.ok_or_else(|| unsupported("the last commit has no text in UTF-8 of it"))?;
-        let text = self.with_endings_of(path, text, &name, blob);
+        let text = self.with_endings_of(path, text, &name, &blob);
         Ok(Response::File { stamp: Stamp::of(text.as_bytes()), text, through_link: false })
     }
 
@@ -101,6 +99,16 @@ impl Repo {
             [mode, blob, "0"] => Ok(Some((mode.into(), blob.into()))),
             _ => Err(unsupported("a merge left it in conflict. Solve that first")),
         }
+    }
+
+    /// The same of the last commit.
+    fn committed_entry(&self, name: &str) -> Result<Option<(String, String)>, Failure> {
+        let (_, commit) = self.head()?;
+        // `100644 blob <hash><Tab><name>`
+        let listing = self.git(&[LITERAL, "ls-tree", "-z", &commit, "--", name], b"")?;
+        let entry = entries(&listing).next().map(String::from_utf8_lossy);
+        let entry = entry.as_deref().and_then(|entry| entry.split_once('\t')?.0.split_once(" blob "));
+        Ok(entry.map(|(mode, blob)| (mode.into(), blob.into())))
     }
 
     /// The name of a file as Git knows it.

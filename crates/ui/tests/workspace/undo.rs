@@ -7,7 +7,9 @@ use crate::marks::bars;
 use crate::screen::{Screen, empty_folder};
 use gpui::{Pixels, Point, point, px};
 use protocol::ChangeKind::{Added, Conflicted, Deleted, Modified, Untracked};
-use protocol::{ChangeKind, Failure, FileStatus, GitRequest, LineChange, Request, ToBackend};
+use protocol::{
+    ChangeKind, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, Request, Response, TextEdit, ToBackend,
+};
 
 const COMMITTED: &str = "a\nb\nc\nd\ne\nf\n";
 const NOW: &str = "a\nB\nc\nd\nf\ng\n";
@@ -102,6 +104,14 @@ fn a_mark_is_clicked_in_all_the_room_between_the_numbers_and_the_text() {
         assert_eq!(shown, line.into_iter().collect::<Vec<_>>(), "{lines} {left}");
         assert!(line.is_some() || screen.sees("front:file"));
     }
+    // The sign for what is gone reaches into the room of the numbers.
+    let (fake, mut screen) = open_text();
+    let sign = bars(&mut screen)[1].2.center();
+    click(&mut screen, sign);
+    fake.settle(&mut screen);
+    sees(&mut screen, &["keyboard:Change 2 of 3, line 5"]);
+    screen.press("alt-left");
+    assert!(screen.breakpoints().is_empty());
     // The numbers are for breakpoints, as before.
     let (_, mut screen) = open_text();
     click_number(&mut screen, 1);
@@ -191,6 +201,21 @@ fn a_late_answer_about_one_file_is_not_shown_for_another() {
 }
 
 #[test]
+fn clearing_the_history_leaves_the_last_commit_in_view() {
+    let (fake, mut screen) = open_text();
+    screen.press("ctrl-alt-z alt-9");
+    fake.settle(&mut screen);
+    screen.click("button:Clear history…").click("button:Clear history");
+    fake.settle(&mut screen);
+    fake.take_messages();
+    let clears = |message: &ToBackend| {
+        matches!(message, ToBackend::Request { body: Request::History(HistoryRequest::Clear { .. }), .. })
+    };
+    assert!(fake.state().received.iter().any(clears));
+    sees(&mut screen, &["front:file (last commit)", VIEW]);
+}
+
+#[test]
 fn nothing_is_compared_without_trust() {
     let fake = Fake::with_files(&[("file", NOW)]);
     let mut screen = Screen::open(fake.connect(), &empty_folder("undo"), FOLDER);
@@ -205,7 +230,7 @@ fn nothing_is_compared_without_trust() {
 const QUESTION: &str = "question:Undo all changes in file?";
 const BUTTON: &str = "button:Undo the changes in file…";
 const KEPT: &str = "detail:The file goes back to what was in the last commit. What is in it now stays in the panel History \
-    (Alt+9) for 30 days.";
+    (Alt+9) for up to 30 days.";
 
 /// Opens the list with the file, which has changed in this way. The keyboard is on it.
 fn open_list(staged: Option<ChangeKind>, unstaged: ChangeKind) -> (Fake, Screen) {
@@ -310,6 +335,85 @@ fn the_question_says_if_nothing_keeps_the_text() {
     let detail = "detail:The file goes back to what was in the last commit. What is in it now cannot be found again: \
         This file is left out.";
     sees(&mut screen, &[QUESTION, detail]);
+    // Who agrees to that is not asked for more.
+    fake.state().history_says.push_back(Err(Failure::Unsupported("This file is left out.".into())));
+    screen.click("button:Undo changes");
+    fake.settle(&mut screen);
+    assert_eq!(fake.read("file").as_deref(), Some(COMMITTED));
+}
+
+/// The history of a file is only seen while the file is open.
+#[test]
+fn the_question_says_if_the_file_cannot_be_opened_after_that() {
+    let (fake, mut screen) = open_list(None, Modified);
+    screen.press("alt-0");
+    fake.state().repo.as_mut().unwrap().index.insert(path("file"), "\0".into());
+    ask(&fake, &mut screen);
+    let detail = "detail:The file goes back to what was in the last commit. What is in it now cannot be found again: \
+        superedit cannot open what comes in its place.";
+    sees(&mut screen, &[QUESTION, detail]);
+}
+
+/// The list shows what Git said last, and that can be out of date.
+#[test]
+fn the_question_names_what_really_comes_back() {
+    let (fake, mut screen) = open_list(None, Modified);
+    screen.press("alt-0").click("change:Changes:file:M");
+    fake.state().repo.as_mut().unwrap().files = vec![file("file", Some(Modified), Some(Modified))];
+    ask(&fake, &mut screen);
+    sees(&mut screen, &["change:Changes:file:M", "group:Staged:0", QUESTION]);
+    let detail = if cfg!(target_os = "macos") { KEPT.replace("Alt+9", "Cmd+9") } else { KEPT.into() };
+    sees(&mut screen, &[&detail.replace("was in the last commit", "is staged")]);
+}
+
+/// Another window can clear the history while this one asks.
+#[test]
+fn nothing_is_written_if_the_promised_text_is_no_longer_kept() {
+    let (fake, mut screen) = open_list(None, Modified);
+    screen.press("alt-0");
+    ask(&fake, &mut screen);
+    fake.state().history_says.push_back(Err(Failure::Unsupported("This file is left out.".into())));
+    screen.click("button:Undo changes");
+    fake.settle(&mut screen);
+    sees(&mut screen, &["notice:Nothing of file was undone: This file is left out."]);
+    assert_eq!(fake.read("file").as_deref(), Some(NOW));
+}
+
+/// The question did not name the text that the formatter has made since.
+#[test]
+fn a_text_that_changes_during_the_question_stays() {
+    let fake = Fake::with_files(&[("a.py", "a=1\n")]);
+    fake.state().repo.get_or_insert_default().files = vec![file("a.py", None, Some(Modified))];
+    fake.state().repo.as_mut().unwrap().index.insert(path("a.py"), "b\n".into());
+    let mut screen = fake.open(&empty_folder("undo"));
+    screen.double_click("tree:a.py");
+    fake.settle(&mut screen);
+    screen.press("ctrl-alt-l alt-0 down down down ctrl-alt-z");
+    fake.settle(&mut screen);
+    sees(&mut screen, &["question:Undo all changes in a.py?"]);
+    let (start, end) = (text::Point { line: 0, utf16: 1 }, text::Point { line: 0, utf16: 2 });
+    fake.answer(Ok(Response::Edits(vec![TextEdit { start, end, insert: " = ".into() }])), &mut screen);
+    screen.click("button:Undo changes");
+    fake.settle(&mut screen);
+    assert_eq!((screen.texts(), fake.read("a.py").as_deref()), (vec!["a = 1\n".into()], Some("a=1\n")));
+    sees(&mut screen, &["notice:Nothing of a.py was undone: it has changed in the meantime. Look at it again first"]);
+}
+
+#[test]
+fn a_backend_that_ends_leaves_it_open_what_was_undone() {
+    let (fake, mut screen) = open_list(None, Modified);
+    screen.press("alt-0");
+    ask(&fake, &mut screen);
+    fake.state().git_waits = true;
+    screen.click("button:Undo changes");
+    fake.work(&mut screen);
+    fake.end(&mut screen);
+    let doubt = "notice:file may not have been undone completely: the backend ended";
+    sees(&mut screen, &[doubt]);
+    fake.state().git_waits = false;
+    fake.settle(&mut screen);
+    ask(&fake, &mut screen);
+    assert!(screen.sees(QUESTION) && !screen.sees(doubt));
 }
 
 #[test]
@@ -341,6 +445,11 @@ fn nothing_is_undone_that_has_changed_since_the_question() {
     // The next try takes the notice away.
     ask(&fake, &mut screen);
     assert!(screen.sees(QUESTION) && !screen.sees(why));
+    // It can also change before the question, while the history records it.
+    screen.press("escape");
+    fake.state().history_says.push_back(Err(Failure::Stale));
+    ask(&fake, &mut screen);
+    assert!(screen.sees(why) && !screen.sees(QUESTION));
 }
 
 /// The first recording of a large folder can take half a minute. A question after that would take a key that is for the text.

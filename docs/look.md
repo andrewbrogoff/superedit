@@ -44,7 +44,7 @@ From top to bottom:
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
   The arrow on the chosen line, if its file is changed or deleted, or Ctrl+Alt+Z, undoes all its changes that are not staged: the file goes back to what is staged of it, or else to the last
-  commit. Before the one question, the local history records the file. The question says that the panel History has the text, or why nothing keeps it, and it
+  commit. Before the one question, the local history records the file. The question says that the panel History has the text for up to 30 days, or why it cannot be found again, and it
   names text that is not saved, which one Undo in the tab brings back. If the file has changed since the question, nothing happens. A new file has no arrow, because Git has nothing
   to go back to, nor has one in conflict. Of a renamed file, the old name comes back and the new one stays. Links, submodules and files over 8 MiB are refused, with the reason.
   In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the

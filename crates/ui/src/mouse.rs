@@ -48,14 +48,15 @@ impl Editor {
     }
 
     fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.screen.number_at(event.position) {
-            return self.toggle_breakpoint(line, cx);
-        }
+        // Before the numbers, because the mark of lines that are gone reaches into their room.
         if let Some(line) = self.mark_at(event.position) {
             let focus = self.focus.clone();
             return window.defer(cx, move |window, cx| {
                 focus.dispatch_action(&UndoChanges { line: Some(line) }, window, cx);
             });
+        }
+        if let Some(line) = self.screen.number_at(event.position) {
+            return self.toggle_breakpoint(line, cx);
         }
         self.start_drag(event, cx);
         if event.modifiers == Modifiers::secondary_key(cx) && self.follows_end.is_none() {

@@ -913,8 +913,12 @@ pub enum GitRequest {
 pub struct FileState {
     /// The stamp of the file on disk. `None` if it is gone.
     pub file: Option<Stamp>,
-    /// The stamp of its changes that are not staged, which also names what is staged.
+    /// The stamp of its changes that are not staged, and of what comes in its place.
     pub changes: Stamp,
+    /// Whether what comes in its place is only staged. Otherwise the last commit has it.
+    pub is_staged: bool,
+    /// Whether what comes in its place can be opened here, and with it the history of the file.
+    pub is_text: bool,
 }
 
 /// Where a switch goes. The names are as in [`Branch::name`].
@@ -1288,7 +1292,7 @@ pub enum HistoryRequest {
         path: String,
     },
     /// Record the file now, without a pause. Answered with `Done` if its last version is then the one with this stamp, so that the
-    /// user finds it in the list. Otherwise it is `Unsupported` with the reason.
+    /// user finds it in the list. It is `Stale` if the file has another stamp by now, and otherwise `Unsupported` with the reason.
     Keep {
         /// The file's path.
         path: String,
