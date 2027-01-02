@@ -633,15 +633,20 @@ fn in_small_windows_the_buttons_stay_in_sight_and_the_rest_follows_the_keyboard(
     screen.cx.run_until_parked();
     assert_eq!(screen.cx.debug_bounds(TICKED).unwrap().top(), before.top() - px(40.0));
     screen.press("tab");
-    // What goes wrong is said at the end, and must be seen at once.
+    // What is done and what goes wrong is said at the end, and must be seen at once.
     screen.press("ctrl-a").type_text("shop");
     create(&maker, &mut screen);
     maker.is_asked(&mut screen);
+    maker.says(ToUi::Event(Event::AddingPytest), &mut screen);
+    let is_in_sight = |screen: &mut Screen, news: &'static str| {
+        screen.wait_until_sees(news, true);
+        let (news, button) = (screen.cx.debug_bounds(news).unwrap(), screen.cx.debug_bounds("button:Stop"));
+        let button = button.or_else(|| screen.cx.debug_bounds(CREATE)).unwrap();
+        assert!(news.bottom() <= button.top(), "{news:?} {button:?}");
+    };
+    is_in_sight(&mut screen, "new project news:Downloading pytest…");
     maker.answers(Err(Failure::Failed("no room".into())), &mut screen);
-    let news = "new project news:The project was not made: no room";
-    screen.wait_until_sees(news, true);
-    let (news, button) = (screen.cx.debug_bounds(news).unwrap(), screen.cx.debug_bounds(CREATE).unwrap());
-    assert!(news.bottom() <= button.top(), "{news:?} {button:?}");
+    is_in_sight(&mut screen, "new project news:The project was not made: no room");
 }
 
 /// Whoever goes to another folder and then begins a project would otherwise lose the box.

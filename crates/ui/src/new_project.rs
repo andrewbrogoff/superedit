@@ -277,6 +277,7 @@ impl Workspace {
         });
         new.problem = None;
         new.making = Some(Making { path, since, step: None, outbox: None, is_stopping: false, _work: work });
+        new.scroll.scroll_to_bottom(); // In a low window, for what it says now.
         Self::draw_when_stoppable(cx);
     }
 

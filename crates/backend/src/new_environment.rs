@@ -65,7 +65,12 @@ fn add_pytest(steps: &Steps<'_>, python: &str, place: &Path) -> Result<(), Failu
     let before = parts(place);
     // Packages that are not built yet would run code of their own here. Nobody could answer a question.
     let install = ["pip", "install", "--only-binary", ":all:", "--no-input", "--disable-pip-version-check", "pytest"];
-    steps.python(python, &install).map_err(|reason| {
+    // The user's own settings can send packages elsewhere, such as `target`. They also hold a proxy, so they are not left out.
+    let is_here = || {
+        let elsewhere = |_| "pip has not put it into the environment, because of your own settings for pip.".into();
+        steps.python(python, &["pip", "show", "--quiet", "pytest"]).map_err(elsewhere)
+    };
+    steps.python(python, &install).and_then(|()| is_here()).map_err(|reason| {
         // pip takes a package for installed even if only a part of it is there.
         for part in parts(place).difference(&before) {
             let _ = if part.is_dir() { fs::remove_dir_all(part) } else { fs::remove_file(part) };
@@ -113,9 +118,11 @@ fn what_helps(python: &str, code: Option<i32>, said: &str) -> Option<String> {
     } else if said.contains("Unknown option: -I") {
         format!("{python} is too old. {GET_PYTHON}")
     } else if said.contains("No module named venv") || said.contains("No module named ensurepip") {
-        format!("A part of Python is missing in {python}. On Debian and Ubuntu it is in the package python3-venv.")
+        "A part of Python is missing. On Debian and Ubuntu it is in the package python3-venv.".into()
     } else if said.contains("connection broken by") && said.contains("No matching distribution") {
-        "pip could not reach the server that has the packages. Look at the connection to the internet.".into()
+        "pip could not reach the server that has the packages. Look at the connection to the internet, and at your settings for a \
+         proxy or a certificate."
+            .into()
     } else {
         return None;
     };

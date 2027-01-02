@@ -287,19 +287,50 @@ fn environment() {
     end(child, interface);
 }
 
+/// Writes a package that is not built yet, and that says so when it is.
+fn source_of_pytest(folder: &Path) {
+    const WRITE: &str = "
+import io, sys, tarfile
+files = {
+    'pyproject.toml': '[build-system]\\nrequires = []\\nbuild-backend = \"own\"\\nbackend-path = [\".\"]\\n',
+    'own.py': 'raise SystemExit(\"its own code ran\")',
+    'PKG-INFO': 'Metadata-Version: 2.1\\nName: pytest\\nVersion: 99.0\\n',
+}
+with tarfile.open(f'{sys.argv[1]}/pytest-99.0.tar.gz', 'w:gz') as source:
+    for name, text in files.items():
+        about = tarfile.TarInfo(f'pytest-99.0/{name}')
+        about.size = len(text)
+        source.addfile(about, io.BytesIO(text.encode()))
+";
+    fs::create_dir(folder).unwrap();
+    run(folder, &[PYTHON, "-c", WRITE, &text_of(folder)]);
+}
+
 fn no_pytest() {
     let home = Home::new("new-environment-alone", "");
     // The second package cannot be installed, but by then the first one is.
     package(&home.0, "first", "", "");
     package(&home.0, "pytest", "Requires-Dist: first\n", "../../../outside");
+    let [source, good, elsewhere] = ["source", "good", "elsewhere"].map(|name| home.0.join(format!("{name}-packages")));
+    source_of_pytest(&source);
+    fs::create_dir(&good).unwrap();
+    package(&good, "pytest", "", "");
+    let [source, good, elsewhere] = [&source, &good, &elsewhere].map(|folder| text_of(folder));
     // This one takes every question and never answers.
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let silent = format!("http://{}/simple", server.local_addr().unwrap());
     let links = text_of(&home.0);
     type Settings<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, Settings<'_>, &str); 4] = [
+    let own_target = [("PIP_NO_INDEX", "1"), ("PIP_FIND_LINKS", &*good), ("PIP_TARGET", &*elsewhere)];
+    let cases: [(&str, Settings<'_>, &str); 6] = [
         ("half", &[("PIP_NO_INDEX", "1"), ("PIP_FIND_LINKS", &links)], "outside the target directory"),
         ("nothing", &[("PIP_NO_INDEX", "1")], "No matching distribution found for pytest. "),
+        (
+            "source",
+            &[("PIP_NO_INDEX", "1"), ("PIP_FIND_LINKS", &source)],
+            "No matching distribution found for pytest. ",
+        ),
+        ("elsewhere", &own_target, "because of your own settings for pip. "),
         // Nobody listens there.
         ("offline", &[("PIP_INDEX_URL", "http://127.0.0.1:9/simple"), ("PIP_RETRIES", "1")], "pip could not reach "),
         ("stopped", &[("PIP_INDEX_URL", &silent)], "It was stopped. "),
