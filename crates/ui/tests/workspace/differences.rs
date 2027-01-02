@@ -544,19 +544,18 @@ fn the_code_has_the_colours_of_the_whole_file() {
     assert_ne!(colours(&format!("//\n\n\n\nlet two = 2;\n{}", "\n".repeat(100_000))), [1, 1]);
 }
 
-/// Far above the changed lines, a tag says that they are code.
+/// Far above the changed lines, a tag says that they are code. They look as in a file of that language, and a paragraph has one colour.
 #[test]
 fn a_script_of_a_page_has_its_colours_in_a_comparison_too() {
     let change = hunk(4, 4, "-let one = 1;\n+let two = 2;");
-    for (tag, count) in [("script", 3), ("p", 1)] {
-        let page = format!("<{tag}>\n\n\n\nlet two = 2;\n</{tag}>\n");
-        let lines = painted(&mut open_picture_of("a.html", &page, vec![change.clone()]));
-        let colours = lines.iter().map(|(_, code)| {
-            let colours = code.iter().map(|glyph| format!("{:?}", glyph.colour));
-            colours.collect::<std::collections::BTreeSet<_>>().len()
-        });
-        assert_eq!(colours.collect::<Vec<_>>(), [count; 2], "{tag}");
-    }
+    let colours = |name: &str, text: &str| {
+        let lines = painted(&mut open_picture_of(name, text, vec![change.clone()]));
+        lines.iter().map(|(_, code)| code.iter().map(|glyph| glyph.colour).collect()).collect::<Vec<Vec<_>>>()
+    };
+    let page = |tag: &str| colours("a.html", &format!("<{tag}>\n\n\n\nlet two = 2;\n</{tag}>\n"));
+    assert_eq!(page("script"), colours("a.js", "//\n\n\n\nlet two = 2;\n//\n"));
+    assert_eq!(page("p"), colours("a.txt", "-\n\n\n\nlet two = 2;\n-\n"));
+    assert_ne!(page("script"), page("p"));
 }
 
 /// The largest number needs three digits, so all of them have room for that.
