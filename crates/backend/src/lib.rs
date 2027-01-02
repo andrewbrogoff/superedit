@@ -241,7 +241,6 @@ impl Dispatcher {
                 // Reading does not wait for a switch, so what writes must be on another thread.
                 let (worker, turn) = match body {
                     Request::CheckMove { .. } => (&self.files, None),
-                    Request::Identity { .. } => (&self.saves, None),
                     _ => (&self.saves, Some(self.turn_to_write())),
                 };
                 // The system trash can wait for the desktop. It must not hold up other saves.
