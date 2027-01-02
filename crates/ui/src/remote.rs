@@ -53,7 +53,10 @@ impl Workspace {
     ) {
         // The answer is about the branch of now. Another one can be checked out until it comes.
         let status = self.git.status.as_ref().and_then(|status| status.as_ref().ok());
-        let branch = status.map_or(String::new(), |status| status.branch.clone());
+        let branch = match &request {
+            GitRequest::Push { branch, .. } => branch.clone(), // It can be from before a question.
+            _ => status.map_or(String::new(), |status| status.branch.clone()),
+        };
         let follows = status.and_then(|status| status.follows.as_ref()).map(|followed| followed.name.clone());
         let answer = self.request(Request::Git(request), cx);
         self.work_begins(job, cx);
@@ -116,7 +119,9 @@ impl Workspace {
                     let text = format!("{theirs} has commits that are not here. Pull first, and then push again.");
                     self.show_output("Nothing was pushed", &text, cx);
                 }
-                Outcome::AskFirst(to) => self.ask_before_push(follows, to, window, cx),
+                Outcome::AskFirst { to, will_follow } => {
+                    self.ask_before_push(branch.into(), follows, to, will_follow, window, cx);
+                }
                 Outcome::NotDone { has_begun, was_stopped } => {
                     let end = if work.is_stopping || was_stopped { "was stopped" } else { "failed" };
                     let why = match was_stopped && !work.is_stopping {

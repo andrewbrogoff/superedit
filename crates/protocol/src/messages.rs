@@ -933,8 +933,14 @@ pub enum Outcome {
     Apart(Apart),
     /// Nothing was pushed, because the branch that this one follows has commits that are not here.
     PullFirst,
-    /// Nothing was pushed yet, because the user has to agree to this place first. Mostly the branch will follow it from then on.
-    AskFirst(PushTo),
+    /// Nothing was pushed yet, because the user has to agree to this place first.
+    AskFirst {
+        /// The place.
+        to: PushTo,
+        /// Whether the push will also make the branch follow it. It does not if the branch follows it already, or if it is set up to push to
+        /// another remote than it pulls from.
+        will_follow: bool,
+    },
     /// It did not work, or was stopped.
     NotDone {
         /// Whether something can have changed all the same: some files after half a pull, and the remote after half a push.

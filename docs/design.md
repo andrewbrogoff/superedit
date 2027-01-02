@@ -252,7 +252,7 @@ pub enum Response {
     Kept { bytes: u64, left_out: Vec<String> },                  // what the whole history takes, and the paths that the user has left out
 }
 pub struct Followed { pub name: String, pub apart: Option<Apart> } // apart: None if the remote branch is not here, as before the first fetch
-pub enum Outcome { Done, Pushed(PushTo), NothingNew, Apart(Apart), PullFirst, AskFirst(PushTo), NotDone { has_begun: bool, was_stopped: bool } } // has_begun: as for Switched
+pub enum Outcome { Done, Pushed(PushTo), NothingNew, Apart(Apart), PullFirst, AskFirst { to: PushTo, will_follow: bool }, NotDone { has_begun: bool, was_stopped: bool } } // has_begun: as for Switched
 pub struct Apart { pub ahead: u32, pub behind: u32 }
 pub struct PushTo { pub remote: String, pub branch: String }
 pub enum Event {
@@ -475,8 +475,8 @@ impl Repo {
   back, and `--no-recurse-submodules` leaves submodules alone. The table at `target` in [`push.rs`](../crates/git/src/push.rs) says what goes where. A branch made from `origin/main` follows that, but is not pushed into it:
   the window asks for a branch of its own name there. Only `push.default=upstream` says that the user wants the other. Whoever pushes to another remote than they pull from
   (`remote.pushDefault`, `branch.*.pushRemote`) has set that up, so nothing is asked and nothing set.
-  With `push.default=nothing`, `remote.*.push` or `remote.*.mirror` a push means something else than this branch, such as `refs/for/main` of Gerrit. Then the window refuses and points to the terminal.
-  The question names the place, and nothing is ever pushed to another one, whatever has changed meanwhile.
+  With `push.default=nothing`, `remote.*.push`, `remote.*.mirror` or several `branch.*.merge` a push means something else than this branch, such as `refs/for/main` of Gerrit. Then the window refuses and points to the terminal.
+  The question names the branch and the place, and no other branch is ever pushed after it and nothing to another place, whatever has changed meanwhile.
 - **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
   is left as it is, because nobody knows its options. An unknown host key ends it too. Credential helpers still run, and the one for Windows opens a window of its own. For the usual reasons, a sentence
   before Git's own says what to do. Names and passwords in addresses are taken out of everything that is shown.

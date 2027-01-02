@@ -20,7 +20,7 @@ fn pushed(remote: &str, branch: &str) -> Outcome {
 }
 
 fn ask_first(remote: &str, branch: &str) -> (Outcome, String) {
-    well(Outcome::AskFirst(place(remote, branch)))
+    well(Outcome::AskFirst { to: place(remote, branch), will_follow: true })
 }
 
 fn place(remote: &str, branch: &str) -> PushTo {
@@ -89,7 +89,7 @@ fn a_branch_that_follows_none_asks_once() {
 
         let meant = push_request(&sandbox, None);
         sandbox.git(&["switch", "--quiet", "--detach"]);
-        assert_eq!(sandbox.run(meant), Err(Failure::Stale));
+        assert!(sandbox.failure(meant).starts_with("No branch is checked out"));
     });
 }
 
@@ -124,6 +124,8 @@ fn a_push_goes_where_git_would_send_it() {
         for (number, (set, remote, branch, is_asked)) in [
             (&[][..], "origin", "fix", true),
             (&[to_fork], "fork", "fix", true),
+            (&["branch.fix.remote=fork"], "fork", "fix", true),
+            (&["remote.origin.mirror=no"], "origin", "fix", true),
             (&[origin, same], "origin", "fix", false),
             (&[origin, main, upstream], "origin", "main", false),
             (&[origin, main], "origin", "fix", true),
@@ -158,16 +160,17 @@ fn a_push_goes_where_git_would_send_it() {
         }
         sandbox.commit("file", "stays here\n");
         for (set, reason) in [
-            (&["branch.fix.remote=.", main][..], "fix follows main, which is a branch in this repository"),
+            (&["branch.fix.remote=.", main][..], "settings keep fix in this repository"),
             (&["push.default=nothing"], "push.default=nothing"),
             (&[origin, main, to_fork, upstream], "push.default=upstream"),
             (&["remote.origin.push=refs/heads/fix:refs/heads/main"], "remote.origin.push"),
-            (&["remote.origin.mirror=true"], "remote.origin.mirror"),
+            (&["remote.origin.mirror=ON"], "remote.origin.mirror"),
+            (&[origin, main, "branch.fix.merge=refs/heads/other", upstream], "more than one branch.fix.merge"),
         ] {
             fs::write(sandbox.path(".git/config"), &settings).unwrap();
             for setting in set {
                 let (name, value) = setting.split_once('=').unwrap();
-                sandbox.git(&["config", name, value]);
+                sandbox.git(&["config", "--add", name, value]);
             }
             let why = sandbox.failure(push_request(&sandbox, Some(place("origin", "fix"))));
             assert!(why.contains(reason), "{why}");
@@ -183,7 +186,8 @@ fn a_push_goes_only_where_the_user_has_agreed() {
         sandbox.commit("file", "2\n");
         let before = there(&sandbox, "main");
         // This branch follows `origin/main`, and nobody would be asked. But the answer was about something else.
-        assert_eq!(push(&sandbox, Some(place("origin", "fix"))), ask_first("origin", "main"));
+        let asks_again = Outcome::AskFirst { to: place("origin", "main"), will_follow: false };
+        assert_eq!(push(&sandbox, Some(place("origin", "fix"))), well(asks_again));
         let other = GitRequest::Push { branch: "fix".into(), agreed: Some(place("origin", "fix")) };
         assert_eq!(sandbox.run(other), Err(Failure::Stale));
         assert_eq!(there(&sandbox, "main"), before);
@@ -257,7 +261,7 @@ fn a_push_without_a_password_ends_and_says_what_to_do() {
         sandbox.git(&["config", "branch.main.remote", "http://me:secret@localhost/project"]);
         sandbox.git(&["config", "branch.main.merge", "refs/heads/other"]);
         let shown = place("http://localhost/project", "main");
-        assert_eq!(push(&sandbox, None), well(Outcome::AskFirst(shown.clone())));
+        assert_eq!(push(&sandbox, None), well(Outcome::AskFirst { to: shown.clone(), will_follow: true }));
         sandbox.hook("pre-push", "echo \"to $2\"; exit 1");
         let (outcome, said) = push(&sandbox, Some(shown));
         assert!(outcome == NOT_DONE && said.contains("localhost") && !said.contains("secret"), "{said}");

@@ -8,32 +8,30 @@ use protocol::{GitRequest, PushTo};
 
 impl Workspace {
     pub(crate) fn push(&mut self, _: &Push, window: &mut Window, cx: &mut Context<Self>) {
-        self.push_to(None, window, cx);
-    }
-
-    /// `agreed` is the place that the user has just said yes to.
-    fn push_to(&mut self, agreed: Option<PushTo>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(status) = self.status_for(Job::Push, cx) else { return };
-        let branch = status.branch.clone();
-        self.use_network(Job::Push, GitRequest::Push { branch, agreed }, None, window, cx);
+        let request = GitRequest::Push { branch: status.branch.clone(), agreed: None };
+        self.use_network(Job::Push, request, None, window, cx);
     }
 
+    /// The answer is about this branch, also if another one is checked out by then.
     pub(crate) fn ask_before_push(
         &mut self,
+        branch: String,
         follows: Option<String>,
         to: PushTo,
+        will_follow: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let PushTo { remote, branch } = &to; // It is called the same on both sides.
+        let PushTo { remote, branch: there } = &to;
         let now = follows.map_or("follows no remote branch yet".into(), |name| format!("follows {name} now"));
         let question = format!("Push {branch} to {remote}?");
-        let detail = format!(
-            "{branch} {now}. Its commits go to the branch {branch} on {remote}, and from then on it follows that one."
-        );
+        let then = if will_follow { ", and from then on it follows that one" } else { "" };
+        let detail = format!("{branch} {now}. Its commits go to the branch {there} on {remote}{then}.");
         self.ask_user(&question, &detail, &["Cancel", "Push"], window, cx, |workspace, answer, window, cx| {
-            if answer == 1 {
-                workspace.push_to(Some(to), window, cx);
+            if answer == 1 && workspace.status_for(Job::Push, cx).is_some() {
+                let request = GitRequest::Push { branch, agreed: Some(to) };
+                workspace.use_network(Job::Push, request, None, window, cx);
             }
         });
     }

@@ -17,7 +17,7 @@ fn push(branch: &str, agreed: Option<PushTo>) -> GitRequest {
 fn a_branch_that_follows_none_is_pushed_only_after_a_question() {
     let (fake, mut screen) = open();
     fake.change_repo(&mut screen, |repo| (repo.branch, repo.follows) = ("fix".into(), None));
-    let ask = || answer(Outcome::AskFirst(origin("fix")), "");
+    let ask = || answer(Outcome::AskFirst { to: origin("fix"), will_follow: true }, "");
     screen.press(PUSH);
     fake.end_remote(push("fix", None), ask(), &mut screen);
     let detail = "fix follows no remote branch yet. Its commits go to the branch fix on origin, and from then on it follows that one.";
@@ -38,6 +38,23 @@ fn a_branch_that_follows_none_is_pushed_only_after_a_question() {
     fake.end_remote(push("fix", Some(origin("fix"))), answer(pushed, said), &mut screen);
     assert!(screen.sees("work:Pushed to origin/fix"));
     says(&mut screen, "Pushed to origin/fix, and this was printed", said);
+}
+
+/// Another program has switched to another branch meanwhile. The commits of that one must not go where the question said.
+#[test]
+fn a_question_is_about_the_branch_that_it_names() {
+    let (fake, mut screen) = open();
+    screen.press(PUSH);
+    // The settings have changed since the last answer, and the branch follows this place already.
+    let ask = Outcome::AskFirst { to: origin("there"), will_follow: false };
+    fake.end_remote(push("main", None), answer(ask, ""), &mut screen);
+    let detail = "main follows origin/main now. Its commits go to the branch there on origin.";
+    assert!(screen.sees("question:Push main to origin?") && screen.sees(&format!("detail:{detail}")));
+    fake.change_repo(&mut screen, |repo| (repo.branch, repo.follows) = ("other".into(), None));
+    screen.press("tab").press_button();
+    fake.end_remote(push("main", Some(origin("there"))), Err(Failure::Stale), &mut screen);
+    let text = "Another branch than main is checked out now. Try again if that one is meant.";
+    says(&mut screen, "The push failed", text);
 }
 
 #[test]

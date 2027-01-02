@@ -26,10 +26,7 @@ impl Repo {
         stop: &AtomicBool,
         tell: &dyn Fn(Event),
     ) -> Result<Response, Failure> {
-        let (before, listing) = (self.head()?, self.list_settings()?);
-        if before.0.trim_end().strip_prefix(LOCAL) != Some(branch) {
-            return Err(Failure::Stale);
-        }
+        let (before, listing) = (self.head_on(branch)?, self.list_settings()?);
         if before.1 == self.empty_folder()? {
             return Err(failed("There is no commit yet, so there is nothing to push."));
         }
@@ -39,7 +36,10 @@ impl Repo {
         let to = PushTo { remote: without_passwords(&remote), branch: name };
         // The settings can have changed since the question. Nothing ever goes to another place than the one in the question.
         if agreed.map_or(is_new, |agreed| *agreed != to) {
-            return Ok(Response::Remote { outcome: Outcome::AskFirst(to), said: String::new() });
+            return Ok(Response::Remote {
+                outcome: Outcome::AskFirst { to, will_follow: is_new },
+                said: String::new(),
+            });
         }
         if stop.load(Relaxed) {
             return Ok(NOT_BEGUN);
@@ -69,7 +69,7 @@ impl Repo {
     }
 
     /// Where a push of this branch goes. R is the remote for it, as Git chooses it: `branch.NAME.pushRemote`, or else `remote.pushDefault`, or
-    /// else the remote of the branch that this one follows, or else the only remote or `origin`.
+    /// else `branch.NAME.remote`, or else the only remote or `origin`.
     ///
     /// | This branch follows            | `push.default`  | goes to              | is new, so the user is asked |
     /// |--------------------------------|-----------------|----------------------|------------------------------|
@@ -80,32 +80,32 @@ impl Repo {
     /// | a branch somewhere else than R | not `upstream`  | its own name on R    | no: this was set up          |
     ///
     /// Nowhere if R is this repository, or if the user has told Git something else: `push.default=nothing`, `upstream` in the last row,
-    /// `remote.R.push` or `remote.R.mirror`.
+    /// several branches to follow on R, `remote.R.push` or `remote.R.mirror`.
     fn target(&self, branch: &str, settings: &Settings) -> Result<Target, Failure> {
         let followed = settings.followed(branch);
         let set_up = settings.get(&format!("branch.{branch}.pushremote")).or(settings.get("remote.pushdefault"));
-        let remote = match set_up.or(followed.map(|(remote, _)| remote)) {
+        let remote = match set_up.or(settings.remote(branch)) {
             Some(remote) => remote.to_owned(),
             None => self.usual_remote()?,
         };
         let refuse = |why: &str| Err(failed(format!("{why} Push it in a terminal, and name the place.")));
         if remote == "." {
-            let upstream = followed.map_or("", |(_, there)| there.strip_prefix(LOCAL).unwrap_or(there));
-            return refuse(&format!(
-                "{branch} follows {upstream}, which is a branch in this repository and not on a server."
-            ));
+            return refuse(&format!("Your Git settings keep {branch} in this repository, and not on a server."));
         }
         let (default, own) = (settings.get("push.default"), format!("{LOCAL}{branch}"));
         let wants_upstream = matches!(default, Some("upstream" | "tracking"));
         let is_elsewhere = followed.is_some_and(|(its_remote, _)| its_remote != remote);
+        let mirror = format!("remote.{remote}.mirror");
+        // Git knows many words for yes and no.
+        let is_mirror = settings.get(&mirror).is_some()
+            && self.git(&["config", "--type=bool", "--get", &mirror], b"")? == b"true\n";
+        let (merge, push) = (format!("branch.{branch}.merge"), format!("remote.{remote}.push"));
         let says_otherwise = [
             (default == Some("nothing"), "push.default=nothing".into()),
             (wants_upstream && is_elsewhere, "push.default=upstream, and another remote to push to".into()),
-            (settings.get(&format!("remote.{remote}.push")).is_some(), format!("remote.{remote}.push")),
-            (
-                settings.get(&format!("remote.{remote}.mirror")).is_some_and(|is_on| is_on != "false"),
-                format!("remote.{remote}.mirror"),
-            ),
+            (!is_elsewhere && settings.all(&merge).count() > 1, format!("more than one {merge}")),
+            (settings.get(&push).is_some(), push),
+            (is_mirror, mirror),
         ];
         if let Some((_, setting)) = says_otherwise.iter().find(|(is_set, _)| *is_set) {
             let setting = without_passwords(setting);

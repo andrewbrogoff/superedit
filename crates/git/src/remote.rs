@@ -111,7 +111,7 @@ impl Repo {
     }
 
     /// The last commit, if this branch is checked out. The window has asked about it, and another one can have come since.
-    fn head_on(&self, branch: &str) -> Result<Head, Failure> {
+    pub(crate) fn head_on(&self, branch: &str) -> Result<Head, Failure> {
         let head = self.head()?;
         match head.0.trim_end().strip_prefix(LOCAL) {
             Some(current) if current == branch => Ok(head),
