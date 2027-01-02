@@ -14,6 +14,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::slice::from_ref;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -102,7 +103,7 @@ impl Adapter {
             // `args`, but not behind the program in what it gives to Node.
             Self::JsDebug(_) => json!({
                 "type": "pwa-node", "request": "launch", "cwd": cwd,
-                "runtimeArgs": ([&[program.clone()], &args[..]].concat()), "outputCapture": "std", "autoAttachChildProcesses": false,
+                "runtimeArgs": ([from_ref(program), args].concat()), "outputCapture": "std", "autoAttachChildProcesses": false,
             }),
             Self::Lldb(_) => json!({ "program": program, "args": args, "cwd": cwd }),
         }
