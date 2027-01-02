@@ -30,7 +30,7 @@ use gpui::{
 use protocol::{Failure, FileMatches, MOST_FOUND_BYTES, MOST_FOUND_LINES, Request, Response, Stamp};
 use std::collections::{HashMap, HashSet};
 use std::path::{MAIN_SEPARATOR_STR, Path};
-use std::{cmp::Ordering, mem, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{mem, ops::Range, rc::Rc, sync::Arc, time::Duration};
 use text::{Match, Pattern, Query, Twins};
 
 /// It searches once nothing was typed for this long, because each letter would start a walk through all files.
@@ -51,6 +51,8 @@ pub(crate) struct SearchPanel {
     pub chosen: usize,
     /// The row that the user went to last. If another one is chosen, a step goes to that.
     visited: Option<usize>,
+    /// Every row that the user went to.
+    seen: HashSet<usize>,
     /// Whether "Go back" already leads to where the user was before the steps through the uses.
     pub has_way_back: bool,
     news: Option<News>,
@@ -129,6 +131,7 @@ impl SearchPanel {
             rows: Vec::new(),
             chosen: 0,
             visited: None,
+            seen: HashSet::new(),
             has_way_back: false,
             news: None,
             files: HashSet::new(),
@@ -160,6 +163,7 @@ impl SearchPanel {
             self.above.clear();
             (self.bytes, self.chosen, self.is_full) = (0, 0, false);
             (self.visited, self.has_way_back) = (None, false);
+            self.seen.clear();
             self.list.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
@@ -510,24 +514,31 @@ impl Workspace {
     /// Opens the file of the chosen row, with the caret at what was found.
     fn open_found(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         self.search_panel.has_way_back = false;
-        self.visit_chosen(true, window, cx);
+        self.visit_chosen(window, cx);
     }
 
-    fn visit_chosen(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn visit_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.search_panel;
         let Some(Row { path, line }) = panel.rows.get(panel.chosen).cloned() else { return };
         panel.visited = Some(panel.chosen);
         let goal = line.map(|found| {
-            let in_file = panel.rows.iter().filter(|row| row.path == path).filter_map(|row| row.line.as_ref());
-            let same = in_file.filter(|other| (&other.text, other.cut) == (&found.text, found.cut));
-            let places: Vec<_> = same.map(|other| other.start.line.cmp(&found.start.line)).collect();
-            let count = |side| places.iter().filter(|place| **place == side).count();
+            let is_same = |index: &usize| {
+                let Row { path: inside, line } = &panel.rows[*index];
+                let is_like = |other: &Match| (&other.text, other.cut) == (&found.text, found.cut);
+                *inside == path && line.as_ref().is_some_and(is_like)
+            };
+            // How many there are, and whether the user has been to one.
+            let count = |rows: Range<usize>| {
+                let same = rows.filter(is_same);
+                (same.clone().count(), same.clone().any(|index| panel.seen.contains(&index)))
+            };
+            let (above, went_above) = count(0..panel.chosen);
+            let (below, went_below) = count(panel.chosen + 1..panel.rows.len());
             // A use is not each line with the same words.
             let are_all = panel.uses.is_none() && matches!(panel.state, State::Done { more: false, .. });
-            let twins =
-                Twins { above: count(Ordering::Less), below: count(Ordering::Greater), from_below: forward, are_all };
-            Goal::Found(found, twins)
+            Goal::Found(found, Twins { above, below, went_above, went_below, are_all })
         });
+        panel.seen.insert(panel.chosen);
         // The user comes from the code that they asked about.
         match panel.uses.is_some() && !mem::replace(&mut panel.has_way_back, true) {
             true => self.leave_for(path.to_string(), goal, window, cx),
@@ -557,7 +568,7 @@ impl Workspace {
         cx.notify();
         if let Some(goal) = goal {
             self.choose_found(goal, cx);
-            self.visit_chosen(forward, window, cx);
+            self.visit_chosen(window, cx);
         }
     }
 

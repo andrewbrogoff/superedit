@@ -107,22 +107,30 @@ proptest! {
         text in "([ab]{0,2}(\n|\r|\r\n)){0,12}",
         wanted in "[ab]{1,2}",
         number in 0u32..14,
-        (above, below, from_below, are_all) in (0usize..4, 0usize..4, any::<bool>(), any::<bool>()),
+        (above, below) in (0usize..4, 0usize..4),
+        (went_above, went_below, are_all) in any::<(bool, bool, bool)>(),
     ) {
         let buffer = Buffer::new(&text).unwrap();
         let place = Point { line: number, utf16: 1 };
         let same = (0..buffer.line_count() as u32).filter(|line| buffer.line(*line as usize).unwrap() == wanted);
-        let mut same: Vec<_> = same.collect();
-        let nearest = same.iter().copied().min_by_key(|line| line.abs_diff(number));
-        // With more lines than the list had, it is not known which of them were in it.
-        let can_count = are_all || same.len() <= above + below + 1;
-        if from_below {
-            same.reverse();
-        }
-        let counted = same.get(if from_below { below } else { above }).copied().filter(|_| can_count);
+        let same: Vec<_> = same.collect();
+        // With more lines than the list had, it is not known which of them were in it. And one that has not moved is the right one.
+        let can_count = are_all || same.len() <= above + below + 1 && !same.contains(&number);
+        let from_below = same.len().saturating_sub(below + 1);
+        let allowed: Vec<_> = (0..same.len())
+            .filter(|index| match (went_above, went_below) {
+                _ if !can_count => true,
+                (true, false) => *index == from_below,
+                (false, true) => *index == above,
+                _ => (above..=from_below).contains(index) || (from_below..=above).contains(index),
+            })
+            .map(|index| same[index])
+            .collect();
+        let nearest = |lines: &[u32]| lines.iter().copied().min_by_key(|line| line.abs_diff(number));
+        let wanted_line = nearest(&allowed).or(nearest(&same));
         let found = Match { start: place, end: place, text: wanted.clone(), cut: 0 };
-        let now = found.place_in(&buffer, Twins { above, below, from_below, are_all });
-        prop_assert_eq!(now, counted.or(nearest).and_then(|line| buffer.offset(Point { line, utf16: 1 })));
+        let now = found.place_in(&buffer, Twins { above, below, went_above, went_below, are_all });
+        prop_assert_eq!(now, wanted_line.and_then(|line| buffer.offset(Point { line, utf16: 1 })));
     }
 }
 
@@ -216,7 +224,7 @@ fn of_a_long_line_only_the_part_around_the_match_is_given() {
         let found = pattern.lines(text, &|| true).next().unwrap();
         // It is enough to know the line again, below one that only ends in the same way.
         let now = Buffer::new(&format!("é{text}\n{text}")).unwrap();
-        let twins = Twins { above: 0, below: 0, from_below: true, are_all: true };
+        let twins = Twins { above: 0, below: 0, went_above: false, went_below: false, are_all: true };
         assert_eq!(found.place_in(&now, twins), Some("é\n".len() + text.len() + text.find("xy").unwrap()));
         found
     };

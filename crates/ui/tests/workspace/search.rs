@@ -8,7 +8,7 @@ use crate::screen::{Screen, empty_folder};
 use gpui::{px, size};
 use protocol::{Event, Failure, FileMatches, MOST_FOUND_BYTES, Request, Response, ToBackend};
 use std::path::MAIN_SEPARATOR_STR;
-use text::{Match, Point, Query};
+use text::{Match, Pattern, Point, Query};
 
 const CODE: &str = "fn one() {}\nlet two = one();\n";
 
@@ -980,31 +980,61 @@ fn a_step_goes_to_the_line_wherever_it_is_by_now() {
     step(&fake, &mut screen, "ctrl-alt-down", "1 of 3, a.rs, line 1");
 }
 
+/// Searches for `one` in one file, which the backend finds in these lines.
+fn search_one_in(text: &str, lines: Vec<Match>) -> (Fake, Screen) {
+    let fake = Fake::with_files(&[("a.rs", text)]);
+    let mut screen = fake.open(&empty_folder("search"));
+    screen.press("ctrl-shift-f").type_text("one").press("enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::Found { id, files: vec![file("a.rs", lines)] }, &mut screen);
+    fake.respond(id, all_searched());
+    screen.cx.run_until_parked();
+    (fake, screen)
+}
+
 #[test]
 fn each_of_several_same_lines_is_reached_while_the_user_edits_them() {
-    let lines = |count: u32| (0..count).map(|number| line(number * 3, "one();", "one")).collect::<Vec<_>>();
-    let code = "one();\na\nb\n".repeat(6);
+    let search =
+        || search_one_in(&"one();\na\nb\n".repeat(6), (0..6).map(|at| line(at * 3, "one();", "one")).collect());
     // What the user does at each line, and where the steps lead: to each line once.
-    for (keys, edit, places) in [
+    for (key, edit, places) in [
         ("ctrl-alt-down", "ctrl-y", [1, 3, 5, 7, 9, 11]),
         ("ctrl-alt-down", "home x enter x enter", [1, 6, 11, 16, 21, 26]),
         ("ctrl-alt-down", "ctrl-d", [1, 5, 9, 13, 17, 21]),
         ("ctrl-alt-up", "ctrl-y", [16, 13, 10, 7, 4, 1]),
         ("ctrl-alt-up", "home x enter x enter", [16, 13, 10, 7, 4, 1]),
     ] {
-        let fake = Fake::with_files(&[("a.rs", &code)]);
-        let mut screen = fake.open(&empty_folder("search"));
-        screen.press("ctrl-shift-f").type_text("one").press("enter");
-        let (id, _) = last(&fake, &mut screen);
-        fake.say(Event::Found { id, files: vec![file("a.rs", lines(6))] }, &mut screen);
-        fake.respond(id, all_searched());
-        screen.cx.run_until_parked();
+        let (fake, mut screen) = search();
         for (index, place) in places.into_iter().enumerate() {
-            let number = if keys.ends_with("up") { 6 - index } else { index + 1 };
-            step(&fake, &mut screen, keys, &format!("{number} of 6, a.rs, line {place}"));
+            let number = if key.ends_with("up") { 6 - index } else { index + 1 };
+            step(&fake, &mut screen, key, &format!("{number} of 6, a.rs, line {place}"));
             screen.press(edit);
         }
     }
+
+    // The user turns round behind a line that they have deleted.
+    let (fake, mut screen) = search();
+    step(&fake, &mut screen, "ctrl-alt-down", "1 of 6, a.rs, line 1");
+    step(&fake, &mut screen, "ctrl-y ctrl-alt-down ctrl-alt-down", "3 of 6, a.rs, line 6");
+    step(&fake, &mut screen, "ctrl-alt-up", "2 of 6, a.rs, line 3");
+
+    // They click a line above one that they have changed.
+    let (fake, mut screen) = search();
+    screen.click("found:a.rs:10:one:one();");
+    fake.work(&mut screen);
+    screen.press("x").click("found:a.rs:4:one:one();");
+    assert!(screen.sees("caret:4:1"));
+}
+
+/// A row shows a part of a long line, and that can be in another line too.
+#[test]
+fn a_long_line_is_not_taken_for_another_one() {
+    let many = "a".repeat(250);
+    let text = format!("{many}one\none{}one\n", &many[3..]);
+    let pattern = Pattern::new(&Query { text: "one".into(), ..Query::default() }).unwrap();
+    let (fake, mut screen) = search_one_in(&text, pattern.lines(&text, &|| true).collect());
+    step(&fake, &mut screen, "ctrl-alt-down", "1 of 2, a.rs, line 1");
+    step(&fake, &mut screen, "ctrl-alt-down", "2 of 2, a.rs, line 2");
 }
 
 #[test]

@@ -81,13 +81,21 @@ impl Match {
             let shown = first.map_or("", |first| line[first..].trim_end_matches(['\r', '\n']));
             shown == self.text || goes_on && shown.starts_with(&self.text)
         };
-        let same = buffer.text.lines().zip(0..).filter(|(line, _)| is_same(&Cow::from(*line)));
+        let same = buffer.text.lines().zip(0..).filter(|(line, _)| {
+            line.len_bytes() >= self.text.len() && is_same(&Cow::from(*line)) // The length comes first, because it is quick.
+        });
         let same: Vec<u32> = same.map(|(_, number)| number).collect();
-        let Twins { above, below, from_below, are_all } = twins;
-        let index = if from_below { same.len().checked_sub(below + 1) } else { Some(above) };
-        let told = index.filter(|_| are_all || same.len() <= above + 1 + below).and_then(|index| same.get(index));
-        let nearest = || same.iter().min_by_key(|line| line.abs_diff(self.start.line));
-        buffer.offset(Point { line: *told.or_else(nearest)?, utf16: self.start.utf16 })
+        let Twins { above, below, went_above, went_below, are_all } = twins;
+        let from_below = same.len().saturating_sub(below + 1);
+        let can_be = match (went_above, went_below) {
+            _ if !are_all && (same.len() > above + 1 + below || same.contains(&self.start.line)) => 0..same.len(),
+            (true, false) => from_below..from_below + 1,
+            (false, true) => above..above + 1,
+            _ => above.min(from_below)..above.max(from_below) + 1,
+        };
+        let nearest = |lines: &[u32]| lines.iter().copied().min_by_key(|line| line.abs_diff(self.start.line));
+        let line = same.get(can_be).and_then(nearest).or_else(|| nearest(&same))?;
+        buffer.offset(Point { line, utf16: self.start.utf16 })
     }
 }
 
@@ -99,8 +107,10 @@ pub struct Twins {
     pub above: usize,
     /// How many are below it.
     pub below: usize,
-    /// Whether to count from the last one. The side to which the user has not been yet is still as it was.
-    pub from_below: bool,
+    /// Whether the user has been to one of those above. Where they have not been, all is as it was, so it is counted from there.
+    pub went_above: bool,
+    /// The same for those below.
+    pub went_below: bool,
     /// Whether the list had each line with these words. Otherwise the text can have others, and then counting does not help.
     pub are_all: bool,
 }
