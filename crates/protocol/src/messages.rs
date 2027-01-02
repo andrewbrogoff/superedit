@@ -380,11 +380,13 @@ pub enum Response {
     /// Variables, or the groups of variables ("scopes") of a frame.
     Variables(Vec<Variable>),
     /// Files as they were recorded in the local history.
-    Versions {
-        /// The versions that were asked for.
-        versions: Vec<Version>,
-        /// How many bytes the history of the open folder takes on the disk.
+    Versions(Vec<Version>),
+    /// What the local history of the open folder keeps.
+    Kept {
+        /// How many bytes it takes on the disk.
         bytes: u64,
+        /// The paths of the files and folders that the user has left out, in order.
+        left_out: Vec<String>,
     },
     /// The tests are running.
     TestsStarted {
@@ -1180,6 +1182,22 @@ pub enum HistoryRequest {
         /// The [`Version::path`].
         path: String,
     },
+    /// Leave a file, or a folder with all that is in it, out of every later recording, or take it in again. Answered with
+    /// `Done`. What was recorded of it before stays until `Clear`.
+    LeaveOut {
+        /// Its path, in the open folder.
+        path: String,
+        /// Whether it is left out, and not taken in again.
+        leave: bool,
+    },
+    /// Delete all that was recorded of the open folder, for every window. Answered with `Done`. Nothing brings it back.
+    Clear {
+        /// What to leave out from now on, as with `LeaveOut`. If that fails, nothing is deleted: the next recording would hold it
+        /// again.
+        leaving_out: Option<String>,
+    },
+    /// How much is kept, and what is left out? Answered with `Kept`.
+    Kept,
 }
 
 /// A file as it was recorded once.

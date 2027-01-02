@@ -72,6 +72,28 @@ They talk through two pipes, one for each direction. The interface does everythi
    then the nearest ancestor with a `.git` file or directory, then its own parent. On Windows, the name used for a junction
    or mapped drive keeps its trust and journals. A file link or a path outside that folder uses the target to choose the folder.
 
+## Opening another folder
+
+1. A click on the folder's name in the [`bar`](../crates/ui/src/bar.rs), or its key, calls `recent_folders` in [`folders`](../crates/ui/src/folders.rs).
+   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…" at once. `recent` in `place` reads `folders.json` on another thread.
+   Then `look_at` starts a thread for each folder, where [`working_copy`](../crates/ui/src/working_copy.rs) reads the start of `.git`, `HEAD` and `commondir`, if they are files.
+   Each answer goes into its line as it comes, so a folder that never answers only stays without a branch. While it has not answered, a list that is opened again
+   waits for the same thread. `show_folders` puts the working copies of a repository together.
+2. Enter or a click calls `take_folder`, and that `go_to_folder`: another thread looks whether the chosen folder can be read and where it really is. If another window has it,
+   `running::send` brings that one to the front, as for the command line. In a window with a folder, the answer counts only if the user has not gone on meanwhile. The dialog of the
+   system leads there too, through `choose_folder`.
+   Then `take_found` does nothing for the open folder. A window without a folder goes on with `open_after_writes`. With Shift, `take_found` calls what the program gave as `NewWindow`:
+   `new_window` in [`connection`](../crates/app/src/connection.rs) starts the program once more. The key that takes a folder off the list calls `forget_folder`,
+   and `forget` in `place` takes only that folder out of the file.
+3. Otherwise `take_found` notes the folder in `next_folder` and asks with `may_leave`, which is all of `may_close` but its first line. Wherever the questions end with a yes,
+   `leave` is called. Without a next folder, it removes the window. Otherwise it takes an open question away, closes the way to the backend, hands the place of the folder
+   to the thread that writes, and puts a new `Workspace` in the window with `replace_root`. It does not wait for the disk, and `finish` does not run for this view.
+   The new one gets the thread that writes, so that its own `finish` waits for the last writes of the old folder, and the sizes of the window and its panels,
+   which may not be on the disk yet.
+   The new one says "Opening…" in `open_after_writes` until that thread has done all of it, or for five seconds at most, and then opens the folder. So a folder that comes back
+   at once has its tabs and its answer about trust.
+   The task of the old view that hears the backend can still be at work, and must not start the backend again at its end, so it looks whether the outbox is still there.
+
 ## Opening a file
 
 1. A double click on a file in the [`tree`](../crates/ui/src/tree.rs) calls `open_file`, and so does Enter. A single click only selects it.
@@ -442,6 +464,16 @@ small window lists them. Each edit moves the places on the way back along with t
    system get their memory back, which can be more than 100 MB. Broken code also gets its final colours then: tree-sitter can come to another tree
    for it if it reads only what changed. In code without a mistake, the colours are the final ones at once.
 
+## Changing the size of the letters
+
+1. A key calls `change` in [`text_size`](../crates/ui/src/text_size.rs), wherever the keyboard is. `size_wheel` in the same file lies over each text and takes the wheel while Ctrl is held.
+   `turn` makes sizes of what the system says: every system counts a notch in its own way, and a touchpad sends many tiny movements, which are added up.
+2. `change` notes the size for the whole program and has the window drawn again. Whatever shows such text calls `sized` in each drawing, as it calls `theme` for a colour.
+3. The [`Editor`](../crates/ui/src/drawing.rs), the [`Differences`](../crates/ui/src/differences.rs) and the [`Output`](../crates/ui/src/output.rs) know how high their lines were in the last drawing.
+   If that is different now, they scroll so that the line at the top stays, or the one under the mouse in the view that got the wheel, and the editor forgets the widths of letters.
+4. A terminal is drawn with the new cells at once, but `fit_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) tells its program only when `is_settling` has ended.
+5. [`place`](../crates/ui/src/place.rs) writes the size with the place of the window.
+
 ## Choosing a theme, dark or light
 
 1. The system says at the start and after each change whether it wants a dark or a light window. A Linux desktop may say it a moment later, or never.
@@ -600,7 +632,8 @@ What a recording does:
    Once a day, `delete_old` deletes what was replaced more than 30 days ago, even if the folder has become too large to be recorded.
    A clock that is more than 30 days ahead makes that happen too early: only the newest recording of the open folder is left, and the histories that
    no window uses at that moment go.
-   `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours.
+   `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours,
+   and what the user has left out.
    In a folder without a repository, the store's Git makes the list, by the same rules. If Git cannot read a file that says what to ignore, nothing is recorded.
 3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
    Only what is in a folder that Git may not look into at the moment stays. `recheck` drops cached file details from the store's index for
@@ -620,7 +653,7 @@ What a recording does:
    `versions` leaves out what holds the text that the window sent along, a version in which only the right to run the file has changed, and
    where a link led, because the window shows the text of the file behind it. A file behind a link, also one to a folder, has no list.
    If nothing is left, `why_not` says whether the file is outside the folder or a link, whether Git ignores it and by which rule, or whether it is
-   too large or in a repository of its own.
+   left out, too large or in a repository of its own.
 
 The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
 
@@ -652,6 +685,16 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    killed in the middle leaves the file to be put back again. Then the window opens the file if it is text, unless the user did something
    else meanwhile. A line in the window says that it is back, and on Unix that only the user can read it, or what was refused, also if the
    user looks at another file by then: that view stays.
+5. After each list, or alone if no file can be listed, the panel asks with `Kept` how much room the history takes and what is left out, for its foot.
+   "Leave out…" there and in the menu of the tree asks with `ask_to_leave_out`, and "Clear history…" with `ask_to_clear_history`.
+   `change_history` sends `LeaveOut` or `Clear` and says what is under way, because both wait for a recording. `Clear` can leave something out
+   first. If that fails, nothing is cleared.
+   `History::leave_out` keeps the names in a JSON file beside the store, replaced in one step and under the lock, so two windows agree.
+   If any of that file cannot be read, nothing is recorded: what is missing could be a secret. A link is refused, because the file behind it would still be recorded.
+   A name counts as it is written: `*` stands for nothing else, and a folder that gets another name is recorded again. `folded` says where
+   capital letters matter, and that an accent counts the same however it is written. The next recording takes the file out of the store's list, but the earlier recordings still hold its text.
+   Only `History::clear` deletes that: it moves the store aside in one step, deletes it and starts a new one. It needs no room on the disk. What an interrupted clearing
+   has left goes with the next lock. The list of what is left out stays. After both, the folder is recorded at once as it is now.
 
 ## Debugging a program
 
@@ -966,7 +1009,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 2. `may_end` lets both close at once if no shell runs there. Otherwise it sends `Running` and waits for two seconds at most. The backend looks for programs in the session of each shell, without
    those that the prompt had started before the first key. A save that finishes while the check is under way cannot close the window.
 3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. `end_now` removes the tab,
-   or asks about the texts before it removes the window. After "End" it does not wait for a save that is under way.
+   or asks about the texts before `leave` removes the window or opens the next folder. After "End" it does not wait for a save that is under way.
 4. "Cancel" also ends a check that has begun under the question. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`.
    Starting a shell, composing text or sending input calls `keep_terminal`. This cancels a check for that tab or the window. Another tab may still close.
    Checking whether a terminal tab can close cancels a window close that was waiting for a save.

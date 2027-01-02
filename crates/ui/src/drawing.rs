@@ -6,9 +6,10 @@
 use crate::editor::{Editor, clip, range_of};
 use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
-use crate::long_line::{Measured, Part};
+use crate::long_line::{Measured, Part, Widths};
 use crate::problems::Mark;
 use crate::test_signs::SIGN_COLUMNS;
+use crate::text_size::fixed_place;
 use crate::theme::{Theme, theme};
 use crate::wrap::Wrap;
 use gpui::{
@@ -53,6 +54,7 @@ pub(crate) struct Screen {
     /// How far the lines go in between, where the signs of tests are.
     pub test_signs: Range<Pixels>,
     pub line_height: Pixels,
+    column: Pixels,
     /// The version of the text that was drawn.
     version: u64,
     pub rows: Vec<Row>,
@@ -184,13 +186,17 @@ impl Editor {
         }
         self.screen.wrap = wrap;
 
+        let has_other_size = self.screen.column > px(0.0) && column != self.screen.column;
+        if has_other_size {
+            self.follow_size(column, line_height, cx);
+        }
         let reveal = std::mem::take(&mut self.reveal);
         if reveal {
             let row = self.row_of(lead);
             self.top = self.top.max(self.below(row, 1.0 - lines_in_view)).min(row);
             window.invalidate_character_coordinates(); // The input method's list of choices must follow the caret.
         }
-        let is_smaller = area.size.height < self.screen.area.size.height;
+        let is_smaller = area.size.height < self.screen.area.size.height || has_other_size;
         if self.follows_end.is_some() && is_smaller && self.is_drawn() && self.shows_end() {
             self.top = line_count as f64; // Otherwise the end would be out of view, as if the user had scrolled up.
         }
@@ -229,12 +235,24 @@ impl Editor {
             numbers,
             test_signs,
             line_height,
+            column,
             version: self.document.version(),
             rows,
             left: self.left,
             wrap: self.screen.wrap.take(),
         };
         window.insert_hitbox(numbers, HitboxBehavior::Normal)
+    }
+
+    /// The letters have another size than in the last drawing. What the user looks at stays in its place, and the caret in view.
+    fn follow_size(&mut self, column: Pixels, line_height: Pixels, cx: &App) {
+        let caret = self.screen.place_of(self.lead().head);
+        self.reveal |= caret.is_some_and(|caret| self.screen.area.contains(&caret));
+        let fixed = fixed_place(&self.focus, self.screen.area.top(), cx);
+        self.top += f64::from(fixed / self.screen.line_height) - f64::from(fixed / line_height);
+        self.left *= f64::from(column / self.screen.column);
+        self.widths = Widths::default();
+        self.keep_selection();
     }
 
     /// Scrolls sideways to the caret if needed, but not past the end of the longest line in view.

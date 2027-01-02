@@ -13,9 +13,11 @@ mod bounds;
 
 use crate::backend::Asked;
 use crate::editor::Editor;
+use crate::folders::why;
 use crate::keys::{self, GoToFile};
 use crate::panel::{FIRST_HEIGHT, FIRST_WIDTH};
 use crate::state_file;
+use crate::text_size::{NORMAL, chosen_size};
 use crate::workspace::{Goal, Workspace};
 use futures::channel::oneshot::{self, Canceled};
 use gpui::{
@@ -101,6 +103,8 @@ struct Frame {
     is_maximized: bool,
     panel_width: Pixels,
     lower_height: Pixels,
+    text_size: i32,
+    text_size_changed: Option<SystemTime>,
 }
 
 impl Default for Frame {
@@ -113,6 +117,8 @@ impl Default for Frame {
             is_maximized: false,
             panel_width,
             lower_height,
+            text_size: NORMAL,
+            text_size_changed: None,
         }
     }
 }
@@ -179,7 +185,13 @@ impl OnDisk {
 
     fn write_frame(&mut self, state_dir: &Path, frame: Frame) -> io::Result<()> {
         if self.frame != frame {
-            state_file::change(state_dir, WINDOW, |kept| *kept = frame.clone())?;
+            state_file::change(state_dir, WINDOW, |kept: &mut Frame| {
+                let old = std::mem::replace(kept, frame.clone());
+                // The user may have changed it in another window since. A time that is still to come is from a wrong clock.
+                if old.text_size_changed > kept.text_size_changed && old.text_size_changed <= Some(SystemTime::now()) {
+                    (kept.text_size, kept.text_size_changed) = (old.text_size, old.text_size_changed);
+                }
+            })?;
             self.frame = frame;
         }
         Ok(())
@@ -227,7 +239,7 @@ pub(crate) struct Place {
     is_new: bool,
     /// Whether the user was told that nothing can be written.
     has_failed: bool,
-    /// The folder that was open last, until it is known whether it is still there.
+    /// The folder that opens as soon as the disk lets it.
     pub looking_for: Option<String>,
 }
 
@@ -261,6 +273,10 @@ impl Place {
     /// Which one a tab was the last time.
     fn rank(&self, path: &str) -> Option<usize> {
         self.order.iter().position(|known| known == path)
+    }
+
+    pub fn text_size(&self) -> (i32, Option<SystemTime>) {
+        (self.frame.text_size, self.frame.text_size_changed)
     }
 
     /// The width of the panel at the side and the height of the one below, as the user left them.
@@ -384,6 +400,16 @@ pub fn folder_for_file(state_dir: &Path, file: &Path) -> std::path::PathBuf {
     known.or_else(project).unwrap_or_else(|| file.parent().unwrap_or(file)).to_owned()
 }
 
+/// The folders that were opened lately, the newest first.
+pub(crate) fn recent(state_dir: &Path) -> Vec<String> {
+    folders(state_dir).into_iter().map(|folder| folder.path).collect()
+}
+
+/// Takes a folder off that list, and leaves those of other windows as they are.
+pub(crate) fn forget(state_dir: &Path, path: &str) -> io::Result<()> {
+    state_file::change(state_dir, FOLDERS, |folders: &mut Vec<Folder>| folders.retain(|folder| folder.path != path))
+}
+
 /// Coming back.
 impl Workspace {
     /// Whether all tabs of the last time are open again, except for those that cannot be. Reading a text for its colours can end the
@@ -396,7 +422,7 @@ impl Workspace {
     /// Opens the folder that was opened last. If there is none any more, the user is asked for one.
     pub fn open_last_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Folder { path, .. }) = folders(&self.state_dir).into_iter().next() else {
-            return self.choose_folder(window, cx);
+            return self.choose_folder(false, window, cx);
         };
         self.place.looking_for = Some(path.clone());
         // The window must not wait for it, because it can be on a computer in the network that does not answer.
@@ -407,15 +433,14 @@ impl Workspace {
         cx.spawn_in(window, async move |workspace, cx| {
             let looked = looked.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                workspace.place.looking_for = None;
-                if workspace.store.is_some() {
+                if workspace.place.looking_for.take_if(|wanted| *wanted == path).is_none() {
                     return; // The user has chosen another one meanwhile.
                 }
                 match looked {
                     Ok(()) => workspace.open_folder(Path::new(&path), window, cx),
                     Err(error) => {
-                        workspace.tell(format!("The last folder, {path}, cannot be opened: {error}"), cx);
-                        workspace.choose_folder(window, cx);
+                        workspace.tell(format!("The last folder, {path}, cannot be opened: {}", why(&error)), cx);
+                        workspace.choose_folder(false, window, cx);
                     }
                 }
             });
@@ -548,6 +573,12 @@ impl Workspace {
         }
     }
 
+    /// Takes the sizes of the window and its panels from the view of the folder before, which may not have written them yet.
+    pub(crate) fn keep_frame_of(&mut self, old: &Self) {
+        self.place.frame = old.place.frame.clone();
+        (self.tree.width, self.lower_height) = (old.tree.width, old.lower_height);
+    }
+
     /// Notes where the window is. It is asked for before the window closes too.
     pub(crate) fn note_window(&mut self, window: &Window, cx: &App) {
         // In full screen it has no place of its own, and X11 does not say of a minimized window that it was maximized.
@@ -584,7 +615,9 @@ impl Workspace {
     /// Gives what the next start should find to the thread that writes. If `is_well`, the folder is not "opening" any more.
     pub(crate) fn hand_over_place(&self, is_well: bool, cx: &App) -> oneshot::Receiver<io::Result<()>> {
         let folder = self.folder_now(cx);
-        let frame = Frame { panel_width: self.tree.width, lower_height: self.lower_height, ..self.place.frame.clone() };
+        let (panel_width, lower_height) = (self.tree.width, self.lower_height);
+        let (text_size, text_size_changed) = chosen_size(cx);
+        let frame = Frame { panel_width, lower_height, text_size, text_size_changed, ..self.place.frame.clone() };
         let on_disk = self.place.on_disk.clone();
         self.state_writer.run(move |state_dir| {
             let mut on_disk = on_disk.lock().unwrap();

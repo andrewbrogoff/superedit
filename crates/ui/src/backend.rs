@@ -14,6 +14,7 @@ use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
 use std::{
     collections::HashMap,
     io, mem,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -28,7 +29,8 @@ const SHORT_PAUSE: Duration = Duration::from_millis(1);
 
 /// The connection to the backend.
 pub(crate) struct Backend {
-    connect: Box<dyn Fn() -> io::Result<Link>>,
+    /// The next window in the same place starts its backends the same way, see `folders.rs`.
+    pub connect: Rc<dyn Fn() -> io::Result<Link>>,
     /// `None` while there is no backend.
     pub outbox: Option<Arc<Outbox>>,
     /// Takes in what the backend says.
@@ -45,9 +47,9 @@ pub(crate) struct Backend {
 }
 
 impl Backend {
-    pub fn new(connect: impl Fn() -> io::Result<Link> + 'static) -> Self {
+    pub fn new(connect: Rc<dyn Fn() -> io::Result<Link>>) -> Self {
         Self {
-            connect: Box::new(connect),
+            connect,
             outbox: None,
             listening: Task::ready(()),
             asked: HashMap::new(),
@@ -239,7 +241,12 @@ impl Workspace {
                     busy_since = executor.now();
                 }
             }
-            let _ = workspace.update_in(cx, |workspace, window, cx| workspace.backend_ended(window, cx));
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                // Without an outbox, the folder was let go for another one, and this view only waits for its own end.
+                if workspace.backend.outbox.is_some() {
+                    workspace.backend_ended(window, cx);
+                }
+            });
         });
 
         self.tell_folder(cx);

@@ -537,7 +537,7 @@ impl Workspace {
                 ""
             };
             let label = self.name_of_tests(&test.scope);
-            Row { key: format!("{detail}/{label}"), label, detail: detail.into(), about: String::new() }
+            Row { key: format!("{detail}/{label}"), label, detail: detail.into(), ..Row::default() }
         };
         open.tests
             .iter()

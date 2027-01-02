@@ -123,7 +123,7 @@ impl Story {
         String::from_utf8(self.fake.told(terminal).into_iter().flat_map(input).collect()).unwrap()
     }
 
-    fn sizes(&self, terminal: u64) -> Vec<(u16, u16)> {
+    pub fn sizes(&self, terminal: u64) -> Vec<(u16, u16)> {
         let size = |action| match action {
             TerminalAction::Resize(TerminalSize { columns, rows, .. }) => Some((columns, rows)),
             _ => None,

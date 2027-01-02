@@ -181,6 +181,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "working_copy"
+path = "fuzz_targets/working_copy.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "node_name"
 path = "fuzz_targets/node_name.rs"
 test = false
