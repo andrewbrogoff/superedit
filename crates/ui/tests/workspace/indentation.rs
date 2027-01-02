@@ -45,6 +45,8 @@ fn tab_shift_tab_backspace_and_enter_do_what_the_project_says() {
         ("indent_style = tab\ntab_width = 2", "a.py", "        a", "shift-tab", "      a"),
         ("indent_style = tab", "a.py", "        a", "shift-tab", "    a"),
         ("indent_style = space\nindent_size = 3", "a.py", "         a", "home backspace", "      a"),
+        ("indent_style = tab\ntab_width = 2", "a.py", "        a", "home backspace", "      a"),
+        ("indent_style = tab\ntab_width = 2", "a.py", "\t\ta", "home backspace", "\ta"),
     ] {
         let (_, mut screen) = open(&format!("[*]\n{rules}"), name, text);
         screen.shows(text).press(keys);
