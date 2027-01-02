@@ -67,6 +67,7 @@ exclude_re = [
     # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.
     'terminal/unix\.rs.*replace watch ->',
     # Linux does not compile these either.
+    'git/src/branches\.rs:7[78]:\d+: (delete !|replace && with \|\|) in Repo::switch$',
     'terminal/(process|session)\.rs.* ps( |$)',
     'replace == with != in Session::record$',
     'terminal/session\.rs:\d+:51: replace == with != in inspect$',

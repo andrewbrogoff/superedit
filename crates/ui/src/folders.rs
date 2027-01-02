@@ -120,9 +120,7 @@ fn look_at(path: &str) -> oneshot::Receiver<Looked> {
     let (send, looked) = oneshot::channel();
     let mut waiting = WAITING.lock().unwrap();
     let is_new = !waiting.contains_key(path);
-    let senders = waiting.entry(path.to_owned()).or_default();
-    senders.retain(|send| !send.is_canceled()); // Lists that are closed by now.
-    senders.push(send);
+    waiting.entry(path.to_owned()).or_default().push(send);
     if is_new {
         let folder = path.to_owned();
         let looking = thread::Builder::new().spawn(move || {
