@@ -183,6 +183,9 @@ struct Check<'a> {
     toolchain: Option<&'a str>,
 }
 
+/// On a slow computer, Node can take more than three seconds for its first answer. Without one, tests run without a list of them.
+const LIMIT: Duration = Duration::from_secs(10);
+
 impl Check<'_> {
     /// A wrapper may hang, flood either pipe or leave one open in another process.
     fn run(&self, tool: &ToolCommand, args: &[&str]) -> Result<String, Failure> {
@@ -218,7 +221,7 @@ impl Check<'_> {
         let start = Instant::now();
         let result = loop {
             let finished = output.is_finished() && errors.is_finished();
-            if too_long.load(Relaxed) || (self.cancelled)() || start.elapsed() >= Duration::from_secs(3) {
+            if too_long.load(Relaxed) || (self.cancelled)() || start.elapsed() >= LIMIT {
                 let _ = child.start_kill();
                 let _ = child.inner_mut().wait();
                 let reason = if too_long.load(Relaxed) { "the answer is too long" } else { "did not answer in time" };
