@@ -351,6 +351,13 @@ fn wait_until_closed(screen: &mut Screen) {
     }
 }
 
+/// Closes a window, which waits for the disk if it has to.
+fn close(screen: &mut Screen) {
+    if !screen.cx.simulate_close() {
+        wait_until_closed(screen);
+    }
+}
+
 #[test]
 fn of_several_answers_that_wait_for_the_disk_the_last_one_counts() {
     let ([main, _, second], all, state) = repository();
@@ -369,6 +376,82 @@ fn of_several_answers_that_wait_for_the_disk_the_last_one_counts() {
     lock.unlock().unwrap();
     wait_until_closed(&mut screen);
     assert_eq!([&all, &main, &second].map(|name| said(&state, name)), [Some(false), Some(false), Some(true)]);
+}
+
+/// "All worktrees" is one answer about two names. The write of the first answer takes the older one about this folder along.
+#[test]
+fn an_answer_about_two_names_is_written_for_both() {
+    let ([main, _, second], all, state) = repository();
+    say(&state, [(&all, true), (&main, false)]);
+    let (_fake, mut screen) = open(&state, &main);
+    let lock = fs::File::create(state.join(format!("{TRUSTED}.lock"))).unwrap();
+    lock.lock().unwrap();
+    screen.click(OFF).click("button:Trust");
+    stop(&mut screen, "button:Only this folder");
+    screen.click(OFF).click("button:Trust");
+    stop(&mut screen, "button:All worktrees");
+    lock.unlock().unwrap();
+    close(&mut screen);
+    assert_eq!([&all, &main].map(|name| said(&state, name)), [Some(false); 2]);
+    assert_eq!(is_trusted(&state, &second), Some(false));
+}
+
+#[test]
+fn a_tick_counts_after_answers_without_it() {
+    let ([main, ..], all, state) = repository();
+    let (_fake, mut screen) = open(&state, &main);
+    let lock = fs::File::create(state.join(format!("{TRUSTED}.lock"))).unwrap();
+    lock.lock().unwrap();
+    screen.click("button:Do not trust").click(OFF).click("button:Do not trust");
+    screen.click(OFF).click(&tick(false)).click("button:Trust");
+    lock.unlock().unwrap();
+    wait_for_file(&state.join(TRUSTED), "/\""); // The name of the repository ends so.
+    assert_eq!([&all, &main].map(|name| said(&state, name)), [Some(true); 2]);
+}
+
+/// The disk is full for a moment, just when the user stops trusting all worktrees.
+#[test]
+fn a_no_that_could_not_be_written_does_not_end_a_newer_yes() {
+    let ([main, _, second], all, state) = repository();
+    say(&state, [(&all, true)]);
+    fs::write(state.join(FOLDERS), json!([{ "path": main }, { "path": second }]).to_string()).unwrap();
+    let (_fake, mut screen) = open(&state, &main);
+    let full = state.join(format!("{TRUSTED}.new"));
+    fs::create_dir(&full).unwrap();
+    stop(&mut screen, "button:All worktrees");
+    look_three_times(&mut screen);
+    assert_eq!(said(&state, &all), Some(true), "nothing could be written");
+    fs::remove_dir(&full).unwrap();
+    screen.click(OFF).click("button:Trust");
+    look_three_times(&mut screen);
+    assert!(!screen.sees(OFF));
+    change_folder(&mut screen, &second);
+    assert!(screen.sees(OFF) && screen.sees(TRUST));
+    close(&mut screen);
+    assert_eq!([&all, &main].map(|name| said(&state, name)), [Some(false), Some(true)]);
+}
+
+/// The yes of this window could not be written. Later another window says no.
+#[test]
+fn a_no_of_another_window_still_counts_after_a_change_of_folder() {
+    let ([main, _, second], _, state) = repository();
+    fs::write(state.join(FOLDERS), json!([{ "path": main }, { "path": second }]).to_string()).unwrap();
+    let (_fake, mut screen) = open(&state, &main);
+    let full = state.join(format!("{TRUSTED}.new"));
+    fs::create_dir(&full).unwrap();
+    screen.click("button:Trust");
+    look_three_times(&mut screen);
+    fs::remove_dir(&full).unwrap();
+    say(&state, [(&main, false)]);
+    screen.wait_until_sees(OFF, true);
+    for folder in [&second, &main] {
+        change_folder(&mut screen, folder);
+        assert!(screen.sees(OFF), "{}", folder.display());
+        if screen.sees(TRUST) {
+            screen.press("escape");
+        }
+    }
+    assert_eq!(said(&state, &main), Some(false));
 }
 
 /// The disk says the opposite all the time, and the window opens the other copies nevertheless.

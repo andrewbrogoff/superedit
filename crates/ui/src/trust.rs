@@ -146,29 +146,34 @@ impl Unwritten {
         self.write_waiting(writer, names)
     }
 
-    /// Writes what the user has said last about these names, except what the disk has by the time it is its turn.
+    /// Writes what the user has said last about these names, and each "no" that the disk does not have. An older "no" for a repository
+    /// would otherwise go on to count more than a newer yes that the disk has.
     fn write_waiting(&self, writer: &StateWriter, names: Vec<String>) -> oneshot::Receiver<io::Result<()>> {
         let unwritten = self.0.clone();
         writer.run(move |state_dir| {
-            let waiting = unwritten.lock().expect(NEVER_POISONED).clone();
-            let answers_of = names.into_iter().filter_map(|name| Some((waiting.get(&name)?, name)));
-            let said: Vec<_> = answers_of.collect();
+            let mut said = unwritten.lock().expect(NEVER_POISONED).clone();
+            said.retain(|name, answer| !answer.trusted || names.contains(name));
             if said.is_empty() {
                 return Ok(());
             }
-            let repositories = said.iter().filter(|(answer, name)| name.ends_with('/') && !answer.trusted);
-            let copies: Vec<_> = repositories.flat_map(|(_, repository)| copies_of(repository)).collect();
+            let repositories = said.iter().filter(|(name, answer)| name.ends_with('/') && !answer.trusted);
+            let copies: Vec<_> = repositories.flat_map(|(repository, _)| copies_of(repository)).collect();
             state_file::change(state_dir, FILE, |answers: &mut Answers| {
                 for (known, answer) in &mut *answers {
                     *answer &= !copies.iter().any(|copy| is_same(known, copy, IGNORES_CAPITALS));
                 }
-                said.iter().for_each(|(answer, name)| set_answer(answers, name, answer.trusted, IGNORES_CAPITALS));
+                said.iter().for_each(|(name, answer)| set_answer(answers, name, answer.trusted, IGNORES_CAPITALS));
             })?;
             // A newer answer still waits for its turn.
-            let is_written = |newest: &Arc<Answer>| said.iter().any(|(answer, _)| Arc::ptr_eq(newest, answer));
-            unwritten.lock().expect(NEVER_POISONED).retain(|_, newest| !is_written(newest));
+            let mut waiting = unwritten.lock().expect(NEVER_POISONED);
+            waiting.retain(|name, newest| said.get(name).is_none_or(|written| !Arc::ptr_eq(newest, written)));
             Ok(())
         })
+    }
+
+    /// Another answer is newer than each yes that waits. At worst the user is asked again.
+    fn drop_yes(&self) {
+        self.0.lock().expect(NEVER_POISONED).retain(|_, answer| !answer.trusted);
     }
 }
 
@@ -352,6 +357,7 @@ impl Workspace {
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
                     if is_gone && workspace.trusted == Some(true) && !workspace.has_left() {
                         workspace.trusted = Some(false);
+                        workspace.unwritten_trust.drop_yes();
                         workspace.end_trust(window, cx);
                     }
                 });
