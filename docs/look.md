@@ -13,7 +13,7 @@ From top to bottom:
   and the last one behind what fits. A branch that another folder has checked out says where, and cannot be taken. Taking a remote one makes the local branch that follows it.
   If Git refuses, a panel at the bottom shows its reason and the files, and nothing is put away or overwritten. If text is not saved, the window asks before it switches: the text stays
   in its tab, and saving it over a file that is another one by now asks as always. What is saved, made, renamed or deleted during a switch waits until it is over. A switch that takes more than a second has a line with "Stop".
-  Branches are not deleted, renamed or merged here, and nothing is pushed or pulled.
+  Branches are not deleted, renamed or merged here. Fetch is in the panel Changes, and nothing is pulled or pushed.
   Beside the program, the bar names the tools that the language of the file in front uses in this folder, such as "Python · .venv",
   "Python · no environment" or "Rust · 1.95.0". A click on that opens a box as for going to a file: "Automatic" first, then what was
   found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
@@ -57,6 +57,10 @@ From top to bottom:
   `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped,
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
+  Beside the title is Fetch. The line below says how far the branch is from the remote one that it follows, as of the last fetch: "2 ahead, 3 behind origin/main",
+  "Not fetched: origin/main", or "No remote branch". Nothing is fetched without a press, and that runs beside everything else, also beside a commit or a switch.
+  The status bar says what runs and for how long, and after a second there is a line with "Stop".
+  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
   A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
@@ -165,7 +169,7 @@ From top to bottom:
   If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
   named and goes on running.
   A helper of the prompt is named like a program of the user if it starts after the first key, or if it keeps starting programs itself.
-- **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
+- **Status bar**: the path, the caret and the line ending, then soft wrap, the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
 - `superedit` with no argument opens the last folder. Home appears instead at the very first start, after "Close project", if that folder is gone, which a line says, and if another window has it.
@@ -205,7 +209,7 @@ What the next start finds again:
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:
-- What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
+- What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its three buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
@@ -431,6 +435,14 @@ Rules for all of it:
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
+- "Wrap" or "No wrap" in the status bar says whether a line that is too long for the window goes on in the next row. A click changes that for all files with the same
+  ending, now and after the next start. At first, only Markdown is wrapped. Files without an ending count as one kind, and new documents belong to them.
+  - It has no key: Tab reaches the button, and Enter presses it. Differences are never wrapped and have no such button. Nor do fields, except for the message of a commit.
+  - The line at the top stays there when this changes, or the width of the window.
+  - Up, Down, PageUp and PageDown go by rows. Home and End go to the edge of the row first, and pressed again to that of the line. Adding a caret above or below still goes by lines.
+  - Only the first row has a line number and the sign of a breakpoint, and the bar of a change goes along all rows. The other rows start at the left, without the indentation of the line.
+  - Known limit: in a line of more than 16 KB, such as one long word or a text that repeats itself, a row about 150 rows below the last caret can be shorter than the others after an edit.
+    Another width of the window takes about 20 ms for each megabyte of a wrapped line.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
@@ -518,7 +530,7 @@ There are three themes, each dark and light:
 | Dusk | Blue with a coral accent | Joined to the text |
 
 - A theme is one struct of named colours and the shape of its tabs. Everything else is drawn in the same way for all three. A pull request that needs a new colour adds all six values.
-- Two buttons at the right end of the status bar name the theme and the mode: `System`, `Light` or `Dark`. A click goes to the next one, for the whole window at once. The keyboard stays on the button.
+- The last two buttons of the status bar name the theme and the mode: `System`, `Light` or `Dark`. A click goes to the next one, for the whole window at once. The keyboard stays on the button.
 - `System` is the default. It follows the desktop, also while the program runs. If a Linux desktop does not say what it wants, that is light.
 - Both choices are in one small file in the state folder. If it is missing or damaged, they are Slate and System. Other open windows take a change over when they start again.
 - A test computes the contrast of every pair of text and background that is really drawn. Each must be at least 4.5, which is what the accessibility guidelines (WCAG AA) ask for.

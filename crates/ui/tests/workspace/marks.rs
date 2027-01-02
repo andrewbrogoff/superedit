@@ -33,7 +33,7 @@ fn bars(screen: &mut Screen) -> Vec<(f32, f32, Bounds<Pixels>, Hsla)> {
     })
 }
 
-fn places(screen: &mut Screen) -> Vec<(f32, f32)> {
+pub fn places(screen: &mut Screen) -> Vec<(f32, f32)> {
     bars(screen).into_iter().map(|(top, height, ..)| (top, height)).collect()
 }
 

@@ -4,6 +4,7 @@ mod branches;
 mod commit;
 mod history;
 mod lines;
+mod remote;
 mod sandbox;
 mod staging;
 mod status;

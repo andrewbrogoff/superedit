@@ -39,47 +39,57 @@ pub(crate) fn destination(text: &Rope, from: usize, motion: Motion, column: usiz
     }
 }
 
-/// The same for a text whose lines are shown in several rows. What leads to a line, or to its start or end, does that with a row.
-/// `row` returns the first and the last place of the row around an offset.
-pub(crate) fn destination_in_rows(
+/// The same for a text whose lines are shown in several rows. What leads to a line, or to its start or end, does that with a row. Whoever
+/// is at the start or the end of a row already gets to that of the line.
+/// `breaks` returns where the rows of a line start, except for the first one.
+pub(crate) fn destination_in_rows<Breaks: AsRef<[usize]>>(
     text: &Rope,
     from: usize,
     motion: Motion,
     column: usize,
-    row: impl Fn(usize) -> Range<usize>,
+    breaks: impl Fn(usize) -> Breaks,
 ) -> usize {
-    let (goes_down, count) = match motion {
-        Motion::LineStart => return row(from).start,
-        Motion::LineEnd => return row(from).end,
-        Motion::Up => (false, 1),
-        Motion::Down => (true, 1),
-        Motion::PageUp(rows) => (false, rows),
-        Motion::PageDown(rows) => (true, rows),
-        _ => return destination(text, from, motion, column),
-    };
-    let mut reached = row(from);
-    for passed in 0..count {
-        let edge = if goes_down { reached.end } else { reached.start };
-        let beside = if goes_down { next(text, edge) } else { previous(text, edge) };
-        if beside != edge {
-            reached = row(beside);
-        } else if passed == 0 {
-            return edge; // The caret was in the first or the last row, so this is the start or the end of the text.
-        } else {
-            break;
+    let (mut line, last_line) = (text.byte_to_line(from), text.len_lines() - 1);
+    let mut row = breaks(line).as_ref().partition_point(|&start| start <= from);
+    let last_row = |line| breaks(line).as_ref().len();
+    match motion {
+        Motion::LineStart | Motion::LineEnd => {
+            let Range { start, end } = whole_row(text, line, breaks(line).as_ref(), row);
+            let edge = if motion == Motion::LineEnd { end } else { start };
+            let is_of_line = from == edge || motion == Motion::LineStart && row == 0;
+            return if is_of_line { destination(text, from, motion, column) } else { edge };
         }
+        Motion::Up | Motion::PageUp(_) if (line, row) == (0, 0) => return 0,
+        Motion::Down | Motion::PageDown(_) if (line, row) == (last_line, last_row(line)) => return text.len_bytes(),
+        Motion::Up | Motion::PageUp(_) => {
+            let mut rows = if let Motion::PageUp(rows) = motion { rows as usize } else { 1 };
+            while rows > row && line > 0 {
+                rows -= row + 1;
+                line -= 1;
+                row = last_row(line);
+            }
+            row = row.saturating_sub(rows);
+        }
+        Motion::Down | Motion::PageDown(_) => {
+            row += if let Motion::PageDown(rows) = motion { rows as usize } else { 1 };
+            while row > last_row(line) && line < last_line {
+                row -= last_row(line) + 1;
+                line += 1;
+            }
+            row = row.min(last_row(line));
+        }
+        _ => return destination(text, from, motion, column),
     }
-    in_column(text, reached, column)
+    in_column(text, whole_row(text, line, breaks(line).as_ref(), row), column)
 }
 
-/// Returns the row around an offset, if the line has its other rows at `breaks`: from its start to the last place for a caret.
+/// Returns a row of a line that has its other rows at `breaks`: from its start to the last place for a caret.
 ///
 /// Where one row ends, the next one starts, and a caret there is shown in the next one. So the last place is before the last character.
-pub(crate) fn row(text: &Rope, breaks: &[usize], offset: usize) -> Range<usize> {
-    let line = whole(text, text.byte_to_line(offset));
-    let after = breaks.partition_point(|&start| start <= offset);
-    let start = if after == 0 { line.start } else { breaks[after - 1] };
-    start..breaks.get(after).map_or(line.end, |&next| previous(text, next))
+fn whole_row(text: &Rope, line: usize, breaks: &[usize], row: usize) -> Range<usize> {
+    let line = whole(text, line);
+    let start = if row == 0 { line.start } else { breaks[row - 1] };
+    start..breaks.get(row).map_or(line.end, |&next| previous(text, next))
 }
 
 /// Returns a line without its ending.

@@ -10,7 +10,7 @@
 use crate::breakpoints::{Breakpoint, Earlier};
 use crate::changed_lines::ChangedLines;
 use crate::document::Document;
-use crate::drawing::{self, Screen};
+use crate::drawing::{self, Row, Screen};
 use crate::font::code_font;
 use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
@@ -35,9 +35,6 @@ use std::{
     time::{Duration, Instant},
 };
 use text::{Buffer, Change, Edit, Group, MAX_BYTES, Motion, Point, Selection};
-
-/// A place out of view that the caret jumps to is shown below this many other lines, so that what follows it can be read too.
-const LINES_ABOVE: f64 = 6.0;
 
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -74,10 +71,12 @@ pub struct Editor {
     /// How far the text is scrolled sideways, in pixels. In a very long line, that is more than [`Pixels`](gpui::Pixels) are precise for.
     pub(crate) left: f64,
     pub(crate) widths: Widths,
-    /// Whether a line that is too long for the window is shown in several rows.
+    /// Whether a line that is too long for the window is always shown in several rows. Otherwise the user chooses, see `wrap`.
     pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
     pub(crate) reveal: bool,
+    /// Whether that caret has jumped out of view, so that it must get some lines above it.
+    pub(crate) jumps: bool,
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
@@ -170,6 +169,7 @@ impl Editor {
             widths: Widths::default(),
             wraps: false,
             reveal: false,
+            jumps: false,
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
@@ -225,6 +225,7 @@ impl Editor {
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
             self.found_follow(&change);
+            self.keep_top_row();
             self.breakpoints_follow(&change);
             self.parse(false, cx);
             cx.emit(Edited(change));
@@ -373,8 +374,10 @@ impl Editor {
     pub(crate) fn go_to_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.select(vec![selection]);
         let line = self.line_of(selection.head);
-        if self.screen.rows.iter().all(|row| row.number != line) {
-            self.top = f64::from(line) - LINES_ABOVE;
+        let is_wrapped = self.screen.wrap.is_some();
+        let is_shown = |row: &Row| row.number == line && (!is_wrapped || row.has(selection.head));
+        if !self.screen.rows.iter().any(is_shown) {
+            self.jumps = true;
         }
         self.moved(cx);
     }

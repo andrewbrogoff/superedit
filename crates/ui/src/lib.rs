@@ -54,6 +54,7 @@ mod place;
 mod popup;
 mod printout;
 mod problems;
+mod remote;
 mod rename;
 pub mod running;
 mod search;
