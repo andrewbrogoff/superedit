@@ -106,6 +106,8 @@ where a new snapshot replaces the last unsent one of the same document, unless a
 Until trusted, the backend refuses every language, Git, debug and history request, and records no local history.
 The user can take the trust back. Then the window starts another backend, and the old one ends with everything it has started, except for a program with a session of its own (`setsid`). So nothing that was asked under trust can still
 open or start anything, whatever it hangs in. Windows and agents look at the answer on disk every two seconds, and a file that cannot be read ends nothing.
+One yes can be for all working copies of a repository. It is in the same file, under the real path of its Git folder with a slash at the end, which no open folder has. The answer for a single folder counts first. What a folder says about itself counts for nothing,
+because anyone can write a `.git` file that names a trusted repository. Either that Git folder is the `.git` in the folder, or its `worktrees/*/gitdir` names the folder. Git does not run for this, and a path on another computer is not followed.
 
 ## 4. Crates and API
 

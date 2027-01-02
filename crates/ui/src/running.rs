@@ -395,8 +395,8 @@ impl Workspace {
                 inbox = returned;
                 pending = Vec::new();
                 let result = workspace.update_in(cx, |workspace, window, cx| {
-                    // A prompt owns the keyboard. Recheck the paths after it goes away.
-                    if window.has_active_prompt() {
+                    // A prompt owns the keyboard, also one that is about to come. Recheck the paths after it goes away.
+                    if window.has_active_prompt() || workspace.asking_trust.is_some() {
                         pending.extend(files.into_iter().map(|(file, _)| file));
                     } else {
                         for (file, missing) in files {

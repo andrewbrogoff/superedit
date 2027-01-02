@@ -102,7 +102,7 @@ pub use keys::bind_keys;
 pub use place::{LEAST_SIZE, Monitor, disk_spelling, folder_for_file, was_moved, window_options};
 pub use terminal_panel::NoTerminals;
 pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance, terminal_colours};
-pub use trust::{is_trusted, real_folder};
+pub use trust::{answer_about, is_trusted, real_folder, set_answer};
 pub use workspace::Workspace;
 
 use futures::channel::mpsc::Receiver;
