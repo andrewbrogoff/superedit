@@ -8,9 +8,9 @@ use crate::debugged_test::DebuggedTest;
 use crate::environment::{self, Environment};
 use crate::program_run;
 use crate::test_run::Run;
-use crate::tools::find_or_explain;
+use crate::tools::{find_on_path, find_or_explain};
 use dap::{Adapter, PYTHON_HINT, Python, Session};
-use protocol::{DebugRequest, Failure, Response, ToUi, ToolCommand};
+use protocol::{DebugRequest, Dialect, Failure, Response, ToUi, ToolCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 use std::sync::mpsc::{Receiver, SyncSender};
@@ -57,6 +57,10 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
             // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
             running = None;
         }
+        let runs_types = |node: &ToolCommand| {
+            let tell = |event| _ = send.send(ToUi::Event(event));
+            environment::node_runs_typescript(&folder, node, &|| wanted.strong_count() == 0, &tell)
+        };
         let result = match (request, &running) {
             (DebugRequest::Stop, _) => {
                 running = None;
@@ -70,7 +74,7 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
             (_, Some(Running::Plain(_))) if is_start => Err(Failure::Failed("a program is still running".into())),
             (DebugRequest::Run { program, args }, None) => {
-                program_run::start(&folder, &program, &args, python.as_deref(), &send).map(|run| {
+                program_run::start(&folder, &program, &args, python.as_deref(), &runs_types, &send).map(|run| {
                     running = Some(Running::Plain(run));
                     Response::Done
                 })
@@ -93,7 +97,7 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 }
             }
             (DebugRequest::Launch(launch), None) => {
-                match find_adapter(&folder, Path::new(&launch.program), python.as_deref()) {
+                match find_adapter(&folder, &launch.program, python.as_deref(), &runs_types) {
                     Ok(adapter) => {
                         running = Some(Running::Program(Session::launch(id, adapter, launch, send.clone())));
                         continue;
@@ -107,24 +111,45 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
     }
 }
 
-/// Chooses the debugger by the ending of the program's name. If it is missing, the failure says how to get it.
-fn find_adapter(folder: &Path, program: &Path, python: Option<&str>) -> Result<Adapter, Failure> {
-    match program.extension().and_then(|ending| ending.to_str()) {
+/// Chooses the debugger by the ending of the program's name. If it is missing, the failure says how to get it. `runs_types` refuses a Node
+/// that cannot run TypeScript.
+fn find_adapter(
+    folder: &Path,
+    program: &str,
+    python: Option<&str>,
+    runs_types: &dyn Fn(&ToolCommand) -> Result<(), Failure>,
+) -> Result<Adapter, Failure> {
+    if let Some(dialect) = Dialect::of(program) {
+        if !dialect.runs_in_node() {
+            return Err(Failure::Failed(NO_TAGS.into()));
+        }
+        let debugger = find_or_explain("js-debug", &[], JS_DEBUG_HINT)?;
+        // js-debug starts this one too. If there is none, it says so itself.
+        if dialect.is_typed()
+            && let Ok(program) = find_on_path("node")
+        {
+            runs_types(&ToolCommand { program, args: Vec::new() })?;
+        }
+        return Ok(Adapter::JsDebug(debugger));
+    }
+    match Path::new(program).extension().and_then(|ending| ending.to_str()) {
         Some("py") => {
             let debugger = find_debugpy()?;
             let Environment { interpreter, variables, .. } = environment::python(folder, python)?;
             Ok(Adapter::Debugpy(debugger, interpreter.map(|interpreter| Python { interpreter, variables })))
         }
-        Some("js" | "mjs" | "cjs") => find_or_explain("js-debug", &[], JS_DEBUG_HINT).map(Adapter::JsDebug),
         _ => find_or_explain("lldb-dap", &[], LLDB_HINT).map(Adapter::Lldb),
     }
 }
+
+pub const NO_TAGS: &str = "Node cannot run .jsx and .tsx files, because it does not know tags such as <p>. \
+    Start the JavaScript file that your build tool makes of it";
 
 pub fn find_debugpy() -> Result<ToolCommand, Failure> {
     find_or_explain(environment::PYTHON, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)
 }
 
-const JS_DEBUG_HINT: &str = "Debugging JavaScript needs Node and js-debug. Get the file js-debug-dap from \
+const JS_DEBUG_HINT: &str = "Debugging JavaScript and TypeScript needs Node and js-debug. Get the file js-debug-dap from \
     https://github.com/microsoft/vscode-js-debug/releases, unpack it, and write where it is into .config/superedit/tools.json in \
     your home folder: { \"js-debug\": [\"node\", \"/path/to/js-debug/src/dapDebugServer.js\"] }";
 

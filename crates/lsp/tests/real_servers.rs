@@ -268,6 +268,24 @@ const JAVASCRIPT: Language = Language {
     wrong: ("/** @type {string} */\nexport let x = 1;\n", "assignable"),
 };
 
+const TYPESCRIPT: Language = Language {
+    command: "tsc --lsp --stdio",
+    project: &[(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "module": "esnext", "allowImportingTsExtensions": true, "noEmit": true } }"#,
+    )],
+    definition: "a.ts",
+    definition_text: "export function foo(): number { return 1 }\n",
+    also: &[],
+    other: "other.ts",
+    // Files with and without tags belong to the same project.
+    user: |n| format!("b{n}.ts{}", if n % 2 == 0 { "" } else { "x" }),
+    user_text: |_, right| {
+        format!("/* 😀 */ import {{ foo }} from \"./{}.ts\";\nfoo();\n", if right { "a" } else { "other" })
+    },
+    wrong: ("export let x: string = 1;\n", "assignable"),
+};
+
 const RUST: Language = Language {
     command: "rust-analyzer",
     project: &[("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")],
@@ -567,7 +585,8 @@ macro_rules! for_all_servers {
     ($($check:ident)*) => { $(
         mod $check {
             #[test] fn ty() { super::$check(&super::PYTHON) }
-            #[test] fn typescript() { super::$check(&super::JAVASCRIPT) }
+            #[test] fn javascript() { super::$check(&super::JAVASCRIPT) }
+            #[test] fn typescript() { super::$check(&super::TYPESCRIPT) }
             #[test] fn rust_analyzer() { super::$check(&super::RUST) }
             #[test] fn clangd() { super::$check(&super::CPP) }
             #[test] fn zls() { super::$check(&super::ZIG) }
@@ -684,6 +703,23 @@ fn a_byte_order_mark_never_puts_an_edit_in_the_wrong_place() {
     editor.rename_everywhere("a.py", "foo", "bar", &["a.py", "b.py"]);
 }
 
+/// Both languages have the same server, so a name is known in all files of the folder.
+#[test]
+fn a_name_is_renamed_in_javascript_and_typescript_together() {
+    let configuration = r#"{ "compilerOptions": { "module": "esnext", "allowJs": true } }"#;
+    let use_it = "import { foo } from \"./a.js\";\nfoo();\n";
+    let files = [
+        ("tsconfig.json", configuration),
+        ("a.js", JAVASCRIPT.definition_text),
+        ("b.ts", use_it),
+        ("c.tsx", use_it),
+        ("d.js", use_it),
+    ];
+    let mut editor = Editor::start(JAVASCRIPT.command, &files);
+    editor.open(&["a.js", "b.ts"]);
+    editor.rename_everywhere("a.js", "foo", "bar", &["a.js", "b.ts", "c.tsx", "d.js"]);
+}
+
 /// Renames where the server cannot see the whole project. It must answer without waiting, and say what is missing.
 #[track_caller]
 fn rename_with_warning(editor: &mut Editor, name: &str, warning: &str, files: &[&str]) {
@@ -702,6 +738,10 @@ fn javascript_without_a_configuration_warns() {
         editor.open(&["a.js"]);
         rename_with_warning(&mut editor, "a.js", "jsconfig.json", &["a.js"]);
     }
+    let files = [("a.ts", TYPESCRIPT.definition_text), ("b.ts", &(TYPESCRIPT.user_text)(0, true))];
+    let mut editor = Editor::start(TYPESCRIPT.command, &files);
+    editor.open(&["a.ts"]);
+    rename_with_warning(&mut editor, "a.ts", "Add a tsconfig.json", &["a.ts"]);
 }
 
 #[test]

@@ -5,6 +5,7 @@
 
 use crate::NOTE_ABOUT_OTHER_PARTS;
 use crate::message::{Progress, ServerStatus};
+use protocol::Dialect;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::mem;
@@ -58,11 +59,16 @@ impl Server {
         }
     }
 
-    /// The protocol's name for the language. clangd goes by the file's own name instead.
-    pub fn language(self) -> &'static str {
+    /// The protocol's name for the language of a file. clangd goes by the file's own name instead.
+    pub fn language(self, file: &str) -> &'static str {
         match self {
             Self::Ty | Self::Ruff => "python",
-            Self::TypeScript => "javascript",
+            Self::TypeScript => match Dialect::of(file) {
+                Some(Dialect::TypeScript) => "typescript",
+                Some(Dialect::Tsx) => "typescriptreact",
+                Some(Dialect::Jsx) => "javascriptreact",
+                _ => "javascript",
+            },
             Self::RustAnalyzer => "rust",
             Self::Clangd => "cpp",
             Self::Zls => "zig",
@@ -130,9 +136,13 @@ impl Server {
                 })
             }
             Self::TypeScript => (!has_project).then(|| {
-                "Other files were not checked, because no configuration covers this one. \
-                 Add a jsconfig.json, or set allowJs in your tsconfig.json."
-                    .into()
+                let is_typed = file.to_str().and_then(Dialect::of).is_some_and(Dialect::is_typed);
+                let advice = if is_typed {
+                    "Add a tsconfig.json, or include this file in yours."
+                } else {
+                    "Add a jsconfig.json, or set allowJs in your tsconfig.json."
+                };
+                format!("Other files were not checked, because no configuration covers this one. {advice}")
             }),
             Self::RustAnalyzer => trouble.map(|trouble| {
                 format!("Other files may have been missed, because rust-analyzer reports a problem: {trouble}")

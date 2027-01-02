@@ -13,9 +13,9 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
 | Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
-| Languages | Diagnostics, documentation, completion, go to definition, rename, reformat. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and is reformatted by it |
+| Languages | Diagnostics, documentation, completion, go to definition, rename, reformat. Python, JavaScript, TypeScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and is reformatted by it |
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
-| Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
+| Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, TypeScript, Rust, C, C++, Zig |
 
 Out: findings (phase 3, so that crate is not created), terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML,
 settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
@@ -400,7 +400,7 @@ impl Repo {
   | Server | It is ready when | It warns when |
   | --- | --- | --- |
   | ty | It has started | The `pyproject.toml` above the file is below the open folder and has a `src` next to it. ty does not find `src` then |
-  | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json` |
+  | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json`. For a TypeScript file: add a `tsconfig.json`, or include the file in yours |
   | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
   | clangd | It has sent diagnostics, even an empty list, for the newest text of every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
   | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if `build.zig` has several modules, as `zig init` makes it: ZLS searches only one module of the file, not those that import it |
@@ -519,7 +519,7 @@ impl Repo {
   socket must fit into about 100 characters, so JavaScript cannot be debugged with a very long `TMPDIR`.
 - **`dap` answers a list of breakpoints that it has already sent by itself.** js-debug would say that none of them has a place. The interface may
   send a list as often as it likes, and need not know what the debugger has.
-- **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
+- **The adapter follows the program:** `.py` uses debugpy, JavaScript and TypeScript that Node can run use js-debug, `.jsx` and `.tsx` are refused, anything else uses lldb-dap.
 - **An error that the program does not handle pauses it.** debugpy and js-debug have a filter for that. For Rust, lldb stops at the first instruction of the function `rust_panic`,
   which every panic goes through, so one that the program catches pauses it too. `sys.exit(3)` is such an error for debugpy, and is let go on.
 
@@ -620,7 +620,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Cursor movement | `unicode-segmentation` 1 |
 | Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
-| Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++, Zig, JSON, TOML, YAML, Markdown and shell scripts, all under the MIT licence |
+| Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, TypeScript, HTML, CSS, Rust, C, C++, Zig, JSON, TOML, YAML, Markdown and shell scripts, all under the MIT licence |
 | Messages | `serde` 1, `serde_json` 1 |
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |

@@ -236,13 +236,15 @@ fn renaming_a_folder_changes_the_built_program_in_the_chooser() {
 
 #[test]
 fn if_nothing_in_front_can_run_it_asks_what_to_debug() {
-    let (fake, mut screen) = open(&["notes.txt"]);
-    screen.press(START);
-    assert!(screen.sees("question:What do you want to debug?"));
-    let program = path("other.py");
-    screen.click("button:Choose a file…");
-    pick(&mut screen, Some(program.clone().into()));
-    assert_eq!(started(&fake), program);
+    for front in ["notes.txt", "page.tsx"] {
+        let (fake, mut screen) = open(&[front]);
+        screen.press(START);
+        assert!(screen.sees("question:What do you want to debug?"));
+        let program = path("other.ts");
+        screen.click("button:Choose a file…");
+        pick(&mut screen, Some(program.clone().into()));
+        assert_eq!(started(&fake), program);
+    }
 }
 
 #[test]

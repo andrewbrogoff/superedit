@@ -11,6 +11,7 @@ use crate::editor::{clip, range_of};
 use crate::first_line::program;
 use crate::walk::Walk;
 use crate::yaml_depth::is_too_deep;
+use protocol::Dialect;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -26,6 +27,8 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingI
 pub enum Language {
     Python,
     JavaScript,
+    TypeScript,
+    Tsx,
     Html,
     Css,
     Rust,
@@ -115,9 +118,9 @@ impl Language {
             });
         };
         // Such as `README.MD`.
-        Some(match ending.to_str()?.to_ascii_lowercase().as_str() {
+        let ending = ending.to_str()?.to_ascii_lowercase();
+        Some(match ending.as_str() {
             "py" | "pyi" => Self::Python,
-            "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
             "html" | "htm" => Self::Html,
             "css" => Self::Css,
             "rs" => Self::Rust,
@@ -130,7 +133,11 @@ impl Language {
             "yaml" | "yml" => Self::Yaml,
             "md" | "markdown" => Self::Markdown,
             "sh" | "bash" | "zsh" => Self::Shell,
-            _ => return None,
+            _ => match Dialect::of(&path.to_string_lossy().to_ascii_lowercase())? {
+                Dialect::JavaScript | Dialect::Jsx => Self::JavaScript,
+                Dialect::TypeScript => Self::TypeScript,
+                Dialect::Tsx => Self::Tsx,
+            },
         })
     }
 
@@ -151,6 +158,11 @@ impl Language {
     /// Whether programs are written in it. The others are for data and text.
     pub(crate) fn is_code(self) -> bool {
         !matches!(self, Self::Json | Self::Toml | Self::Yaml | Self::Markdown)
+    }
+
+    /// Whether it is JavaScript, with or without types and tags such as `<p>`.
+    pub(crate) fn is_javascript(self) -> bool {
+        matches!(self, Self::JavaScript | Self::TypeScript | Self::Tsx)
     }
 
     fn parser(self) -> Parser {
@@ -178,7 +190,7 @@ impl Language {
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
     fn grammar(self) -> &'static Grammar {
-        static GRAMMARS: [OnceLock<Grammar>; 13] = [const { OnceLock::new() }; 13];
+        static GRAMMARS: [OnceLock<Grammar>; 15] = [const { OnceLock::new() }; 15];
         GRAMMARS[self as usize].get_or_init(|| {
             let (language, query) = self.source();
             Grammar::new(language, &query)
@@ -188,9 +200,15 @@ impl Language {
     fn source(self) -> (tree_sitter::Language, String) {
         match self {
             Self::Python => (tree_sitter_python::LANGUAGE.into(), tree_sitter_python::HIGHLIGHTS_QUERY.into()),
-            Self::JavaScript => {
-                (tree_sitter_javascript::LANGUAGE.into(), tree_sitter_javascript::HIGHLIGHT_QUERY.into())
-            }
+            Self::JavaScript => (
+                tree_sitter_javascript::LANGUAGE.into(),
+                [tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY].join("\n"),
+            ),
+            Self::TypeScript => (tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(), typescript_rules(&[])),
+            Self::Tsx => (
+                tree_sitter_typescript::LANGUAGE_TSX.into(),
+                typescript_rules(&[tree_sitter_javascript::JSX_HIGHLIGHT_QUERY]),
+            ),
             Self::Html => (tree_sitter_html::LANGUAGE.into(), tree_sitter_html::HIGHLIGHTS_QUERY.into()),
             Self::Css => (tree_sitter_css::LANGUAGE.into(), tree_sitter_css::HIGHLIGHTS_QUERY.into()),
             Self::Rust => (tree_sitter_rust::LANGUAGE.into(), tree_sitter_rust::HIGHLIGHTS_QUERY.into()),
@@ -230,6 +248,28 @@ impl Language {
 
 const TOML_KEYS: &str = "(table [(bare_key) (quoted_key) (dotted_key)] @type) \
     (table_array_element [(bare_key) (quoted_key) (dotted_key)] @type)";
+
+/// TypeScript's own rules list only what it adds to JavaScript, and leave out some of that. They come first, because one of them takes
+/// constants such as `LIMIT` for types.
+fn typescript_rules(more: &[&str]) -> String {
+    let own = [tree_sitter_typescript::HIGHLIGHTS_QUERY, tree_sitter_javascript::HIGHLIGHT_QUERY, TYPESCRIPT_EXTRAS];
+    [&own, more].concat().join("\n")
+}
+
+/// Functions without a body, which fill a `.d.ts` file, calls such as `await load<User>()`, decorators, strings with parts as types, and the missing words.
+const TYPESCRIPT_EXTRAS: &str = r#"
+    (function_signature name: (identifier) @function)
+    [(method_signature name: (property_identifier) @function.method)
+     (abstract_method_signature name: (property_identifier) @function.method)]
+    (public_field_definition name: (property_identifier) @function.method value: [(function_expression) (arrow_function)])
+    (decorator (identifier) @function)
+    (call_expression function: (await_expression
+        [(identifier) @function (member_expression property: (property_identifier) @function.method)]))
+    (predefined_type) @type
+    (template_literal_type) @string
+    (template_type) @embedded
+    ["accessor" "asserts" "global" "infer" "is" "module" "unique symbol" "using"] @keyword
+"#;
 
 /// In Markdown's rules, the signs of titles and lists have a name that other languages use for signs without a colour, and there is none
 /// for comments, which are those of HTML.

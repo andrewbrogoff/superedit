@@ -62,6 +62,33 @@ const LINES: &[(Language, &[&str])] = &[
         ],
     ),
     (
+        TypeScript,
+        &[
+            "const a: string = \"(\";",
+            "let a: Array<string> = [\"{\"], b: string[] = ['}'];",
+            "function f<T extends string>(a: T, b?: (c: string) => void): a is \"(\" {}",
+            "const a = <string>b(\"c\");",
+            "type A = `a ${B} (`;",
+            "type A = { b: 'c'; d?: \"it's\" | string[]; e: `${string}-f` };",
+            "type A<B> = B extends (infer C extends string)[] ? [C, \"(\"] : never;",
+            "class A { @b(\"c(\") private readonly d: string = 'e'; }",
+            "a = b as const satisfies Record<string, string[]>;",
+            "enum A { B = \"(\", C = 'd' }",
+            "a = b < c && d > e(\"f\");",
+            "a = `b ${c as string} d`;",
+            "declare module \"a\" { export const b: string; }",
+            "a = b!.c(/\\(/, \"d\");",
+        ],
+    ),
+    (
+        Tsx,
+        &[
+            "const a = <B<string> c=\"d\">it's {e as string}</B>;",
+            "const a = <T,>(b: string): T[] => [<b>\"c\" (d)</b>];",
+            "const [a, b] = useState<string | null>(\"(\");",
+        ],
+    ),
+    (
         Rust,
         &[
             r#"let s = "{";"#,
@@ -167,7 +194,7 @@ fn around(language: Language) -> [&'static str; 2] {
     match language {
         Rust => ["fn f() {\n", "\n}\n"],
         C | Cpp => ["void f() {\n", "\n}\n"],
-        JavaScript => ["function f() {\n", "\n}\n"],
+        JavaScript | TypeScript | Tsx => ["function f() {\n", "\n}\n"],
         Python => ["def f():\n", "\nx = 1\n"],
         _ => ["", "\n"],
     }
@@ -266,6 +293,41 @@ export default function Panel({ open, names = ["it's"] }) {
     </div>
   );
 }"#,
+    ),
+    (
+        TypeScript,
+        r#"import type { Price } from "./prices.ts";
+
+@Injectable({ name: "it's" })
+export class Basket<T extends Price> implements Iterable<T> {
+  private readonly names = new Map<string, T[]>();
+
+  constructor(private limit: number, public label?: string) {}
+
+  find(name: string, by: (one: T) => boolean = () => true): T | undefined {
+    const all = this.names.get(name) ?? [];
+    if (all.length > this.limit || name === "(") {
+      throw new Error(`${name as string} has (${all.length})`);
+    }
+    return all.find(by)!;
+  }
+}
+
+type Key = `${"a" | "b"}-${string}`;
+declare function parse(text: string, keys: Record<Key, string>): [string, Price];"#,
+    ),
+    (
+        Tsx,
+        r#"type Props = { names: string[]; onClose?: (why: "key" | "click") => void };
+
+export const Panel: FC<Props> = ({ names, onClose }) => {
+  const [text, setText] = useState<string>("");
+  return (
+    <List<string> title="Don't" onClick={() => onClose?.("click")}>
+      {names.map((name) => <p key={name}>{name as string} (1)</p>)}
+    </List>
+  );
+};"#,
     ),
     (
         Rust,
@@ -381,7 +443,7 @@ fn type_lines(language: Language, code: &str) -> (String, Vec<Step<'_>>) {
             press(&mut steps, &mut screen, if number > 0 { "enter" } else { "home" });
         }
         let depth = |screen: &Screen| around_caret(screen)[0].rsplit('\n').next().unwrap().len();
-        let is_free = language == Python || line.contains('<') && matches!(language, JavaScript | Html);
+        let is_free = language == Python || line.contains('<') && matches!(language, JavaScript | Tsx | Html);
         while is_free && !wanted.is_empty() && depth(&screen) != level {
             let key = if depth(&screen) > level { "backspace" } else { "tab" };
             press(&mut steps, &mut screen, key);
@@ -853,6 +915,7 @@ fn statement(language: Language) -> impl Strategy<Value = String> {
     words.extend(match language {
         Python => &["'('", r"'\''", "''", r#"f"{a} (""#, r#"f'{a["b"]}'"#, r#"rb'"'"#, r#""""a "b" [""""#][..],
         JavaScript => &["'('", r"'\''", "''", r#"`${a} (${b("c")}`"#, "``", r#"gql`"`"#, r#"/["(]\//"#],
+        TypeScript | Tsx => &["'('", r#"`${a as string} (${b("c")}`"#, "a!", r#""(" as string"#, "a<string, '('>"],
         Rust => &["'('", r"'\''", r#"b"[""#, r#"b'"'"#, r##"r#""a""#"##, "a as &'a b"],
         C | Cpp => &["'('", r"'\''", r#"L"(""#, r#"u8"""#],
         Zig => &["'('", r"'\''", r#"'"'"#],
@@ -861,6 +924,7 @@ fn statement(language: Language) -> impl Strategy<Value = String> {
     let brackets: &[[&str; 2]] = match language {
         Python => &[["f(", ")"], ["[", "]"], ["a[", "]"], ["{", "}"], ["{b: [", "]}"]],
         JavaScript => &[["f(", ")"], ["[", "]"], ["a[f(", ")]"], ["{ b: [", "] }"], ["(a) => { f(", "); }"]],
+        TypeScript | Tsx => &[["f<string>(", ")"], ["[", "] as string[]"], ["(a: string): '(' => { f(", "); }"]],
         Rust => &[["f(", ")"], ["[", "]"], ["a[f(", ")]"], ["{ f(", ") }"], ["A { b: (", ") }"], ["|a| [", "]"]],
         C => &[["f(", ")"], ["a[f(", ")]"], ["(A[]){", "}"]],
         Cpp => &[["f(", ")"], ["a[f(", ")]"], ["A{", "}"], ["[&](int a) { return f(", "); }"]],
@@ -888,7 +952,7 @@ proptest! {
     /// Backspace takes back a letter, and Undo more, but what is typed again then comes out as it should.
     #[test]
     fn random_code_comes_out_as_it_was_typed(
-        (language, code) in prop::sample::select(vec![Python, JavaScript, Rust, C, Cpp, Zig, Css])
+        (language, code) in prop::sample::select(vec![Python, JavaScript, TypeScript, Tsx, Rust, C, Cpp, Zig, Css])
             .prop_flat_map(|language| (Just(language), statement(language))),
         others in prop::collection::vec(0..60usize, 1..200),
     ) {

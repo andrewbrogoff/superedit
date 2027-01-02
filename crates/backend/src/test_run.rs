@@ -8,9 +8,12 @@ use crate::cargo_tests;
 use crate::environment::{self, Environment, PYTHON};
 use crate::test_report::{LOAD_PLUGIN, TestReport};
 use crate::tools::{find_on_path, find_or_explain};
+use crate::walk::file_in;
 use git::{Group, LAST_WORDS, LOOK_AGAIN};
+use ignore::WalkBuilder;
 use protocol::{
-    Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToUi, ToolCommand, Variables,
+    Dialect, Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToUi, ToolCommand, Variables,
+    is_node_test,
 };
 use std::io::{BufReader, Cursor, Read};
 use std::path::{Component, Path};
@@ -46,7 +49,15 @@ impl Run {
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
         let (mut tool, variables) = find_runner(folder, runner, scope, python)?;
+        let mut skipped = None;
         let (reporter, patterns) = if runner == TestRunner::Node {
+            let runs_types = || environment::node_runs_typescript(folder, &tool, cancelled, &|event| tell(send, event));
+            match scope {
+                TestScope::File(path) | TestScope::Named { path, .. } if is_typed(path) => runs_types()?,
+                // The user's own options can make each start of Node do something, so it is only asked if it matters.
+                TestScope::All if has_typed_tests(folder, cancelled) => skipped = runs_types().err(),
+                _ => {}
+            }
             let reporter =
                 environment::node_reporter(folder, &tool, !matches!(scope, TestScope::All), cancelled, &|event| {
                     tell(send, event)
@@ -113,6 +124,9 @@ impl Run {
             }
         })?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
+        if let Some(Failure::Failed(reason)) = skipped {
+            tell_uncounted("TypeScript".into(), reason, send);
+        }
         // This part is empty. It is there as long as the output is being read, and not while a long report is sorted after that.
         let open: Arc<[u8]> = Arc::new([]);
         let is_open = Arc::downgrade(&open);
@@ -518,21 +532,43 @@ fn send_results(results: &[TestResult], forward: impl Fn(Event)) {
     }
 }
 
+fn is_typed(path: &str) -> bool {
+    Dialect::of(path).is_some_and(Dialect::is_typed)
+}
+
+/// Whether there are tests in TypeScript. An older Node passes over them without a word. It looks in the same folders as Node, which knows
+/// nothing of `.gitignore`.
+fn has_typed_tests(folder: &Path, cancelled: &dyn Fn() -> bool) -> bool {
+    WalkBuilder::new(folder)
+        .standard_filters(false)
+        .hidden(true)
+        .filter_entry(|entry| entry.file_name() != "node_modules")
+        .build()
+        .take_while(|_| !cancelled())
+        .filter_map(|entry| file_in(folder, &entry.ok()?))
+        .any(|path| is_typed(&path) && is_node_test(&path))
+}
+
+/// Tells that some tests have no results. Then the run gets no tick.
+fn tell_uncounted(group: String, message: String, send: &SyncSender<ToUi>) {
+    let result = TestResult {
+        group,
+        name: String::new(),
+        name_repaired: false,
+        is_suite: false,
+        around: Vec::new(),
+        outcome: TestOutcome::NotCounted,
+        microseconds: 0,
+        message,
+        place: None,
+    };
+    tell(send, Event::Tests(vec![TestNews::Found(1), TestNews::Result(result)]));
+}
+
 /// Tells what is only known when Cargo has ended.
 fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
     for group in report.unchecked {
-        let result = TestResult {
-            group,
-            name: String::new(),
-            name_repaired: false,
-            is_suite: false,
-            around: Vec::new(),
-            outcome: TestOutcome::NotCounted,
-            microseconds: 0,
-            message: "Nobody knows which tests there were. Look in the output.".into(),
-            place: None,
-        };
-        tell(send, Event::Tests(vec![TestNews::Found(1), TestNews::Result(result)]));
+        tell_uncounted(group, "Nobody knows which tests there were. Look in the output.".into(), send);
     }
     if report.complete {
         tell(send, Event::Tests(vec![TestNews::End]));

@@ -13,7 +13,22 @@ use ui::{Language, Syntax};
 const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
 
 const PYTHON: &str = "# note\ndef area(r):\n    return 3.14 * r ** 2 if r else f\"{r}\\n\"\nLIMIT = 'é'\n";
-const JAVASCRIPT: &str = "// note\nconst area = (r) => `${r} é`;\nclass Shape { size() { return 42; } }\n";
+const JAVASCRIPT: &str =
+    "// note\nconst area = (r) => `${r} é`;\nclass Shape { size() { return 42; } }\nlet tag = <nav/>;\n";
+// The next two have less than ten lines, because more would widen the column of line numbers, which a test below relies on.
+const TYPESCRIPT: &str = "// note
+import type { Price } from './é'; await load<Price>(0); await a.fill<Price>();
+type Name = `a${Price}b`;
+@sealed export class Shape<T extends Price> {
+  constructor(private readonly size: number) {}
+  grow = (by?: string): void => `${by} é`; }
+declare function area(shape: Shape<42>): shape is never;
+let box = <Box>LIMIT; interface Box { open(): void } abstract class Lid { abstract shut(): void }
+";
+const TSX: &str = "// note
+const Page = ({ a }: Props) => <nav title=\"é\" id={a as string}>text</nav>;
+const two = <T,>(a: T) => 42;
+";
 const HTML: &str = "<!-- note -->\n<p class=\"é\">text</p>\n";
 const CSS: &str = "/* note */\n.box > a { color: \"é\"; margin: 4px }\n@media print { b { top: 0 } }\n";
 const RUST: &str = "// note\nfn area(r: f64) -> Shape { let s = \"é\\n\"; if r > 1.0 { size(s) } }\n";
@@ -32,6 +47,8 @@ const REST: Duration = Duration::from_secs(5);
 const SAMPLES: &[(Language, &str)] = &[
     (Language::Python, PYTHON),
     (Language::JavaScript, JAVASCRIPT),
+    (Language::TypeScript, TYPESCRIPT),
+    (Language::Tsx, TSX),
     (Language::Html, HTML),
     (Language::Css, CSS),
     (Language::Rust, RUST),
@@ -103,6 +120,54 @@ fn every_language_has_its_colours() {
                 ("area", Syntax::Function),
                 ("{r}", Syntax::Plain),
                 (" é`", Syntax::String),
+                ("42", Syntax::Number),
+                ("nav", Syntax::Keyword),
+            ],
+        ),
+        (
+            Language::TypeScript,
+            &[
+                ("// note", Syntax::Comment),
+                ("type", Syntax::Keyword),
+                ("Price", Syntax::Type),
+                ("sealed", Syntax::Function),
+                ("class", Syntax::Keyword),
+                ("extends", Syntax::Keyword),
+                ("readonly", Syntax::Keyword),
+                ("number", Syntax::Type),
+                ("grow", Syntax::Function),
+                ("string", Syntax::Type),
+                ("void", Syntax::Type),
+                ("{by}", Syntax::Plain),
+                (" é`", Syntax::String),
+                ("`a", Syntax::String),
+                ("${", Syntax::Plain),
+                ("b`", Syntax::String),
+                ("declare", Syntax::Keyword),
+                ("area", Syntax::Function),
+                ("42", Syntax::Number),
+                ("is", Syntax::Keyword),
+                ("LIMIT", Syntax::Number),
+                ("interface", Syntax::Keyword),
+                ("open", Syntax::Function),
+                ("shut", Syntax::Function),
+                ("load", Syntax::Function),
+                ("fill", Syntax::Function),
+            ],
+        ),
+        (
+            Language::Tsx,
+            &[
+                ("// note", Syntax::Comment),
+                ("Page", Syntax::Type),
+                ("Props", Syntax::Type),
+                ("nav", Syntax::Keyword),
+                ("title", Syntax::Function),
+                ("\"é\"", Syntax::String),
+                ("as", Syntax::Keyword),
+                ("string", Syntax::Type),
+                ("text", Syntax::Plain),
+                ("two", Syntax::Function),
                 ("42", Syntax::Number),
             ],
         ),

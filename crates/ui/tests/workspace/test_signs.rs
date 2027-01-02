@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
 pub const HERE: &str = "ctrl-shift-f10";
-const NO_TEST: &str = "notice:There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. Alt+Shift+F10 runs all tests.";
+const NO_TEST: &str = "notice:There is no test of Python, JavaScript or TypeScript here. The names of Python’s files with tests are like test_prices.py. Alt+Shift+F10 runs all tests.";
 
 const TESTS: &str = "\
 import pytest
