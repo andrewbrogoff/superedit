@@ -252,6 +252,27 @@ fn of_several_cases_the_user_chooses_one() {
     assert_eq!(runs(&fake, &mut screen), "test_cases");
 }
 
+/// So many as before are offered only if nothing else can be among them now.
+#[test]
+fn a_part_of_a_class_or_another_conftest_says_nothing_about_the_rest() {
+    let (fake, mut screen) = open();
+    let class = "class TestCart:\n    def test_price(self, a): pass\n    def test_empty(self): pass\n";
+    screen.press("ctrl-end").type_text(class).press("ctrl-s");
+    fake.work(&mut screen);
+    let [one, two] = ["TestCart::test_price[1]", "TestCart::test_price[2]"];
+    screen.press("up up").press(DEBUG);
+    assert_eq!(runs(&fake, &mut screen), "TestCart::test_price");
+    ends(&fake, &mut screen, vec![not_run(one), not_run(two)]);
+    screen.press("up").press(DEBUG);
+    assert_eq!(runs(&fake, &mut screen), "TestCart");
+    ends(&fake, &mut screen, [one, two, "TestCart::test_empty"].map(not_run).into());
+
+    fake.write("conftest.py", Some("import pytest"));
+    fake.settle(&mut screen);
+    screen.press(DEBUG);
+    assert_eq!(runs(&fake, &mut screen), "TestCart");
+}
+
 #[test]
 fn what_is_not_one_test_of_python_says_so() {
     let (fake, mut screen) = open();

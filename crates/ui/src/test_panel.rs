@@ -195,12 +195,10 @@ impl Workspace {
         true
     }
 
-    /// Does this before the start, if the last run has told of all of them and their file has not changed since.
+    /// Does this before the start, if the last run knows all of them.
     pub(crate) fn offer_known_tests(&mut self, scope: &TestScope, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let has_changed =
-            |tests: &TestRun| matches!(scope, TestScope::Named { path, .. } if tests.may_have_changed(path));
-        let knows_all = |tests: &TestRun| tests.results.is_whole() && !has_changed(tests);
-        let is_offered = self.debugger.tests.as_ref().is_some_and(knows_all) && self.offer_tests(scope, window, cx);
+        let are_known = self.debugger.tests.as_ref().is_some_and(|tests| tests.knows_all(scope));
+        let is_offered = are_known && self.offer_tests(scope, window, cx);
         if is_offered {
             self.focus_tests(window, cx);
         }

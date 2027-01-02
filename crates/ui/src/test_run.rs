@@ -285,15 +285,26 @@ impl TestRun {
     /// can be this one. `None` if that is not known, or its file has changed.
     pub fn became(&self, test: &TestScope, is_here: impl Fn(Lines, Lines) -> bool) -> Option<(TestOutcome, String)> {
         let TestScope::Named { path, name } = test else { return None };
-        let had_all_to_run = match &self.selected.scope {
+        self.results.became(path, name, is_here, self.had_all_to_run(name)).filter(|_| !self.changed.contains(path))
+    }
+
+    /// Whether all tests that this name stands for were asked for, such as those of a class.
+    fn had_all_to_run(&self, name: &str) -> bool {
+        match &self.selected.scope {
             TestScope::All | TestScope::File(_) => true,
             TestScope::Cargo { .. } | TestScope::CargoTarget { .. } => false,
             TestScope::Named { name: asked, .. } => {
                 let rest = name.strip_prefix(asked.as_str());
                 rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(self.results.separator))
             }
-        };
-        self.results.became(path, name, is_here, had_all_to_run).filter(|_| !self.changed.contains(path))
+        }
+    }
+
+    /// Whether this has told of all tests that a name stands for, and nothing has changed since.
+    pub fn knows_all(&self, test: &TestScope) -> bool {
+        let TestScope::Named { path, name } = test else { return false };
+        let is_old = self.is_outdated() || self.may_have_changed(path);
+        self.results.is_whole() && self.had_all_to_run(name) && !is_old
     }
 
     /// The name of the first test that has failed here or before, among those that are to run next.
