@@ -71,6 +71,9 @@ impl Editor {
         let right = self.screen.area.left() - GAP;
         let above = changes.partition_point(|change| change.start + change.added < first.number);
         for &LineChange { start, added, removed } in changes[above..].iter().take_while(|change| change.start <= end) {
+            if added == 0 && start == first.number && !first.is_first {
+                continue; // The place between the two lines is above the view.
+            }
             let top = top_of(start);
             let (place, colour) = if added == 0 {
                 (Bounds::new(point(right - GONE, top - BAR / 2.0), size(GONE, BAR)), theme.removed)

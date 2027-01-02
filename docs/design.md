@@ -18,7 +18,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
 Out: findings (phase 3, so that crate is not created), terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML,
-settings screen, soft wrap, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
+settings screen, split panes, line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
@@ -26,8 +26,7 @@ Of a larger file, only the first 8 MiB are shown, and they cannot be changed or 
 To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
 Of a long line, only the part in view is laid out. Widths of letters and words before it tell where it starts. Each editor reuses
 up to 4,096 measured widths. Asking the text system for the places of 8 million letters would take seconds on each key.
-In the commit message, whose lines are wrapped, and in a diff, a line is drawn
-up to 10,000 characters and then marked as cut off.
+In a diff, a line is drawn up to 10,000 characters and then marked as cut off.
 A line of Hebrew or Arabic without a Latin letter, such as JSON, that is longer than 4,096 bytes shows its pieces from left to right, and only the
 words in each from right to left.
 
@@ -202,6 +201,7 @@ pub enum Request {
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     StopGit,                                                     // goes past the worker for Git, which is busy with a commit or a switch
+    StopRemote,                                                  // the same for Fetch
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     RestartTool { name: String },                                // a language server, also one that has ended too often
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
@@ -215,6 +215,7 @@ pub enum GitRequest {
     ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
     ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
     Branches, Switch(SwitchTo),
+    Fetch,
 }
 pub enum SwitchTo { Local(String), Remote(String), New(String) } // Remote: makes the local branch that follows it. New: from the current commit
 pub struct Branch { pub name: String, pub is_remote: bool, pub is_current: bool, pub elsewhere: Option<String> } // elsewhere: the folder of another worktree that has it
@@ -236,7 +237,8 @@ pub enum Response {
     File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
-    Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    Status { branch: String, follows: Option<Followed>, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    Remote { outcome: Outcome, said: String },                   // to Fetch
     CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     Branches(Vec<Branch>),                                       // in the order of the list
     Switched { switched: bool, has_begun: bool, said: String }, // has_begun: some files can be those of the other branch, also if not switched. said: what Git and the hooks printed, also after a switch that worked
@@ -250,6 +252,9 @@ pub enum Response {
     Versions(Vec<Version>),                                      // the newest first
     Kept { bytes: u64, left_out: Vec<String> },                  // what the whole history takes, and the paths that the user has left out
 }
+pub struct Followed { pub name: String, pub apart: Option<Apart> } // apart: None if the remote branch is not here, as before the first fetch
+pub enum Outcome { Done, NotDone { was_stopped: bool } }
+pub struct Apart { pub ahead: u32, pub behind: u32 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     ChangesMissed,                                               // look at every open file and folder again
@@ -453,6 +458,15 @@ impl Repo {
   So `Turns` in the backend puts a switch in order with saves, with new, renamed and trashed files, and with files that come back from the history. The order is that of the requests.
   For the window, a save that waits is a save like any other slow one. Reading and Stop do not wait. Questions to the history wait behind a file that comes back.
   A closing window stops the switch and stays until the saves are done. If the window crashes and a hook ignores Ctrl+C, the backend ends before the save, and the text is in the journal.
+- **What needs the network has a worker of its own.** A server can take minutes, and the status, the marks and a commit must not wait for that. Git itself allows both at once, because a
+  fetch writes only objects, remote branches and `FETCH_HEAD`, and each ref has its own lock.
+  The numbers of the panel can be old until the next question. After a push in a terminal, that is when something else changes or the window gets the keyboard.
+- **What a branch follows** is read from `branch.*.remote` and `branch.*.merge` if Git's status does not say it, as in a clone of a single branch.
+- **Without trust, nothing goes on over the network.** If the folder or the trust changes, a fetch is stopped as with "Stop", and the window says why.
+- **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
+  is left as it is, because nobody knows its options. An unknown host key ends it too. Credential helpers still run, and the one for Windows opens a window of its own. For the usual reasons, a sentence
+  before Git's own says what to do. Names and passwords in addresses are taken out of everything that is shown.
+- **Only silence on HTTP has a limit:** less than one byte a second for five minutes. Git would wait for ever. SSH has its own settings for that, and the user has "Stop" for all.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
@@ -484,7 +498,7 @@ impl Repo {
 
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
-One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
+One dispatcher thread, one worker for Git and one for what it does over the network, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
 One file each for language, Git, debug and history requests.
 Each opened folder that is recorded has a thread of its own for that. The end of the backend does not wait for it.
 Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
@@ -501,7 +515,7 @@ Another folder, or the end of the backend, ends the program, also while it is st
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
 and on Linux `.git` in the open folder, where a repository may be in the making. It tells
-`GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
+`GitChanged` when `HEAD`, `index`, `logs/HEAD`, `FETCH_HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
 a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted,
 and `ChangesMissed` makes the interface read everything that is open again. It also does so whenever its window gets the keyboard, because the system
 says nothing at all about some disks in the network.

@@ -4,7 +4,7 @@ use crate::fake::{Fake, Repo, hunk, path};
 use crate::real::Story;
 use crate::screen::{Screen, empty_folder};
 use crate::themes::Window;
-use gpui::{Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px};
+use gpui::{Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
 use protocol::{ChangeKind, FileStatus, LanguageAsk, Request, Side, ToBackend};
 use std::fs;
 use ui::Choice;
@@ -114,14 +114,15 @@ fn files_follow_the_rules_when_those_change_and_when_they_come_to_the_front() {
     assert_eq!(asked(&fake), [path("a.py")]);
 }
 
-/// Where the first painted letter of this kind is, from the left edge of the window.
+/// Where the first painted letter of this kind is.
+fn place_of(window: &mut Window, letter: char) -> Option<Point<Pixels>> {
+    let glyphs = window.picture().glyphs;
+    glyphs.into_iter().find(|glyph| glyph.is_code && glyph.character == letter).map(|glyph| glyph.place)
+}
+
+/// From the left edge of the window.
 fn left_of(window: &mut Window, letter: char) -> Option<Pixels> {
-    window
-        .picture()
-        .glyphs
-        .into_iter()
-        .find(|glyph| glyph.is_code && glyph.character == letter)
-        .map(|glyph| glyph.place.x)
+    place_of(window, letter).map(|place| place.x)
 }
 
 #[test]
@@ -150,6 +151,22 @@ fn a_tab_is_drawn_as_wide_as_the_project_says_and_the_caret_stays_in_view() {
     assert!(left_of(&mut window, '¶').is_some());
     set(&mut window, 16);
     assert!(left_of(&mut window, '¶').is_some(), "the caret behind it is out of view");
+}
+
+/// Markdown is wrapped. With wider tabs, its lines need more rows, also those that were measured before.
+#[test]
+fn lines_are_wrapped_at_the_width_of_the_project() {
+    let mut window = Window::open(Choice::default());
+    window.fake.write("a.md", Some(&format!("{}§", "\t".repeat(40))));
+    window.trust();
+    window.settle();
+    window.press("ctrl-shift-n a . m d enter");
+    let tops = [1, 16, 1].map(|columns| {
+        window.fake.write(RULES, Some(&format!("[*]\ntab_width = {columns}")));
+        window.settle();
+        place_of(&mut window, '§').expect("it is in view").y
+    });
+    assert!(tops[1] > tops[0] + px(22.0 * 3.0) && tops[2] == tops[0], "{tops:?}");
 }
 
 /// A file with one change, and what the project says about tabs.

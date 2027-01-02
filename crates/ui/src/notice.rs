@@ -8,6 +8,7 @@ use crate::button::{button, line_id};
 use crate::commit::stop_button;
 use crate::document::{Conflict, explain, name_of};
 use crate::font::{code_font, window_font};
+use crate::git::Job;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
@@ -97,8 +98,10 @@ impl Workspace {
             }
         }
         // The status bar names it at once. This is for one that takes long.
-        if let Some(work) = self.git.work.as_ref().filter(|work| work.branch.is_some() && work.can_be_stopped(cx)) {
-            add(work.long_news(cx), vec![stop_button(work, cx)]);
+        for work in [&self.git.work, &self.git.remote].into_iter().flatten() {
+            if !matches!(work.job, Job::Commit) && work.can_be_stopped(cx) {
+                add(work.long_news(cx), vec![stop_button(work, cx)]);
+            }
         }
         let renamed = self.unsaved_after_rename(cx).len();
         if renamed > 0 {

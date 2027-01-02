@@ -10,8 +10,8 @@
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    Branch, ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, HistoryRequest, Hunk, HunkLine,
-    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, SwitchTo,
+    Branch, ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, Followed, GitRequest, HistoryRequest, Hunk,
+    HunkLine, LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, SwitchTo,
     TerminalAction, ToBackend, ToUi, Version,
 };
 use std::cell::{RefCell, RefMut};
@@ -92,6 +92,8 @@ pub struct State {
 #[derive(Clone, Default)]
 pub struct Repo {
     pub branch: String,
+    /// The remote branch that the current one follows.
+    pub follows: Option<Followed>,
     pub files: Vec<FileStatus>,
     /// The lines that changed in each file, by its path.
     pub changed_lines: BTreeMap<String, Vec<LineChange>>,
@@ -139,6 +141,8 @@ struct Running {
     /// What the debugger was asked, until the test answers it.
     debugging: VecDeque<(u64, DebugRequest)>,
     git_work: VecDeque<(u64, GitRequest)>,
+    /// What goes over the network, until the test answers it.
+    remote_work: VecDeque<(u64, GitRequest)>,
     history_work: VecDeque<(u64, HistoryRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
@@ -199,6 +203,7 @@ impl Fake {
                 questions: VecDeque::new(),
                 debugging: VecDeque::new(),
                 git_work: VecDeque::new(),
+                remote_work: VecDeque::new(),
                 history_work: VecDeque::new(),
                 changed: None,
                 from_files: VecDeque::new(),
@@ -268,7 +273,9 @@ impl Fake {
                 } else if let Request::Debug(request) = body {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
-                    running.git_work.push_back((*id, request.clone()));
+                    let is_remote = *request == GitRequest::Fetch;
+                    let work = if is_remote { &mut running.remote_work } else { &mut running.git_work };
+                    work.push_back((*id, request.clone()));
                 } else if let Request::History(request) = body {
                     running.history_work.push_back((*id, request.clone()));
                 } else if matches!(
@@ -285,7 +292,7 @@ impl Fake {
                     let result = Ok(Response::Running { programs: programs.collect() });
                     let answer = ToUi::Response { id: *id, result };
                     running.from_watcher.extend((!*is_stuck).then_some(answer));
-                } else if *body == Request::StopGit {
+                } else if [Request::StopGit, Request::StopRemote].contains(body) {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
                     running.file_work.push_back((*id, body.clone()));
@@ -462,6 +469,16 @@ impl Fake {
             running.send.try_send(ToUi::Response { id, result }).unwrap();
             state.git_waits = false;
         }
+        self.settle(screen);
+    }
+
+    /// Answers a fetch.
+    #[track_caller]
+    pub fn end_remote(&self, asked: GitRequest, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.work(screen);
+        let (id, request) = self.state().running.as_mut().unwrap().remote_work.pop_front().unwrap();
+        assert_eq!(request, asked);
+        self.respond(id, result);
         self.settle(screen);
     }
 
@@ -791,8 +808,8 @@ impl Repo {
         }
         match request {
             GitRequest::Status => {
-                let (branch, files) = (self.branch.clone(), self.files.clone());
-                Ok(Response::Status { branch, files, stamp: self.stamp() })
+                let (branch, follows, files) = (self.branch.clone(), self.follows.clone(), self.files.clone());
+                Ok(Response::Status { branch, follows, files, stamp: self.stamp() })
             }
             GitRequest::ChangedLines { path } => Ok(Response::ChangedLines {
                 stamp: disk.get(&path).map(|text| stamp(text)),
@@ -856,6 +873,7 @@ impl Repo {
                 self.commits.push(message);
                 Ok(Response::Done)
             }
+            _ => unreachable!("the test answers, see `end_remote`"),
         }
     }
 
