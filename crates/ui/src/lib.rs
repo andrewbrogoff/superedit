@@ -41,6 +41,7 @@ mod highlight;
 mod history;
 mod home;
 mod icon;
+mod indentation;
 mod input;
 mod keys;
 mod line;

@@ -86,6 +86,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "indentation"
+path = "fuzz_targets/indentation.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "journal"
 path = "fuzz_targets/journal.rs"
 test = false

@@ -84,6 +84,8 @@ pub struct Workspace {
     /// Whether the next folder is a project that was just made. Whatever the disk says about trust is then about another folder.
     pub(crate) opens_new: bool,
     pub(crate) tree: Tree,
+    /// The view in front and its file, once the backend was asked how to indent that. `None` has it asked again.
+    pub(crate) indented: Option<(EntityId, String)>,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
     pub(crate) changes: Changes,
@@ -248,6 +250,7 @@ impl Workspace {
             trusted: None,
             opens_new: false,
             tree: Tree::new(panel_width, cx),
+            indented: None,
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
@@ -1055,6 +1058,7 @@ impl Workspace {
     pub(crate) fn look_at_everything(&mut self, cx: &mut Context<Self>) {
         self.git_changed(cx);
         self.list_folders(cx);
+        self.forget_indentation(cx);
         for editor in self.editors.clone() {
             self.look(&editor, cx);
         }

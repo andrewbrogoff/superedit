@@ -5,7 +5,7 @@
 //! lead to. So a letter has the same place whatever else is drawn.
 
 use crate::drawing::plain_line;
-use crate::line::{TAB_COLUMNS, column_width, tab_stop};
+use crate::line::{column_width, tab_stop};
 use gpui::{Pixels, Window};
 use rustc_hash::FxHashMap;
 use std::hash::BuildHasher;
@@ -39,6 +39,8 @@ pub(crate) struct Measured {
     line: Range<usize>,
     /// The offset of each piece, and how far it is from the start of the line. There is at least one.
     pieces: Vec<(usize, f64)>,
+    /// The columns from one tab stop to the next.
+    tab: u8,
     pub width: f64,
 }
 
@@ -73,7 +75,7 @@ impl Measured {
         let behind = self.pieces.get(pieces.end);
         let pieces = &self.pieces[pieces];
         let (start, x) = pieces[0];
-        let left = x - x % f64::from(column_width(window) * TAB_COLUMNS);
+        let left = x - x % f64::from(column_width(window) * f32::from(self.tab));
         let cuts = pieces.iter().map(|(at, x)| (at - start, Pixels::from(x - left))).collect();
         Part { bytes: start..behind.map_or(self.line.end, |(end, _)| *end), left, cuts }
     }
@@ -121,24 +123,24 @@ fn stands_alone(character: char) -> bool {
 
 impl Widths {
     /// Finds the pieces of a line that starts at an offset. This takes some milliseconds if it is as long as a document can be.
-    pub fn measure(&mut self, text: &str, start: usize, window: &Window) -> Measured {
+    pub fn measure(&mut self, text: &str, start: usize, tab: u8, window: &Window) -> Measured {
         let mut pieces = Vec::new();
         let (mut last, mut width) = (0, 0.0);
         loop {
             pieces.push((start + last, width));
             let cut = last + first_piece(&text[last..]);
-            width = self.end_of(shown(&text[last..cut]), width, window);
+            width = self.end_of(shown(&text[last..cut]), width, tab, window);
             if cut == text.len() {
                 break;
             }
             assert_ne!(cut, last, "each piece must advance by at least one grapheme");
             last = cut;
         }
-        Measured { line: start..start + text.len(), pieces, width }
+        Measured { line: start..start + text.len(), pieces, tab, width }
     }
 
     /// Returns where a text ends that starts at a distance from the start of its line.
-    fn end_of(&mut self, text: &str, start: f64, window: &Window) -> f64 {
+    fn end_of(&mut self, text: &str, start: f64, tab: u8, window: &Window) -> f64 {
         let column = column_width(window);
         let width = f64::from(column);
         // Counting all of them is faster than stopping at the first other one.
@@ -152,7 +154,7 @@ impl Widths {
         while let Some(character) = rest.next() {
             let next = rest.as_str();
             x = match character {
-                '\t' => tab_stop(x, column),
+                '\t' => tab_stop(x, tab, column),
                 ' '..='~' if !next.starts_with(is_joined) => x + width,
                 _ => {
                     let from = text.len() - next.len() - character.len_utf8();

@@ -261,6 +261,13 @@ impl Fake {
                 } else if matches!(body, Request::Ignored { .. }) {
                     let result = Ok(Response::Ignored(ignored.clone()));
                     running.from_watcher.push_back(ToUi::Response { id: *id, result });
+                } else if let Request::Indentation { path: file } = body {
+                    // Only the rules in the open folder itself.
+                    let rules = disk.get(&path(".editorconfig")).map_or("", String::as_str);
+                    let below = file[FOLDER.len() + 1..].replace(MAIN_SEPARATOR_STR, "/");
+                    let found = backend::indentation([(rules, below.as_str())].into_iter());
+                    let result = Ok(Response::Indentation(found));
+                    running.from_watcher.push_back(ToUi::Response { id: *id, result });
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {

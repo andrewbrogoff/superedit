@@ -9,7 +9,7 @@
 
 use crate::drawing::CARET_WIDTH;
 use crate::editor::Editor;
-use crate::line::{TAB_COLUMNS, column_width};
+use crate::line::column_width;
 use gpui::{App, Font, Global, IndentAdjustment, LineFragment, Pixels, TextSystem, Window};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,8 @@ pub(crate) fn is_wrapped(ending: &str, cx: &App) -> bool {
 pub(crate) struct Wrap {
     width: Pixels,
     column: Pixels,
+    /// The columns from one tab stop to the next.
+    tab: u8,
     font: Font,
     font_size: Pixels,
     text_system: Arc<TextSystem>,
@@ -89,12 +91,13 @@ struct LongLine {
 }
 
 impl Wrap {
-    /// For a text area of this width, and the font that the window draws with now.
-    pub fn new(area: Pixels, window: &Window, cx: &App) -> Self {
+    /// For a text area of this width, and the font that the window draws with now. There are `tab` columns from one tab stop to the next.
+    pub fn new(area: Pixels, tab: u8, window: &Window, cx: &App) -> Self {
         let style = window.text_style();
         Self {
             width: area - CARET_WIDTH,
             column: column_width(window),
+            tab,
             font: style.font(),
             font_size: style.font_size.to_pixels(window.rem_size()),
             text_system: cx.text_system().clone(),
@@ -103,8 +106,8 @@ impl Wrap {
     }
 
     /// If this is the same for another one, all rows are too.
-    pub fn look(&self) -> (Pixels, Pixels) {
-        (self.width, self.font_size)
+    pub fn look(&self) -> (Pixels, Pixels, u8) {
+        (self.width, self.font_size, self.tab)
     }
 
     /// Returns where the rows of a line start, except for the first one.
@@ -142,7 +145,7 @@ impl Wrap {
         let mut pieces = Vec::new();
         for piece in text.split('\t') {
             // As wide as it can be, because GPUI does not know tab stops.
-            pieces.extend([LineFragment::element(self.column * TAB_COLUMNS, 1), LineFragment::text(piece)]);
+            pieces.extend([LineFragment::element(self.column * f32::from(self.tab), 1), LineFragment::text(piece)]);
         }
         let mut wrapper = self.text_system.line_wrapper(self.font.clone(), self.font_size);
         // There was no tab before the first piece.

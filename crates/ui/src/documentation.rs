@@ -9,7 +9,7 @@ use crate::document::{Document, explain};
 use crate::editor::{Editor, range_of};
 use crate::font::code_font;
 use crate::keys::ShowDocumentation;
-use crate::line::{TAB_COLUMNS, column_width};
+use crate::line::column_width;
 use crate::popup::{Content, Popup, Spot};
 use crate::problems::messages;
 use crate::theme::theme;
@@ -20,7 +20,7 @@ use gpui::{
     AnyElement, App, AsyncWindowContext, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Size, Task, Window, div,
     prelude::*, px, rgb, size,
 };
-use protocol::{Diagnostic, LanguageAsk, Response, language_servers};
+use protocol::{Diagnostic, LanguageAsk, Response, TAB_COLUMNS, language_servers};
 use std::{ops::Range, rc::Rc, time::Duration};
 use unicode_width::UnicodeWidthStr;
 
@@ -284,11 +284,11 @@ impl Editor {
         let mut look = div().font(code_font()).text_size(px(13.0));
         window.with_text_style(Some(look.text_style().clone()), |window| {
             // One column more, because a caret needs room too.
-            let columns = |line: &str| line.width() + line.matches('\t').count() * TAB_COLUMNS as usize + 1;
+            let columns = |line: &str| line.width() + line.matches('\t').count() * usize::from(TAB_COLUMNS) + 1;
             let columns = self.document.text().lines().map(columns).max().unwrap_or(0);
             // GPUI rounds the size of what it draws. With another width than this, it would be drawn again and again.
             let width = (column_width(window) * columns as f32).ceil().min(room.width);
-            self.screen.wrap = Some(Wrap::new(width, window, cx));
+            self.screen.wrap = Some(Wrap::new(width, TAB_COLUMNS, window, cx));
             let rows = self.count_rows((room.height / ROW) as usize + 1);
             size(width, (ROW * rows as f32).min(room.height))
         })

@@ -28,6 +28,7 @@ mod format;
 mod go_to;
 mod history;
 mod home;
+mod indentation;
 mod keyboard;
 mod keys;
 mod languages;

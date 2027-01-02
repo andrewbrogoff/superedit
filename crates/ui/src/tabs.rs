@@ -101,6 +101,7 @@ impl Render for Workspace {
         self.follow_keyboard_in_project(window, cx);
         self.note_front(cx);
         self.follow_front(window, cx);
+        self.follow_indentation(cx);
         self.note_environment(cx);
         self.keep_searching(window, cx);
         self.keep_history_fresh(cx);

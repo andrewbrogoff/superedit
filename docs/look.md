@@ -428,8 +428,12 @@ Rules for all of it:
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
-  So Shift+Tab does not leave the editor. One level is what the lines around have, or else what is usual for the language.
-  In a `Makefile` it is always a tab, because `make` takes nothing else.
+  So Shift+Tab does not leave the editor. One level is what the project says in its `.editorconfig`, or else what the lines around have, or else what is usual for the language.
+  A `Makefile` always gets tabs, because `make` takes nothing else.
+- Of an `.editorconfig`, superedit follows `indent_style`, `indent_size` and `tab_width`, also in a folder that is not trusted, and as soon as the file changes. It looks for
+  such files up to the first with `root = true`, also above the open folder, but there it notices a change only when the user comes back to the window or to another tab. What they say counts for Tab, Shift+Tab, Enter, Backspace, "Reformat" with TypeScript, and how wide a tab is drawn.
+  Nothing that is already in the text changes. Line endings, blanks at the end of lines, the last line ending and the encoding stay as they are, also when saving, whatever the file says about them.
+  Known limits: with tabs, one level is always one tab, even if `indent_size` is smaller than `tab_width`. Widths above 16 do not count.
 - Enter goes one level deeper after an opening bracket, and after `:` in Python. Between two brackets, or between the tags of an element, the closing one goes to
   a line of its own. A closing bracket that is typed as the first thing in its line goes back to the indentation of the line with its opening one, except in Python,
   where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.

@@ -190,6 +190,11 @@ pub enum Request {
         /// The path of that folder or of one below it.
         path: String,
     },
+    /// Ask how the `.editorconfig` files around a file want it to be indented. Answered with `Indentation`.
+    Indentation {
+        /// The file's path. It need not exist.
+        path: String,
+    },
     /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
     /// it is answered with `Paths`. The next request of this kind ends it, and then the answer is `Stale`.
     ListFiles {
@@ -346,6 +351,8 @@ pub enum Response {
     Entries(Vec<Entry>),
     /// The names that Git ignores there, and what tools keep for themselves, such as `.git`. It does not say whether the folder itself is ignored.
     Ignored(BTreeSet<String>),
+    /// What the project says about the indentation of a file.
+    Indentation(Indentation),
     /// All paths were sent.
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.
@@ -709,6 +716,20 @@ pub enum Event {
         /// Its exit code, if that is known. What was stopped has none, and neither has a program without a debugger that a signal ended.
         exit: Option<i32>,
     },
+}
+
+/// The columns between one tab stop and the next, if the project does not say it.
+pub const TAB_COLUMNS: u8 = 4;
+
+/// How a project wants a file to be indented. `None` where it does not say so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Indentation {
+    /// With tabs, or else with spaces.
+    pub tabs: Option<bool>,
+    /// How many columns one level has.
+    pub level: Option<u8>,
+    /// How many columns there are from one tab stop to the next.
+    pub tab: Option<u8>,
 }
 
 /// Why a request was not carried out.

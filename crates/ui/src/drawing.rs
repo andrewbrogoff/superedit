@@ -18,6 +18,7 @@ use gpui::{
     HitboxBehavior, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill,
     outline, point, prelude::*, px, rgb, size,
 };
+use protocol::TAB_COLUMNS;
 use std::ops::Range;
 
 /// The number of bytes that are searched for colours at once. All lines in view together can be far longer.
@@ -184,7 +185,7 @@ impl Editor {
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), end);
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
-        let wrap = self.is_wrapped(cx).then(|| Wrap::new(area.size.width, window, cx));
+        let wrap = self.is_wrapped(cx).then(|| Wrap::new(area.size.width, self.tab_columns(), window, cx));
         let has_other_rows = wrap.as_ref().map(Wrap::look) != self.screen.wrap.as_ref().map(Wrap::look);
         if has_other_rows {
             window.on_next_frame(|window, _| window.refresh()); // What is around the text may follow the number of rows.
@@ -217,7 +218,7 @@ impl Editor {
         let mut measured = Vec::new();
         for row in &shown {
             let text = self.document.slice(row.bytes.clone()).unwrap_or_default();
-            measured.push(self.widths.measure(&text, row.bytes.start, window));
+            measured.push(self.widths.measure(&text, row.bytes.start, self.tab_columns(), window));
         }
         self.scroll_sideways(&measured, reveal, area.size.width, window);
         let view = self.left..self.left + f64::from(area.size.width);
@@ -305,7 +306,7 @@ impl Editor {
             let part = line.part(line.piece_at(caret), window);
             let text = self.document.slice(part.bytes.clone()).unwrap_or_default();
             let looks = vec![Look { colour: 0, underlined: false }; text.len()];
-            let line = Line::with_cuts(text, &looks, &part.cuts, window);
+            let line = Line::with_cuts(text, &looks, &part.cuts, self.tab_columns(), window);
             let x = part.left + f64::from(line.x(caret - part.bytes.start));
             self.left = self.left.max(x + column - view).min(x);
         }
@@ -336,7 +337,13 @@ impl Editor {
                 look.underlined = true;
             }
         }
-        let line = Line::with_cuts(self.document.slice(start..end).unwrap_or_default(), &looks, &cuts, window);
+        let line = Line::with_cuts(
+            self.document.slice(start..end).unwrap_or_default(),
+            &looks,
+            &cuts,
+            self.tab_columns(),
+            window,
+        );
         Row { number: row.line, is_first: row.is_first, goes_on: row.goes_on, start, line, end, top, left }
     }
 
@@ -508,5 +515,5 @@ fn in_view<'places, T>(places: &'places [T], range: impl Fn(&T) -> Range<usize>,
 
 /// A short text in one colour, such as a line number.
 pub(crate) fn plain_line(text: &str, colour: u32, window: &Window) -> Line {
-    Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], window)
+    Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], TAB_COLUMNS, window)
 }
