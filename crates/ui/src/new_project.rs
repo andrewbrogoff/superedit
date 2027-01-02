@@ -257,7 +257,10 @@ impl Workspace {
             });
         });
         let since = cx.background_executor().now();
-        new.name.update(cx, |name, _| name.document.set_read_only(Some(FROZEN.into())));
+        new.name.update(cx, |name, _| {
+            name.document.set_read_only(Some(FROZEN.into()));
+            name.composing.clear(); // Or the next key after a failure takes the place of a word that an input method left.
+        });
         new.problem = None;
         new.making = Some(Making { path, since, outbox: None, is_stopping: false, _work: work });
         cx.notify();
