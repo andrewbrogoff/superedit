@@ -211,6 +211,8 @@ impl Workspace {
         let has_keyboard = |editor: &Entity<Editor>| keyboard.as_ref() == Some(&editor.read(cx).focus);
         let is_same_place = self.spot(cx).is_some_and(|now| now.is_same_place(popup.spot));
         let is_there = match &popup.content {
+            // The program has run on, so it can be another value by now.
+            Content::Known(Known { value: Some((number, _)), .. }) if *number != self.paused.number => false,
             Content::NewName { field, .. } => is_same_place && has_keyboard(field),
             // The keyboard can be anywhere, and any key closes it.
             Content::Known(known) if known.by_mouse => {

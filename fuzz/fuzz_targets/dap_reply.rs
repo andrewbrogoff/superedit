@@ -18,6 +18,10 @@ fuzz_target!(|bytes: &[u8]| {
         Message::Request { arguments, .. } => arguments,
     };
     replies::breakpoint_of_lldb(&body);
+    if let Ok((variable, _)) = replies::evaluated(body.clone(), "a") {
+        assert!(!body.is_object() || body["result"] == variable.value);
+        replies::has_part_of_tuple(&variable.value);
+    }
     if let Ok(frames) = replies::frames(body.clone()) {
         check(&body, "stackFrames", frames.iter().map(|frame| frame.place.as_ref().map(|place| place.1)));
     }

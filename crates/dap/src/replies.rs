@@ -154,6 +154,44 @@ pub fn scopes(body: Value) -> Result<Vec<Variable>, Failure> {
     Ok(scopes.map(|scope| Variable { name: scope.name, value: String::new(), reference: scope.reference }).collect())
 }
 
+/// Reads the answer to `evaluate`: the variable that holds it, and how many elements it has, if the adapter says so.
+pub fn evaluated(body: Value, expression: &str) -> Result<(Variable, Option<u64>), Failure> {
+    #[derive(Deserialize)]
+    struct Body {
+        result: String,
+        #[serde(rename = "variablesReference")]
+        reference: i64,
+        #[serde(rename = "indexedVariables")]
+        elements: Option<u64>,
+    }
+    let body = read::<Body>(body)?;
+    Ok((Variable { name: expression.into(), value: body.result, reference: body.reference }, body.elements))
+}
+
+/// Whether lldb would take a part of a Rust tuple, as in `pair.0 + 1`, for a number of its own. It reads that as `pair; .0 + 1`, which
+/// is 1, whatever is in the pair.
+pub fn has_part_of_tuple(expression: &str) -> bool {
+    let is_in_name = |sign: char| sign.is_alphanumeric() || sign == '_';
+    let (mut code, mut quote, mut signs) = (String::new(), None, expression.chars());
+    while let Some(sign) = signs.next() {
+        match quote {
+            Some(_) if sign == '\\' => drop(signs.next()),
+            Some(end) if sign == end => quote = None,
+            Some(_) => {}
+            // In `1'000`, it begins no text.
+            None if sign == '"' || sign == '\'' && !code.ends_with(is_in_name) => quote = Some(sign),
+            None => code.push(sign),
+        }
+    }
+    code.match_indices('.').any(|(at, _)| {
+        let (before, after) = (code[..at].trim_end(), &code[at + 1..]);
+        let word = before.rsplit(|sign| !is_in_name(sign)).next().unwrap_or_default();
+        let is_value =
+            word.starts_with(|sign: char| is_in_name(sign) && !sign.is_numeric()) || before.ends_with([')', ']']);
+        is_value && after.starts_with(|sign: char| sign.is_ascii_digit())
+    })
+}
+
 /// Reads the answer to `variables`. The number beside each variable is how many elements it has, if it is an array.
 pub fn variables(body: Value) -> Result<Vec<(Variable, u64)>, Failure> {
     #[derive(Deserialize)]

@@ -4,12 +4,14 @@ use crate::command_list::{run, why_not};
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use crate::starting::REFUSED;
-use gpui::{EntityInputHandler, Modifiers, px, size};
+use gpui::{Bounds, EntityInputHandler, Modifiers, Pixels, px, size};
 use protocol::{
     ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
     Step, TerminalAction, ToBackend, Variable,
 };
 use std::path::Path;
+
+mod evaluate;
 
 const TEXT: &str = "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(1, 2))\n";
 const PANEL: &str = "alt-5";
@@ -18,6 +20,8 @@ const PANEL: &str = "alt-5";
 struct Story {
     fake: Fake,
     screen: Screen,
+    /// Where the text of the document is.
+    area: Bounds<Pixels>,
 }
 
 fn variable(name: &str, value: &str, reference: i64) -> Variable {
@@ -36,11 +40,20 @@ fn two_frames() -> Vec<Frame> {
 impl Story {
     /// `a.py` is in front.
     fn new() -> Self {
-        let fake = Fake::with_files(&[("a.py", TEXT), ("b.py", TEXT)]);
+        Self::with_files(&[("a.py", TEXT), ("b.py", TEXT)], &["tree:a.py"])
+    }
+
+    /// The last one of `opened` is in front, and is the program.
+    fn with_files(files: &[(&str, &str)], opened: &[&str]) -> Self {
+        let fake = Fake::with_files(files);
         let mut screen = fake.open(&empty_folder("paused"));
-        screen.double_click("tree:a.py");
-        fake.work(&mut screen);
-        let mut story = Self { fake, screen };
+        for name in opened {
+            screen.double_click(name);
+            fake.work(&mut screen);
+        }
+        // Later there is another text below.
+        let area = screen.cx.debug_bounds("text").unwrap();
+        let mut story = Self { fake, screen, area };
         story.start();
         story
     }
@@ -227,7 +240,7 @@ fn a_click_that_began_on_another_line_does_nothing() {
         let mut story = Story::stopped();
         story.screen.press("f7");
         story.answer(Response::Done);
-        let Story { fake, screen } = &mut story;
+        let Story { fake, screen, .. } = &mut story;
         screen.click_during(clicked, |screen| {
             fake.say(Event::Stopped { thread: 1, reason: "step".into() }, screen);
             let mut frames = two_frames();
@@ -475,7 +488,7 @@ fn a_chosen_function_whose_file_is_gone_says_so() {
 fn the_keyboard_opens_closes_and_copies_variables() {
     let mut story = Story::stopped();
     // The first list has the functions. The keyboard starts at the group.
-    story.screen.press(PANEL).press("tab right right");
+    story.screen.press(PANEL).press("tab tab right right");
     assert_eq!(story.asked(), [], "there is nothing inside a number");
     story.screen.press("down right");
     assert_eq!(story.asked(), [DebugRequest::Variables { reference: 7 }]);
@@ -789,7 +802,7 @@ fn a_commit_that_ends_does_not_hide_that_somebody_types() {
     fake.settle(&mut screen);
     screen.double_click("tree:a.py");
     fake.settle(&mut screen);
-    let mut story = Story { fake, screen };
+    let mut story = Story { fake, screen, area: Bounds::default() };
     story.start();
     story.fake.state().git_waits = true;
     story.screen.press("ctrl-k").type_text("message").press("ctrl-enter escape").type_text("#");
@@ -864,7 +877,7 @@ fn a_stop_that_cannot_be_described_leaves_no_older_line() {
 #[test]
 fn who_works_in_the_panel_keeps_the_keyboard_there() {
     let mut story = Story::stopped();
-    story.screen.press(PANEL).press("tab down f8");
+    story.screen.press(PANEL).press("tab tab down f8");
     story.answer(Response::Done);
     story.screen.wait(200);
     story.screen.check_keyboard();

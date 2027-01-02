@@ -38,3 +38,21 @@ fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
         [(0, Ok(Response::Done)), (1, Err(silence)), (2, Ok(Response::Done))]
     );
 }
+
+/// debugpy and js-debug wait as long as the expression runs.
+#[test]
+fn an_expression_that_does_not_end_is_given_up_with_a_reason() {
+    let program = env!("CARGO_BIN_EXE_fake_adapter").into();
+    let adapter = Adapter::Debugpy(ToolCommand { program, args: vec!["evaluate:ignore".into()] }, None);
+    let launch = Launch { program: "/program.py".into(), args: vec![], cwd: "/".into(), breakpoints: vec![] };
+    let (send, received) = sync_channel(100);
+    let session = Session::launch(0, adapter, launch, send);
+    session.request(1, DebugRequest::Evaluate { frame: 1, expression: "forever()".into() });
+    let messages = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(60)).ok());
+    let mut answers = messages.filter_map(|message| match message {
+        ToUi::Response { id: 1, result } => Some(result),
+        _ => None,
+    });
+    let reason = "This takes longer than 20 seconds. The program cannot go on before it ends. Stop ends both.";
+    assert_eq!(answers.next(), Some(Err(Failure::Failed(reason.into()))));
+}

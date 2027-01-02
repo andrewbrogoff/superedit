@@ -5,6 +5,7 @@
 
 use crate::button::{button, choosable, floating, line_id, sign_button};
 use crate::editor::Editor;
+use crate::find::render_field;
 use crate::font::{code_font, with_keycaps};
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, Icon, RESUME, STEP_INTO, STEP_OUT, STEP_OVER, icon};
 use crate::keys::{
@@ -42,8 +43,8 @@ pub(crate) struct DebugPanel {
     pub focus: FocusHandle,
     pub stack: List,
     pub variables: List,
-    /// Whether the keyboard was in the variables last, and not in the stack.
-    was_in_variables: bool,
+    /// Which of the lists has had the keyboard last, or the field between them.
+    last_used: FocusHandle,
     pub printout: Entity<Printout>,
     /// What a narrow window shows while the program is paused, because there is no room for everything.
     prefers_output: bool,
@@ -66,9 +67,9 @@ impl DebugPanel {
         Self {
             is_shown: false,
             focus: cx.focus_handle(),
+            last_used: stack.focus.clone(),
             stack,
             variables,
-            was_in_variables: false,
             printout: cx.new(Printout::new),
             prefers_output: false,
         }
@@ -128,18 +129,17 @@ impl Workspace {
     /// keyboard over that.
     fn keep_keyboard(&mut self, has_lists: bool, has_output: bool, window: &mut Window, cx: &mut Context<Self>) {
         let will_have_lists = self.debugger.is_active() && self.paused.shown.frames.is_empty();
-        let DebugPanel { focus, stack, variables, was_in_variables, printout, .. } = &mut self.debug_panel;
+        let DebugPanel { focus, stack, variables, last_used, printout, .. } = &mut self.debug_panel;
         let output = printout.read(cx).editor.focus_handle(cx);
-        let is_in_variables = variables.focus.is_focused(window);
-        let is_in_lists = is_in_variables || stack.focus.is_focused(window);
-        if is_in_lists {
-            *was_in_variables = is_in_variables;
+        let field = self.expressions.field.focus_handle(cx);
+        let used = [&stack.focus, &field, &variables.focus].into_iter().find(|focus| focus.is_focused(window));
+        if let Some(used) = used {
+            *last_used = used.clone();
         }
-        let is_gone = is_in_lists && !has_lists || output.is_focused(window) && !has_output;
+        let is_gone = used.is_some() && !has_lists || output.is_focused(window) && !has_output;
         if is_gone || focus.is_focused(window) {
             let next = match (has_lists, will_have_lists) {
-                (true, _) if *was_in_variables => &variables.focus,
-                (true, _) => &stack.focus,
+                (true, _) => &*last_used,
                 (false, true) => focus,
                 (false, false) => &output,
             };
@@ -232,7 +232,7 @@ impl Workspace {
                 .flex()
                 .border_r_1();
             let stack = stack.border_color(border).child(self.render_stack(cx));
-            lists.child(stack).child(self.render_variables(cx))
+            lists.child(stack).child(self.render_looking(window, cx))
         });
         let (printout, is_searched) = self.render_printout(&self.debug_panel.printout, window, cx);
         let printout =
@@ -336,6 +336,36 @@ impl Workspace {
             .on_action(cx.listener(Self::open_function))
     }
 
+    /// The field for an expression, and below it the answer and the variables.
+    fn render_looking(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx);
+        let (said, rows) = (&self.paused.said, &self.paused.shown.rows);
+        let (text, colour) = match said {
+            Some(Ok(news)) => ((*news).into(), theme.faint_text),
+            Some(Err(reason)) => (reason.chars().take(MOST_IN_HINT).collect(), theme.error),
+            None => (String::new(), theme.text),
+        };
+        // The answer is in the list, but a screen reader says only what has this role.
+        let answer = rows.first().filter(|row| row.is_answer && said.is_none());
+        let label = answer.map_or(text.clone(), |row| format!("{} = {}", row.name, row.short_value()));
+        let news = div().id("expression news").debug_selector(|| format!("expression says:{text}"));
+        let news = news.role(Role::Status).aria_label(label).flex_none().max_h(px(64.0)).overflow_y_scroll();
+        let news = news.px_3().font(code_font()).text_size(px(12.0)).text_color(rgb(colour));
+        let field = div()
+            .key_context(keys::EXPRESSION)
+            .on_action(cx.listener(Self::work_out))
+            .on_action(cx.listener(Self::earlier_expression))
+            .on_action(cx.listener(Self::later_expression))
+            .flex_none()
+            .flex()
+            .px_2()
+            .pb_1()
+            .child(render_field(&self.expressions.field, window, cx).max_w_full());
+        let variables = self.render_variables(cx).h_auto().min_h_0();
+        let column = div().flex_1().min_w_0().h_full().flex().flex_col();
+        column.child(field).child(news.when(!text.is_empty(), |news| news.pb_1().child(text))).child(variables)
+    }
+
     fn render_variables(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let rows = cx.processor(|workspace, range: Range<usize>, window, cx| {
             range.filter_map(|index| workspace.render_variable(index, window, cx)).collect()
@@ -410,14 +440,14 @@ impl Workspace {
 
     fn render_variable(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let theme = theme(cx);
-        let Row { key, depth, name, value, is_open, is_changed } = self.paused.shown.rows.get(index)?;
+        let row = self.paused.shown.rows.get(index)?;
+        let Row { key, depth, name, value, is_open, is_changed, .. } = row;
         let is_chosen = index == self.paused.shown.chosen_row;
         let has_keyboard = is_chosen && self.debug_panel.variables.focus.is_focused(window);
         let sign =
             is_open.map(|is_open| icon(if is_open { ARROW_DOWN } else { ARROW_RIGHT }, px(12.0), theme.faint_text));
         let arrow = div().debug_selector(|| format!("arrow:{name}")).w(px(16.0)).flex_none().children(sign);
-        let short = value.chars().take(MOST_IN_ROW).map(|sign| if sign.is_control() { ' ' } else { sign });
-        let short: String = short.collect();
+        let short = row.short_value();
         let (state, colour) = if *is_changed { ("changed", theme.warning) } else { ("variable", theme.text) };
         let (key, is_open) = (key.clone(), *is_open);
         let row = line(line_id(index, key.join("/")), is_chosen, has_keyboard, cx)
@@ -450,6 +480,12 @@ impl Workspace {
                 }
             }));
         Some(row)
+    }
+}
+
+impl Row {
+    fn short_value(&self) -> String {
+        self.value.chars().take(MOST_IN_ROW).map(|sign| if sign.is_control() { ' ' } else { sign }).collect()
     }
 }
 

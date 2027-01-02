@@ -45,6 +45,8 @@ fn examples() -> Vec<DebugRequest> {
         DebugRequest::Stack { thread: 7 },
         DebugRequest::Scopes { frame: 1 },
         DebugRequest::Variables { reference: 1 },
+        DebugRequest::Evaluate { frame: 1, expression: "a.b + 1".into() },
+        DebugRequest::Value { frame: 1, names: vec!["a".into(), "b".into()] },
         DebugRequest::Stop,
     ]
 }
