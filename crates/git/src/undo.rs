@@ -57,6 +57,7 @@ impl Repo {
         let text = String::from_utf8(self.content(&name, &mode, &blob)?).ok().filter(|text| !text.contains('\0'));
         let text = text.ok_or_else(|| unsupported("the last commit has no text in UTF-8 of it"))?;
         let text = self.with_endings_of(path, text, &name, &blob);
+        let text = self.with_unchanged_lines_of(path, &text).unwrap_or(text);
         Ok(Response::File { stamp: Stamp::of(text.as_bytes()), text, through_link: false })
     }
 
@@ -74,6 +75,33 @@ impl Repo {
         };
         let hash = self.git(&["hash-object", &format!("--path={name}"), "--stdin"], other.as_bytes());
         if hash.is_ok_and(|hash| first_line(&hash).is_ok_and(|hash| hash == blob)) { other } else { text }
+    }
+
+    /// An agent can leave both kinds of line endings in one file. Then the lines that Git calls unchanged get the endings that they have
+    /// there. `None` if the file has only one kind, or if Git counts other lines.
+    fn with_unchanged_lines_of(&self, path: &str, text: &str) -> Option<String> {
+        let file = is_small_file(path).then(|| fs::read_to_string(path).ok()).flatten()?;
+        if [0, file.matches('\n').count()].contains(&file.matches("\r\n").count()) {
+            return None;
+        }
+        const ENDING: [char; 2] = ['\r', '\n'];
+        let same_line =
+            |old: &str, new| (old.trim_end_matches(ENDING) == str::trim_end_matches(new, ENDING)).then_some(new);
+        let Response::ChangedLines { changes, .. } = self.changed_lines(path).ok()? else { return None };
+        let (mut old, mut new) = (text.split_inclusive('\n'), file.split_inclusive('\n'));
+        let (mut lines, mut done) = (String::with_capacity(text.len()), 0);
+        for change in changes {
+            for _ in done..change.start {
+                lines += same_line(old.next()?, new.next()?)?;
+            }
+            lines.extend(old.by_ref().take(change.removed as usize));
+            done = change.start + change.added;
+            new.by_ref().take(change.added as usize).for_each(drop);
+        }
+        for line in old {
+            lines += same_line(line, new.next()?)?;
+        }
+        Some(lines)
     }
 
     /// The bytes that Git would write into the folder, after its filters.

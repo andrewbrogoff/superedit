@@ -101,9 +101,6 @@ impl Workspace {
                 }
             };
             let kept = match seen.file {
-                Some(_) if !seen.is_text => {
-                    Err(Failure::Unsupported("superedit cannot open what comes in its place".into()))
-                }
                 Some(stamp) => keep(&workspace, &path, stamp, cx).await,
                 None => Ok(()),
             };
@@ -149,6 +146,9 @@ impl Workspace {
                 (format!("Undo all changes in {name}?"), "Undo changes", detail)
             }
         };
+        if !seen.is_text {
+            detail += " superedit cannot open what comes back, and the panel History shows a file only while there is a text in it.";
+        }
         let unsaved = self.unsaved_text(&path, cx);
         if unsaved.is_some() {
             detail +=

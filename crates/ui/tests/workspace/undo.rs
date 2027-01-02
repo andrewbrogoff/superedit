@@ -342,16 +342,17 @@ fn the_question_says_if_nothing_keeps_the_text() {
     assert_eq!(fake.read("file").as_deref(), Some(COMMITTED));
 }
 
-/// The history of a file is only seen while the file is open.
+/// The history keeps the text all the same, but only shows it once there is a text in the file again.
 #[test]
 fn the_question_says_if_the_file_cannot_be_opened_after_that() {
     let (fake, mut screen) = open_list(None, Modified);
     screen.press("alt-0");
     fake.state().repo.as_mut().unwrap().index.insert(path("file"), "\0".into());
     ask(&fake, &mut screen);
-    let detail = "detail:The file goes back to what was in the last commit. What is in it now cannot be found again: \
-        superedit cannot open what comes in its place.";
-    sees(&mut screen, &[QUESTION, detail]);
+    let detail = if cfg!(target_os = "macos") { KEPT.replace("Alt+9", "Cmd+9") } else { KEPT.into() };
+    let more =
+        "superedit cannot open what comes back, and the panel History shows a file only while there is a text in it.";
+    sees(&mut screen, &[QUESTION, &format!("{detail} {more}")]);
 }
 
 /// The list shows what Git said last, and that can be out of date.

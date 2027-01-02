@@ -211,6 +211,11 @@ fn line_endings_that_git_takes_for_the_same_are_no_difference() {
             // Here Git calls every line changed, and so does the comparison.
             ("false", lf, crlf, lf),
             ("false", crlf, lf, crlf),
+            // Both kinds in one file. What Git calls changed comes as it is in the commit.
+            ("input", "a\nb\nc\nd\ne", "A\nb\r\nC\nnew\r\ne", "a\nb\r\nc\nd\ne"),
+            ("input", "a\nb\nc\n", "b\r\nc\n", "a\r\nb\r\nc\n"),
+            ("input", "a\nb\n", "0\na\r\nb\n", "a\r\nb\n"),
+            ("false", "a\nb\n", "a\r\nb\n", "a\nb\n"),
         ] {
             sandbox.git(&["config", "core.autocrlf", "false"]);
             sandbox.commit("file", committed);
