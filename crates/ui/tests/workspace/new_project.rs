@@ -155,8 +155,8 @@ fn says(screen: &mut Screen, text: &str) {
 
 /// The kinds that look chosen.
 fn marked(screen: &mut Screen) -> Vec<&'static str> {
-    let kinds = [("Empty", "button:Empty"), ("Python", "button:Python"), ("Rust", "button:Rust")];
-    let places = kinds.map(|(kind, button)| (kind, screen.cx.debug_bounds(button).unwrap()));
+    let kinds = ["Empty", "Python", "JavaScript", "Rust"];
+    let places = kinds.map(|kind| (kind, screen.cx.debug_bounds(format!("button:{kind}").leak()).unwrap()));
     let (quads, scale) = screen.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
     let is_marked = |place: Bounds<Pixels>| {
         quads.iter().any(|quad| quad.bounds == place.scale(scale) && !quad.background.is_transparent())
