@@ -451,7 +451,7 @@ impl Workspace {
 
 /// Must be called for each output that is not drawn. It then does not see that the mouse button is released.
 pub(crate) fn end_selecting(printout: &Entity<Printout>, cx: &mut App) {
-    printout.read(cx).editor.clone().update(cx, |editor, _| editor.drag = None);
+    printout.read(cx).editor.clone().update(cx, |editor, cx| editor.let_go(cx));
 }
 
 /// Each note gets a line of its own. An error can be long.

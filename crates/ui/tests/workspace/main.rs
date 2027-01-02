@@ -54,6 +54,7 @@ mod rename;
 mod running;
 mod saving;
 mod screen;
+mod scrollbar;
 mod search;
 mod slow_tools;
 mod speed;

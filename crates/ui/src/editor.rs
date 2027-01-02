@@ -17,6 +17,7 @@ use crate::keys::{self, Delete, Move};
 use crate::long_line::Widths;
 use crate::mouse::Drag;
 use crate::problems::Mark;
+use crate::scrollbar::HeldThumb;
 use crate::text_size::{size_wheel, sized};
 use crate::theme::theme;
 use crate::workspace::Goal;
@@ -80,6 +81,7 @@ pub struct Editor {
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
+    pub(crate) held_thumb: Option<HeldThumb>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
     /// The places with the text that the user looks for, from top to bottom.
@@ -172,6 +174,7 @@ impl Editor {
             jumps: false,
             screen: Screen::default(),
             drag: None,
+            held_thumb: None,
             marks: Vec::new(),
             found: Vec::new(),
             found_since: None,
