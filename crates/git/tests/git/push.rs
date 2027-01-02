@@ -166,6 +166,11 @@ fn a_push_goes_where_git_would_send_it() {
             (&["remote.origin.push=refs/heads/fix:refs/heads/main"], "remote.origin.push"),
             (&["remote.origin.mirror=ON"], "remote.origin.mirror"),
             (&[origin, main, "branch.fix.merge=refs/heads/other", upstream], "more than one branch.fix.merge"),
+            (&["remote.origin.url=../fork"], "more than one remote.origin.url"),
+            (
+                &["remote.origin.pushUrl=../server", "remote.origin.pushUrl=../fork"],
+                "more than one remote.origin.pushurl",
+            ),
         ] {
             fs::write(sandbox.path(".git/config"), &settings).unwrap();
             for setting in set {
