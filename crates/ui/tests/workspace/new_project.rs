@@ -650,7 +650,9 @@ fn the_line_in_the_list_opens_the_box_beside_the_open_folder() {
     let lines = ["chosen:Open folder…:", "choice:New project…:", "choice:Close project:"];
     let heights = lines.map(|line| screen.place(line).unwrap().y);
     assert!(heights.is_sorted(), "{heights:?}");
-    screen.press("down enter").type_text("new");
+    screen.press("down");
+    assert!(screen.sees("news:Makes a folder with the first files of a project, and opens it."));
+    screen.press("enter").type_text("new");
     let path: &Path = &old.with_file_name("new");
     assert!(screen.sees(&format!("new project says:It will be in {}", path.display())) && !screen.sees("picker"));
     screen.press("escape");
