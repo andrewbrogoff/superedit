@@ -1161,13 +1161,17 @@ impl Workspace {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
         // A fetch may be lost: it can be done again.
-        let Some(work) = &self.git.work else {
+        let remote = self.git.remote.as_ref().filter(|work| !matches!(work.job, Job::Fetch));
+        let Some(work) = self.git.work.as_ref().or(remote) else {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
         let (question, may_be) = match &work.job {
             Job::Commit => ("A commit is still running", "there may be no commit"),
-            _ => ("Git is still switching to another branch", "only some files may be those of that branch"),
+            Job::Switch(_) => {
+                ("Git is still switching to another branch", "only some files may be those of that branch")
+            }
+            _ => ("A pull is still running", "only some files may be the new ones"),
         };
         self.stop_closing();
         let detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
@@ -1243,10 +1247,13 @@ impl Workspace {
         }
     }
 
-    /// What is saved before the window closes waits for it, and it may hang. The user has just said that it can be stopped.
+    /// What is saved before the window closes waits for a switch or a pull, and it may hang. The user has just said that it can be stopped.
     fn stop_switch(&mut self, cx: &mut Context<Self>) {
         if matches!(self.git.work, Some(Work { job: Job::Switch(_), .. })) {
             self.stop_git(false, cx);
+        }
+        if matches!(self.git.remote, Some(Work { job: Job::Pull, .. })) {
+            self.stop_git(true, cx);
         }
     }
 

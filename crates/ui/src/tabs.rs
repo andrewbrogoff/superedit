@@ -182,6 +182,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::choose_tools))
             .on_action(cx.listener(Self::choose_branch))
+            .on_action(cx.listener(Self::pull))
             .on_action(cx.listener(Self::recent_folders))
             .on_action(cx.listener(Self::forget_folder))
             .on_action(cx.listener(Self::start_rename))

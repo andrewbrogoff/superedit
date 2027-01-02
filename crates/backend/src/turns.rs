@@ -1,4 +1,5 @@
-//! Lets a switch to another branch take turns with everything of ours that writes files into the open folder.
+//! Lets a switch to another branch, or the half of a pull that writes files, take turns with everything of ours that writes files into the open
+//! folder. Here, both are called a switch.
 //!
 //! Git looks only at its start whether a file would be lost. What we wrote after that, it could replace without a word.
 //! So whoever writes waits for an earlier switch, and a switch waits for earlier writes. Another window is another process, and not covered.
@@ -7,7 +8,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
-/// Hands out the turns. The order is that of the requests, whichever thread gets to work first.
+/// Hands out the turns. What writes gets one when it is asked for, and a switch when Git begins with it.
 #[derive(Default)]
 pub struct Turns {
     writes: Vec<Weak<()>>,

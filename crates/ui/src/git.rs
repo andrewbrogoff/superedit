@@ -39,7 +39,7 @@ pub(crate) struct Git {
     moves_shown: usize,
     /// The commit or the switch that is under way. There is one at most, because the user can only stop the last one.
     pub work: Option<Work>,
-    /// The same for a fetch. It waits for a server, and nothing else waits for it.
+    /// The same for a fetch or a pull. It waits for a server, and nothing else waits for it.
     pub remote: Option<Work>,
 }
 
@@ -49,6 +49,7 @@ pub(crate) enum Job {
     /// To the branch with this name.
     Switch(String),
     Fetch,
+    Pull,
 }
 
 impl Job {
@@ -58,11 +59,12 @@ impl Job {
             Self::Commit => "commit",
             Self::Switch(_) => "switch",
             Self::Fetch => "fetch",
+            Self::Pull => "pull",
         }
     }
 
     pub fn is_remote(&self) -> bool {
-        matches!(self, Self::Fetch)
+        matches!(self, Self::Fetch | Self::Pull)
     }
 }
 
@@ -93,6 +95,7 @@ impl Work {
             Job::Commit => format!("Committing… {seconds} s"),
             Job::Switch(branch) => format!("Switching to {branch}… {seconds} s"),
             Job::Fetch => format!("Fetching… {seconds} s"),
+            Job::Pull => format!("Pulling… {seconds} s"),
         }
     }
 

@@ -1,4 +1,4 @@
-//! Fetching: what the panel offers, what the window says and asks, and what goes on meanwhile.
+//! Fetching and pulling: what the panel offers, what the window says and asks, and what goes on meanwhile.
 
 use crate::branches::git;
 use crate::buttons::hears;
@@ -9,6 +9,8 @@ use gpui::{Modifiers, px};
 use protocol::ChangeKind::Modified;
 use protocol::{Apart, Failure, FileStatus, Followed, GitRequest, Outcome, Request, Response, SwitchTo, ToBackend};
 use std::{fs, path::Path};
+
+const PULL: &str = "ctrl-t";
 
 fn follows(ahead: u32, behind: u32) -> Option<Followed> {
     Some(Followed { name: "origin/main".into(), apart: Some(Apart { ahead, behind }) })
@@ -22,11 +24,20 @@ fn done() -> Result<Response, Failure> {
     answer(Outcome::Done, "")
 }
 
-fn not_done(was_stopped: bool, said: &str) -> Result<Response, Failure> {
-    answer(Outcome::NotDone { was_stopped }, said)
+fn not_done(has_begun: bool, was_stopped: bool, said: &str) -> Result<Response, Failure> {
+    answer(Outcome::NotDone { has_begun, was_stopped }, said)
 }
 
-const FETCH: GitRequest = GitRequest::Fetch;
+const FETCH: GitRequest = GitRequest::Fetch { branch: None };
+
+/// The first half of a pull.
+fn fetch() -> GitRequest {
+    GitRequest::Fetch { branch: Some("main".into()) }
+}
+
+fn forward() -> GitRequest {
+    GitRequest::FastForward { branch: "main".into() }
+}
 
 /// Opens the panel, in a folder whose branch follows `origin/main`.
 fn open() -> (Fake, Screen) {
@@ -47,6 +58,15 @@ fn was_asked(fake: &Fake, request: Request) -> bool {
 #[track_caller]
 fn says(screen: &mut Screen, title: &str, text: &str) {
     assert!(screen.sees(&format!("output:{title}")) && screen.sees(&format!("output says:{text}")), "{title}: {text}");
+}
+
+/// Pulls with the key. The fetch works, and this becomes of the second half.
+#[track_caller]
+fn pull(fake: &Fake, screen: &mut Screen, end: Result<Response, Failure>) {
+    screen.press(PULL);
+    assert!(!screen.sees("output"), "what was said about the last one is gone");
+    fake.end_remote(fetch(), done(), screen);
+    fake.end_remote(forward(), end, screen);
 }
 
 #[test]
@@ -86,7 +106,7 @@ fn what_became_of_a_fetch_is_said() {
     assert!(!screen.sees("work:Fetched"));
 
     screen.click("button:Fetch");
-    fake.end_remote(FETCH, not_done(false, "no such server"), &mut screen);
+    fake.end_remote(FETCH, not_done(false, false, "no such server"), &mut screen);
     says(&mut screen, "The fetch failed", "no such server");
     screen.click("button:Fetch");
     assert!(!screen.sees("output"), "what was said about the last one is gone");
@@ -95,8 +115,64 @@ fn what_became_of_a_fetch_is_said() {
 
     // The user has not stopped it.
     screen.click("button:Fetch");
-    fake.end_remote(FETCH, not_done(true, ""), &mut screen);
+    fake.end_remote(FETCH, not_done(false, true, ""), &mut screen);
     says(&mut screen, "The fetch was stopped", "You do not trust this folder any more.");
+}
+
+#[test]
+fn a_pull_fetches_first_and_then_goes_on_to_the_new_commits() {
+    let (fake, mut screen) = open();
+    screen.press(PULL);
+    assert!(screen.sees("work:Pulling… 0 s"));
+    fake.end_remote(fetch(), done(), &mut screen);
+    assert!(screen.sees("work:Pulling… 0 s"), "only the first half is done");
+    fake.end_remote(forward(), done(), &mut screen);
+    assert!(screen.sees("work:Pulled") && !screen.sees("output"));
+    screen.wait(8000);
+    assert!(!screen.sees("work:Pulled"));
+
+    screen.click("button:Pull");
+    fake.end_remote(fetch(), done(), &mut screen);
+    fake.end_remote(forward(), answer(Outcome::NothingNew, ""), &mut screen);
+    assert!(screen.sees("work:Nothing to pull"));
+}
+
+#[test]
+fn a_pull_that_needs_a_merge_says_so_with_the_numbers() {
+    let (fake, mut screen) = open();
+    for (ahead, behind, ours, theirs) in [(1, 2, "1 commit", "2 commits"), (3, 1, "3 commits", "1 commit")] {
+        pull(&fake, &mut screen, answer(Outcome::Apart(Apart { ahead, behind }), ""));
+        let text = format!(
+            "Both sides have new commits. main has {ours} that origin/main does not have, and origin/main has {theirs} that main does not have. \
+            This needs a merge or a rebase. For now, do that in a terminal, or let an agent do it."
+        );
+        says(&mut screen, "Nothing was pulled", &text);
+    }
+}
+
+#[test]
+fn a_pull_stops_at_the_first_half_if_that_fails() {
+    let (fake, mut screen) = open();
+    screen.press(PULL);
+    fake.end_remote(fetch(), not_done(false, false, "no such server"), &mut screen);
+    says(&mut screen, "The pull failed", "no such server");
+    assert!(!was_asked(&fake, Request::Git(forward())));
+
+    pull(&fake, &mut screen, not_done(true, false, "the filter failed"));
+    says(&mut screen, "The pull failed", "Some files may be the new ones already.\n\nthe filter failed");
+
+    screen.press(PULL);
+    fake.end_remote(fetch(), done(), &mut screen);
+    fake.change_repo(&mut screen, |repo| repo.branch = "other".into());
+    fake.end_remote(forward(), Err(Failure::Stale), &mut screen);
+    fake.change_repo(&mut screen, |repo| repo.branch = "main".into());
+    let text = "Another branch than main is checked out now. Try again if that one is meant.";
+    says(&mut screen, "The pull failed", text);
+
+    // The user has not stopped it.
+    pull(&fake, &mut screen, not_done(true, true, ""));
+    let text = "You do not trust this folder any more.\n\nSome files may be the new ones already.";
+    says(&mut screen, "The pull was stopped", text);
 }
 
 /// A server that hangs holds up nothing else.
@@ -116,10 +192,10 @@ fn a_commit_a_save_and_a_switch_go_on_during_a_fetch() {
     fake.settle(&mut screen);
     assert_eq!(fake.state().repo.as_ref().unwrap().switches, [SwitchTo::New("new".into())]);
     // But there is one of these at a time, because the user can stop only the last one.
+    screen.press(PULL);
     screen.click("button:Fetch");
     fake.end_remote(FETCH, done(), &mut screen);
-    let is_fetch = |message: &&ToBackend| matches!(message, ToBackend::Request { body: Request::Git(FETCH), .. });
-    assert!(screen.sees("work:Fetched") && fake.state().received.iter().filter(is_fetch).count() == 1);
+    assert!(screen.sees("work:Fetched") && !was_asked(&fake, Request::Git(fetch())));
 }
 
 #[test]
@@ -134,8 +210,32 @@ fn what_hangs_can_be_stopped() {
     screen.click("button:Stop the fetch");
     assert!(was_asked(&fake, Request::StopRemote) && !was_asked(&fake, Request::StopGit));
     assert!(screen.sees("work:Stopping the fetch…") && !screen.sees("button:Stop the fetch"));
-    fake.end_remote(FETCH, not_done(true, ""), &mut screen);
+    fake.end_remote(FETCH, not_done(false, true, ""), &mut screen);
     says(&mut screen, "The fetch was stopped", "Nothing was printed.");
+
+    // The fetch was done just before the stop. The files stay as they are.
+    screen.press(PULL);
+    screen.wait(1000).click("button:Stop the pull");
+    fake.end_remote(fetch(), done(), &mut screen);
+    assert!(screen.sees("output:The pull was stopped") && !was_asked(&fake, Request::Git(forward())));
+}
+
+/// The save waits for the second half of the pull, and a hook can hang in that.
+#[test]
+fn closing_during_a_pull_stops_it_and_keeps_what_is_being_saved() {
+    let (fake, mut screen) = open();
+    screen.press("alt-1").double_click("tree:b");
+    fake.settle(&mut screen);
+    screen.press(PULL);
+    fake.end_remote(fetch(), done(), &mut screen);
+    screen.type_text("mine ").press("ctrl-s");
+    assert!(!screen.cx.simulate_close() && screen.sees("question:A pull is still running"));
+    let detail = "If the window closes now, Git and its hooks are stopped, and only some files may be the new ones.";
+    assert!(screen.sees(&format!("detail:{detail}")));
+    screen.click("button:Close");
+    assert!(was_asked(&fake, Request::StopRemote));
+    fake.settle(&mut screen);
+    assert!(!screen.is_open() && fake.read("b").unwrap() == "mine b");
 }
 
 /// It can be done again.
@@ -158,9 +258,25 @@ fn without_trust_or_a_repository_there_is_no_button() {
     }
 }
 
-/// The whole way with the real Git and two folders: what somebody else has pushed is counted here, and the open file stays.
 #[test]
-fn commits_are_counted_with_the_real_git() {
+fn without_trust_or_a_repository_nothing_is_pulled() {
+    let asks = |fake: &Fake| was_asked(fake, Request::Git(fetch()));
+    let fake = Fake::with_files(&[("a", "a")]);
+    let mut screen = Screen::open(fake.connect(), &empty_folder("remote"), crate::fake::FOLDER);
+    screen.click("button:Do not trust").press("alt-0");
+    screen.press(PULL);
+    assert!(!asks(&fake));
+
+    let mut screen = fake.open(&empty_folder("remote"));
+    fake.settle(&mut screen);
+    screen.press("alt-0");
+    screen.press(PULL);
+    assert!(!asks(&fake) && screen.sees("output:The pull failed"));
+}
+
+/// The whole way with the real Git and two folders: what somebody else has pushed comes here, and the open file shows it.
+#[test]
+fn commits_come_with_the_real_git() {
     let folder = empty_folder("remote-project");
     let (theirs, mine) = (folder.join("theirs"), folder.join("mine"));
     git(&folder, &["init", "--quiet", "--bare", "--initial-branch=main", "server"]);
@@ -188,8 +304,10 @@ fn commits_are_counted_with_the_real_git() {
     story.shows("old").screen.press("alt-0");
     story.sees("distance:Even with origin/main").screen.click("button:Fetch");
     story.sees("distance:1 behind origin/main").until("no work", |screen| !screen.sees("work:Fetching… 0 s"));
-    story.shows("old");
+    story.screen.press(PULL);
+    story.sees("distance:Even with origin/main").shows("new").sees("work:Pulled");
+
     commit(&mine, "mine", "mine");
-    story.sees("distance:1 ahead, 1 behind origin/main");
+    story.sees("distance:1 ahead of origin/main");
     story.end();
 }

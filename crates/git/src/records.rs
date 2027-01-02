@@ -73,9 +73,14 @@ impl<'a> Settings<'a> {
         Self(listing.split_terminator('\0').map(setting).collect())
     }
 
-    /// The last one counts. The section and the last part of the name must be in small letters.
-    fn get(&self, name: &str) -> Option<&'a str> {
-        self.0.iter().rfind(|(its_name, _)| *its_name == name).map(|(_, value)| *value)
+    /// The section and the last part of the name must be in small letters.
+    pub fn all(&self, name: &str) -> impl DoubleEndedIterator<Item = &'a str> {
+        self.0.iter().filter(move |(its_name, _)| *its_name == name).map(|(_, value)| *value)
+    }
+
+    /// The last one counts.
+    pub fn get(&self, name: &str) -> Option<&'a str> {
+        self.all(name).next_back()
     }
 
     /// The remote of the branch that this one follows, and the full name of that branch there. The remote is `.` if that is here.

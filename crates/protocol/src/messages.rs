@@ -230,7 +230,7 @@ pub enum Request {
     /// that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`,
     /// goes on.
     StopGit,
-    /// The same for the last [`GitRequest::Fetch`].
+    /// The same for the last [`GitRequest::Fetch`] or [`GitRequest::FastForward`].
     StopRemote,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
     /// now on. Another `OpenFolder` ends it, also while it starts.
@@ -364,7 +364,7 @@ pub enum Response {
         /// What Git and the hooks have printed. Git says nothing if all went well.
         said: String,
     },
-    /// A fetch is over.
+    /// A fetch or a pull is over.
     Remote {
         /// What became of it.
         outcome: Outcome,
@@ -898,17 +898,33 @@ pub enum GitRequest {
     Branches,
     /// Check out a branch, and take along what is not committed. Answered with `Switched`. Git refuses if a file would be lost by it.
     Switch(SwitchTo),
-    /// Ask the remote for its new commits. No file of the user changes. Answered with `Remote`.
-    Fetch,
+    /// Ask the remote for its new commits. No file of the user changes. Answered with `Remote`, like the next one. Both are `Stale` if
+    /// another branch is checked out than the one they name.
+    Fetch {
+        /// The current branch, if this is the first half of a pull. Then it fails if the remote no longer has what this branch follows.
+        branch: Option<String>,
+    },
+    /// Take the commits that the last fetch has brought for this branch, if it has none of its own. This is the second half of a pull.
+    /// Only this half writes files, so only this half takes turns with saves.
+    FastForward {
+        /// The name of the branch.
+        branch: String,
+    },
 }
 
-/// What became of a fetch.
+/// What became of a fetch or a pull.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     /// It has worked.
     Done,
+    /// There was nothing to pull.
+    NothingNew,
+    /// Nothing was pulled, because both sides have new commits.
+    Apart(Apart),
     /// It did not work, or was stopped.
     NotDone {
+        /// Whether something can have changed all the same: some files after half a pull.
+        has_begun: bool,
         /// Whether it was stopped. The user may not have done that: it is also stopped when they no longer trust the folder.
         was_stopped: bool,
     },

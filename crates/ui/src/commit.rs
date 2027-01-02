@@ -48,7 +48,7 @@ pub(crate) struct Commit {
     kept: Arc<Mutex<String>>,
     /// The newest message, until the disk has time for it. The older ones are not kept, because a user can write much while it is stuck.
     waiting: Arc<Mutex<Option<String>>>,
-    /// What the status bar says about the last commit or fetch, for a moment.
+    /// What the status bar says about the last commit or pull, for a moment.
     pub made: Option<String>,
     /// Takes back `made`.
     clock: Task<()>,

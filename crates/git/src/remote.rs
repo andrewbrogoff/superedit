@@ -1,14 +1,18 @@
-//! Fetching: all that Git does over the network.
+//! Fetching and pulling: all that Git does over the network.
 //!
 //! Git gets its passwords and keys from what the user has set up: an SSH agent or a credential helper. If those do not have them, Git and SSH
 //! would ask, and nobody would see the question. So they end at once, and the user reads what to do.
 //!
-//! No file of the user changes here. What a remote, a hook or a server has printed is shown and never followed.
+//! A pull has two halves. The first is a fetch, which can take minutes and writes none of the user's files. The second, `fast_forward`, writes
+//! them and needs no network. The window asks for one after the other, so that a save only waits for the second.
+//!
+//! Nothing here merges, rebases or forces. What a remote, a hook or a server has printed is shown and never followed.
 
+use crate::branches::SWITCH;
 use crate::commit::{End, run};
 use crate::records::{LOCAL, Settings};
-use crate::{Repo, failed, git};
-use protocol::{Event, Failure, Followed, Outcome, Response};
+use crate::{Repo, apart, failed, git};
+use protocol::{Apart, Event, Failure, Followed, Outcome, Response};
 use std::env;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -18,10 +22,15 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 const SILENCE: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=300"];
 
 /// The answer if the user has stopped it before it began.
-const NOT_BEGUN: Response = Response::Remote { outcome: Outcome::NotDone { was_stopped: true }, said: String::new() };
+const NOT_BEGUN: Response =
+    Response::Remote { outcome: Outcome::NotDone { has_begun: false, was_stopped: true }, said: String::new() };
+
+/// What Git says if it refuses a pull before it touches a file. Its exit code does not tell that: it is 1 too if the disk is full halfway.
+const REFUSED: [&str; 5] =
+    ["Aborting", "index.lock': File exists", "_HEAD exists)", "unresolved conflict", "GPG signature"];
 
 /// The words of Git about something that only the user can change, and what they can do about it.
-const ADVICE: [(&str, &str); 4] = [
+const ADVICE: [(&str, &str); 5] = [
     (
         "terminal prompts disabled",
         "The server wants a name and a password, and Git found none. Set up a credential helper, such as Git Credential Manager, \
@@ -41,24 +50,93 @@ const ADVICE: [(&str, &str); 4] = [
         "The server took none of your SSH keys. If your key has a password, give it to your SSH agent first: run `ssh-add` in a \
         terminal.",
     ),
+    ("couldn't find remote ref", "The branch that this one follows is not on the remote, or not any more."),
 ];
 
 impl Repo {
-    /// From the remote of the branch that the current one follows, or from the usual one.
-    pub(crate) fn fetch(&self, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<Response, Failure> {
+    /// `branch` is the current one, if this is the first half of a pull.
+    pub(crate) fn fetch(
+        &self,
+        branch: Option<&str>,
+        stop: &AtomicBool,
+        tell: &dyn Fn(Event),
+    ) -> Result<Response, Failure> {
         let (head, listing) = (self.head()?.0, self.list_settings()?);
-        let settings = Settings::read(&listing);
-        let followed = head.trim_end().strip_prefix(LOCAL).and_then(|branch| settings.followed(branch));
-        let remote = followed.map(|(remote, _)| remote.to_owned()).filter(|remote| remote != ".");
+        let (current, settings) = (head.trim_end().strip_prefix(LOCAL), Settings::read(&listing));
+        let followed = current.and_then(|current| settings.followed(current));
         let mut command = self.over_network();
-        // Without a name, and without a remote, Git would do nothing and call it a success.
-        command.args(["fetch", "--"]).arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
+        command.args(["fetch", "--"]);
+        if let Some(branch) = branch {
+            if current != Some(branch) {
+                return Err(Failure::Stale);
+            }
+            let Some((remote, there)) = followed else {
+                let text = format!("{branch} follows no remote branch, so there is nowhere to pull from.");
+                return Err(failed(format!(
+                    "{text} Set one in a terminal: git branch --set-upstream-to=origin/{branch}"
+                )));
+            };
+            // Git has no name here for a branch that it does not fetch. Before the first commit, it does not list this one at all.
+            if self.git(&["for-each-ref", "--format=%(upstream)", "--", &format!("{LOCAL}{branch}")], b"")? == b"\n" {
+                let (remote, there) = (without_passwords(remote), there.strip_prefix(LOCAL).unwrap_or(there));
+                let text =
+                    format!("{branch} follows {there} on {remote}, but this repository is set up not to fetch that.");
+                return Err(failed(format!("{text} Pull in a terminal: git pull --ff-only")));
+            }
+            // By name, so that Git says if it is gone. The rest is what a fetch takes anyway.
+            command.args([remote, there]).args(settings.all(&format!("remote.{remote}.fetch")));
+        } else {
+            let remote = followed.map(|(remote, _)| remote.to_owned()).filter(|remote| remote != ".");
+            // Without a name, and without a remote, Git would do nothing and call it a success.
+            command.arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
+        }
         if stop.load(Relaxed) {
             return Ok(NOT_BEGUN);
         }
         let end = run(command, "", stop, tell)?;
         let done = Response::Remote { outcome: Outcome::Done, said: String::new() };
-        Ok(if end.status.success() { done } else { not_done(&end) })
+        Ok(if end.status.success() { done } else { not_done(&end, false) })
+    }
+
+    /// Goes on to the last commit of the branch that this one follows. Git refuses if a file would be lost.
+    pub(crate) fn fast_forward(
+        &self,
+        branch: &str,
+        stop: &AtomicBool,
+        tell: &dyn Fn(Event),
+    ) -> Result<Response, Failure> {
+        let before = self.head()?;
+        if before.0.trim_end().strip_prefix(LOCAL) != Some(branch) {
+            return Err(Failure::Stale);
+        }
+        let mut command = in_english(git(&self.root));
+        if before.1 == self.empty_folder()? {
+            // Before the first commit, `merge` would replace files that Git ignores, whatever it is told.
+            command.args(SWITCH).args(["--no-track", &format!("--create={branch}"), "@{upstream}"]);
+        } else {
+            let count = self.git(&["rev-list", "--count", "--left-right", "HEAD...@{upstream}", "--"], b"")?;
+            let count = String::from_utf8_lossy(&count);
+            let outcome = match apart(count.trim_end()).ok_or_else(|| failed(&count))? {
+                Apart { behind: 0, .. } => Some(Outcome::NothingNew),
+                apart @ Apart { ahead: 1.., .. } => Some(Outcome::Apart(apart)),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                return Ok(Response::Remote { outcome, said: String::new() });
+            }
+            // These can be set for one branch, and would undo what is said here.
+            command.args(["-c", &format!("branch.{branch}.mergeOptions="), "merge", "--quiet", "--ff-only"]);
+            // As for a switch: Git puts nothing away, and replaces nothing that it ignores.
+            command.args(["--no-autostash", "--no-overwrite-ignore", "@{upstream}"]);
+        }
+        if stop.load(Relaxed) {
+            return Ok(NOT_BEGUN);
+        }
+        let (has_moved, end) = self.move_head(command, |now| now != before, stop, tell)?;
+        if has_moved {
+            return Ok(Response::Remote { outcome: Outcome::Done, said: without_passwords(&end.said) });
+        }
+        Ok(not_done(&end, end.was_stopped || !REFUSED.iter().any(|words| end.said.contains(words))))
     }
 
     /// The remote that Git takes if the branch has none.
@@ -92,9 +170,8 @@ impl Repo {
 
     /// Git for a command that needs the network, and that asks nobody for anything.
     fn over_network(&self) -> Command {
-        let mut command = git(&self.root);
-        // Some of its words are looked for here.
-        command.env("LANGUAGE", "en").args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
+        let mut command = in_english(git(&self.root));
+        command.args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
         if let Some(ssh) = self.ssh() {
             command.env("GIT_SSH_COMMAND", ssh);
         }
@@ -144,11 +221,17 @@ fn first_word(command: &str) -> (&str, &str) {
     command.split_at(command.find(is_end).unwrap_or(command.len()))
 }
 
-fn not_done(end: &End) -> Response {
+/// For a command whose words are looked at here.
+fn in_english(mut command: Command) -> Command {
+    command.env("LANGUAGE", "en");
+    command
+}
+
+fn not_done(end: &End, has_begun: bool) -> Response {
     let said = without_passwords(&end.said);
     let advice = ADVICE.iter().find(|(words, _)| said.contains(words) && !end.was_stopped);
     let said = advice.map_or(said.clone(), |(_, advice)| format!("{advice}\n\n{said}"));
-    Response::Remote { outcome: Outcome::NotDone { was_stopped: end.was_stopped }, said }
+    Response::Remote { outcome: Outcome::NotDone { has_begun, was_stopped: end.was_stopped }, said }
 }
 
 /// Takes the name and the password out of each address, such as `https://name:password@host/`. Git does this in most of its messages, but hooks

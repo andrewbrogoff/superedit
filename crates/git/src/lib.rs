@@ -1,5 +1,5 @@
 //! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, committing,
-//! switching to another branch and fetching.
+//! switching to another branch, fetching and pulling.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
@@ -174,7 +174,8 @@ impl Repo {
             GitRequest::Commit { message, seen } => self.commit(&message, seen, stop, tell),
             GitRequest::Branches => self.branches(),
             GitRequest::Switch(to) => self.switch(&to, stop, tell),
-            GitRequest::Fetch => self.fetch(stop, tell),
+            GitRequest::Fetch { branch } => self.fetch(branch.as_deref(), stop, tell),
+            GitRequest::FastForward { branch } => self.fast_forward(&branch, stop, tell),
         }
     }
 
@@ -592,10 +593,10 @@ fn first_line(printed: &[u8]) -> Result<String, Failure> {
     str::from_utf8(line).map(String::from).map_err(refused)
 }
 
-/// Reads how many commits two branches are apart, such as `+2 -3`.
+/// Reads how many commits two branches are apart: `+2 -3`, or `2` and `3` with a tab between them.
 fn apart(counts: &str) -> Option<Apart> {
-    let (ahead, behind) = counts.split_once(' ')?;
-    Some(Apart { ahead: ahead.parse().ok()?, behind: behind.strip_prefix('-')?.parse().ok()? })
+    let (ahead, behind) = counts.split_once([' ', '\t'])?;
+    Some(Apart { ahead: ahead.parse().ok()?, behind: behind.trim_start_matches('-').parse().ok()? })
 }
 
 fn change_kind(letter: u8) -> Option<ChangeKind> {
