@@ -331,6 +331,20 @@ fn a_clone_of_one_branch_says_why_it_cannot_pull_another() {
     });
 }
 
+/// Git does not need to know which branch this one follows there.
+#[test]
+fn a_fetch_asks_the_remote_of_the_branch() {
+    isolated("", &[], |sandbox| {
+        let colleague = shared(&sandbox);
+        sandbox.git(&["switch", "--quiet", "--create", "fix"]);
+        sandbox.git(&["remote", "add", "fork", "../colleague"]);
+        sandbox.git(&["config", "branch.fix.remote", "fork"]);
+        assert_eq!(fetch(&sandbox), well(Outcome::Done));
+        assert_eq!(sandbox.git(&["rev-parse", "fork/main"]), colleague.git(&["rev-parse", "main"]));
+        assert_eq!(follows(&sandbox), None);
+    });
+}
+
 /// Git would do nothing, and call that a success.
 #[test]
 fn a_fetch_needs_a_remote() {

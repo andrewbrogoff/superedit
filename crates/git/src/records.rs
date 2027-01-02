@@ -83,9 +83,14 @@ impl<'a> Settings<'a> {
         self.all(name).next_back()
     }
 
-    /// The remote of the branch that this one follows, and the full name of that branch there. The remote is `.` if that is here.
+    /// The remote of this branch, which it can also have without following a branch there. It is `.` for this repository itself.
+    pub fn remote(&self, branch: &str) -> Option<&'a str> {
+        self.get(&format!("branch.{branch}.remote"))
+    }
+
+    /// The remote of the branch that this one follows, and the full name of that branch there.
     pub fn followed(&self, branch: &str) -> Option<(&'a str, &'a str)> {
-        Some((self.get(&format!("branch.{branch}.remote"))?, self.get(&format!("branch.{branch}.merge"))?))
+        Some((self.remote(branch)?, self.get(&format!("branch.{branch}.merge"))?))
     }
 }
 

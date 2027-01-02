@@ -86,7 +86,8 @@ impl Repo {
             // By name, so that Git says if it is gone. The rest is what a fetch takes anyway.
             command.args([remote, there]).args(settings.all(&format!("remote.{remote}.fetch")));
         } else {
-            let remote = followed.map(|(remote, _)| remote.to_owned()).filter(|remote| remote != ".");
+            let remote = current.and_then(|current| settings.remote(current));
+            let remote = remote.filter(|remote| *remote != ".").map(String::from);
             // Without a name, and without a remote, Git would do nothing and call it a success.
             command.arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
         }
