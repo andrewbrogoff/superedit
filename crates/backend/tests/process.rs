@@ -44,7 +44,7 @@ fn main() {
     }
 }
 
-/// Runs all tests, or those whose name has one of these parts in it.
+/// Runs all tests, or those whose name has one of these parts in it. Options are for the usual test programs, and here they change nothing.
 fn run_tests(names: &[String]) {
     let mut tests: Vec<(&str, fn())> = vec![
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
@@ -87,7 +87,9 @@ fn run_tests(names: &[String]) {
     tests.push(("what_went_to_the_trash_is_listed_as_deleted_and_can_be_put_back", history::trashed));
     #[cfg(target_os = "linux")]
     tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
-    tests.retain(|(name, _)| names.is_empty() || names.iter().any(|part| name.contains(part)));
+    if names.iter().all(|part| !part.starts_with('-')) {
+        tests.retain(|(name, _)| names.is_empty() || names.iter().any(|part| name.contains(part)));
+    }
     // All at once. A failure ends the program with an error when the scope ends.
     thread::scope(|scope| {
         for (name, test) in tests {
