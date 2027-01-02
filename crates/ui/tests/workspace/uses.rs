@@ -301,4 +301,12 @@ fn steps_go_through_the_uses_and_each_way_back_leads_to_the_start() {
     assert!(screen.sees("found:2 of 4") && screen.sees("caret:2:1"));
     screen.press("ctrl-alt-left");
     assert!(screen.sees("caret:1:5"), "the next steps have no way back");
+
+    // Neither another question nor a click belongs to the steps before.
+    screen.press("ctrl-alt-up right alt-f7");
+    fake.answer(uses(found()), &mut screen);
+    screen.press("ctrl-alt-down ctrl-alt-left");
+    assert!(screen.sees("caret:1:6"), "the steps through another list have no way back");
+    screen.press("ctrl-alt-down").click("found:a.py:1:one:def one(): pass").press("ctrl-alt-left");
+    assert!(screen.sees("caret:2:1"), "a click has no way back");
 }

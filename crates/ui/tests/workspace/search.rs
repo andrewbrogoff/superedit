@@ -879,7 +879,9 @@ fn steps_go_through_the_found_lines_of_all_files_and_around_the_end() {
     assert!(!hears(&mut screen, "Status").iter().any(|aria| aria["label"] == "3 of 3"), "the line is not there yet");
     fake.work(&mut screen);
     screen.click("button:Previous found line");
-    assert!(screen.sees("found:2 of 3") && screen.caret() == CODE.find("one();").unwrap());
+    assert!(
+        screen.sees("found:2 of 3") && !screen.sees("button:Go back") && screen.caret() == CODE.find("one();").unwrap()
+    );
     screen.press("right");
     assert!(!screen.sees("found:2 of 3"), "the status bar still tells of the last step");
 }
@@ -907,10 +909,10 @@ fn the_keys_for_steps_work_on_each_system() {
 #[test]
 fn a_step_waits_for_a_search_that_runs() {
     let (fake, mut screen, _) = search_one();
-    screen.press("ctrl-alt-down alt-3");
-    // These rows are still those of `one`.
-    screen.type_text("on").press("ctrl-alt-down");
-    assert!(screen.sees("found:Still searching") && screen.sees("Search:on") && screen.caret() == 3);
+    // The file of the last line is still being opened, but the user has gone on, and these rows are those of `one`.
+    screen.press("ctrl-alt-up ctrl-a").type_text("on").press("ctrl-alt-down");
+    fake.work(&mut screen);
+    assert!(screen.sees("found:Still searching") && screen.sees("Search:on") && screen.sees("front:a.rs"));
     screen.press("enter");
     let (id, _) = last(&fake, &mut screen);
     fake.say(Event::Found { id, files: found_one()[..1].to_vec() }, &mut screen);
@@ -924,12 +926,19 @@ fn a_step_waits_for_a_search_that_runs() {
     );
 
     // The last key comes while the file is being opened.
+    screen.press("alt-right ctrl-f4");
     step(&fake, &mut screen, "ctrl-alt-down ctrl-alt-down ctrl-alt-down", "Still searching");
     assert!(screen.sees("front:b.rs"));
     fake.respond(id, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true }));
     screen.cx.run_until_parked();
-    assert!(!screen.sees("found:Still searching"));
+    assert!(!screen.sees("found:Still searching") && !screen.sees("found:There is no found line to go to"));
     step(&fake, &mut screen, "ctrl-alt-down", "1 of more than 3, a.rs, line 1");
+
+    // The first line of another list is new.
+    screen.press("alt-3").type_text("o").press("enter");
+    let (id, _) = last(&fake, &mut screen);
+    fake.say(Event::Found { id, files: found_one() }, &mut screen);
+    step(&fake, &mut screen, "down ctrl-alt-down", "1 of 3, a.rs, line 1");
 }
 
 #[test]

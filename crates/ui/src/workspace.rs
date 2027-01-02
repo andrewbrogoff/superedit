@@ -480,11 +480,8 @@ impl Workspace {
         self.keep_open(index);
         self.activate(index, window, cx);
         if let Some(place) = place {
-            let is_found = matches!(place, Goal::Found(_));
             self.editors[index].update(cx, |editor, cx| editor.go_to_place(place, cx));
-            if is_found {
-                self.step_arrived(cx);
-            }
+            self.step_arrived(cx);
         }
     }
 
