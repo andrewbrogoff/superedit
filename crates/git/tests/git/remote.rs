@@ -415,6 +415,7 @@ fn a_fetch_asks_the_remote_of_the_branch() {
         let colleague = shared(&sandbox);
         sandbox.git(&["switch", "--quiet", "--create", "fix"]);
         sandbox.git(&["remote", "add", "fork", "../colleague"]);
+        assert_eq!(fetch(&sandbox), well(Outcome::Done), "without one, it is origin");
         sandbox.git(&["config", "branch.fix.remote", "fork"]);
         assert_eq!(fetch(&sandbox), well(Outcome::Done));
         assert_eq!(sandbox.git(&["rev-parse", "fork/main"]), colleague.git(&["rev-parse", "main"]));
