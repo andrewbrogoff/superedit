@@ -109,8 +109,8 @@ pub fn run(command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event
 }
 
 /// With `hear`, which gets the end of what is printed again and again, it is for work that leaves nothing behind unless it succeeds.
-/// Then nobody waits for what Git has left running, such as the connection that SSH keeps for the next time. And if it is stopped or fails,
-/// all of it is killed at once: there is nothing to tidy up, and the backend may have to end soon.
+/// Then it is over when Git itself has ended, and nobody waits for what that has left running, such as the connection that SSH keeps for the
+/// next time. And if it is stopped or fails, all of it is killed at once: there is nothing to tidy up, and the backend may have to end soon.
 pub(crate) fn run_heard(
     mut command: Command,
     input: &str,
@@ -132,8 +132,9 @@ pub(crate) fn run_heard(
     let reader = thread::spawn(move || keep_end(output, &kept));
 
     let counts_alone = hear.is_some();
-    let is_over = |group: &mut Group| {
-        reader.is_finished() || counts_alone && group.first_has_ended().is_ok_and(|status| status.is_some())
+    let is_over = |group: &mut Group| match counts_alone {
+        true => !matches!(group.first_has_ended(), Ok(None)),
+        false => reader.is_finished(),
     };
     while !is_over(&mut group) && !stop.load(Relaxed) {
         thread::sleep(LOOK_AGAIN);
@@ -145,12 +146,12 @@ pub(crate) fn run_heard(
         }
     }
     let was_stopped = !is_over(&mut group);
-    if was_stopped && !counts_alone {
+    if counts_alone {
+        if !matches!(group.first_has_ended(), Ok(Some(status)) if status.success()) {
+            group.kill();
+        }
+    } else if was_stopped {
         group.end();
-    } else if !reader.is_finished()
-        && !group.first_has_ended().is_ok_and(|status| status.is_some_and(|it| it.success()))
-    {
-        group.kill();
     }
     wait_until(LAST_WORDS, || reader.is_finished());
     // Only for Git itself. What a hook has left in the background on purpose may go on, as in a terminal.

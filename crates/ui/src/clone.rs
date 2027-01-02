@@ -16,8 +16,10 @@ use std::mem;
 /// What the box has for a clone.
 pub(crate) struct Source {
     pub address: Entity<Editor>,
-    /// The name in the address. While the field has it, or none, it changes with the address.
+    /// The name in the address.
     taken: String,
+    /// What the field for the name got from it last. While it has that, or nothing, it goes with the address.
+    given: String,
     /// A clone that only has to get its name: its address, and where it is.
     finished: Option<(String, String)>,
 }
@@ -34,7 +36,7 @@ impl Source {
 impl Workspace {
     pub(crate) fn ask_for_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let address = Self::form_field("Address", cx);
-        self.open_box(Some(Source { address, taken: String::new(), finished: None }), window, cx);
+        self.open_box(Some(Source { address, taken: String::new(), given: String::new(), finished: None }), window, cx);
     }
 
     /// Takes the name from the address, unless the user has chosen one.
@@ -45,7 +47,8 @@ impl Workspace {
         let taken = clone_address(&address).map_or("", |(_, name)| name);
         let name = new.name.read(cx).document.text();
         let before = mem::replace(&mut source.taken, taken.into());
-        if taken != before && (name.is_empty() || name == before) {
+        if taken != before && (name.is_empty() || name == source.given) {
+            source.given = taken.into();
             fill(&new.name, taken.into(), taken.len(), cx);
         }
     }

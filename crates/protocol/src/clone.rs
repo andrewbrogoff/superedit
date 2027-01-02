@@ -32,7 +32,10 @@ pub fn clone_address(typed: &str) -> Result<(&str, &str), &'static str> {
         (user, host, path)
     } else {
         let (user, rest) = address.split_once('@').ok_or(OTHER)?;
-        let (host, path) = rest.split_once(':').ok_or(OTHER)?;
+        // The address of a computer can have a `:` in it, and stands in brackets then.
+        let end = if rest.starts_with('[') { rest.find("]:").map(|end| end + 1) } else { rest.find(':') };
+        let (host, path) = rest.split_at(end.ok_or(OTHER)?);
+        let path = &path[1..];
         if path.is_empty() || user.contains(['/', '\\', ' ']) {
             return Err(OTHER);
         }

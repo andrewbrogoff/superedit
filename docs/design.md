@@ -470,8 +470,8 @@ impl Repo {
 - **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
   is left as it is, because nobody knows its options. An unknown host key ends it too. Credential helpers still run, and the one for Windows opens a window of its own. For the usual reasons, a sentence
   before Git's own says what to do. Names and passwords in addresses are taken out of everything that is shown.
-- **A clone needs no trust, because nothing of the repository runs.** Git starts filters and hooks only if the user's own settings name them, as Git LFS does for its filter. Submodules are left out.
-  Git starts at the root of the disk, so no repository around the new folder has a say. Only addresses of two forms are taken, because Git would run a program for some others, such as `ext::`.
+- **A clone needs no trust, because nothing of the repository runs.** Git starts filters and hooks only if the user's own settings name them, as Git LFS does for its filter, and never the hooks in the clone that a relative `core.hooksPath` leads to. Submodules are left out.
+  Git starts at the root of the disk, so no repository around the new folder has a say. Only addresses of three forms are taken, because Git would run a program for some others, such as `ext::`.
   It works in a private folder that is renamed at the end, so nobody meets a half of it, and a clone that is whole is never deleted.
 - **Only silence on HTTP has a limit:** less than one byte a second for five minutes. Git would wait for ever. SSH has its own settings for that, and the user has "Stop" for all.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between

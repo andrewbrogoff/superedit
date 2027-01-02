@@ -99,6 +99,13 @@ fn refused() {
 }
 
 fn taken_meanwhile() {
+    // An empty folder stays one too.
+    let (home, child, mut interface) = server("clone-taken-empty", &format!("mkdir \"$HOME/shop\"\n{SERVE}"));
+    let answer = interface.ask(request(&home, &home.0.join("shop")));
+    assert!(matches!(&answer, Ok(Response::Cloned { elsewhere: Some(_), .. })), "{answer:?}");
+    assert_eq!(names_in(&home.0.join("shop")), [""; 0]);
+    end(child, interface);
+
     // Another program is faster, such as the user's own Git in a terminal.
     let (home, child, mut interface) =
         server("clone-taken", &format!("mkdir \"$HOME/shop\"; echo mine > \"$HOME/shop/mine\"\n{SERVE}"));

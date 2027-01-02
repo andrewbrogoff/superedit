@@ -15,6 +15,7 @@ fn an_address_gives_the_name_of_the_folder() {
         ("git@example.com:shop.git", "shop"),
         ("git@example.com:ann/My shop.git/", "My shop"),
         ("git@example.com:ann/shop@2", "shop@2"),
+        ("git@[::1]:shop.git", "shop"),
         // The user has to choose one.
         ("https://example.com", ""),
         ("https://example.com/..", ""),

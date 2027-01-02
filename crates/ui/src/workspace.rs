@@ -1195,7 +1195,10 @@ impl Workspace {
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
         self.stop_closing();
-        let detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
+        let mut detail = format!("If the {what} closes now, Git and its hooks are stopped, and {may_be}.");
+        if self.git.work.is_some() && self.is_cloning() {
+            detail += " The repository that is being cloned is removed too.";
+        }
         let keep = format!("Keep the {what} open");
         let hold = self.hold_requests();
         self.ask_user(question, &detail, &[&keep, "Close"], window, cx, move |workspace, answer, window, cx| {

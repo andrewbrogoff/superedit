@@ -24,7 +24,8 @@ const NOT_BEGUN: Response = Response::Remote { outcome: Outcome::NotDone { was_s
 const ADVICE: [(&str, &str); 6] = [
     (
         "terminal prompts disabled",
-        "The server wants a name and a password, and Git found none. Set up a credential helper, such as Git Credential Manager, \
+        "The server wants a name and a password, and Git found none. Check the address first: some servers also answer so if there is no \
+        such repository. Otherwise set up a credential helper, such as Git Credential Manager, \
         or run `gh auth login` for GitHub. Then try again.",
     ),
     (
@@ -101,9 +102,12 @@ impl Repo {
         Ok(Settings::read(&listing).followed(branch).map(name).map(|name| Followed { name, apart: None }))
     }
 
-    /// Git for a command that needs the network, and that asks nobody for anything.
-    pub(crate) fn over_network(&self) -> Command {
-        let mut command = git(&self.root);
+    fn over_network(&self) -> Command {
+        self.without_questions(git(&self.root))
+    }
+
+    /// Prepares Git for the network, so that it asks nobody for anything. The settings of this repository say which SSH it starts.
+    pub(crate) fn without_questions(&self, mut command: Command) -> Command {
         // Some of its words are looked for here.
         command.env("LANGUAGE", "en").args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
         if let Some(ssh) = self.ssh() {

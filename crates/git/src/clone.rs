@@ -1,12 +1,14 @@
 //! Cloning: copies a repository from a server into a folder that is empty so far.
 //!
 //! Nothing that comes from the server runs here. Git starts filters, such as the one of Git LFS, and hooks only if the user's own settings
-//! name them. Submodules are other repositories, whose addresses the cloned one chooses. So they are left out.
+//! name them, and hooks only outside of the clone. Submodules are other repositories, whose addresses the cloned one chooses. So they are
+//! left out.
 
 use crate::commit::{End, run_heard};
 use crate::remote::{with_advice, without_passwords};
-use crate::{Repo, failed, not_started};
+use crate::{Repo, failed, git, not_started};
 use protocol::{Event, Failure};
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -18,9 +20,20 @@ const MOST_WARNINGS: usize = 10;
 ///
 /// `address` must be one that [`clone_address`](protocol::clone_address) takes.
 pub fn clone(address: &str, folder: &Path, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<String, Failure> {
+    // Some settings of the user are only for a place or an address, such as the SSH key for their work. Git has to be in a repository to
+    // find them, so there is one for a moment.
+    let here = Repo { root: folder.into() };
+    here.git(&["init", "--quiet"], b"")?;
+    here.git(&["config", "remote.origin.url", address], b"")?;
+    let hooks = here.git(&["config", "--type=path", "--get", "core.hooksPath"], b"").unwrap_or_default();
     // Only the user's own settings count. At the root of the disk, Git finds none of a repository around the new folder.
-    let root = folder.ancestors().last().unwrap_or(folder).to_path_buf();
-    let mut command = Repo { root }.over_network();
+    let mut command = here.without_questions(git(folder.ancestors().last().unwrap_or(folder)));
+    let own = folder.join(".git");
+    fs::remove_dir_all(&own).map_err(|error| failed(format!("{} cannot be removed: {error}", own.display())))?;
+    // From such a path, Git would take the hooks of the cloned repository. Instead, it gets the usual one, where Git LFS puts its own.
+    if !hooks.is_empty() && !Path::new(&*String::from_utf8_lossy(&hooks)).has_root() {
+        command.args(["-c", &format!("core.hooksPath={}", own.join("hooks").display())]);
+    }
     // The setting is a second look for a password in the address, which Git would keep and show. An old Git does not know it.
     command.args(["-c", "transfer.credentialsInUrl=die", "clone", "--progress", "--no-recurse-submodules", "--"]);
     command.arg(address).arg(folder);

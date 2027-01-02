@@ -84,6 +84,49 @@ fn the_ssh_command_of_a_repository_around_the_folder_has_no_say() {
     });
 }
 
+/// Somebody who keeps the hooks of each project in it has this setting. In a clone that nobody trusts yet, it must not count.
+#[test]
+fn no_hook_of_the_cloned_repository_runs() {
+    isolated("[core]\n    hooksPath = .githooks\n", &SSH, |sandbox| {
+        sandbox.script(".githooks/post-checkout", "touch \"$HOME/planted\"");
+        sandbox.git(&["add", "."]);
+        sandbox.git(&["commit", "--quiet", "--message=first"]);
+        sandbox.git(&["clone", "--quiet", "--bare", ".", "../server"]);
+        assert_eq!(clone_with(&sandbox, SERVE, "server"), Ok(String::new()));
+        assert!(sandbox.root.join("clone/.githooks/post-checkout").is_file());
+        assert!(!sandbox.home.join("planted").exists());
+    });
+}
+
+/// The user's own command is found, and it gives up instead of asking.
+fn uses_the_ssh_for_work(sandbox: &Sandbox) {
+    sandbox.script("../work-ssh/ssh", &format!("echo \"$*\" > \"$HOME/called\"\n{SERVE}"));
+    sandbox.write("../for-work", "[core]\n    sshCommand = ~/work-ssh/ssh -i work-key\n");
+    sandbox.commit("file", "1\n");
+    sandbox.git(&["clone", "--quiet", "--bare", ".", "../server"]);
+    assert_eq!(clone_with(sandbox, "exit 1", "server"), Ok(String::new()));
+    let called = fs::read_to_string(sandbox.home.join("called")).unwrap();
+    assert!(called.starts_with("-o BatchMode=yes -i work-key"), "{called}");
+}
+
+#[test]
+fn a_setting_for_the_place_of_the_clone_counts() {
+    isolated("[includeIf \"gitdir:~/work/clone/\"]\n    path = ~/for-work\n", &[], |sandbox| {
+        uses_the_ssh_for_work(&sandbox);
+    });
+}
+
+#[test]
+fn a_setting_for_the_address_counts() {
+    isolated(
+        "[includeIf \"hasconfig:remote.*.url:me@example.invalid:*/**\"]\n    path = ~/for-work\n",
+        &[],
+        |sandbox| {
+            uses_the_ssh_for_work(&sandbox);
+        },
+    );
+}
+
 #[test]
 fn an_empty_repository_is_cloned_with_a_warning() {
     isolated("", &SSH, |sandbox| {
@@ -187,10 +230,12 @@ fn what_git_leaves_running_holds_up_nothing_and_ends_only_with_a_failure() {
         let process = fs::read_to_string(sandbox.home.join("process")).unwrap();
         std::process::Command::new("kill").arg(process.trim()).status().unwrap();
 
-        clone_with(&sandbox, &format!("{leave}\nexit 1"), "server").unwrap_err();
-        let start = std::time::Instant::now();
-        while is_running(&sandbox) {
-            assert!(start.elapsed().as_secs() < 20, "it still runs");
+        for leave in [leave, "sleep 100 < /dev/null > /dev/null 2>&1 & echo $! > \"$HOME/process\""] {
+            clone_with(&sandbox, &format!("{leave}\nexit 1"), "server").unwrap_err();
+            let start = std::time::Instant::now();
+            while is_running(&sandbox) {
+                assert!(start.elapsed().as_secs() < 20, "it still runs");
+            }
         }
     });
 }

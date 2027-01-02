@@ -1,13 +1,13 @@
 //! The box "Clone a repository". What it has in common with "New project" is tested there.
 
 use crate::buttons::hears;
-use crate::fake::Fake;
+use crate::fake::{self, Fake, Repo};
 use crate::folders::{TRUST, copies, root};
 use crate::new_project::{BOX, Maker, TRUSTED, home, says};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::{ClipboardItem, Modifiers, px, size};
-use protocol::{Event, Failure, Request, Response, ToUi};
+use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, ToUi};
 use std::fs;
 use std::path::Path;
 use ui::LEAST_SIZE;
@@ -115,6 +115,9 @@ fn the_name_goes_with_the_address_until_the_user_changes_it() {
     screen.press("backspace shift-tab shift-tab").type_text("4");
     assert!(screen.sees("Name:shop234"));
     plan(&mut screen, &format!("It will be in {}", around.join("shop234").display()));
+    // A name of the user's own stays, also if the address has the same one for a moment.
+    screen.press("tab tab").type_text("5").press("shift-tab shift-tab").type_text("56");
+    assert!(screen.sees("Name:shop2345") && screen.sees("Address:git@example.com:ann/shop23456"));
 }
 
 /// The sentence comes from the same check as in the backend.
@@ -248,6 +251,23 @@ fn a_clone_from_an_open_folder_opens_after_its_questions() {
     screen.workspace = root(&mut screen);
     screen.wait_until_sees("folder:shop", true);
     assert!(screen.sees(TRUST) && screen.sees(&format!("notice:The clone is in {}. It is empty.", path.display())));
+}
+
+#[test]
+fn closing_during_a_commit_and_a_clone_names_both() {
+    let (fake, maker) = (Fake::with_files(&[("a", "a")]), Maker::default());
+    let files = vec![FileStatus { path: fake::path("a"), staged: Some(ChangeKind::Modified), unstaged: None }];
+    fake.state().repo = Some(Repo { files, ..Repo::default() });
+    let mut screen = Screen::open(maker.connect(&fake), &empty_folder("clone"), fake::FOLDER);
+    screen.click("button:Trust");
+    fake.settle(&mut screen);
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    screen.press("alt-shift-o").type_text("clone…").press("enter").type_text(ADDRESS);
+    clone(&maker, &mut screen);
+    assert!(!screen.cx.simulate_close() && screen.sees("question:A commit is still running"));
+    let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit. The repository that is \
+                  being cloned is removed too.";
+    assert!(screen.sees(&format!("detail:{detail}")));
 }
 
 #[test]
