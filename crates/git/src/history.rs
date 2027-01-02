@@ -126,7 +126,7 @@ impl History {
     /// Records the folder as in [`Self::record`]. Recheck the contents of these absolute paths even if their file details
     /// match. An empty list means the watcher could have missed anything, so all contents must be checked.
     ///
-    /// Finding out what there is can take long. `is_wanted` says after that whether the user still wants it to be read.
+    /// Finding out what there is can take long. `is_wanted` says after that whether the user still wants it to be read, and then whether to keep it.
     pub fn record_changes(&self, paths: &[PathBuf], is_wanted: &dyn Fn() -> bool) -> Result<(), Failure> {
         self.check_place()?;
         let lock = self.lock()?;
@@ -153,6 +153,10 @@ impl History {
             return Ok(());
         }
         self.update(&["--add", "--remove"], news.into_iter())?;
+        // That takes long if much is new, and what came meanwhile is in the index by now. It stays there unseen until the next recording.
+        if !is_wanted() {
+            return Ok(());
+        }
         self.commit()?;
         // Not earlier. If nothing is recorded any more, the history gets old like one that nobody uses.
         lock.set_modified(SystemTime::now()).map_err(failed)
