@@ -216,6 +216,10 @@ fn line_endings_that_git_takes_for_the_same_are_no_difference() {
             ("input", "a\nb\nc\n", "b\r\nc\n", "a\r\nb\r\nc\n"),
             ("input", "a\nb\n", "0\na\r\nb\n", "a\r\nb\n"),
             ("false", "a\nb\n", "a\r\nb\n", "a\nb\n"),
+            // Git compares no lines here, or says of none that it has changed. But the file is another one.
+            ("input", "a\nb\nc\n", "a\nb\r\r\nc\n", "a\nb\nc\n"),
+            ("false", "a\nb\nc\n", "a\nb\r\r\nc\n", "a\nb\nc\n"),
+            ("input", "a\nb\n", "a\r\nb\nc", "a\r\nb\n"),
         ] {
             sandbox.git(&["config", "core.autocrlf", "false"]);
             sandbox.commit("file", committed);
@@ -223,5 +227,9 @@ fn line_endings_that_git_takes_for_the_same_are_no_difference() {
             sandbox.write("file", now);
             assert_eq!(last_commit(&sandbox, "file"), Ok(expected.into()), "{setting} {now:?}");
         }
+        sandbox.write(".gitattributes", "file -diff\n");
+        sandbox.commit("file", "a\nb\n");
+        sandbox.write("file", "a\r\nb");
+        assert_eq!(last_commit(&sandbox, "file"), Ok("a\r\nb\r\n".into()));
     });
 }
