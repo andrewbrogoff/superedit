@@ -8,6 +8,7 @@ use crate::message::{Progress, ServerStatus};
 use protocol::Dialect;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -39,7 +40,9 @@ pub(crate) struct Loading {
     pub times: u64,
     /// What went wrong, in the server's words.
     pub trouble: Option<String>,
-    /// When rust-analyzer last let rustc look at the saved files.
+    /// The projects in which rustc looks at the saved files now.
+    rustc_runs: HashSet<String>,
+    /// When the first of those began, or of the last ones. A report does not say from which it is.
     pub rustc_began: Option<SystemTime>,
     /// Whether Zig crashed since ZLS began to load.
     crashed: bool,
@@ -198,9 +201,16 @@ impl Loading {
                 self.trouble = (status.health != "ok").then(|| status.message.unwrap_or_default());
             }
             (Server::RustAnalyzer, "$/progress") => {
-                let is_rustc = params["token"].as_str().is_some_and(|task| task.starts_with("rust-analyzer/flycheck/"));
-                if is_rustc && params["value"]["kind"] == "begin" {
-                    self.rustc_began = Some(SystemTime::now());
+                let task = params["token"].as_str().filter(|task| task.starts_with("rust-analyzer/flycheck/"));
+                let kind = &params["value"]["kind"];
+                if let Some(task) = task.filter(|_| kind == "begin" || kind == "end") {
+                    self.rustc_runs.remove(task);
+                    if kind == "begin" {
+                        if self.rustc_runs.is_empty() {
+                            self.rustc_began = Some(SystemTime::now());
+                        }
+                        self.rustc_runs.insert(task.into());
+                    }
                 }
             }
             (Server::Clangd | Server::Zls, "$/progress") => {

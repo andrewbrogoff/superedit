@@ -4,7 +4,8 @@ use crate::fake::{Fake, edit, range};
 use crate::folder::Folder;
 use protocol::{Base, Failure, FixKind, LanguageAsk, Place, Response, ToUi};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::fs::File;
+use std::time::SystemTime;
 use text::Point;
 
 const ACTION: &str = "textDocument/codeAction";
@@ -74,10 +75,10 @@ impl Open {
         assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("Save it")), "{answer:?}");
     }
 
-    /// rust-analyzer starts rustc.
-    fn rustc_looks(&mut self) {
-        let params =
-            json!({ "token": "rust-analyzer/flycheck/0", "value": { "kind": "begin", "title": "cargo check" } });
+    /// rust-analyzer says that rustc begins or ends, or how far it is.
+    fn rustc_reports(&mut self, kind: &str, project: u32) {
+        let token = format!("rust-analyzer/flycheck/{project}");
+        let params = json!({ "token": token, "value": { "kind": kind, "title": "cargo check" } });
         self.fake.notify("$/progress", params);
         // Once this is answered, superedit has heard of it.
         let question = self.ask((0, 0));
@@ -292,7 +293,7 @@ fn a_fix_of_rustc_is_offered_only_while_its_text_is_on_the_screen() {
     ] {
         let mut rust = Open::with("rust-analyzer", "a.rs", &[("a.rs", "one"), ("b.rs", "one")], json!([]));
         rust.folder.write("a.rs", on_disk);
-        rust.rustc_looks();
+        rust.rustc_reports("begin", 0);
         rust.rustc_says(version.clone(), 0);
         let mut of_rustc = rust.action("rustc", json!([edit(0, 0, 3)]));
         if others_too {
@@ -313,27 +314,39 @@ fn a_fix_of_rustc_is_offered_only_while_its_text_is_on_the_screen() {
     }
 }
 
-/// What rustc found in one text can arrive after another one was saved, and rust-analyzer then says that it is about the new one.
+/// What rustc found in one text can arrive after another one was saved, and rust-analyzer then says that it is about the new one. With
+/// two projects in the folder, it does not say either which of them has looked.
 #[test]
 fn a_fix_of_rustc_from_before_a_save_is_not_offered() {
     let mut rust = Open::with("rust-analyzer", "a.rs", &[("a.rs", "one")], json!([]));
     let of_rustc = json!([rust.action("rustc", json!([edit(0, 0, 3)]))]);
-    rust.rustc_looks();
-    std::thread::sleep(Duration::from_millis(50)); // Some disks count time in steps.
-    rust.folder.write("a.rs", "one");
-    rust.rustc_says(json!(1), 0);
-    rust.assert_too_early((0, 0), of_rustc.clone());
-    std::thread::sleep(Duration::from_millis(50));
-    rust.rustc_looks();
-    rust.rustc_says(json!(1), 0);
-    assert_eq!(rust.offers((0, 0), of_rustc), ["rustc"]);
+    let mut is_offered = |steps: &[(&str, u32)]| {
+        for (step, project) in steps {
+            if *step == "save" {
+                let file = File::options().write(true).open(rust.folder.path("a.rs")).unwrap();
+                file.set_modified(SystemTime::now()).unwrap();
+            } else {
+                rust.rustc_reports(step, *project);
+            }
+        }
+        rust.rustc_says(json!(1), 0);
+        let question = rust.ask((0, 0));
+        rust.fake.reply(&question, of_rustc.clone());
+        rust.answer().is_ok()
+    };
+    assert!(is_offered(&[("save", 0), ("begin", 0), ("report", 0)]));
+    assert!(!is_offered(&[("save", 0)]));
+    assert!(!is_offered(&[("begin", 1), ("end", 0)]));
+    assert!(!is_offered(&[("begin", 0), ("end", 0), ("report", 1)]));
+    assert!(is_offered(&[("end", 1), ("begin", 0)]));
+    assert!(is_offered(&[("save", 0), ("begin", 0)]), "the same project looks again");
 }
 
 /// rust-analyzer then knows of no problem at the caret, because it does not follow the text as the window does.
 #[test]
 fn a_problem_of_rustc_that_moved_is_not_called_hopeless() {
     let mut rust = Open::with("rust-analyzer", "a.rs", &[("a.rs", "one\ntwo")], json!([]));
-    rust.rustc_looks();
+    rust.rustc_reports("begin", 0);
     rust.rustc_says(json!(1), 1);
     rust.fake.sync(&rust.folder.path("a.rs"), 2, "// why\none\ntwo");
     rust.fake.expect("textDocument/didChange");

@@ -891,10 +891,10 @@ impl Session {
                 let saved = problems.and_then(|problems| problems.saved_text.as_deref());
                 let has_seen = problems.is_some_and(|problems| problems.is_in_time) && saved == Some(&document.text);
                 fixes::keep_those_that_fit(&question.address, has_seen, answer);
-                let found = problems.map(|problems| problems.sent.clone()).unwrap_or_default();
+                let found = problems.filter(|_| !has_seen).map(|problems| problems.sent.clone()).unwrap_or_default();
                 let found = change::follow(found, saved.unwrap_or(&document.text), &document.text);
                 let is_here = |problem: &Diagnostic| (problem.start..=problem.end).contains(&question.at.point);
-                return !has_seen && found.iter().any(is_here);
+                return found.iter().any(is_here);
             }
             Server::Ty | Server::Ruff | Server::Clangd => {}
         }
