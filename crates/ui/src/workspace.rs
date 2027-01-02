@@ -359,6 +359,7 @@ impl Workspace {
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
         self.recall_environments(cx);
+        self.recall_arguments(cx);
         self.start_backend(window, cx);
     }
 

@@ -756,6 +756,17 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
    js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
 
+## Running a program without the debugger
+
+Shift+F10 calls `run_program` in [`starting`](../crates/ui/src/starting.rs) and goes the same way as Shift+F9, but `launch` sends `DebugRequest::Run` without breakpoints.
+The debugger's thread in the backend calls `start` in [`program_run`](../crates/backend/src/program_run.rs). It starts Python, Node or the built program itself in a group of its own,
+and takes no debug adapter, because js-debug and lldb-dap stay attached even if they are told not to debug. The output, the end and Stop use the code of
+[`test_run`](../crates/backend/src/test_run.rs). A built program prints into a terminal of its own on Unix, because into a pipe it would lose its last words in a crash.
+`Debugger::is_plain` makes the panel leave out all that is about a debugger.
+
+[`arguments`](../crates/ui/src/arguments.rs) keeps what the user has typed for each program in `arguments.json` of the state folder, which only the user can read.
+`launch` turns it into single arguments with [`split_arguments`](../crates/text/src/arguments.rs), for both ways of starting. If a quote is open, nothing starts.
+
 ## From a click on a line number to variables on the screen
 
 The section above tells what the backend does. This is the same program, seen from the window. It is one of several that
@@ -792,7 +803,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 The tests take the place of a debugged program, in the window and in the backend. So there is one Stop, one output, and one of the two at a time.
 
 1. A `TestScope` says which tests are to run: all, those of a file, or what has a name in a file.
-   Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
+   Alt+Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with a `TestSelection` from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
@@ -808,7 +819,7 @@ The tests take the place of a debugged program, in the window and in the backend
    based on only one file. Stop cancels a pending launch. For a whole workspace, rust-analyzer only matches signs to results.
    A late answer can still fill a stopped report. `RustTests::Waiting` records which run asked, so a newer report never gets the old answer.
    For a file in conflict, `launch` records the stamp last seen on disk. The tests read that version even if the edits began with an older one.
-2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
+2. The debugger's thread in the backend calls `Run::start_tests` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`. It refuses paths outside
    the open folder and paths containing `[` or `::`, since pytest would read those as part of a test selection.

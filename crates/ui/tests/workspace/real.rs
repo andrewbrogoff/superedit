@@ -595,7 +595,7 @@ fn the_tests_of_cargo_are_listed() {
     let code = "#[test]\nfn right() {}\n#[test]\nfn wrong() {\n    assert_eq!(1 + 1, 3);\n}\n";
     write("src/lib.rs", code);
     let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
-    story.sees("tree:Cargo.toml").screen.press("shift-f10");
+    story.sees("tree:Cargo.toml").screen.press("alt-shift-f10");
     // The cross is there while the others still run.
     // News of the files above can come so late that it counts as a change during the run.
     let running = ["1 failed", "1 failed, 1 passed", "1 failed, 2 passed"]
@@ -612,7 +612,7 @@ fn the_tests_of_cargo_are_listed() {
         assert!(story.screen.sees(row), "{row}");
     }
     write("src/lib.rs", &code.replace("3", "2"));
-    story.screen.press("shift-f10");
+    story.screen.press("alt-shift-f10");
     story.sees("tick before all");
     assert!(story.screen.sees("test:first · lib first: 2 passed"));
     story.end();

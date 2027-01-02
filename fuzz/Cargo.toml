@@ -26,6 +26,12 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 
 [[bin]]
+name = "arguments"
+path = "fuzz_targets/arguments.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "frame"
 path = "fuzz_targets/frame.rs"
 test = false

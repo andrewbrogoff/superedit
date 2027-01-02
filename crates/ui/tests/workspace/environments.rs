@@ -232,7 +232,7 @@ fn nothing_starts_with_a_chosen_python_that_cannot_be_used() {
     let reason = "/envs/other/bin/pytest gave no version when asked: pytest 9.0.2";
     let told = format!("not started: {reason}\nIt is asked again now.");
     screen.press("ctrl-alt-s down down enter");
-    for (key, what) in [("shift-f10", "The tests were"), ("shift-f9", "a.py was")] {
+    for (key, what) in [("alt-shift-f10", "The tests were"), ("shift-f9", "a.py was")] {
         let (id, _) = *asked(&fake).last().unwrap();
         respond(&fake, id, Ok(Response::Environment { used: Err(reason.into()), offers: offers() }), &mut screen);
         screen.press(key);
@@ -240,7 +240,7 @@ fn nothing_starts_with_a_chosen_python_that_cannot_be_used() {
         assert!(screen.sees(&format!("notice:{what} {told}")), "{key}");
         assert_eq!((fake.debugging(), asked(&fake).last().unwrap().0), (vec![], id + 1), "{key}");
     }
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     fake.work(&mut screen);
     assert_eq!(
         fake.debugging(),
@@ -256,7 +256,7 @@ fn a_program_without_python_starts_after_tests_that_needed_it() {
     let mut screen = fake.open(&empty_folder("environments-other-program"));
     show("a.py", &fake, &mut screen);
     answer_newest(".venv", &fake, &mut screen);
-    screen.press("ctrl-alt-s down down enter shift-f10");
+    screen.press("ctrl-alt-s down down enter alt-shift-f10");
     fake.work(&mut screen);
     assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Pytest, TestScope::All)]);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);

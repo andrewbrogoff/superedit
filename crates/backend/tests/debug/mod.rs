@@ -3,6 +3,7 @@
 //! The backend runs in a process of its own, because it must find other tools than this one.
 
 use crate::git::Home;
+use crate::program_run::run;
 use crate::support::{Interface, PATIENCE, empty_folder, text_of};
 use crate::test_run::{debug_test, run_tests};
 use crate::{end, start};
@@ -139,8 +140,10 @@ pub fn any_order() {
     let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
     let programs = ["program", "program", "a.js", "a.py"].map(launch);
     let test = debug_test(&project.join("test_a.py"), "test_a", &[]);
+    fs::write(project.join("plain.py"), "").unwrap();
+    let plain = ["plain.py", "gone"].map(|name| run(&project.join(name), &[]));
     let requests =
-        [&programs[..], &[test, run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
+        [&programs[..], &plain, &[test, run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
     let strategy = prop::collection::vec((select(requests.to_vec()), any::<bool>()), 0..12);
     // All cases share a backend, so after a failure a shorter example would say nothing.
     let config = Config { cases: 60, max_shrink_iters: 0, failure_persistence: None, ..Config::default() };
@@ -242,7 +245,7 @@ pub fn missing_debuggers() {
 }
 
 /// The programs that the tests of the `dap` crate debug.
-fn programs() -> PathBuf {
+pub fn programs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs")
 }
 

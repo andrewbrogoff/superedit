@@ -29,6 +29,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
+rustix-openpty = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 trash = "=5.4.2"

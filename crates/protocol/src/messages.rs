@@ -516,7 +516,7 @@ pub enum Event {
         /// What it is doing now.
         state: ToolState,
     },
-    /// The debugged program or the tests are running, or js-debug is, which starts the program next. Starts and ends always take turns.
+    /// The program or the tests are running, or js-debug is, which starts the program next. Starts and ends always take turns.
     ///
     /// `Breakpoints` of the new program can come before this.
     DebugStarted {
@@ -580,19 +580,19 @@ pub enum Event {
         /// as `KeyError: 'a'`.
         reason: String,
     },
-    /// The debugged program or the tests printed something.
+    /// The program or the tests printed something.
     Output {
         /// What it printed.
         text: String,
     },
     /// What became of some tests, in the order in which they ended.
     Tests(Vec<TestNews>),
-    /// The debugged program or the tests ended.
+    /// The program or the tests ended.
     ///
     /// This and other news of an old program can still come after the answer to `OpenFolder` or `Stop`, but all of it comes before
     /// the next `DebugStarted`. A program is the window's own from the `Done` to its `Launch` until the next `DebugEnded`.
     DebugEnded {
-        /// Its exit code, if that is known. Tests that were stopped have none.
+        /// Its exit code, if that is known. What was stopped has none, and neither has a program without a debugger that a signal ended.
         exit: Option<i32>,
     },
 }
@@ -1016,6 +1016,13 @@ pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
+    /// Run a program in the open folder without a debugger, so breakpoints mean nothing to it. Answered and refused as `Launch` is.
+    Run {
+        /// The program or script. Its file extension decides what runs it.
+        program: String,
+        /// Its arguments.
+        args: Vec<String>,
+    },
     /// Run tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
     RunTests(TestRunner, TestScope),
     /// Run one test of the open folder under the debugger, as `RunTests` would run it without one. Answered and refused like that. Then

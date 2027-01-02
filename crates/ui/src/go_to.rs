@@ -62,6 +62,8 @@ pub(crate) enum Purpose {
     Home,
     /// Tests that share a line, see `test_signs.rs`.
     Tests,
+    /// What a program gets when it starts, see `arguments.rs`.
+    Arguments,
 }
 
 /// The open box.
@@ -183,6 +185,7 @@ impl Workspace {
                 workspace.show_branches(None, window, cx);
                 workspace.show_folders(cx);
                 workspace.show_tests(cx);
+                workspace.show_arguments(None, cx);
             }
             Picked::Taken | Picked::Aside => match purpose {
                 Purpose::Branch => workspace.take_branch(window, cx),
@@ -190,6 +193,7 @@ impl Workspace {
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
                 Purpose::Folders | Purpose::Home => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
                 Purpose::Tests => workspace.take_test(window, cx),
+                Purpose::Arguments => workspace.take_arguments(window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },
             Picked::Left if purpose == Purpose::Home => {}

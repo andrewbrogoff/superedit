@@ -192,7 +192,7 @@ fn the_key_runs_the_smallest_test_of_node_around_the_caret() {
     screen.press(HERE);
     let why = "notice:This file does not import node:test. superedit runs only Node’s own test runner.";
     assert!(fake.debugging().is_empty() && screen.sees(why));
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     asked_of(TestRunner::Pytest, &fake, &mut screen);
     assert!(!screen.sees(why));
 }
@@ -1189,7 +1189,7 @@ fn a_first_read_cannot_silence_the_watcher_after_the_run() {
     for (edit, move_other) in [(false, false), (true, false), (false, true)] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS), ("z.txt", "")]);
         let mut screen = fake.open(&empty_folder("first-read"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
         fake.write("a.test.js", Some(&with_another_total()));
@@ -1218,7 +1218,7 @@ fn a_notice_during_the_question_or_a_gap_invalidates_an_unconfirmed_first_read()
     for gap in [false, true] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
         let mut screen = fake.open(&empty_folder("late-first-read"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
         fake.state().disk.insert(path("a.test.js"), with_another_total());
@@ -1243,7 +1243,7 @@ fn a_notice_during_the_question_or_a_gap_invalidates_an_unconfirmed_first_read()
 fn the_next_file_run_knows_the_copy_that_was_opened_from_a_result() {
     let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
     let mut screen = fake.open(&empty_folder("first-read-at-launch"));
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     let results = || vec![ran(1, "total", TestOutcome::Passed)];
     ends(&fake, &mut screen, results());
@@ -1261,7 +1261,7 @@ fn our_own_move_or_unchanged_save_keeps_the_test_opened_from_its_result() {
     for moved_to in [None, Some(1), Some(2)] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
         let mut screen = fake.open(&empty_folder("open-from-result"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
         screen.double_click("test:total: passed, 12 ms");
@@ -1291,7 +1291,7 @@ fn our_own_move_or_unchanged_save_keeps_the_test_opened_from_its_result() {
 fn an_unchanged_save_cannot_hide_a_replacement_from_the_watcher() {
     let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", TESTS)]);
     let mut screen = fake.open(&empty_folder("same-save"));
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Passed)]);
     fake.write("a.test.js", Some(&with_another_total()));
@@ -1812,7 +1812,7 @@ fn panel_reruns_a_test_fixed_after_opening_its_file() {
     for replaced in [false, true] {
         let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", text)]);
         let mut screen = fake.open(&empty_folder("node-signs"));
-        screen.press("shift-f10");
+        screen.press("alt-shift-f10");
         assert_eq!(asked(&fake, &mut screen), TestScope::All);
         ends(&fake, &mut screen, vec![ran(1, "total", TestOutcome::Failed)]);
         if replaced {
@@ -1885,7 +1885,7 @@ fn a_helper_is_not_run_again_alone() {
     let of_helper = |name, outcome| result("test/helper.js", name, outcome, "");
     let empty = || result("empty.js", "", NoTests, "");
     let results = || vec![ran(1, "total", Passed), of_helper("", NoTests), of_helper("check", Passed), empty()];
-    screen.press("shift-f10");
+    screen.press("alt-shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     for (row, name, scope) in [
         ("test:check: passed, 12 ms", "All tests", TestScope::All),

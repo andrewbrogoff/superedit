@@ -341,7 +341,7 @@ fn everything_at_once_has_room_in_both_bars() {
         "folder:project",
         &format!("branch:{branch}"),
         "program is:Running",
-        &format!("button:What to debug: {name}"),
+        &format!("button:Program: {name}"),
         "button:Debug",
         "button:Stop",
     ];

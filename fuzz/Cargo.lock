@@ -73,6 +73,7 @@ dependencies = [
  "process-wrap",
  "protocol",
  "rustix",
+ "rustix-openpty",
  "same-file",
  "semver",
  "serde",

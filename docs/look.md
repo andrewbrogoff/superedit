@@ -111,6 +111,12 @@ From top to bottom:
   The list can then also show what is no mistake: a package without type declarations (`npm i --save-dev @types/node` brings those of Node), and names that only the HTML page supplies, such as those of a library that it loads.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
+  A program can also run without the debugger. No breakpoint stops it, and the same panel is called "Run" then and has only its output and "Stop".
+  Without the debugger, a program that is ended by a signal says so in its last line. A program gets no input either way.
+- **The next program** has its name in the bar, before the buttons "Run" and "Debug". A click on it asks which program they start next, and starts none. The same box has
+  "Arguments of main.py…", which opens a field for them. They are typed as in a shell, `--name "two words" -v`, but variables, `~` and `*` stand for themselves, and on Windows a
+  backslash does too. While a quote is open, Enter only says so. Both buttons use them, and tests get none. The bar says "· 3 arguments" and never what they are, because one of
+  them can be a password. They are kept for each program of a folder, outside the project. A program renamed in superedit keeps its own, and so does one that is gone, for when it is built again.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
   Beside them is how many tests failed, passed or were skipped, and the time. With pytest it also says how many there are while they run and after Stop.
   A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
@@ -203,7 +209,7 @@ Rules for all of it:
 - Every command on a key that a desktop may keep for itself also has a button.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
-- We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone.
+- We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running a program without it is a triangle alone. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone too, but in their panel or beside the text.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
   Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, and in a JavaScript file that imports `node:test`,
   each test and each class of tests or suite has one too. A click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
@@ -272,7 +278,8 @@ Rules for all of it:
 | Next, previous change, while they are shown | F7, Shift+F7 | F7, Shift+F7 | panels |
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
-| Run all tests | Shift+F10 | Shift+F10 | tests |
+| Run without the debugger | Shift+F10 | Ctrl+R | panels |
+| Run all tests | Alt+Shift+F10 | Alt+Shift+F10 | tests |
 | Run the test at the caret, or in the panel what is chosen there | Ctrl+Shift+F10 | Ctrl+Shift+R | tests |
 | Debug the test at the caret, or in the panel the one that is chosen there | Ctrl+Shift+F9 | Ctrl+Shift+D | tests |
 | Go to the chosen test in its file | Enter | Enter | tests |

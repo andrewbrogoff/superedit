@@ -7,7 +7,7 @@ use crate::test_signs::{self, asked_of, ends};
 use gpui::{px, size};
 use protocol::{DebugRequest, Event, Failure, Response, TestNews, TestOutcome, TestRunner, TestScope, ToolState};
 
-const RUN: &str = "shift-f10";
+const RUN: &str = "alt-shift-f10";
 const STOP: &str = "ctrl-f2";
 const QUESTION: &str = "question:Which tests do you want to run?";
 const COMMAND: &str = "cargo test --workspace";

@@ -1,11 +1,13 @@
-//! Runs the user's program under a debugger, or the tests of the project, but only one of them at a time.
+//! Runs the user's program, mostly under a debugger, or the tests of the project, but only one of them at a time.
 //!
-//! The crate `dap` does the work for a program, `test_run.rs` for tests, and `debugged_test.rs` for a test under the debugger. This file
+//! The crate `dap` does the work for a debugged program, `program_run.rs` for one without a debugger, `test_run.rs` for tests, and
+//! `debugged_test.rs` for a test under the debugger. This file
 //! finds the right debugger for a program, and decides what happens to requests that come before, after and between them.
 
 use crate::debugged_test::DebuggedTest;
 use crate::environment::{self, Environment};
-use crate::test_run::TestRun;
+use crate::program_run;
+use crate::test_run::Run;
 use crate::tools::find_or_explain;
 use dap::{Adapter, PYTHON_HINT, Python, Session};
 use protocol::{DebugRequest, Failure, Response, ToUi, ToolCommand};
@@ -17,7 +19,9 @@ pub type Work = Option<(u64, PathBuf, DebugRequest, Option<String>, Weak<()>)>;
 
 enum Running {
     Program(Session),
-    Tests(TestRun),
+    Tests(Run),
+    /// A program without a debugger.
+    Plain(Run),
     DebuggedTest(DebuggedTest),
 }
 
@@ -25,7 +29,7 @@ impl Running {
     fn has_ended(&self) -> bool {
         match self {
             Self::Program(session) | Self::DebuggedTest(DebuggedTest { session, .. }) => session.has_ended(),
-            Self::Tests(tests) => tests.has_ended(),
+            Self::Tests(run) | Self::Plain(run) => run.has_ended(),
         }
     }
 }
@@ -42,8 +46,13 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
             running = None;
             continue;
         };
-        let is_start =
-            matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(..) | DebugRequest::DebugTest { .. });
+        let is_start = matches!(
+            request,
+            DebugRequest::Launch(_)
+                | DebugRequest::Run { .. }
+                | DebugRequest::RunTests(..)
+                | DebugRequest::DebugTest { .. }
+        );
         if is_start && running.as_ref().is_some_and(Running::has_ended) {
             // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
             running = None;
@@ -59,8 +68,15 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
+            (_, Some(Running::Plain(_))) if is_start => Err(Failure::Failed("a program is still running".into())),
+            (DebugRequest::Run { program, args }, None) => {
+                program_run::start(&folder, &program, &args, python.as_deref(), &send).map(|run| {
+                    running = Some(Running::Plain(run));
+                    Response::Done
+                })
+            }
             (DebugRequest::RunTests(runner, scope), None) => {
-                TestRun::start(&folder, runner, &scope, python.as_deref(), &|| wanted.strong_count() == 0, &send).map(
+                Run::start_tests(&folder, runner, &scope, python.as_deref(), &|| wanted.strong_count() == 0, &send).map(
                     |(tests, command)| {
                         running = Some(Running::Tests(tests));
                         Response::TestsStarted { command }

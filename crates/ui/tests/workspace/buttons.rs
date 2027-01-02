@@ -76,13 +76,14 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "New file",
             "Open another folder, or close this one",
             "Problems",
+            "Program: Choose a program",
+            "Run",
             "Search",
             "Stop",
             "Terminal",
             "Tests",
             "Theme: Slate",
-            "Trust…",
-            "What to debug: Choose a program"
+            "Trust…"
         ],
         "the window and two tabs can be closed"
     );
