@@ -309,6 +309,7 @@ fn what_is_missing_is_named() {
     for name in ["Copy path", "Rename…", "Move to trash", "Leave out of the history…", "Copy", "Push"] {
         assert_ne!(why_not(&mut screen, name), "", "{name}");
     }
+    assert_eq!(why_not(&mut screen, "Copy path"), "Nothing is chosen in Files.");
     screen.press_exactly("alt-6");
     assert_ne!(why_not(&mut screen, "Fix the problem…"), "");
     screen.press_exactly("alt-0");
