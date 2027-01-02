@@ -44,12 +44,12 @@ const ADVICE: [(&str, &str); 4] = [
 ];
 
 impl Repo {
-    /// From the remote of the branch that the current one follows, or from the usual one.
+    /// From the remote of the current branch, or from the usual one.
     pub(crate) fn fetch(&self, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<Response, Failure> {
         let (head, listing) = (self.head()?.0, self.list_settings()?);
         let settings = Settings::read(&listing);
-        let followed = head.trim_end().strip_prefix(LOCAL).and_then(|branch| settings.followed(branch));
-        let remote = followed.map(|(remote, _)| remote.to_owned()).filter(|remote| remote != ".");
+        let remote = head.trim_end().strip_prefix(LOCAL).and_then(|branch| settings.remote(branch));
+        let remote = remote.filter(|remote| *remote != ".").map(String::from);
         let mut command = self.over_network();
         // Without a name, and without a remote, Git would do nothing and call it a success.
         command.args(["fetch", "--"]).arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
