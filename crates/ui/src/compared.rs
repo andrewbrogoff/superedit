@@ -187,6 +187,7 @@ pub(crate) fn go_together(rows: &[Row], is_marked: impl Fn(usize) -> bool) -> Ve
         }
         start += change.len();
     }
+    together.sort_unstable(); // A very large change from the backend can have several edits in one hunk.
     together
 }
 

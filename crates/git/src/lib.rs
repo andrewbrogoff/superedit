@@ -22,7 +22,7 @@ pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
 pub use undo::ToUndo;
 
-use patch::{Patch, RawHunk, Span, select_lines};
+use patch::{Patch, RawHunk, Span, select_lines, without_ending};
 use protocol::{
     ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES,
     RealPlace, Response, Side, Stamp,
@@ -126,7 +126,8 @@ impl Repo {
     pub fn source_copy(&self, path: &Path) -> Result<Option<[PathBuf; 2]>, Failure> {
         let relative = path.strip_prefix(&self.root).map_err(|_| Failure::Stale)?;
         let mut command = git(&self.root);
-        command.args(["check-ignore", "-q", "--"]).arg(relative);
+        // A name can begin like one of Git's patterns, with a colon.
+        command.args(["check-ignore", "-q", "--"]).arg(Path::new(".").join(relative));
         match command.output().map_err(not_started)?.status.code() {
             Some(1) => Ok(Some([self.root.clone(), self.git_folder()?])),
             Some(0) => Ok(None),
@@ -376,23 +377,29 @@ impl Repo {
     /// Git's own diff for a file that it does not follow yet, with the name, the rights and the lines as Git would keep them. `seen`
     /// is what the user chose from.
     fn diff_of_new(&self, path: &str, seen: &RawHunk<'_>) -> Result<Vec<u8>, Failure> {
+        if self.source_copy(Path::new(path))?.is_none() {
+            return Err(failed("Git ignores it"));
+        }
         let inside = self.inside(path).to_string().replace(MAIN_SEPARATOR, "/");
+        // `apply` takes the first folder off each name. A file with the name `-` would be the standard input, so that one gets a dot
+        // itself. The others do not, because the user's filters get the name too.
+        let (prefixes, inside) = match &*inside {
+            "-" => (["--src-prefix=", "--dst-prefix="], "./-"),
+            inside => (["--src-prefix=a/", "--dst-prefix=b/"], inside),
+        };
         let mut command = git(&self.root);
-        command.args(DIFF).args(["--no-index", "--", "/dev/null", &inside]);
+        command.args(DIFF).args(prefixes).args(["--no-index", "--", "/dev/null", inside]);
         let said = command.output().map_err(not_started)?;
         // Here 1 means that there are differences.
         if said.status.code() != Some(1) {
             return Err(failed(String::from_utf8_lossy(&said.stderr).trim()));
         }
         let patch = Patch::parse(&said.stdout).unwrap_or_default();
-        let without_ending = |line: &&[u8]| {
-            let line = line.strip_suffix(b"\n").unwrap_or(line);
-            line.strip_suffix(b"\r").unwrap_or(line).to_vec()
-        };
+        // A filter can change them, and a setting can hide them.
         let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
-        if !lines.map(without_ending).eq(seen.lines.iter().map(without_ending)) {
+        if !lines.map(|line| without_ending(line)).eq(seen.lines.iter().map(|line| without_ending(line))) {
             return Err(failed(
-                "a filter changes what Git keeps of it, so its lines cannot be staged one by one. Stage the whole file",
+                "Git does not show its lines as they are here, so they cannot be staged one by one. Stage the whole file",
             ));
         }
         Ok(said.stdout)
@@ -695,7 +702,8 @@ fn all_new(path: &str) -> Vec<u8> {
 /// Takes a diff apart into the changes that the user can stage, each a hunk of its own.
 fn changes(diff: &[u8]) -> Patch<'_> {
     let mut patch = Patch::parse(diff).unwrap_or_default();
-    let lines: usize = patch.hunks.iter().map(|hunk| hunk.lines.len()).sum();
+    // Git's remark that a line ending is missing is no line.
+    let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines).filter(|line| line[0] != b'\\').count();
     // Nobody sees the changes of a larger diff, and more hunks could make the message with them too large to send.
     if lines <= MOST_SHOWN_LINES {
         patch.hunks = patch.hunks.iter().flat_map(RawHunk::cut).collect();

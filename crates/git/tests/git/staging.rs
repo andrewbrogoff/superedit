@@ -263,6 +263,11 @@ fn what_was_the_last_line_gets_an_ending_if_another_one_follows() {
             sandbox.apply_file("file", Side::Unstaged);
             sandbox.apply_lines("file", Side::Staged, &[(Removed, 1)]);
             assert_eq!(sandbox.staged("file"), file("one|end|end|more|last").as_bytes());
+            // Only a line that was not chosen says which ending the file has now.
+            sandbox.commit("file", "one");
+            sandbox.write("file", file("one|two"));
+            sandbox.apply_lines("file", Side::Unstaged, &[(Added, 1)]);
+            assert_eq!(sandbox.staged("file"), file("one|two").as_bytes());
         }
     });
 }
@@ -270,8 +275,9 @@ fn what_was_the_last_line_gets_an_ending_if_another_one_follows() {
 #[test]
 fn some_lines_of_a_new_or_deleted_file_can_be_moved_both_ways() {
     isolated(HOSTILE, &[], |sandbox| {
-        let names =
-            ["file", "with space", "é 😀/- [x]"].into_iter().chain(cfg!(unix).then_some("\"quoted\"\ttab\nline\\"));
+        let names = ["file", "-", "with space", "é 😀/- [x]"]
+            .into_iter()
+            .chain(cfg!(unix).then_some("\"quoted\"\ttab\nline\\"));
         let status = |name: &str| sandbox.status().into_iter().find(|file| file.0 == sandbox.path(name)).unwrap();
         for name in names {
             sandbox.write(name, letters("abcd"));
@@ -301,25 +307,47 @@ fn some_lines_of_a_new_or_deleted_file_can_be_moved_both_ways() {
 /// Git may keep another text of a new file than the one in the folder, which is what the user sees.
 #[test]
 fn lines_of_a_new_file_are_staged_as_git_would_keep_them() {
-    let settings = "[core]\nautocrlf = true\n[filter \"upper\"]\nclean = tr a-z A-Z";
+    let settings =
+        "[core]\nautocrlf = true\n[filter \"upper\"]\nclean = \"case %f in dir/*) tr a-z A-Z;; *) cat;; esac\"";
     isolated(settings, &[], |sandbox| {
         sandbox.write("windows", "one\r\ntwo\r\nend");
         sandbox.apply_lines("windows", Side::Unstaged, &[(Added, 1), (Added, 2)]);
         assert_eq!(sandbox.staged("windows"), b"two\nend");
 
         sandbox.write(".gitattributes", "*.upper filter=upper\n");
-        sandbox.write("new.upper", "one\ntwo\n");
+        sandbox.write("dir/new.upper", "one\ntwo\n");
         let before = sandbox.status();
-        let request = sandbox.lines_request("new.upper", Side::Unstaged, &[(Added, 1)]);
+        let request = sandbox.lines_request("dir/new.upper", Side::Unstaged, &[(Added, 1)]);
         let reason = sandbox.failure(request);
-        assert!(reason.starts_with("a filter changes what Git keeps of it"), "{reason}");
+        assert!(reason.starts_with("Git does not show its lines as they are here"), "{reason}");
         assert_eq!(sandbox.status(), before);
-        sandbox.apply_hunks("new.upper", Side::Unstaged, &[0]);
-        assert_eq!(sandbox.staged("new.upper"), b"ONE\nTWO\n");
+        sandbox.apply_hunks("dir/new.upper", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.staged("dir/new.upper"), b"ONE\nTWO\n");
         // From then on Git compares what it keeps.
-        sandbox.write("new.upper", "one\ntwo\nthree\nfour\n");
-        sandbox.apply_lines("new.upper", Side::Unstaged, &[(Added, 3)]);
-        assert_eq!(sandbox.staged("new.upper"), b"ONE\nTWO\nFOUR\n");
+        sandbox.write("dir/new.upper", "one\ntwo\nthree\nfour\n");
+        sandbox.apply_lines("dir/new.upper", Side::Unstaged, &[(Added, 3)]);
+        assert_eq!(sandbox.staged("dir/new.upper"), b"ONE\nTWO\nFOUR\n");
+
+        sandbox.write(".gitattributes", "*.hidden -diff\n");
+        sandbox.write("new.hidden", "one\ntwo\n");
+        let request = sandbox.lines_request("new.hidden", Side::Unstaged, &[(Added, 1)]);
+        let reason = sandbox.failure(request);
+        assert!(reason.starts_with("Git does not show its lines as they are here"), "{reason}");
+    });
+}
+
+/// An agent can write the rule after the window has shown the file.
+#[test]
+fn lines_of_a_new_file_that_git_ignores_by_now_are_not_staged() {
+    isolated("", &[], |sandbox| {
+        for name in ["new", ":(top)new"].into_iter().take(if cfg!(windows) { 1 } else { 2 }) {
+            sandbox.write(".git/info/exclude", "");
+            sandbox.write(name, "one\ntwo\n");
+            let request = sandbox.lines_request(name, Side::Unstaged, &[(Added, 0)]);
+            sandbox.write(".git/info/exclude", format!("{name}\n"));
+            assert_eq!(sandbox.failure(request), "Git ignores it");
+            assert_eq!(sandbox.git(&["ls-files"]), b"");
+        }
     });
 }
 
@@ -408,7 +436,8 @@ fn a_diff_that_is_too_long_to_show_is_not_cut() {
     isolated("", &[], |sandbox| {
         sandbox.commit("file", "same\n");
         for (lines, changes) in [(MOST_SHOWN_LINES, 2), (MOST_SHOWN_LINES + 1, 1)] {
-            sandbox.write("file", format!("new\nsame\n{}", "new\n".repeat(lines - 2)));
+            // Git's remark about the last one is no line.
+            sandbox.write("file", format!("new\nsame\n{}end", "new\n".repeat(lines - 3)));
             assert_eq!(sandbox.diff("file", Side::Unstaged).1.len(), changes);
         }
         sandbox.apply_hunks("file", Side::Unstaged, &[0]);

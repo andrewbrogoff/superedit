@@ -576,7 +576,7 @@ In the window, this starts in [`staging`](../crates/ui/src/staging.rs). `open_di
 `ask` fills it with the answer to `Diff`. [`rows`](../crates/ui/src/compared.rs) makes lines with colours of that, on another thread. The view knows nothing
 about Git: it gets lines and names for its buttons, and says which button was pressed, and for which old and new lines. `marked_lines` finds these from what is
 marked, and [`go_together`](../crates/ui/src/compared.rs) adds the lines that belong to them. A change without marks is all of its lines. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
-file, also with the stamp. If the answer is `Stale`, nothing was staged. The window says so, and the next round of questions shows what the file is like now.
+file, also with the stamp. If nothing was staged, the window says why, and the next round of questions shows what the file is like now.
 
 Text in the view can be marked and copied, whatever it shows. `lines` draws a row and tells the view where its letters are, so that `place_at` finds the
 letter nearest to the mouse, also when the mouse is beyond the rows. `press` on a line begins a drag, `scroll_while_dragging` scrolls past the edge with the

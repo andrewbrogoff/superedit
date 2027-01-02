@@ -49,7 +49,7 @@ From top to bottom:
   to go back to, nor has one in conflict. Of a renamed file, the old name comes back and the new one stays. Links, submodules and files over 8 MiB are refused, with the reason.
   In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the
   file as it is now. If lines are marked in that tab, the button says "Stage 3 lines", at the top and on each change with marked lines, and Space does the same.
-  Any part of a line is enough, old and new lines between the marks count alike, and unchanged ones do no harm. A change without marks keeps its "Stage".
+  Any part of a line is enough, and Shift+Down and then Shift+Up mark a single one. Old and new lines between the marks count alike, and unchanged ones do no harm. A change without marks keeps its "Stage".
   If a change has as many new as old lines, the first takes the place of the first, and so on, and both go together. Otherwise only marked lines go, and the
   old ones that are left stay above the new ones. But whoever marks all new lines of a change also takes the old ones that they replace. A bar at the left shows each line that goes.
   Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
