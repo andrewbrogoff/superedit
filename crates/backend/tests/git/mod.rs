@@ -4,8 +4,8 @@
 use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 use crate::{end, history, start, this_program};
 use protocol::{
-    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, Outcome, Request, Response, Side,
-    SwitchTo, Version,
+    ChangeKind, Event, Failure, FileStatus, GitRequest, HistoryRequest, LineChange, Outcome, PushTo, Request, Response,
+    Side, SwitchTo, Version,
 };
 use std::hash::{BuildHasher, RandomState};
 use std::net::TcpListener;
@@ -28,6 +28,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_server_that_hangs_holds_up_only_the_network", silent_server),
     ("only_the_half_of_a_pull_that_writes_files_holds_up_a_save", pull),
     ("a_fetch_ends_with_the_trust", fetch_without_trust),
+    ("a_push_ends_with_the_trust", push_without_trust),
     ("a_missing_git_is_explained", missing_git),
     #[cfg(unix)]
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
@@ -665,6 +666,28 @@ fn fetch_without_trust() {
         assert_eq!(interface.answer(fetch), not_begun());
     }
     end(child, interface);
+}
+
+/// The hook still runs, and nothing has gone to the server.
+fn push_without_trust() {
+    let home = Home::new("git-trust-push", "");
+    let folder = home.repository("project");
+    home.git(&folder, &["clone", "--quiet", "--bare", ".", "../server"]);
+    home.git(&folder, &["remote", "add", "origin", "../server"]);
+    home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=mine"]);
+    make_slow(&folder, "pre-push");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    let agreed = Some(PushTo { remote: "origin".into(), branch: "main".into() });
+    let push = interface.request(Request::Git(GitRequest::Push { branch: "main".into(), agreed }));
+    interface
+        .wait_for(|event| matches!(event, Event::FileChanged { path, stamp: Some(_) } if path.ends_with("started")));
+    interface.open(&folder, false);
+    let Ok(Response::Remote { outcome, .. }) = interface.answer(push) else { panic!("no answer") };
+    assert_eq!(outcome, Outcome::NotDone { has_begun: true, was_stopped: true });
+    end(child, interface);
+    let commits = |folder: &Path| home.output(folder, &["rev-parse", "main"]);
+    assert_ne!(commits(&folder), commits(&home.0.join("server")));
 }
 
 /// The server takes the connection and never says a word.

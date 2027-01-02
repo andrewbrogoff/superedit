@@ -12,11 +12,11 @@ use std::{fs, path::Path};
 
 const PULL: &str = "ctrl-t";
 
-fn follows(ahead: u32, behind: u32) -> Option<Followed> {
+pub fn follows(ahead: u32, behind: u32) -> Option<Followed> {
     Some(Followed { name: "origin/main".into(), apart: Some(Apart { ahead, behind }) })
 }
 
-fn answer(outcome: Outcome, said: &str) -> Result<Response, Failure> {
+pub fn answer(outcome: Outcome, said: &str) -> Result<Response, Failure> {
     Ok(Response::Remote { outcome, said: said.into() })
 }
 
@@ -24,7 +24,7 @@ fn done() -> Result<Response, Failure> {
     answer(Outcome::Done, "")
 }
 
-fn not_done(has_begun: bool, was_stopped: bool, said: &str) -> Result<Response, Failure> {
+pub fn not_done(has_begun: bool, was_stopped: bool, said: &str) -> Result<Response, Failure> {
     answer(Outcome::NotDone { has_begun, was_stopped }, said)
 }
 
@@ -40,7 +40,7 @@ fn forward() -> GitRequest {
 }
 
 /// Opens the panel, in a folder whose branch follows `origin/main`.
-fn open() -> (Fake, Screen) {
+pub fn open() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
     let files = vec![FileStatus { path: path("a"), staged: Some(Modified), unstaged: None }];
     fake.state().repo = Some(Repo { branch: "main".into(), follows: follows(0, 0), files, ..Repo::default() });
@@ -50,13 +50,13 @@ fn open() -> (Fake, Screen) {
     (fake, screen)
 }
 
-fn was_asked(fake: &Fake, request: Request) -> bool {
+pub fn was_asked(fake: &Fake, request: Request) -> bool {
     fake.take_messages();
     fake.state().received.iter().any(|message| matches!(message, ToBackend::Request { body, .. } if *body == request))
 }
 
 #[track_caller]
-fn says(screen: &mut Screen, title: &str, text: &str) {
+pub fn says(screen: &mut Screen, title: &str, text: &str) {
     assert!(screen.sees(&format!("output:{title}")) && screen.sees(&format!("output says:{text}")), "{title}: {text}");
 }
 
@@ -74,7 +74,7 @@ fn the_panel_says_how_far_the_branch_is_from_the_remote_one() {
     let (fake, mut screen) = open();
     let unknown = Followed { name: "origin/main".into(), apart: None };
     let gone = "origin/main is not here: nobody has fetched it yet, or it is gone on the remote.";
-    let none = "This branch follows none on a remote, so there is nothing to compare it with.";
+    let none = "This branch follows none on a remote. Push it to have it there.";
     for (follows, text, long) in [
         (follows(0, 0), "Even with origin/main", None),
         (follows(2, 0), "2 ahead of origin/main", None),
@@ -274,9 +274,10 @@ fn without_trust_or_a_repository_nothing_is_pulled() {
     assert!(!asks(&fake) && screen.sees("output:The pull failed"));
 }
 
-/// The whole way with the real Git and two folders: what somebody else has pushed comes here, and the open file shows it.
+/// The whole way with the real Git and two folders: what somebody else has pushed comes here, and the open file shows it. What is committed
+/// here goes there.
 #[test]
-fn commits_come_with_the_real_git() {
+fn commits_come_and_go_with_the_real_git() {
     let folder = empty_folder("remote-project");
     let (theirs, mine) = (folder.join("theirs"), folder.join("mine"));
     git(&folder, &["init", "--quiet", "--bare", "--initial-branch=main", "server"]);
@@ -309,5 +310,9 @@ fn commits_come_with_the_real_git() {
 
     commit(&mine, "mine", "mine");
     story.sees("distance:1 ahead of origin/main");
+    story.screen.press("ctrl-shift-k");
+    story.sees("work:Pushed to origin/main").sees("distance:Even with origin/main");
+    git(&theirs, &["pull", "--quiet", "--ff-only"]);
+    assert_eq!(fs::read_to_string(theirs.join("mine")).unwrap(), "mine");
     story.end();
 }

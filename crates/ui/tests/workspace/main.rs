@@ -43,6 +43,7 @@ mod printout;
 mod problems;
 #[path = "../../../backend/tests/language/project.rs"]
 mod project;
+mod push;
 mod questions;
 mod random;
 mod read_only;

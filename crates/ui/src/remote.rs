@@ -1,4 +1,4 @@
-//! Fetching and pulling, from the panel "Changes" or with a key. Nothing here happens by itself.
+//! Fetching and pulling, from the panel "Changes" or with a key, and what a push shares with that. Nothing here happens by itself.
 //!
 //! A server can be slow or hang. So this is work of its own beside a commit or a switch, which go on meanwhile, and the user can stop it. A
 //! pull is a fetch first. Only after that does Git get to the files of the user, and only then does a save wait for it.
@@ -9,25 +9,25 @@ use crate::button::{sign_button, tooltip};
 use crate::document::explain;
 use crate::font::with_keycaps;
 use crate::git::{Job, Status};
-use crate::icon::{FETCH, Icon, PULL, icon};
-use crate::keys::Pull;
+use crate::icon::{FETCH, Icon, PULL, PUSH, icon};
+use crate::keys::{Pull, Push};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Action, App, Context, Div, Role, Stateful, Window, div, prelude::*, px, rgb};
-use protocol::{Apart, Failure, Followed, GitRequest, Outcome, Request, Response};
+use protocol::{Apart, Failure, Followed, GitRequest, Outcome, PushTo, Request, Response};
 
 impl Workspace {
-    pub(crate) fn fetch(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.status_for(Job::Fetch, cx).is_some() {
-            self.use_network(Job::Fetch, GitRequest::Fetch { branch: None }, None, cx);
+            self.use_network(Job::Fetch, GitRequest::Fetch { branch: None }, None, window, cx);
         }
     }
 
-    pub(crate) fn pull(&mut self, _: &Pull, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pull(&mut self, _: &Pull, window: &mut Window, cx: &mut Context<Self>) {
         let Some(status) = self.status_for(Job::Pull, cx) else { return };
         let branch = status.branch.clone();
         let fetch = GitRequest::Fetch { branch: Some(branch.clone()) };
-        self.use_network(Job::Pull, fetch, Some(GitRequest::FastForward { branch }), cx);
+        self.use_network(Job::Pull, fetch, Some(GitRequest::FastForward { branch }), window, cx);
     }
 
     /// What Git said last, unless something is in the way. Mostly the window says that already.
@@ -48,6 +48,7 @@ impl Workspace {
         job: Job,
         request: GitRequest,
         then: Option<GitRequest>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // The answer is about the branch of now. Another one can be checked out until it comes.
@@ -56,7 +57,7 @@ impl Workspace {
         let follows = status.and_then(|status| status.follows.as_ref()).map(|followed| followed.name.clone());
         let answer = self.request(Request::Git(request), cx);
         self.work_begins(job, cx);
-        cx.spawn(async move |workspace, cx| {
+        cx.spawn_in(window, async move |workspace, cx| {
             let mut answer = answer.await;
             let has_come = matches!(answer, Ok(Response::Remote { outcome: Outcome::Done, .. }));
             if let Some(then) = then.filter(|_| has_come) {
@@ -71,7 +72,9 @@ impl Workspace {
                     _ => Ok(stopped), // The user has stopped it just when the first half was done.
                 };
             }
-            let _ = workspace.update(cx, |workspace, cx| workspace.network_is_done(&branch, follows, answer, cx));
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.network_is_done(&branch, follows, answer, window, cx);
+            });
         })
         .detach();
     }
@@ -81,20 +84,25 @@ impl Workspace {
         branch: &str,
         follows: Option<String>,
         answer: Result<Response, Failure>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(work) = self.git.remote.take() else { return };
         let theirs = follows.as_deref().unwrap_or("the remote");
         match answer {
             Ok(Response::Remote { outcome, said }) => match outcome {
-                Outcome::Done => {
-                    let news = if let Job::Pull = work.job { "Pulled" } else { "Fetched" };
+                Outcome::Done | Outcome::Pushed(_) => {
+                    let news = match (&outcome, &work.job) {
+                        (Outcome::Pushed(PushTo { remote, branch }), _) => format!("Pushed to {remote}/{branch}"),
+                        (_, Job::Pull) => "Pulled".into(),
+                        _ => "Fetched".into(),
+                    };
                     if !said.is_empty() {
                         self.show_output(format!("{news}, and this was printed"), &said, cx);
                     }
-                    self.say_for_a_moment(news.into(), cx);
+                    self.say_for_a_moment(news, cx);
                 }
-                Outcome::NothingNew => self.say_for_a_moment("Nothing to pull".into(), cx),
+                Outcome::NothingNew => self.say_for_a_moment(format!("Nothing to {}", work.job.name()), cx),
                 Outcome::Apart(Apart { ahead, behind }) => {
                     let text = format!(
                         "Both sides have new commits. {branch} has {} that {theirs} does not have, and {theirs} has {} that {branch} does not have. \
@@ -104,13 +112,22 @@ impl Workspace {
                     );
                     self.show_output("Nothing was pulled", &text, cx);
                 }
+                Outcome::PullFirst => {
+                    let text = format!("{theirs} has commits that are not here. Pull first, and then push again.");
+                    self.show_output("Nothing was pushed", &text, cx);
+                }
+                Outcome::AskFirst(to) => self.ask_before_push(follows, to, window, cx),
                 Outcome::NotDone { has_begun, was_stopped } => {
                     let end = if work.is_stopping || was_stopped { "was stopped" } else { "failed" };
                     let why = match was_stopped && !work.is_stopping {
                         true => "You do not trust this folder any more.",
                         false => "",
                     };
-                    let left = if has_begun { "Some files may be the new ones already." } else { "" };
+                    let left = match &work.job {
+                        _ if !has_begun => "",
+                        Job::Push => "The remote may have the commits already. A fetch shows that.",
+                        _ => "Some files may be the new ones already.",
+                    };
                     self.show_output(format!("The {} {end}", work.job.name()), &paragraphs([why, left, &said]), cx);
                 }
             },
@@ -138,7 +155,7 @@ fn commits(count: u32) -> String {
 /// How far the branch is from the one that it follows, and the longer text for whoever rests the mouse on it.
 fn distance(follows: Option<&Followed>) -> (String, String) {
     let Some(Followed { name, apart }) = follows else {
-        let long = "This branch follows none on a remote, so there is nothing to compare it with.";
+        let long = "This branch follows none on a remote. Push it to have it there.";
         return ("No remote branch".into(), long.into());
     };
     let unknown = format!("{name} is not here: nobody has fetched it yet, or it is gone on the remote.");
@@ -158,11 +175,13 @@ impl Workspace {
     /// The buttons beside the title of the panel. They stay while Git is at work, and the status bar says what it does.
     pub(crate) fn render_remote_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.git.status.as_ref().filter(|status| status.is_ok() && self.trusted == Some(true))?;
-        let fetch =
-            remote_button("Fetch", None, FETCH, cx).on_click(cx.listener(|workspace, _, _, cx| workspace.fetch(cx)));
+        let fetch = remote_button("Fetch", None, FETCH, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.fetch(window, cx)));
         let pull = remote_button("Pull", Some(&Pull), PULL, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.pull(&Pull, window, cx)));
-        Some(div().flex_none().flex().gap_1().child(fetch).child(pull))
+        let push = remote_button("Push", Some(&Push), PUSH, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.push(&Push, window, cx)));
+        Some(div().flex_none().flex().gap_1().child(fetch).child(pull).child(push))
     }
 
     /// The line below the title. It is as old as the last fetch.

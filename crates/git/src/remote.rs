@@ -1,4 +1,4 @@
-//! Fetching and pulling: all that Git does over the network.
+//! Fetching and pulling, and what every command needs that goes over the network. `push.rs` has the third of them.
 //!
 //! Git gets its passwords and keys from what the user has set up: an SSH agent or a credential helper. If those do not have them, Git and SSH
 //! would ask, and nobody would see the question. So they end at once, and the user reads what to do.
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 const SILENCE: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=300"];
 
 /// The answer if the user has stopped it before it began.
-const NOT_BEGUN: Response =
+pub(crate) const NOT_BEGUN: Response =
     Response::Remote { outcome: Outcome::NotDone { has_begun: false, was_stopped: true }, said: String::new() };
 
 /// What Git says if it refuses a pull before it touches a file. Its exit code does not tell that: it is 1 too if the disk is full halfway.
@@ -72,9 +72,7 @@ impl Repo {
             }
             let Some((remote, there)) = followed else {
                 let text = format!("{branch} follows no remote branch, so there is nowhere to pull from.");
-                return Err(failed(format!(
-                    "{text} Set one in a terminal: git branch --set-upstream-to=origin/{branch}"
-                )));
+                return Err(failed(format!("{text} Push it first.")));
             };
             // Git has no name here for a branch that it does not fetch. Before the first commit, it does not list this one at all.
             if self.git(&["for-each-ref", "--format=%(upstream)", "--", &format!("{LOCAL}{branch}")], b"")? == b"\n" {
@@ -140,7 +138,7 @@ impl Repo {
     }
 
     /// The remote that Git takes if the branch has none.
-    fn usual_remote(&self) -> Result<String, Failure> {
+    pub(crate) fn usual_remote(&self) -> Result<String, Failure> {
         let remotes = self.git(&["remote"], b"")?;
         let remotes = String::from_utf8_lossy(&remotes);
         match remotes.lines().collect::<Vec<_>>()[..] {
@@ -155,7 +153,7 @@ impl Repo {
         }
     }
 
-    fn list_settings(&self) -> Result<String, Failure> {
+    pub(crate) fn list_settings(&self) -> Result<String, Failure> {
         self.git(&["config", "--null", "--list"], b"").map(|listing| String::from_utf8_lossy(&listing).into_owned())
     }
 
@@ -169,7 +167,7 @@ impl Repo {
     }
 
     /// Git for a command that needs the network, and that asks nobody for anything.
-    fn over_network(&self) -> Command {
+    pub(crate) fn over_network(&self) -> Command {
         let mut command = in_english(git(&self.root));
         command.args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
         if let Some(ssh) = self.ssh() {
@@ -227,7 +225,7 @@ fn in_english(mut command: Command) -> Command {
     command
 }
 
-fn not_done(end: &End, has_begun: bool) -> Response {
+pub(crate) fn not_done(end: &End, has_begun: bool) -> Response {
     let said = without_passwords(&end.said);
     let advice = ADVICE.iter().find(|(words, _)| said.contains(words) && !end.was_stopped);
     let said = advice.map_or(said.clone(), |(_, advice)| format!("{advice}\n\n{said}"));

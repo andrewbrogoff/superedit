@@ -644,15 +644,16 @@ and the interface hears `GitChanged` and asks again.
 6. `switch_is_over` shows what Git said, if it said anything. A save that has waited finds another file than it expects, and the user chooses which text counts. Open files, marks and the list of
    changes follow without more code: the backend [notices](#noticing-changes-by-other-programs) the files and the branch as after a switch in a terminal.
 
-## Fetching and pulling
+## Fetching, pulling and pushing
 
-1. The buttons of the panel "Changes", or the keys, call `fetch` or `pull` in [`remote`](../crates/ui/src/remote.rs). `use_network` sends the request and notes the `Work` in `git.remote`, beside
+1. The buttons of the panel "Changes", or the keys, call `fetch` or `pull` in [`remote`](../crates/ui/src/remote.rs), or `push` in [`push`](../crates/ui/src/push.rs). `use_network` sends the request and notes the `Work` in `git.remote`, beside
    the commit or switch in `git.work`. So both go on, and each has its own "Stop": here it sends `StopRemote`.
-2. In the backend, `git_request` gives `Fetch` to the worker `network`. All else from Git has answers meanwhile.
+2. In the backend, `git_request` gives `Fetch` and `Push` to the worker `network`. All else from Git has answers meanwhile.
 3. [`remote.rs`](../crates/git/src/remote.rs) of the `git` crate runs Git. `Settings` says which branch of which remote this one follows. `over_network` makes sure that Git asks nobody for a password, and `not_done` says what to do if it wanted one.
 4. For a pull, `use_network` sends `FastForward` once the fetch has worked. That goes to the worker for Git and takes a [`Turn`](../crates/backend/src/turns.rs) like a switch, because now files are written.
    `fast_forward` counts the commits of both sides, and has Git go on only if this one has none of its own.
-5. `network_is_done` says what became of it. The line with the numbers comes with each `Status`.
+5. For a push, `target` in [`push.rs`](../crates/git/src/push.rs) works out where Git would push to. If the branch does not follow that one yet, the answer is `AskFirst`, and after a yes the window sends the same place back as `agreed`.
+6. `network_is_done` says what became of it. The line with the numbers comes with each `Status`.
 
 ## Keeping earlier versions
 
@@ -1044,7 +1045,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 ## Closing a tab or the window while a program runs in a terminal
 
 1. "×" on a tab calls `end` in [`ending`](../crates/ui/src/terminal_panel/ending.rs) with `Ending::Tab`. When the window should close, `may_close` in
-   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit, a switch or a pull that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last.
+   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit, a switch, a pull or a push that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last.
    If a new check starts while the question is open, "Discard" leaves the text alone until the window can ask again.
    If a shell starts while a question is open, `has_new_shell` makes "Save", "Discard", "End" and "End anyway" check again before closing.
 2. `may_end` lets both close at once if no shell runs there. Otherwise it sends `Running` and waits for two seconds at most. The backend looks for programs in the session of each shell, without

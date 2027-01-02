@@ -266,7 +266,10 @@ impl Fake {
                 } else if let Request::Debug(request) = body {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
-                    let is_remote = matches!(request, GitRequest::Fetch { .. } | GitRequest::FastForward { .. });
+                    let is_remote = matches!(
+                        request,
+                        GitRequest::Fetch { .. } | GitRequest::FastForward { .. } | GitRequest::Push { .. }
+                    );
                     let work = if is_remote { &mut running.remote_work } else { &mut running.git_work };
                     work.push_back((*id, request.clone()));
                 } else if let Request::History(request) = body {
@@ -464,7 +467,7 @@ impl Fake {
         self.settle(screen);
     }
 
-    /// Answers a fetch or the second half of a pull.
+    /// Answers a fetch, a push or the second half of a pull.
     #[track_caller]
     pub fn end_remote(&self, asked: GitRequest, result: Result<Response, Failure>, screen: &mut Screen) {
         self.work(screen);

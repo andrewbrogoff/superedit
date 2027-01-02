@@ -200,7 +200,7 @@ pub enum Request {
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     StopGit,                                                     // goes past the worker for Git, which is busy with a commit or a switch
-    StopRemote,                                                  // the same for Fetch and FastForward
+    StopRemote,                                                  // the same for Fetch, FastForward and Push
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
@@ -214,6 +214,7 @@ pub enum GitRequest {
     ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
     Branches, Switch(SwitchTo),
     Fetch { branch: Option<String> }, FastForward { branch: String }, // together a pull. branch: the one that the user sees; on another one the answer is Stale
+    Push { branch: String, agreed: Option<PushTo> }, // agreed: the place that the user has said yes to, as in AskFirst
 }
 pub enum SwitchTo { Local(String), Remote(String), New(String) } // Remote: makes the local branch that follows it. New: from the current commit
 pub struct Branch { pub name: String, pub is_remote: bool, pub is_current: bool, pub elsewhere: Option<String> } // elsewhere: the folder of another worktree that has it
@@ -236,7 +237,7 @@ pub enum Response {
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, follows: Option<Followed>, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
-    Remote { outcome: Outcome, said: String },                   // to Fetch and FastForward
+    Remote { outcome: Outcome, said: String },                   // to Fetch, FastForward and Push
     CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     Branches(Vec<Branch>),                                       // in the order of the list
     Switched { switched: bool, has_begun: bool, said: String }, // has_begun: some files can be those of the other branch, also if not switched. said: what Git and the hooks printed, also after a switch that worked
@@ -251,8 +252,9 @@ pub enum Response {
     Kept { bytes: u64, left_out: Vec<String> },                  // what the whole history takes, and the paths that the user has left out
 }
 pub struct Followed { pub name: String, pub apart: Option<Apart> } // apart: None if the remote branch is not here, as before the first fetch
-pub enum Outcome { Done, NothingNew, Apart(Apart), NotDone { has_begun: bool, was_stopped: bool } } // has_begun: as for Switched
+pub enum Outcome { Done, Pushed(PushTo), NothingNew, Apart(Apart), PullFirst, AskFirst(PushTo), NotDone { has_begun: bool, was_stopped: bool } } // has_begun: as for Switched
 pub struct Apart { pub ahead: u32, pub behind: u32 }
+pub struct PushTo { pub remote: String, pub branch: String }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     ChangesMissed,                                               // look at every open file and folder again
@@ -460,14 +462,20 @@ impl Repo {
 - **What needs the network has a worker of its own.** A server can take minutes, and the status, the marks and a commit must not wait for that. Git itself allows both at once, because a
   fetch writes only objects, remote branches and `FETCH_HEAD`, and each ref has its own lock. A pull is two requests of the window: `Fetch` there, and then `FastForward` on the worker that
   does all else for Git, in turn with what we write. What can happen between the two: after a commit both sides have commits, and nothing changes. After a switch the answer is `Stale`.
-  The numbers of the panel can be old until the next question. After a push in a terminal, that is when something else changes or the window gets the keyboard.
+  A push sends the last commit as it was when Git began. The numbers of the panel can be old until the next question. After a push in a terminal, that is when something else changes or the window gets the keyboard.
 - **A pull only goes forward.** `git merge --ff-only`, without what `branch.*.mergeOptions` adds: `--squash` or `-s ours` there would undo it. It also gets `--no-autostash`, and
   `--no-overwrite-ignore` as a switch does. Before the first commit, Git ignores that option and replaces the files. So then a switch to a new branch of the same name does the work.
   Git counts the commits of both sides first, so the numbers are those that it decides by. `merge` also ends with 1 if it could write only some files. So only its own words, such as "Aborting", tell that it
   has refused before it touched one. In all other cases the window says that some files may be new.
 - **A pull fetches the branch that this one follows by its full name,** and with it what every fetch brings. Without the name, Git would not say that the branch is gone on the remote, and the pull would end at
   an old commit. What a branch follows is read from `branch.*.remote` and `branch.*.merge`, because in a clone of a single branch Git's status does not know it. There the pull gives the reason.
-- **Without trust, nothing goes on over the network.** If the folder or the trust changes, a fetch or a pull is stopped as with "Stop", and the window says why.
+- **Without trust, nothing goes on over the network.** If the folder or the trust changes, a fetch, a pull or a push is stopped as with "Stop", and the window says why.
+- **A push names both branches in full** and never begins with `+`, so nothing is forced and no name is an option or a tag. `--no-follow-tags` keeps tags here, because one that is public cannot be taken
+  back, and `--no-recurse-submodules` leaves submodules alone. The table at `target` in [`push.rs`](../crates/git/src/push.rs) says what goes where. A branch made from `origin/main` follows that, but is not pushed into it:
+  the window asks for a branch of its own name there. Only `push.default=upstream` says that the user wants the other. Whoever pushes to another remote than they pull from
+  (`remote.pushDefault`, `branch.*.pushRemote`) has set that up, so nothing is asked and nothing set.
+  With `push.default=nothing`, `remote.*.push` or `remote.*.mirror` a push means something else than this branch, such as `refs/for/main` of Gerrit. Then the window refuses and points to the terminal.
+  The question names the place, and nothing is ever pushed to another one, whatever has changed meanwhile.
 - **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
   is left as it is, because nobody knows its options. An unknown host key ends it too. Credential helpers still run, and the one for Windows opens a window of its own. For the usual reasons, a sentence
   before Git's own says what to do. Names and passwords in addresses are taken out of everything that is shown.

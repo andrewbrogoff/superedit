@@ -230,7 +230,7 @@ pub enum Request {
     /// that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`,
     /// goes on.
     StopGit,
-    /// The same for the last [`GitRequest::Fetch`] or [`GitRequest::FastForward`].
+    /// The same for the last [`GitRequest::Fetch`], [`GitRequest::FastForward`] or [`GitRequest::Push`].
     StopRemote,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
     /// now on. Another `OpenFolder` ends it, also while it starts.
@@ -364,11 +364,12 @@ pub enum Response {
         /// What Git and the hooks have printed. Git says nothing if all went well.
         said: String,
     },
-    /// A fetch or a pull is over.
+    /// A fetch, a pull or a push is over.
     Remote {
         /// What became of it.
         outcome: Outcome,
-        /// What was printed, without the passwords in addresses. Git says nothing if all went well.
+        /// What was printed, without the passwords in addresses. If it has worked, only what is new to the user, such as the address for a
+        /// pull request.
         said: String,
     },
     /// The files that are still where they were, each with the reason.
@@ -898,7 +899,7 @@ pub enum GitRequest {
     Branches,
     /// Check out a branch, and take along what is not committed. Answered with `Switched`. Git refuses if a file would be lost by it.
     Switch(SwitchTo),
-    /// Ask the remote for its new commits. No file of the user changes. Answered with `Remote`, like the next one. Both are `Stale` if
+    /// Ask the remote for its new commits. No file of the user changes. Answered with `Remote`, like the other two. All three are `Stale` if
     /// another branch is checked out than the one they name.
     Fetch {
         /// The current branch, if this is the first half of a pull. Then it fails if the remote no longer has what this branch follows.
@@ -910,24 +911,46 @@ pub enum GitRequest {
         /// The name of the branch.
         branch: String,
     },
+    /// Send the commits of this branch to the one that it follows, never by force.
+    Push {
+        /// The name of the branch.
+        branch: String,
+        /// What the last answer has asked for, see [`Outcome::AskFirst`].
+        agreed: Option<PushTo>,
+    },
 }
 
-/// What became of a fetch or a pull.
+/// What became of a fetch, a pull or a push.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    /// It has worked.
+    /// A fetch or a pull has worked.
     Done,
-    /// There was nothing to pull.
+    /// The commits are at this place now.
+    Pushed(PushTo),
+    /// There was nothing to pull or to push.
     NothingNew,
     /// Nothing was pulled, because both sides have new commits.
     Apart(Apart),
+    /// Nothing was pushed, because the branch that this one follows has commits that are not here.
+    PullFirst,
+    /// Nothing was pushed yet, because the user has to agree to this place first. Mostly the branch will follow it from then on.
+    AskFirst(PushTo),
     /// It did not work, or was stopped.
     NotDone {
-        /// Whether something can have changed all the same: some files after half a pull.
+        /// Whether something can have changed all the same: some files after half a pull, and the remote after half a push.
         has_begun: bool,
         /// Whether it was stopped. The user may not have done that: it is also stopped when they no longer trust the folder.
         was_stopped: bool,
     },
+}
+
+/// Where a push goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushTo {
+    /// The name of the remote, such as `origin`. It can also be an address, and then without its password.
+    pub remote: String,
+    /// The name of the branch there.
+    pub branch: String,
 }
 
 /// The branch that another one follows.

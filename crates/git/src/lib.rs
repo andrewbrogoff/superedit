@@ -1,12 +1,12 @@
 //! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, committing,
-//! switching to another branch, fetching and pulling.
+//! switching to another branch, and fetching, pulling and pushing.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
 //! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit, which can be stopped.
-//! `branches.rs` lists the branches and switches to one. `remote.rs` is the only part that uses the network.
+//! `branches.rs` lists the branches and switches to one. Only `remote.rs` and `push.rs` use the network.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
@@ -15,6 +15,7 @@ mod commit;
 mod group;
 mod history;
 pub mod patch;
+mod push;
 mod records;
 mod remote;
 
@@ -129,7 +130,7 @@ impl Repo {
         }
     }
 
-    /// Carries out one request and waits for it. A commit or a switch waits for the user's hooks, and a fetch for the network, so
+    /// Carries out one request and waits for it. A commit or a switch waits for the user's hooks, and a fetch or a push for the network, so
     /// it can take long. It also waits for programs that a hook leaves running, unless the hook sends their output elsewhere.
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
     ///
@@ -176,6 +177,7 @@ impl Repo {
             GitRequest::Switch(to) => self.switch(&to, stop, tell),
             GitRequest::Fetch { branch } => self.fetch(branch.as_deref(), stop, tell),
             GitRequest::FastForward { branch } => self.fast_forward(&branch, stop, tell),
+            GitRequest::Push { branch, agreed } => self.push(&branch, agreed.as_ref(), stop, tell),
         }
     }
 

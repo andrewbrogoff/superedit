@@ -12,19 +12,19 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, channel};
 use std::{fs, thread};
 
-const NOT_DONE: Outcome = Outcome::NotDone { has_begun: false, was_stopped: false };
+pub const NOT_DONE: Outcome = Outcome::NotDone { has_begun: false, was_stopped: false };
 
 /// Some words of Git are looked for, and it must not translate them.
 const GERMAN: [(&str, &str); 2] = [("LC_ALL", "en_US.UTF-8"), ("LANGUAGE", "de")];
 
 /// Another repository beside the one of the sandbox.
-fn beside(sandbox: &Sandbox, name: &str) -> Sandbox {
+pub fn beside(sandbox: &Sandbox, name: &str) -> Sandbox {
     let root = sandbox.home.join(name);
     Sandbox { opened: root.clone(), root, home: sandbox.home.clone() }
 }
 
 /// Puts a commit into a remote, from which the sandbox and a colleague have cloned. Both follow `main` there.
-fn shared(sandbox: &Sandbox) -> Sandbox {
+pub fn shared(sandbox: &Sandbox) -> Sandbox {
     sandbox.commit("file", "1\n");
     sandbox.git(&["clone", "--quiet", "--bare", ".", "../server"]);
     sandbox.git(&["clone", "--quiet", "../server", "../colleague"]);
@@ -45,14 +45,14 @@ fn behind(sandbox: &Sandbox, name: &str) -> Sandbox {
     colleague
 }
 
-fn told(answer: Result<Response, Failure>) -> (Outcome, String) {
+pub fn told(answer: Result<Response, Failure>) -> (Outcome, String) {
     match answer {
         Ok(Response::Remote { outcome, said }) => (outcome, said),
         other => panic!("{other:?}"),
     }
 }
 
-fn fetch(sandbox: &Sandbox) -> (Outcome, String) {
+pub fn fetch(sandbox: &Sandbox) -> (Outcome, String) {
     told(sandbox.run(GitRequest::Fetch { branch: None }))
 }
 
@@ -68,22 +68,27 @@ fn pull(sandbox: &Sandbox) -> (Outcome, String) {
     }
 }
 
-fn well(outcome: Outcome) -> (Outcome, String) {
+pub fn well(outcome: Outcome) -> (Outcome, String) {
     (outcome, String::new())
 }
 
-fn follows(sandbox: &Sandbox) -> Option<Followed> {
+pub fn follows(sandbox: &Sandbox) -> Option<Followed> {
     match sandbox.run(GitRequest::Status) {
         Ok(Response::Status { follows, .. }) => follows,
         other => panic!("{other:?}"),
     }
 }
 
-fn apart(name: &str, ahead: u32, behind: u32) -> Option<Followed> {
+pub fn apart(name: &str, ahead: u32, behind: u32) -> Option<Followed> {
     Some(Followed { name: name.into(), apart: Some(Apart { ahead, behind }) })
 }
 
-fn here(sandbox: &Sandbox) -> Vec<u8> {
+/// The commit that a branch of the remote is at.
+pub fn there(sandbox: &Sandbox, branch: &str) -> Vec<u8> {
+    sandbox.git(&["--git-dir=../server", "rev-parse", "--verify", branch])
+}
+
+pub fn here(sandbox: &Sandbox) -> Vec<u8> {
     sandbox.git(&["rev-parse", "HEAD"])
 }
 
@@ -345,7 +350,7 @@ fn a_fetch_needs_a_remote() {
 }
 
 /// A server that reads one request of each connection, and answers all of them like this. With `None` it never answers.
-fn serve(answer: Option<&'static str>) -> (String, Receiver<String>) {
+pub fn serve(answer: Option<&'static str>) -> (String, Receiver<String>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("127.0.0.1:{}", server.local_addr().unwrap().port());
     let (send, requests) = channel();
@@ -364,7 +369,7 @@ fn serve(answer: Option<&'static str>) -> (String, Receiver<String>) {
     (address, requests)
 }
 
-const WANTS_PASSWORD: &str = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+pub const WANTS_PASSWORD: &str = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// No program may ask, however it is set up. What the user has set up to answer is used.
 #[test]

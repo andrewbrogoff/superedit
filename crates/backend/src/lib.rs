@@ -133,12 +133,12 @@ struct Dispatcher {
     saves: Worker,
     rules: Worker,
     git: Worker,
-    /// For a fetch. Git itself allows both while it does something else in the same repository.
+    /// For a fetch or a push. Git itself allows both while it does something else in the same repository.
     network: Worker,
     turns: Arc<Mutex<turns::Turns>>,
     /// The last commit or switch of the branch.
     last_change: Stoppable,
-    /// The last fetch or pull.
+    /// The last fetch, pull or push.
     last_remote: Stoppable,
     environments: Worker,
     chosen: environment::Chosen,
@@ -310,7 +310,7 @@ impl Dispatcher {
         if self.folder.as_ref() != Some(&folder) {
             self.search = None;
         }
-        // Without trust, nothing may go on with a server, and no hook.
+        // Without trust, no hook may go on, and nothing may go to a server.
         if self.folder.as_ref() != Some(&folder) || !trusted {
             self.last_remote.stop(&self.files);
         }
@@ -430,7 +430,9 @@ impl Dispatcher {
                 (&self.git, &mut self.last_change, Some(stopped))
             }
             GitRequest::FastForward { .. } => (&self.git, &mut self.last_remote, Some(not_done)),
-            GitRequest::Fetch { .. } => (&self.network, &mut self.last_remote, Some(not_done)),
+            GitRequest::Fetch { .. } | GitRequest::Push { .. } => {
+                (&self.network, &mut self.last_remote, Some(not_done))
+            }
             _ => (&self.git, &mut self.last_change, None),
         };
         let next = stopped.map(|stopped| last.replace(Next { id, stopped }));

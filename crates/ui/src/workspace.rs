@@ -1171,6 +1171,7 @@ impl Workspace {
             Job::Switch(_) => {
                 ("Git is still switching to another branch", "only some files may be those of that branch")
             }
+            Job::Push => ("A push is still running", "the remote may not have your commits"),
             _ => ("A pull is still running", "only some files may be the new ones"),
         };
         self.stop_closing();
