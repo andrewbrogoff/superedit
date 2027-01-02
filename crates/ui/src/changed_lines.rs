@@ -2,11 +2,12 @@
 //!
 //! Git compares the file on disk, not the text in the window. So the marks belong to one state of the text, the one that was in the file.
 //! They are drawn only while the document is in that state, and never at a wrong line.
+//! A click on one shows what was there before, see `undo.rs`.
 
 use crate::editor::Editor;
 use crate::theme::Theme;
 use crate::workspace::Workspace;
-use gpui::{AsyncApp, Bounds, Pixels, WeakEntity, Window, fill, point, px, rgb, size};
+use gpui::{AsyncApp, Bounds, Pixels, Point, WeakEntity, Window, fill, point, px, rgb, size};
 use protocol::{GitRequest, LineChange, Request, Response};
 
 const BAR: Pixels = px(3.0);
@@ -57,28 +58,53 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
 }
 
 impl Editor {
-    /// Draws a bar beside the lines that are new or changed, and a sign between two lines where others are gone.
-    pub(crate) fn paint_changed_lines(&self, theme: &Theme, window: &mut Window) {
-        let Some(ChangedLines { state, changes }) = &self.changed_lines else { return };
+    /// The marks in view: a bar beside the lines that are new or changed, and a sign between two lines where others are gone.
+    fn marks(&self) -> Vec<(&LineChange, Bounds<Pixels>)> {
+        let Some(ChangedLines { state, changes }) = &self.changed_lines else { return vec![] };
         let rows = &self.screen.rows;
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return vec![] };
         if *state != self.document.state() || self.document.is_unsaved() {
-            return;
+            return vec![];
         }
         let end = last.number + 1;
         let below = last.top + self.screen.line_height;
         let top_of = |line| rows.iter().find(|row| row.number >= line).map_or(below, |row| row.top);
         let right = self.screen.area.left() - GAP;
         let above = changes.partition_point(|change| change.start + change.added < first.number);
-        for &LineChange { start, added, removed } in changes[above..].iter().take_while(|change| change.start <= end) {
-            let top = top_of(start);
-            let (place, colour) = if added == 0 {
-                (Bounds::new(point(right - GONE, top - BAR / 2.0), size(GONE, BAR)), theme.removed)
-            } else {
-                let place = Bounds::from_corners(point(right - BAR, top), point(right, top_of(start + added)));
-                (place, if removed == 0 { theme.added } else { theme.modified })
+        let place = |change: &LineChange| {
+            let top = top_of(change.start);
+            if change.added == 0 {
+                return Bounds::new(point(right - GONE, top - BAR / 2.0), size(GONE, BAR));
+            }
+            Bounds::from_corners(point(right - BAR, top), point(right, top_of(change.start + change.added)))
+        };
+        changes[above..].iter().take_while(|change| change.start <= end).map(|change| (change, place(change))).collect()
+    }
+
+    pub(crate) fn paint_changed_lines(&self, theme: &Theme, window: &mut Window) {
+        for (change, place) in self.marks() {
+            let colour = match change {
+                LineChange { added: 0, .. } => theme.removed,
+                LineChange { removed: 0, .. } => theme.added,
+                _ => theme.modified,
             };
             window.paint_quad(fill(place, rgb(colour)));
         }
+    }
+
+    /// Where a click is for each mark, and the line it is at. The marks are thin, so this is all the room between the numbers or the
+    /// signs of tests and the text, and for lines that are gone half a line above and below.
+    pub(crate) fn places_of_marks(&self) -> Vec<(u32, Bounds<Pixels>)> {
+        let (left, right) = (self.screen.test_signs.end, self.screen.area.left());
+        let place = |(change, mark): (&LineChange, Bounds<Pixels>)| {
+            let more = if change.added == 0 { (self.screen.line_height - BAR) / 2.0 } else { px(0.0) };
+            (change.start, Bounds::from_corners(point(left, mark.top() - more), point(right, mark.bottom() + more)))
+        };
+        self.marks().into_iter().map(place).collect()
+    }
+
+    /// The line of the mark at a place.
+    pub(crate) fn mark_at(&self, place: Point<Pixels>) -> Option<u32> {
+        self.places_of_marks().into_iter().find(|(_, mark)| mark.contains(&place)).map(|(line, _)| line)
     }
 }

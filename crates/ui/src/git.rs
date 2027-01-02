@@ -9,6 +9,7 @@
 
 use crate::changed_lines;
 use crate::staging;
+use crate::undo;
 use crate::workspace::Workspace;
 use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side, Stamp};
@@ -105,6 +106,15 @@ impl Git {
         self.moves != self.moves_shown
     }
 
+    /// What a view says until Git has told it the changes.
+    pub fn wait_for_changes(&self) -> &'static str {
+        match &self.work {
+            Some(work) if work.branch.is_some() => "Git is still switching. The changes are shown after that.",
+            Some(_) => "Git is still making the commit. The changes are shown after that.",
+            None => "Asking Git…",
+        }
+    }
+
     /// How a file changed on one side, if it did.
     pub fn kind_of(&self, path: &str, side: Side) -> Option<ChangeKind> {
         self.status.as_ref()?.as_ref().ok()?.kind_of(path, side)
@@ -160,6 +170,7 @@ impl Workspace {
                 staging::ask(&workspace, &status.1, cx).await;
                 show_status(&workspace, status, cx);
                 changed_lines::ask(&workspace, cx).await;
+                undo::ask(&workspace, cx).await;
                 if let Ok(true) = workspace.update(cx, |workspace, _| workspace.git.is_outdated) {
                     cx.background_executor().timer(PAUSE).await;
                 }

@@ -258,6 +258,15 @@ pub enum Request {
     },
     /// Look into the local history of the open folder. `Unsupported` if none is recorded.
     History(HistoryRequest),
+    /// Write a file as Git has it staged, or else as in the last commit: all its changes that are not staged go. A file that is gone
+    /// comes back. `Unsupported` for what this cannot do, such as a conflict or a file that Git does not follow.
+    UndoFile {
+        /// The file's path.
+        path: String,
+        /// What the user has agreed to lose. If it is another one by now, this is `Stale` and nothing happens. Answered with `Done`.
+        /// With `None` nothing happens either, and the answer is `ToUndo`.
+        seen: Option<FileState>,
+    },
 }
 
 /// The successful answer to a [`Request`].
@@ -369,6 +378,8 @@ pub enum Response {
         /// The changed parts, from top to bottom. If they have more than [`MOST_SHOWN_LINES`], they end soon after that.
         hunks: Vec<Hunk>,
     },
+    /// What [`Request::UndoFile`] would replace.
+    ToUndo(FileState),
     /// Where one file on disk differs from the last commit.
     ChangedLines {
         /// The stamp of the file that was compared. `None` if there was nothing to compare.
@@ -844,6 +855,12 @@ pub enum GitRequest {
         /// The file's path.
         path: String,
     },
+    /// What does the last commit have of one file? Answered with `File`: its text as Git would write it into the folder, so with the
+    /// line endings that Git takes for the same as those of the file now. `Unsupported` if there is none to compare.
+    LastCommit {
+        /// The file's path.
+        path: String,
+    },
     /// Move some changed lines to the other side. Answered with `Done`.
     ApplyLines {
         /// The file's path.
@@ -889,6 +906,15 @@ pub enum GitRequest {
     Branches,
     /// Check out a branch, and take along what is not committed. Answered with `Switched`. Git refuses if a file would be lost by it.
     Switch(SwitchTo),
+}
+
+/// A changed file as it was when the user was asked about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileState {
+    /// The stamp of the file on disk. `None` if it is gone.
+    pub file: Option<Stamp>,
+    /// The stamp of its changes that are not staged, which also names what is staged.
+    pub changes: Stamp,
 }
 
 /// Where a switch goes. The names are as in [`Branch::name`].
@@ -1260,6 +1286,14 @@ pub enum HistoryRequest {
         at: String,
         /// The [`Version::path`].
         path: String,
+    },
+    /// Record the file now, without a pause. Answered with `Done` if its last version is then the one with this stamp, so that the
+    /// user finds it in the list. Otherwise it is `Unsupported` with the reason.
+    Keep {
+        /// The file's path.
+        path: String,
+        /// The stamp that the file has.
+        stamp: Stamp,
     },
     /// Write a file that is gone back to its place, text or not, with its right to be run. Answered with `Done`. It is
     /// `Unsupported` if something has its name or its folder's by now, or if a folder on the way there is a link: nothing is written over.

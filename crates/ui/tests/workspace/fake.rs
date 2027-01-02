@@ -10,8 +10,8 @@
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    Branch, ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, HistoryRequest, Hunk, HunkLine,
-    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, SwitchTo,
+    Branch, ChangeKind, DebugRequest, Entry, Event, Failure, FileState, FileStatus, GitRequest, HistoryRequest, Hunk,
+    HunkLine, LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, SwitchTo,
     TerminalAction, ToBackend, ToUi, Version,
 };
 use std::cell::{RefCell, RefMut};
@@ -95,6 +95,9 @@ pub struct Repo {
     pub files: Vec<FileStatus>,
     /// The lines that changed in each file, by its path.
     pub changed_lines: BTreeMap<String, Vec<LineChange>>,
+    /// What the last commit has of each file, and what is staged of it.
+    pub last_commit: BTreeMap<String, String>,
+    pub index: BTreeMap<String, String>,
     /// What changed in each file, by its path and whether that is staged.
     pub diffs: BTreeMap<(String, bool), Vec<Hunk>>,
     /// The names of the files that cannot be moved.
@@ -138,7 +141,7 @@ struct Running {
     questions: VecDeque<(u64, Place, LanguageAsk)>,
     /// What the debugger was asked, until the test answers it.
     debugging: VecDeque<(u64, DebugRequest)>,
-    git_work: VecDeque<(u64, GitRequest)>,
+    git_work: VecDeque<(u64, Request)>,
     history_work: VecDeque<(u64, HistoryRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
@@ -260,8 +263,8 @@ impl Fake {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {
                     running.debugging.push_back((*id, request.clone()));
-                } else if let Request::Git(request) = body {
-                    running.git_work.push_back((*id, request.clone()));
+                } else if matches!(body, Request::Git(_) | Request::UndoFile { .. }) {
+                    running.git_work.push_back((*id, body.clone()));
                 } else if let Request::History(request) = body {
                     running.history_work.push_back((*id, request.clone()));
                 } else if matches!(
@@ -349,11 +352,14 @@ impl Fake {
         let Some(running) = state.running.as_mut().filter(|_| !state.git_waits) else { return false };
         let Some((id, request)) = running.git_work.pop_front() else { return false };
         let result = match (&mut state.repo, request) {
+            (Some(_), Request::UndoFile { path, seen }) => state.undo_file(path, seen),
             (Some(repo), request) => repo.answer(request, &state.disk),
-            (None, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines { stamp: None, changes: Vec::new() }),
-            (None, _) => Err(no_repository()),
+            (None, Request::Git(GitRequest::ChangedLines { .. })) => {
+                Ok(Response::ChangedLines { stamp: None, changes: Vec::new() })
+            }
+            _ => Err(no_repository()),
         };
-        let _ = running.send.try_send(ToUi::Response { id, result });
+        let _ = state.running.as_mut().unwrap().send.try_send(ToUi::Response { id, result });
         true
     }
 
@@ -366,6 +372,10 @@ impl Fake {
             let kept = Response::Kept { bytes: state.history_bytes, left_out: state.left_out.clone() };
             let _ = running.send.try_send(ToUi::Response { id, result: Ok(kept) });
             return true;
+        }
+        if let HistoryRequest::Keep { path, .. } = &request {
+            let text = state.disk[path].clone();
+            state.history.entry(path.clone()).or_default().push((0, text));
         }
         let kept = |path: &str| state.history.get(path).into_iter().flatten();
         let (mut put_back, mut cleared) = (None, false);
@@ -406,6 +416,10 @@ impl Fake {
                 cleared = true;
                 Ok(Response::Done)
             }
+            HistoryRequest::Keep { path, stamp: asked } => {
+                let is_same = kept(&path).next_back().is_some_and(|(_, text)| stamp(text) == asked);
+                if is_same { Ok(Response::Done) } else { Err(Failure::Unsupported("another text is there".into())) }
+            }
             HistoryRequest::Kept => unreachable!("it was answered above"),
         });
         let _ = running.send.try_send(ToUi::Response { id, result });
@@ -432,7 +446,7 @@ impl Fake {
             let state = &mut *self.state();
             let running = state.running.as_mut().unwrap();
             let (id, commit) = running.git_work.pop_front().unwrap();
-            assert!(matches!(commit, GitRequest::Commit { .. }));
+            assert!(matches!(commit, Request::Git(GitRequest::Commit { .. })));
             if made == Some(true) {
                 state.repo.as_mut().unwrap().answer(commit, &state.disk).unwrap();
             }
@@ -450,7 +464,7 @@ impl Fake {
             let state = &mut *self.state();
             let running = state.running.as_mut().unwrap();
             let (id, switch) = running.git_work.pop_front().unwrap();
-            assert!(matches!(switch, GitRequest::Switch(_)));
+            assert!(matches!(switch, Request::Git(GitRequest::Switch(_))));
             running.send.try_send(ToUi::Response { id, result }).unwrap();
             state.git_waits = false;
         }
@@ -701,6 +715,22 @@ impl State {
         saved
     }
 
+    /// Makes a file as it is staged, if it and that are still what the user has seen.
+    fn undo_file(&mut self, path: String, seen: Option<FileState>) -> Result<Response, Failure> {
+        let repo = self.repo.as_mut().expect("only then this is asked");
+        let staged = repo.index.get(&path).ok_or(Failure::Unsupported("Git does not follow it yet".into()))?;
+        let now = FileState { file: self.disk.get(&path).map(|text| stamp(text)), changes: stamp(staged) };
+        let Some(seen) = seen else { return Ok(Response::ToUndo(now)) };
+        if seen != now {
+            return Err(Failure::Stale);
+        }
+        let text = staged.clone();
+        repo.files.iter_mut().filter(|file| file.path == path).for_each(|file| file.unstaged = None);
+        repo.files.retain(|file| file.staged.is_some() || file.unstaged.is_some());
+        self.change(path, Some(text));
+        Ok(Response::Done)
+    }
+
     /// The files at this path and below it.
     fn inside(&self, path: &str) -> Vec<String> {
         self.disk.keys().filter(|file| Path::new(file).starts_with(path)).cloned().collect()
@@ -777,7 +807,8 @@ impl Repo {
         }
     }
 
-    fn answer(&mut self, request: GitRequest, disk: &BTreeMap<String, String>) -> Result<Response, Failure> {
+    fn answer(&mut self, request: Request, disk: &BTreeMap<String, String>) -> Result<Response, Failure> {
+        let Request::Git(request) = request else { unreachable!("Git was asked {request:?}") };
         if let Some(failure) = &self.failure {
             return Err(failure.clone());
         }
@@ -790,6 +821,11 @@ impl Repo {
                 stamp: disk.get(&path).map(|text| stamp(text)),
                 changes: self.changed_lines.get(&path).cloned().unwrap_or_default(),
             }),
+            GitRequest::LastCommit { path } => {
+                let text = self.last_commit.get(&path).cloned();
+                let text = text.ok_or(Failure::Unsupported("it is not in the last commit".into()))?;
+                Ok(Response::File { stamp: stamp(&text), text, through_link: false })
+            }
             GitRequest::ApplyFiles { paths, side, solved } => {
                 let is_in_conflict = |file: &&FileStatus| file.unstaged == Some(ChangeKind::Conflicted);
                 let mut conflicts = self.files.iter().filter(is_in_conflict).map(|file| &file.path);

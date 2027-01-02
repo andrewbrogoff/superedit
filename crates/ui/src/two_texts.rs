@@ -58,7 +58,7 @@ impl Workspace {
         self.activate(self.editors.len(), window, cx);
     }
 
-    /// Whether the view is there and compares the text of this file's document with something: the file, or an earlier version.
+    /// Whether the view is there and compares the text of this file's document with something: the file, an earlier version, or the last commit.
     pub(crate) fn is_compared(&self, path: &str) -> bool {
         self.difference.as_ref().is_some_and(|open| open.path == path && !matches!(open.source, Source::Git(_)))
     }
@@ -213,7 +213,7 @@ pub(crate) fn content(path: &str, theirs: Result<&str, &String>, mine: &str, nam
         Ok(theirs) => theirs,
         Err(reason) => {
             let instead = format!("{}: {reason}", names.unreadable);
-            return (Content::words(title, instead, names.whole_buttons[1..].to_vec()), vec![]);
+            return (Content::words(title, instead, names.whole_buttons.iter().skip(1).copied().collect()), vec![]);
         }
     };
     let (hunks, edits) = compare(theirs, mine);

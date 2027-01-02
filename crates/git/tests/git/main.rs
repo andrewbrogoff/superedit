@@ -7,3 +7,4 @@ mod lines;
 mod sandbox;
 mod staging;
 mod status;
+mod undo;

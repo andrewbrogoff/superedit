@@ -146,12 +146,12 @@ impl Code {
 }
 
 /// The element that shows the document.
-pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<Hitbox> {
+pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<Vec<Hitbox>> {
     let painted = editor.clone();
     canvas(
         move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, cx)),
-        move |bounds, numbers, window, cx| {
-            window.set_cursor_style(CursorStyle::PointingHand, &numbers);
+        move |bounds, buttons, window, cx| {
+            buttons.iter().for_each(|button| window.set_cursor_style(CursorStyle::PointingHand, button));
             painted.update(cx, |editor, cx| editor.paint(bounds, window, cx));
         },
     )
@@ -169,8 +169,8 @@ impl Editor {
         self.screen.rows.last().is_none_or(|row| row.number as usize + 1 == self.document.line_count())
     }
 
-    /// Finds what is in view, and where. Returns the place of the line numbers, which a field does not have.
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> Hitbox {
+    /// Finds what is in view, and where. Returns the places beside the text for clicks: the line numbers and the marks of changed lines.
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> Vec<Hitbox> {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
@@ -241,7 +241,8 @@ impl Editor {
             left: self.left,
             wrap: self.screen.wrap.take(),
         };
-        window.insert_hitbox(numbers, HitboxBehavior::Normal)
+        let places = [numbers].into_iter().chain(self.places_of_marks().into_iter().map(|(_, place)| place));
+        places.map(|place| window.insert_hitbox(place, HitboxBehavior::Normal)).collect()
     }
 
     /// The letters have another size than in the last drawing. What the user looks at stays in its place, and the caret in view.

@@ -464,6 +464,15 @@ impl Differences {
         }
     }
 
+    /// Goes to the change at a line of the new version, or to the nearest one.
+    pub fn go_to_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        let rows = &self.content.rows;
+        let changed = (0..rows.len()).filter(|index| self.side(*index).is_some());
+        let nearest = changed.min_by_key(|index| rows[*index].new.abs_diff(line));
+        let title = nearest.and_then(|index| rows[..index].iter().rposition(|row| row.kind == RowKind::Title));
+        self.go_to_change(title, cx);
+    }
+
     fn take_change(&mut self, _: &TakeChange, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) {
             return cx.propagate(); // The key is for a button in the view.

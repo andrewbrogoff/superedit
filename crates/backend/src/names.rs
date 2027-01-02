@@ -103,6 +103,17 @@ pub fn create_whole(root: &Path, path: &Path, content: impl io::Read, rights: Ri
     moved.map_err(|error| if path.symlink_metadata().is_ok() { io::ErrorKind::AlreadyExists.into() } else { error })
 }
 
+/// Says why [`create_whole`] has not made a file that was there before.
+pub fn not_made(path: &Path, error: &io::Error) -> Failure {
+    match error.kind() {
+        // Windows says of a file where a folder was that nothing is found there.
+        io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory | io::ErrorKind::NotFound => {
+            Failure::Unsupported("something has its name or the name of its folder by now".into())
+        }
+        _ => Failure::Failed(save::reason(error, path)),
+    }
+}
+
 /// Open a source file without following links. A hard link could be another name for an ignored file.
 pub fn source(root: &Path, path: &Path) -> io::Result<std::fs::File> {
     let place = Place::new(root, path, false)?;

@@ -280,6 +280,7 @@ impl Dispatcher {
             | Request::StartTerminal { .. }
             | Request::Language { .. }
             | Request::Git(_)
+            | Request::UndoFile { .. }
             | Request::Debug(_)
             | Request::History(_)
             | Request::Environment { .. }
@@ -374,6 +375,8 @@ impl Dispatcher {
                     Some(git::run(&folder, request, &stop, &tell))
                 });
             }
+            // By the thread of the commits and switches, so it waits for them: they can change what is staged, and the file.
+            Request::UndoFile { path, seen } => self.git.run(id, move || git::undo_file(&folder, &path, seen)),
             Request::StartTerminal { size } => {
                 let chosen = Arc::clone(&self.chosen);
                 let started = self.terminals.start(id, folder, size, chosen, SyncSender::clone(&self.send));

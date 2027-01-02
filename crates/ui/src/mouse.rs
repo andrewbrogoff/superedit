@@ -2,7 +2,7 @@
 
 use crate::drawing::Row;
 use crate::editor::{Editor, caret, range_of};
-use crate::keys::GoToDefinition;
+use crate::keys::{GoToDefinition, UndoChanges};
 use gpui::{
     Bounds, Context, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window,
     point, px,
@@ -50,6 +50,12 @@ impl Editor {
     fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(line) = self.screen.number_at(event.position) {
             return self.toggle_breakpoint(line, cx);
+        }
+        if let Some(line) = self.mark_at(event.position) {
+            let focus = self.focus.clone();
+            return window.defer(cx, move |window, cx| {
+                focus.dispatch_action(&UndoChanges { line: Some(line) }, window, cx);
+            });
         }
         self.start_drag(event, cx);
         if event.modifiers == Modifiers::secondary_key(cx) && self.follows_end.is_none() {

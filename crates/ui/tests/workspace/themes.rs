@@ -1021,8 +1021,8 @@ fn a_keycap_in_a_name_is_drawn_as_one_sign() {
     are_shown(
         &mut window,
         5,
-        3,
-        "the list, two tabs with the file only, the title of the differences, and the problem",
+        2,
+        "the list, two tabs, the title of the differences, and the problem. The folder is only in the last two",
     );
 }
 

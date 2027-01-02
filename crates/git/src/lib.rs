@@ -6,7 +6,7 @@
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
 //! [`patch`] holds the one algorithm of our own: making a diff with only the chosen lines. `commit.rs` makes a commit, which can be stopped.
-//! `branches.rs` lists the branches and switches to one.
+//! `branches.rs` lists the branches and switches to one. `undo.rs` finds what Git has of a file, for taking its changes back.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
@@ -16,9 +16,11 @@ mod group;
 mod history;
 pub mod patch;
 mod records;
+mod undo;
 
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
+pub use undo::ToUndo;
 
 use patch::{Patch, RawHunk, Span, select_lines};
 use protocol::{
@@ -109,6 +111,11 @@ impl Repo {
         Ok(Some(Self { root }))
     }
 
+    /// The top folder, as in the paths that the interface knows.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The folder where Git keeps what belongs to this work tree, such as `HEAD` and `index`. For a submodule or a linked work tree
     /// that is somewhere else than its files.
     pub fn git_folder(&self) -> Result<PathBuf, Failure> {
@@ -159,6 +166,7 @@ impl Repo {
                 })
             }
             GitRequest::ChangedLines { path } => self.changed_lines(&path),
+            GitRequest::LastCommit { path } => self.last_commit(&path),
             GitRequest::ApplyLines { path, side, diff, old, new } => self.apply_lines(&path, side, diff, [&old, &new]),
             GitRequest::ApplyFile { path, side, diff } => {
                 if Stamp::of(&self.shown_diff(&path, side)?) != diff {
@@ -274,9 +282,7 @@ impl Repo {
 
     fn changed_lines(&self, path: &str) -> Result<Response, Failure> {
         let nothing = Ok(Response::ChangedLines { stamp: None, changes: Vec::new() });
-        // With a link, the user sees the text of the file that it leads to, but Git compares where it leads. And reading a pipe
-        // could wait for ever. A file that has grown too large for the editor, such as a log, could take all memory.
-        if !fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BYTES as u64) {
+        if !is_small_file(path) {
             return nothing;
         }
         // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.
@@ -652,6 +658,12 @@ fn take_out(paths: &mut Vec<String>, reason: impl Fn(&str) -> Option<String>) ->
         reason.is_none()
     });
     left
+}
+
+/// Whether the text of a file can be compared. With a link, the user sees the text of the file that it leads to, but Git compares where
+/// it leads. And reading a pipe could wait for ever. A file that has grown too large for the editor, such as a log, could take all memory.
+fn is_small_file(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BYTES as u64)
 }
 
 /// The diff of a file that Git does not follow yet: all lines are new. Not a diff if there is nothing to read in it. Of a link, Git

@@ -36,6 +36,11 @@ pub(crate) const WARNING: Icon = &[
 pub(crate) const BRANCH: Icon =
     &[&[(5.0, 2.5), (5.0, 13.5)], &[(11.0, 2.5), (11.0, 5.5), (5.0, 9.5)], &[(9.0, 4.5), (11.0, 2.5), (13.0, 4.5)]];
 pub(crate) const BACK: Icon = &[&[(3.0, 8.0), (13.0, 8.0)], &[(7.0, 4.0), (3.0, 8.0), (7.0, 12.0)]];
+/// An arrow that turns back.
+pub(crate) const UNDO: Icon = &[
+    &[(3.0, 6.0), (10.0, 6.0), (12.3, 7.1), (13.0, 9.5), (12.3, 11.9), (10.0, 13.0), (6.0, 13.0)],
+    &[(6.0, 3.0), (3.0, 6.0), (6.0, 9.0)],
+];
 /// A triangle with a dot. Without the dot it would mean that something is resumed.
 pub(crate) const START: Icon = &[
     &[(3.0, 7.0), (3.0, 2.5), (11.0, 7.0), (3.0, 11.5), (3.0, 7.0)],

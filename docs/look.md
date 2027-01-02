@@ -43,6 +43,10 @@ From top to bottom:
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
+  The arrow on the chosen line, if its file is changed or deleted, or Ctrl+Alt+Z, undoes all its changes that are not staged: the file goes back to what is staged of it, or else to the last
+  commit. Before the one question, the local history records the file. The question says that the panel History has the text, or why nothing keeps it, and it
+  names text that is not saved, which one Undo in the tab brings back. If the file has changed since the question, nothing happens. A new file has no arrow, because Git has nothing
+  to go back to, nor has one in conflict. Of a renamed file, the old name comes back and the new one stays. Links, submodules and files over 8 MiB are refused, with the reason.
   In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the
   file as it is now. If lines are marked in that tab, the button says "Stage 3 lines", at the top and on each change with marked lines, and Space does the same.
   Any part of a line is enough, old and new lines between the marks count alike, and unchanged ones do no harm. A change without marks keeps its "Stage".
@@ -93,6 +97,9 @@ From top to bottom:
   A folder that is too large to be recorded gets the line "No room for the local history of …", with the button "Show history" that shows this panel.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
+  A click on a bar, or Ctrl+Alt+Z with the caret at or near a change, shows it in the tab that also shows what Git says: "-" is the last commit, "+" the own text.
+  "Undo this change" or Space puts the old lines back into the text. That is an edit: nothing is saved, one Undo takes it back, and there is no question. What is
+  staged stays staged. The line endings are not compared where Git takes both kinds for the same.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
   It is in the line about that and in the question. "-" is the file on disk, and "+" the own text. "Take theirs" takes a single change from the file,
   "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.
@@ -265,6 +272,7 @@ Rules for all of it:
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the marked lines, or the chosen file, group or change | Space | Space | panels |
 | Show what has changed in the chosen file | Enter | Enter | panels |
+| Show the change at the caret, to undo it; in the list, undo all changes of the chosen file | Ctrl+Alt+Z | Cmd+Option+Z | undo |
 | Take the chosen change from the file on disk, while it is compared | Space | Space | compare |
 | Take back, do again what was taken there | Ctrl+Z, Ctrl+Shift+Z | Cmd+Z, Cmd+Shift+Z | compare |
 | Mark whole lines of the shown changes, mark all of them, copy what is marked | Shift+Up, Shift+Down, Ctrl+A, Ctrl+C | Shift+Up, Shift+Down, Cmd+A, Cmd+C | compare |
@@ -482,7 +490,7 @@ Rules for all of it:
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
   Ctrl+Shift+\` needs a key with both `` ` `` and `~`, as on a US keyboard. On others, the button in the bar opens the branches.
   On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
-  Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard.
+  Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard. Ctrl+Alt+Z writes `ż`, and there a click on the bar or the arrow does it.
 - The keys for the size of the letters go by the sign, and every keyboard has `.` and `,`. With Shift, a German or Swiss one sends `:` and `;`, which count as well.
   The normal size is on `/` and `?`, wherever they are. Known limits: where Shift makes `?` of the comma, as on a French, Czech or Hungarian keyboard, Alt+Shift+, sets the normal size.
   On Linux, GPUI takes Shift+. and Shift+, for each other with a Russian keyboard and others whose letters are not Latin. Without Shift, all of them do what they should.

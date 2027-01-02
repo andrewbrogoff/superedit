@@ -199,6 +199,7 @@ pub enum Request {
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
+    UndoFile { path: String, seen: Option<FileState> },          // back to what is staged. None: only say what would be lost, with ToUndo
     StopGit,                                                     // goes past the worker for Git, which is busy with a commit or a switch
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
@@ -211,8 +212,10 @@ pub enum GitRequest {
     ApplyLines { path: String, side: Side, diff: Stamp, old: BTreeSet<u32>, new: BTreeSet<u32> }, // stages Unstaged lines, unstages Staged ones
     ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
     ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
+    LastCommit { path: String },                     // its text there, as Git would write it into the folder. Answered with File
     Branches, Switch(SwitchTo),
 }
+pub struct FileState { pub file: Option<Stamp>, pub changes: Stamp } // file: None if it is gone. changes: of the diff that is not staged
 pub enum SwitchTo { Local(String), Remote(String), New(String) } // Remote: makes the local branch that follows it. New: from the current commit
 pub struct Branch { pub name: String, pub is_remote: bool, pub is_current: bool, pub elsewhere: Option<String> } // elsewhere: the folder of another worktree that has it
 pub enum Side { Unstaged, Staged }
@@ -220,7 +223,7 @@ pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
-pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, PutBack { at: String, path: String }, LeaveOut { path: String, leave: bool }, Clear { leaving_out: Option<String> }, Kept } // PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
+pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, Keep { path: String, stamp: Stamp }, PutBack { at: String, path: String }, LeaveOut { path: String, leave: bool }, Clear { leaving_out: Option<String> }, Kept } // Keep records now, and is Done if the last version then has this stamp. PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
 pub enum Step { Continue, Over, Into, Out }
 pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
@@ -239,7 +242,7 @@ pub enum Response {
     Switched { switched: bool, has_begun: bool, said: String }, // has_begun: some files can be those of the other branch, also if not switched. said: what Git and the hooks printed, also after a switch that worked
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
-    Diff { stamp: Stamp, hunks: Vec<Hunk> },
+    Diff { stamp: Stamp, hunks: Vec<Hunk> }, ToUndo(FileState),
     TerminalStarted { shell: String, left_out: Option<String> }, // left_out: why a broken Python environment is not used
     Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
@@ -469,6 +472,12 @@ impl Repo {
   what is in the folder, so there it gets `-u`, which stages only what Git already follows.
 - **Marks compare the disk with the last commit in one step** (`git diff -U0 HEAD`). Adding up the unstaged and the staged diff would need line numbers
   moved from one to the other. Before the first commit, Git's empty tree takes the place of `HEAD`.
+- **Undoing one change compares with the last commit, as the marks do.** It edits the text and leaves what is staged alone, so a staged part cannot be lost.
+- **Undoing a whole file goes back to what is staged, as `git restore FILE` does.** So only what the list shows under "Changes" goes. But we do not let that program write:
+  it takes whatever is there by then, and deletes a folder that has the name of a deleted file. `git cat-file --filters` gives the same bytes, with line endings,
+  encoding and filters, and our own save puts them in place only if the file and its diff still have the stamps of the question.
+  The file's stamp is needed besides that of the diff, because a filter can hide from the diff what would be lost, such as the outputs of a notebook.
+  The right to run the file is set after that, only if it has changed.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **js-debug shares a process group, or a job on Windows, with its program,** and its own number stands for both, because it never says which
   process it started. So the program ends even if js-debug has crashed or is frozen. For the other two, the program has a group of its own.

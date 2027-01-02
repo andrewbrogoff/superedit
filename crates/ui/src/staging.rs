@@ -32,7 +32,7 @@ pub(crate) enum Source {
     Git(FromGit),
     /// The file on disk, and the text of its document.
     Disk(OnDisk),
-    /// A version from the local history, and the text of the file's document.
+    /// A version from the local history or from the last commit, and the text of the file's document.
     History(Earlier),
 }
 
@@ -56,7 +56,7 @@ impl Difference {
             Source::Git(FromGit { side: Side::Staged, .. }) => "staged",
             Source::Git(_) => "changes",
             Source::Disk(_) => "on disk",
-            Source::History(earlier) => earlier.kind(),
+            Source::History(earlier) => earlier.title(),
         };
         format!("{} ({source})", name_of(Some(&self.path)))
     }
@@ -87,11 +87,7 @@ impl Workspace {
     pub(crate) fn open_difference(&mut self, path: String, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let is_it = |open: &Difference| open.path == path && open.git().is_some_and(|git| git.side == side);
         if !self.difference.as_ref().is_some_and(is_it) {
-            let instead = match &self.git.work {
-                Some(work) if work.branch.is_some() => "Git is still switching. The changes are shown after that.",
-                Some(_) => "Git is still making the commit. The changes are shown after that.",
-                None => "Asking Git…",
-            };
+            let instead = self.git.wait_for_changes();
             let git = FromGit { side, shown: None, as_of: None, newer: vec![], is_moving: false };
             self.replace_difference(path, Source::Git(git), instead, window, cx);
         }
