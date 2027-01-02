@@ -18,7 +18,7 @@ use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
     App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyContext, ModifiersChangedEvent,
-    Pixels, Render, Role, ScrollEvent, Stateful, Window, div, prelude::*, px, rgb,
+    Pixels, Render, Role, ScrollEvent, Stateful, Window, deferred, div, prelude::*, px, rgb,
 };
 use protocol::Step;
 use std::mem;
@@ -87,17 +87,18 @@ impl Workspace {
         self.activate(before, window, cx);
     }
 
-    fn tab_count(&self) -> usize {
+    pub(crate) fn tab_count(&self) -> usize {
         self.editors.len() + usize::from(self.difference.is_some())
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.close_old_picker(window, cx);
+        let keyboard = self.keyboard(window, cx);
         self.close_old_popup(window, cx);
         self.forget_unwanted_questions(window, cx);
-        self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
-        self.close_old_picker(window, cx);
+        self.tree.input.take_if(|input| keyboard.as_ref() != Some(&input.field.read(cx).focus));
         self.follow_keyboard_in_project(window, cx);
         self.note_front(cx);
         self.follow_front(window, cx);
@@ -117,7 +118,9 @@ impl Render for Workspace {
         }
         context.add(match self.new_project {
             Some(_) => keys::NEW_PROJECT,
-            None if self.terminals.takes_keys(window) => keys::TERMINAL,
+            None if keyboard.as_ref() == Some(&self.terminals.focus) && self.terminals.would_take_keys() => {
+                keys::TERMINAL
+            }
             None => keys::WORKSPACE,
         });
         if self.looks_paused() && self.new_project.is_none() {
@@ -187,8 +190,12 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::compare_with_commit))
             .on_action(cx.listener(Self::show_uses))
             .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::all_commands))
+            .on_action(|_: &keys::Hide, _, cx| cx.hide())
+            .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
@@ -225,6 +232,7 @@ impl Render for Workspace {
             .when(!has_content && self.panel_width(window).is_none() && self.home_field(cx).is_none(), |window| {
                 window.track_focus(&self.focus)
             })
+            .when(self.aside.is_focused(window), |window| window.track_focus(&self.aside))
             .children(self.render_title_bar(window, cx))
             .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(
@@ -270,7 +278,7 @@ impl Render for Workspace {
             )
             .child(self.render_notices(window, cx))
             .child(self.render_status(cx))
-            .children(self.picking.as_ref().filter(|_| !self.is_home()).map(|open| open.view.clone()))
+            .children(self.picking.as_ref().map(|open| deferred(open.view.clone()).with_priority(2))) // Above the small window.
             .children(self.file_menu(cx))
             .children(self.render_new_project(window, cx))
             .children(resize_edges(window))

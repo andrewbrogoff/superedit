@@ -2,7 +2,9 @@
 
 mod support;
 
-use protocol::{DebugRequest, Failure, MAX_MESSAGE_BYTES, Request, TestRunner, TestScope, ToBackend, ToUi, frame};
+use protocol::{
+    DebugRequest, Failure, Launch, MAX_MESSAGE_BYTES, Request, Response, TestRunner, TestScope, ToBackend, ToUi, frame,
+};
 use std::io::{self, Read};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -10,6 +12,20 @@ use support::{Interface, PATIENCE, empty_folder, save_request, text_of};
 
 #[test]
 fn a_queued_test_run_keeps_the_python_of_its_folder() {
+    let result =
+        queued_before_another_folder("queued-tests", DebugRequest::RunTests(TestRunner::Pytest, TestScope::All));
+    assert!(matches!(&result, Err(Failure::Failed(reason)) if reason.contains("first-python")), "{result:?}");
+}
+
+#[test]
+fn a_queued_program_does_not_start_without_trust() {
+    let launch = Launch { program: "program.py".into(), args: vec![], cwd: String::new(), breakpoints: vec![] };
+    let result = queued_before_another_folder("queued-program", DebugRequest::Launch(launch));
+    assert_eq!(result, Err(Failure::Failed("the program was stopped".into())));
+}
+
+/// What the debugger says to a request if a folder without trust is opened before it can begin.
+fn queued_before_another_folder(name: &str, request: DebugRequest) -> Result<Response, Failure> {
     // Hold the first reply until the dispatcher has read the change of folder. Enough replies then back up to
     // keep the debugger from starting the tests sooner. Neither chosen Python exists, so no program starts.
     struct Drained(mpsc::Sender<()>);
@@ -20,19 +36,19 @@ fn a_queued_test_run_keeps_the_python_of_its_folder() {
         }
     }
     let open = |folder: &str, trusted, python: &str| Request::OpenFolder {
-        path: text_of(&empty_folder(folder)),
+        path: text_of(&empty_folder(&format!("{name}-{folder}"))),
         trusted,
         chosen: vec![("Python".into(), python.into())],
         history: None,
     };
     let mut input = Vec::new();
     let mut send = |id, body| frame::write_frame(&mut input, &ToBackend::Request { id, body }).unwrap();
-    send(1, open("queued-first", true, "first-python"));
+    send(1, open("first", true, "first-python"));
     for id in 2..34 {
         send(id, Request::Debug(DebugRequest::Stop));
     }
-    send(34, Request::Debug(DebugRequest::RunTests(TestRunner::Pytest, TestScope::All)));
-    send(35, open("queued-next", false, "next-python"));
+    send(34, Request::Debug(request));
+    send(35, open("next", false, "next-python"));
 
     let (ready, wait) = mpsc::channel();
     let mut first = Some(wait);
@@ -47,8 +63,7 @@ fn a_queued_test_run_keeps_the_python_of_its_folder() {
         Ok(())
     })
     .unwrap();
-    let result = received.recv_timeout(PATIENCE).unwrap();
-    assert!(matches!(&result, Err(Failure::Failed(reason)) if reason.contains("first-python")), "{result:?}");
+    received.recv_timeout(PATIENCE).unwrap()
 }
 
 #[test]

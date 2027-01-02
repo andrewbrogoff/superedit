@@ -260,11 +260,12 @@ impl Workspace {
 
     /// Copies what is selected in the documentation. If nothing is, the key does what it does without the window.
     pub(crate) fn copy_documentation(&mut self, cx: &mut Context<Self>) {
-        let Some(popup) = &mut self.popup else { return };
+        // While the list of commands is open, the key is for its field.
+        let Some(popup) = self.popup.as_ref().filter(|_| self.picking.is_none()) else { return };
         let Content::Known(known) = &popup.content else { return };
         let Some(editor) = known.selected(cx) else { return };
         editor.update(cx, |editor, cx| editor.copy_places(cx));
-        popup.spot.acts = self.acts; // This key alone does not close the window.
+        self.keep_popup(); // This key alone does not close the window.
         cx.stop_propagation();
     }
 }

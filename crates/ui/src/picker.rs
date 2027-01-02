@@ -161,6 +161,7 @@ impl Picker {
         let drawn = self.rows[index].clone();
         let id = line_id(index, format_args!("{}/{}", drawn.detail, drawn.label));
         let row = list_row(id, &drawn.label, &drawn.detail, drawn.end_counts, self.chosen == Some(index), cx);
+        let row = row.when(drawn.is_faint, |row| row.aria_description(drawn.about.clone()));
         row.when(drawn.is_faint, |row| row.text_color(rgb(theme(cx).faint_text))).on_click(cx.listener(
             move |picker, click: &ClickEvent, _, cx| {
                 // Another list can have come since the last drawing.

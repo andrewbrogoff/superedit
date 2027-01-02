@@ -57,9 +57,12 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
             // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
             running = None;
         }
+        let is_unwanted = || wanted.strong_count() == 0;
+        let was_stopped = || Err(Failure::Failed("the program was stopped".into()));
         let runs_types = |node: &ToolCommand| {
             let tell = |event| _ = send.send(ToUi::Event(event));
-            environment::node_runs_typescript(&folder, node, &|| wanted.strong_count() == 0, &tell)
+            environment::node_runs_typescript(&folder, node, &is_unwanted, &tell)?;
+            if is_unwanted() { was_stopped() } else { Ok(()) } // Asking Node can take a while.
         };
         let result = match (request, &running) {
             (DebugRequest::Stop, _) => {
@@ -72,6 +75,9 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
+            (DebugRequest::Launch(_) | DebugRequest::Run { .. }, None) if is_unwanted() => {
+                was_stopped().map(|()| Response::Done)
+            }
             (_, Some(Running::Plain(_))) if is_start => Err(Failure::Failed("a program is still running".into())),
             (DebugRequest::Run { program, args }, None) => {
                 program_run::start(&folder, &program, &args, python.as_deref(), &runs_types, &send).map(|run| {
@@ -80,7 +86,7 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 })
             }
             (DebugRequest::RunTests(runner, scope), None) => {
-                Run::start_tests(&folder, runner, &scope, python.as_deref(), &|| wanted.strong_count() == 0, &send).map(
+                Run::start_tests(&folder, runner, &scope, python.as_deref(), &is_unwanted, &send).map(
                     |(tests, command)| {
                         running = Some(Running::Tests(tests));
                         Response::TestsStarted { command }

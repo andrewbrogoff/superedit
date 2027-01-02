@@ -6,7 +6,7 @@ All three council members approved this plan. [design.md](design.md) says how ev
 
 ## The window
 From top to bottom:
-- **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
+- **Bar**: the button for all commands, the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
   A click on the branch opens the list of branches, in a box as for going to a file: the current one and those used last come first, and the remote ones last.
   Typing filters, the exact name comes first, and Enter switches. "New branch…" asks for a name and makes a branch from the current commit. It is the first line of the whole list,
@@ -43,8 +43,16 @@ From top to bottom:
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
+  The arrow on the chosen line, if its file is changed or deleted, or Ctrl+Alt+Z, undoes all its changes that are not staged: the file goes back to what is staged of it, or else to the last
+  commit. Before the one question, the local history records the file. The question says that the panel History has the text for up to 30 days, or why it cannot be found again, and it
+  names text that is not saved, which one Undo in the tab brings back. Another window that clears the history while Git still works out the old text is not noticed. If the file has changed since the question, nothing happens. A new file has no arrow, because Git has nothing
+  to go back to, nor has one in conflict. Of a renamed file, the old name comes back and the new one stays. Links, submodules and files over 8 MiB are refused, with the reason.
   In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the
-  file as it is now. Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
+  file as it is now. If lines are marked in that tab, the button says "Stage 3 lines", at the top and on each change with marked lines, and Space does the same.
+  Any part of a line is enough, and Shift+Down and then Shift+Up mark a single one. Old and new lines between the marks count alike, and unchanged ones do no harm. A change without marks keeps its "Stage".
+  If a change has as many new as old lines, the first takes the place of the first, and so on, and both go together. Otherwise only marked lines go, and the
+  old ones that are left stay above the new ones. But whoever marks all new lines of a change also takes the old ones that they replace. A bar at the left shows each line that goes.
+  Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
   still has the marks in it, or cannot be read.
   If a file came into conflict and the list did not show that yet, nothing is staged or unstaged, and the window says why.
   A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message.
@@ -97,6 +105,9 @@ From top to bottom:
   A folder that is too large to be recorded gets the line "No room for the local history of …", with the button "Show history" that shows this panel.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
+  A click on a bar, or Ctrl+Alt+Z with the caret at or near a change, shows it in the tab that also shows what Git says: "-" is the last commit, "+" the own text.
+  "Undo this change" or Space puts the old lines back into the text. That is an edit: nothing is saved, one Undo takes it back, and there is no question. What is
+  staged stays staged. The line endings are not compared where Git takes both kinds for the same.
 - **Scrollbar** at the right of a text, if not all of it is in view, also beside the output of programs. The thumb says which part that is.
   A press or a drag goes elsewhere, and leaves the keyboard and the caret where they are. Marks show what is out of view: changed lines on the left,
   errors and warnings at the right edge, and in the middle the matches as long as the bar for finding is open. A click on a mark goes to its line.
@@ -111,8 +122,8 @@ From top to bottom:
   without signs and numbers. Each line ends as in its file, with LF or CRLF; a text whose lines end with CR alone is copied with CRLF when it is compared
   with the disk. Only one version is marked: the old lines if the marks begin in an old line, or begin in an unchanged one and end in an old one, and the
   new lines otherwise. For Ctrl+A that is the old version if the chosen row is an old line. Without marks, Ctrl+C copies the chosen line, and a text
-  takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen change,
-  whatever is marked. When the view shows something new, nothing is marked any more.
+  takes it in above the line of the caret, like a line that was copied there without a selection. When the file on disk
+  is compared, the buttons and Space are about the chosen change, whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
 - **Search**, **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
   until it is closed or one of the five is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
@@ -206,7 +217,7 @@ What the next start finds again:
   Of the size of the letters, the window counts that changed it last. One that was only moved leaves it alone, and so does one that writes later what was changed earlier.
 - A click on the name of the folder in the bar, or Alt+Shift+O (Ctrl+Shift+O on macOS), opens a box as for going to a file: "Open folder…" first, "New project…", "Clone…", "Close project", then those folders, the newest first. An arrow beside the name says that there is a list.
   Working copies of one repository stand together under its name, each with its branch, or the start of the commit it is on. Git's own files say that, and Git does not run for it.
-  Typing leaves what has the text in its name, branch or path, names first and the four commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
+  Typing leaves what has the text in its name, branch or path, names first and the commands last. Enter or a click opens the folder in this window, and with Shift in a new one, also for "Open folder…". Delete, or Cmd+Backspace on a Mac, takes it off the list and deletes nothing on the disk,
   which the line below the list says. With text in the field, the key is for the text, and the line says so. A folder that is gone is faint and says "not found", and Enter says why it cannot be opened. If there is too little room, the start of a path is cut and not its end. Of a long branch the line has the first 30 characters, and the line below the list has the rest, as far as there is room. One in the network that does not answer holds up nothing else.
   The open folder is in the list too, and these keys leave it as it is. A folder that another window has is not opened twice: that window comes to the front, and a line here says so.
 - Another folder in the same window first asks what closing the window asks: about a commit that runs, programs in terminals and unsaved text. Cancel leaves everything as it was.
@@ -215,6 +226,11 @@ What the next start finds again:
   for what the last folder had to write. The panels stay as wide as they were. While the list is open again, no question about trust comes: the button "Trust…" is there for it. Choosing a folder in the dialog of the system does the same.
   A folder that has gone by then, or whose name cannot be used, is said so before anything is asked, and the open one stays. One that answers only after the user has gone on is not opened.
 - "Close project" asks the same and ends the folder in the same way, and then the window shows Home. The next start without a folder shows Home too, until a folder is opened in any window.
+- While the open folder is trusted, the list ends with "Stop trusting this folder". It asks once and says what ends: terminals, language servers, a debugged program, tests and the work of Git.
+  Then the folder is as if it had never been trusted, with the line that has "Trust…", and the next start does not ask. Unsaved text and the local history stay, and a save that has begun is finished.
+  It counts in every window with the folder and for agents within about two seconds. A yes in one window starts nothing in another.
+  If the answer is not on the disk when the window closes, superedit tries once more, for five seconds. If that fails, it says that the next start, other windows and agents may still trust the folder, and asks whether to close anyway. Unsaved text is asked about after that.
+  If the keyboard was in something that goes, such as the commit message, the next keys go nowhere and change no file. Shortcuts work.
 - "New project…" opens a box that asks for the kind (Empty, Python, JavaScript or Rust), the name, the folder around it, and whether to create a Git repository. The line below says the whole path, or what is wrong with the name.
   For Python there are two more ticks, both on: "Create a virtual environment", and below it "Add pytest (downloads it from PyPI)". Without the first, the second is off and says what it needs.
   The place is beside the folder that was opened last, or `Projects` in the home folder, which is made if it is missing. Enter in the name or "Create" makes the project, Escape closes the box, and Tab stays inside. After a second there is "Stop", and until it is done the form cannot be changed. While this window switches a branch, none is made.
@@ -235,6 +251,11 @@ What the next start finds again:
 Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its three buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
+- Ctrl+Shift+P (Cmd+Shift+P on a Mac) or the three lines at the left of the bar open the list of all commands, each with its key. Typing leaves those with all typed words in their names, and Enter or a click runs one.
+  A name that is typed in full comes first. A command does what its key does where the keyboard was before: a field for a name or a marked part of the documentation waits for it. So the line has no key if that does something else there, as in a terminal.
+  A command that cannot be done now is faint, comes after the others, and says below the list what it needs: if it was missing, a user would think that it does not exist.
+  The list opens above Home and above a terminal too, but the key does not open it above a question or another box, which would be gone afterwards. The button closes another box first, like any click beside it. Keys that only type, move or choose are not in it.
+- On a Mac, the same commands fill the menu bar. Linux and Windows have none. Nobody has seen that bar yet.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running a program without it is a triangle alone. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone too, but in their panel or beside the text.
@@ -267,6 +288,9 @@ Rules for all of it:
 
 | What | Linux and Windows | macOS | Comes with |
 | --- | --- | --- | --- |
+| All commands | Ctrl+Shift+P | Cmd+Shift+P | all commands |
+| Quit, hide superedit | the key of the desktop, such as Alt+F4 | Cmd+Q, Cmd+H | all commands |
+| Save, undo, cut, copy, paste, select all | Ctrl+S, Ctrl+Z, Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A | Cmd+S, Cmd+Z, Cmd+X, Cmd+C, Cmd+V, Cmd+A | keys |
 | Close the tab | Ctrl+F4, Ctrl+4 | Cmd+W | keys |
 | Next, previous tab | Alt+Right, Alt+Left, or Ctrl+Tab, Ctrl+Shift+Tab | Cmd+Shift+], Cmd+Shift+[, or Ctrl+Tab, Ctrl+Shift+Tab | keys |
 | Files | Alt+1 | Cmd+1 | keys |
@@ -279,7 +303,7 @@ Rules for all of it:
 | Go to the next name in Files that begins so | letters | letters | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
-| Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
+| Caret above, below: press Ctrl (Option) twice, hold it, then Up or Down | Ctrl Ctrl+Up, Ctrl Ctrl+Down | Option Option+Up, Option Option+Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
 | Changes, History, Tests, Debug, Problems, Terminal | Alt+0, Alt+9, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+9, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
 | Search in all files; the Search panel | Ctrl+Shift+F; Alt+3 | Cmd+Shift+F; Cmd+3 | search |
@@ -300,8 +324,9 @@ Rules for all of it:
 | Write a commit message | Ctrl+K | Cmd+K | panels |
 | Pull, push | Ctrl+T, Ctrl+Shift+K | Cmd+T, Cmd+Shift+K | remote |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
-| Stage or unstage the chosen file, group or change | Space | Space | panels |
+| Stage or unstage the marked lines, or the chosen file, group or change | Space | Space | panels |
 | Show what has changed in the chosen file | Enter | Enter | panels |
+| Show the change at the caret, to undo it; in the list, undo all changes of the chosen file | Ctrl+Alt+Z | Cmd+Option+Z | undo |
 | Take the chosen change from the file on disk, while it is compared | Space | Space | compare |
 | Take back, do again what was taken there | Ctrl+Z, Ctrl+Shift+Z | Cmd+Z, Cmd+Shift+Z | compare |
 | Mark whole lines of the shown changes, mark all of them, copy what is marked | Shift+Up, Shift+Down, Ctrl+A, Ctrl+C | Shift+Up, Shift+Down, Cmd+A, Cmd+C | compare |
@@ -309,7 +334,7 @@ Rules for all of it:
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Run without the debugger | Shift+F10 | Ctrl+R | panels |
-| Run all tests | Alt+Shift+F10 | Alt+Shift+F10 | tests |
+| Run all tests | Alt+Shift+F10 | Option+Shift+F10 | tests |
 | Run the test at the caret, or in the panel what is chosen there | Ctrl+Shift+F10 | Ctrl+Shift+R | tests |
 | Debug the test at the caret, or in the panel the one that is chosen there | Ctrl+Shift+F9 | Ctrl+Shift+D | tests |
 | Go to the chosen test in its file | Enter | Enter | tests |
@@ -324,16 +349,16 @@ Rules for all of it:
 | Start a line below | Shift+Enter | Shift+Enter | commands |
 | Find, replace | Ctrl+F, Ctrl+R | Cmd+F, Cmd+R | find |
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
-| In the bar that finds: match case, whole words, regular expression | Alt+C, Alt+W, Alt+X | Cmd+Option+C, W, X | find |
+| In the bar that finds: match case, whole words, regular expression | Alt+C, Alt+W, Alt+X | Cmd+Option+C, Cmd+Option+W, Cmd+Option+X | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 | Recent folders, to open one here or in a new window, or to close the open one | Alt+Shift+O | Ctrl+Shift+O | recent folders |
-| Larger, smaller letters | Alt+Shift+., Alt+Shift+, (Shift may be left out) or Ctrl and the wheel | Ctrl+Shift+., Ctrl+Shift+, (Shift may be left out) or Ctrl and the wheel | text size |
+| Larger, smaller letters | Alt+., Alt+, (also with Shift) or Ctrl and the wheel | Ctrl+., Ctrl+, (also with Shift) or Ctrl and the wheel | text size |
 | Letters of the normal size | Alt+Shift+/ or Alt+/ | Ctrl+Shift+/ or Ctrl+/ | text size |
 
-- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
+- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the list of all commands, of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
   of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
   On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
   Keys send what xterm sends, with Shift, Ctrl and Alt too. On a Mac, Option types its usual characters, and Option+Left and Option+Right go by a word.
@@ -463,7 +488,7 @@ Rules for all of it:
     This holds for code that is sound or not finished yet. In code that is broken in thousands of places, it can take many seconds.
   - In a JSX element of more than 20,000 bytes, a `}` can be left over if `{`, code and `}` are typed faster than the other thread reads.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
-  With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
+  With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments. Scripts and styles of a page have them too.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
 - "Wrap" or "No wrap" in the status bar says whether a line that is too long for the window goes on in the next row. A click changes that for all files with the same
   ending, now and after the next start. At first, only Markdown is wrapped. Files without an ending count as one kind, and new documents belong to them.
@@ -476,9 +501,9 @@ Rules for all of it:
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
-  a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page get the comments of its own
-  language. If its start tag is chosen too, the whole block is a part of the page and gets those of HTML. If the chosen lines need different signs, nothing
-  happens either.
+  a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page, or in a block of Markdown, get the comments of its own
+  language. If its start tag or its opening signs are chosen too, the whole block is a part of what is around it and gets those of HTML. If the chosen lines need different signs, nothing
+  happens either. In Markdown, neither do lines of two blocks at once get comments, nor the closing signs of a block alone.
   TOML, YAML and shell scripts get `#`, Markdown gets the comment of HTML, and JSON gets `//`, which only some readers of JSON accept.
   Some files have no colours, but their comments are known to begin with `#`: `Makefile`, `Dockerfile` and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - The ending of a file's name says which language it is: `.json` and `.jsonc`, `.toml`, `.yaml` and `.yml`, `.md` and `.markdown`, and `.sh`, `.bash` and `.zsh` have
@@ -486,7 +511,15 @@ Rules for all of it:
   its language from a first line such as `#!/bin/sh` or `#!/usr/bin/env python3`, as it was when the file was opened.
   Keys in JSON, TOML and YAML are plain and their values have colours, and the name of a table in TOML has one. In Markdown, titles, the signs of
   titles, lists and quotes, code, comments and the addresses of links have colours. Nothing is bold.
-  Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
+- In a page, what is in `<script>` and `<style>` has the colours of JavaScript and CSS, also in comparisons. The `type` of a script counts: `application/json`, `importmap` and the like are JSON,
+  `text/typescript` or `lang="ts"` is TypeScript, shaders are read as C, and what else a browser would not run, such as `text/template`, stays plain. So does the code in attributes such as `onclick`.
+  A style is CSS whatever its `type` is, because Less, SCSS and Tailwind look almost the same.
+  In Markdown, a block that names a language with colours has them too, as behind ```` ```rust ````.
+  Known limits: in a quote of Markdown, such a block has one colour, and its lines get the comments of HTML. Behind the first 20,000 scripts, styles and blocks of a file, the rest of
+  the scripts and styles is plain, and the rest of the blocks has one colour. After a `<` right before its end tag, a script seems to go on to the next end tag.
+  A word that only begins like the end tag, such as `</scripture>` in a string, already ends the colours.
+- Known limit: code inside of more than 50,000 other pieces of code is plain, such as the start of a sum of so many numbers.
+- Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
   120 levels inside of each other, or with as many pairs such as `a: 1` in one line, or with a line of more than 32,767 letters. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
   has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.
 - TypeScript can do what JavaScript can: `.ts`, `.mts` and `.cts` files have types, and `.tsx` files have tags such as `<p>` too. Node runs the first three by leaving out
@@ -495,7 +528,8 @@ Rules for all of it:
   Translations for Qt also end in `.ts`. They open as TypeScript, full of errors.
   For a file that no `tsconfig.json` covers, and for JavaScript, TypeScript's server fetches the type descriptions of the packages in use through `npm`, into its own cache. It
   runs none of their code, and it does so only in a trusted folder.
-- Known limits: inside the tags of a `.jsx` or `.tsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
+- Known limits: inside the tags of a `.jsx` or `.tsx` file, Ctrl+/ writes `//`, which is not a comment there. In a script of a page whose type superedit does not know,
+  it writes the comment of HTML, because most of them are templates.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
   user looks for, unless it is the match that was just found, or longer than 1,000 bytes. Otherwise the bar still has the last text. Matches are marked while the user types,
@@ -557,7 +591,7 @@ Rules for all of it:
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
   Ctrl+Shift+\` needs a key with both `` ` `` and `~`, as on a US keyboard. On others, the button in the bar opens the branches.
   On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
-  Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard.
+  Ctrl+Alt+S writes `ś` there in the same way. The button in the bar chooses the tools on every keyboard. Ctrl+Alt+Z writes `ż`, and there a click on the bar or the arrow does it.
 - The keys for the size of the letters go by the sign, and every keyboard has `.` and `,`. With Shift, a German or Swiss one sends `:` and `;`, which count as well.
   The normal size is on `/` and `?`, wherever they are. Known limits: where Shift makes `?` of the comma, as on a French, Czech or Hungarian keyboard, Alt+Shift+, sets the normal size.
   On Linux, GPUI takes Shift+. and Shift+, for each other with a Russian keyboard and others whose letters are not Latin. Without Shift, all of them do what they should.

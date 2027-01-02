@@ -504,7 +504,7 @@ fn tens_of_thousands_of_changes_are_scrolled_in_time() {
     press("enter");
     println!("{changes} changes: opened in {:?}", start.elapsed());
     let mut slowest = Duration::ZERO;
-    for key in ["f7", "pagedown", "down", "shift-f7", "pageup", "up"] {
+    for key in ["f7", "pagedown", "down", "shift-down", "shift-f7", "pageup", "up"] {
         let mut times: Vec<_> = (0..20).map(|_| press(key)).collect();
         times.sort();
         println!("{changes} changes, {key}: middle {:?}, slowest {:?}", times[10], times[19]);
@@ -513,7 +513,7 @@ fn tens_of_thousands_of_changes_are_scrolled_in_time() {
     // Only if all of this was really shown, a change can be staged.
     press("space");
     let is_staging = |message: &ToBackend| {
-        matches!(message, ToBackend::Request { body: Request::Git(GitRequest::ApplyHunks { .. }), .. })
+        matches!(message, ToBackend::Request { body: Request::Git(GitRequest::ApplyLines { .. }), .. })
     };
     assert!(fake.state().received.iter().any(is_staging));
     assert!(slowest < FRAME, "{slowest:?}");

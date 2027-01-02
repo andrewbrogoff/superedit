@@ -508,10 +508,16 @@ fn the_list_closes_when_the_user_or_the_text_goes_on() {
     lists(&mut screen, &[]);
 }
 
+/// Simulated keys do not say that Ctrl stays down, or Option on a Mac.
+fn hold_caret_key(screen: &mut Screen) {
+    screen.cx.simulate_modifiers_change(Modifiers { control: true, alt: true, ..Modifiers::none() });
+}
+
 #[test]
 fn every_caret_with_the_same_name_gets_the_choice() {
     let (fake, mut screen) = open("pr\nxpr\nab\npr");
     // Four carets, each at the end of its line.
+    hold_caret_key(&mut screen);
     screen.press("ctrl ctrl-up ctrl-up ctrl-up").type_text("i");
     screen.shows("pri\nxpir\nabi\npri");
     fake.answer(Ok(Response::Completions(vec![])), &mut screen);
@@ -539,6 +545,7 @@ fn the_choice_replaces_the_whole_name_at_every_caret() {
 #[test]
 fn another_name_is_left_alone() {
     let (fake, mut screen) = open(" pri\nxpri\n prix");
+    hold_caret_key(&mut screen);
     screen.press("left ctrl ctrl-up ctrl-up ctrl-space");
     assert_eq!(fake.questions()[0].0.point, Point { line: 0, utf16: 4 });
     fake.answer(suggest((1, 4), &["print"]), &mut screen);

@@ -276,5 +276,20 @@ fn nothing_of_a_folder_runs_until_the_user_trusts_it() {
     window.sees("change:Changes:file:M");
     assert!(ran.exists(), "this test would not notice anything");
     window.until("the local history", |_| history.exists());
+
+    // The same once the user has taken their trust back.
+    window.0.press("alt-shift-o").type_text("stop tru").press("enter").click("button:Stop trusting").press("alt-1");
+    // The backend from before may use it for another moment. After that, nothing may happen at three changes in a row.
+    let (start, mut names, mut quiet) = (Instant::now(), 0.., 0);
+    while quiet < 3 {
+        assert!(start.elapsed() < Duration::from_secs(30), "Git still runs the program");
+        let name = format!("later-{}", names.next().unwrap());
+        fs::write(project.folder.join(&name), "").unwrap();
+        window.sees(&format!("tree:{name}"));
+        quiet = if ran.exists() { 0 } else { quiet + 1 };
+        let _ = fs::remove_file(&ran);
+    }
+    window.0.press("alt-0");
+    window.sees("changes say:Git is off until you trust this folder.");
     window.0.kill();
 }

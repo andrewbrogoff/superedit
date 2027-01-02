@@ -94,6 +94,15 @@ They talk through two pipes, one for each direction. The interface does everythi
    at once has its tabs and its answer about trust.
    The task of the old view that hears the backend can still be at work, and must not start the backend again at its end, so it looks whether the outbox is still there.
 
+## Taking trust back
+
+1. `take_folder` in [`folders`](../crates/ui/src/folders.rs) calls `ask_to_stop_trusting` in [`trust`](../crates/ui/src/trust.rs). After a yes, `set_trust` notes the answer in `Unwritten` and gives
+   it to the thread that writes. Until the disk has it, `Unwritten` counts more than the disk. `leave` hands it to the next view. `keeps_no` holds up a window that closes, before the question about unsaved text, so that whoever keeps the window open there has given up no text.
+2. `end_trust` in [`backend`](../crates/ui/src/backend.rs) takes away what the tools have shown, tells the old backend to stop Git and that the trust is gone, and starts another one.
+   The old one begins with nothing more that needs trust: `still_trusted` in [`lib.rs`](../crates/backend/src/lib.rs) is asked when waiting work begins. Only answers to saves, files that are created or moved, and a commit or a switch of the branch are still taken from it, also if the new one ends meanwhile (`last_before`). `end_backend` waits for them for at most seven seconds and closes the way to it.
+   Then the guard in [`connection`](../crates/app/src/connection.rs) ends it with all it has started. A save that got no answer goes to the new one.
+3. `watch_trust` looks at the disk every two seconds while the folder is trusted, unless `Unwritten` has a newer answer of this window, and calls `end_trust` if another window has said no.
+
 ## Home, a window without a folder
 
 1. `open_last_folder` in [`place`](../crates/ui/src/place.rs) reads the newest folder from `folders.json`, and `is_closed` from `window.json`. On another thread it looks whether the folder can be read, and
@@ -101,7 +110,7 @@ They talk through two pipes, one for each direction. The interface does everythi
    [`home`](../crates/ui/src/home.rs) shows Home. It does so too while the folder has not answered after `HOME_COMES`. From then on `user_acted` clears `looking_for`, and a late answer does nothing.
    A folder that the user chooses there is in `opening` until `go_to_folder` has its answer, and no key clears that.
 2. Home is the same box as in "Opening another folder", opened by `open_folders` for `Purpose::Home`. So `show_folders`, `take_folder` and `forget_folder` do their work for both. The `Picker` is then a part of the
-   window and does not float. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
+   window and does not float. It has a place of its own in the `Workspace`, `home`, so another box can open above it. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
 3. "Close project" in the list calls `close_project`. It goes the way of another folder, through `end_for`, `may_leave` and `leave`, with `Next::Home` in place of a folder. The new `Workspace` has `is_closed` written by
    `note_closed`, and its list waits for what the old folder still had to write. The first write of a folder that opens takes the flag back. `write_frame` keeps it as it is on the disk, because other windows write the same file.
 
@@ -284,6 +293,10 @@ Diagnostics can quote source text, including secrets, and the host may send them
    leads to `add_caret_above` in [`editor`](../crates/ui/src/editor.rs). From then on the editor also has the name `AddingCarets`, for which Ctrl+Up
    (Option+Up on a Mac) does the same, as long as that key is held. `stop_adding_carets` takes the name away when the key is let go, or when
    the editor or the window loses the keyboard.
+5. The list of all commands comes from the table in [`command_list`](../crates/ui/src/command_list.rs): a name, an action and what that needs.
+   `show_commands` asks the tables of keys for the key that works where the keyboard was, and `why_not` for the reason if the command cannot be done now.
+   Until then, `keyboard` says that the place from before still has the keyboard, so nothing there closes. Enter calls `take_command`. It gives the keyboard back and sends the action, so from there on everything is as after the key.
+   On a Mac, `fill_menu_bar` gives the same table to the system. An action that has a key but no name in the table makes a test fail.
 
 ## Typing a character
 
@@ -337,14 +350,15 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 
 1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
    looks in these lines, because only the interface knows the language. Some files without colours are in the list `WITH_HASH`. For HTML and CSS,
-   `comment_signs` also looks whether a line is inside a longer comment, and `embedded_code` finds the scripts and styles of a page in the tree.
+   `comment_signs` also looks whether a line is inside a longer comment. For HTML and Markdown, `code_around` in [`embedded`](../crates/ui/src/embedded.rs)
+   finds the scripts, styles and blocks around the lines in the tree, and their languages.
    If all lines agree on the signs, it goes on.
 2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
    it makes edits that take the signs away, and otherwise edits that put them there.
 3. All of them go to `Buffer::edit` at once, as one step to undo. From there it goes on as for a typed character.
 
 The other commands on lines are built in the same way. Extending the selection changes no text: `larger_part` in `commands` asks the tree of the code for the next
-larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each step with the version of the text, so shrinking goes back only if nothing else has changed.
+larger part, in a script first that of the script. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each step with the version of the text, so shrinking goes back only if nothing else has changed.
 
 ## Drawing the document
 
@@ -532,14 +546,17 @@ a name without an ending, `Language::of_first_line` reads which program the firs
 for which nobody has suggestions.
 
 1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
+   Then `read_embedded` in [`embedded`](../crates/ui/src/embedded.rs) finds the scripts and styles of a page, or the blocks of Markdown that name their language.
+   Each of these pieces gets a tree of its own, which counts from the start of the piece.
    The interface never waits for it. A second thread does, only until the tree is there, so that searches and other work keep all of GPUI's threads.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
    After a mistake, one node of the tree can hold the whole document. So `searched` picks the nodes in and around these lines, and only they cost time.
    Markdown has a second grammar for what is inside a paragraph. `paint_inside_paragraphs` reads with it only the paragraphs in these lines,
    because over a whole document it can take a minute. It remembers them by their text, so that a key reads only the paragraph it changes.
+   At last, the colours of the scripts and other pieces in these lines are put on top.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
-   that would take too long, so the text has no colours until it is read again.) Then the changed parts are
-   read again as in step 1.
+   that would take too long, so the text has no colours until it is read again.) `Embedded::follow` moves each script behind the edit as a whole.
+   Then the changed parts are read again as in step 1. A script without a change keeps its tree.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 5. Five seconds after the last change, a new `Reader` reads the document afresh. The old one takes the old trees apart and ends. Only then does the
    system get their memory back, which can be more than 100 MB. Broken code also gets its final colours then: tree-sitter can come to another tree
@@ -631,8 +648,9 @@ Language servers and debuggers use a slightly different format, in [`content_len
 
 In the window, this starts in [`staging`](../crates/ui/src/staging.rs). `open_difference` shows a tab with the [`Differences`](../crates/ui/src/differences.rs) of a file, and
 `ask` fills it with the answer to `Diff`. [`rows`](../crates/ui/src/compared.rs) makes lines with colours of that, on another thread. The view knows nothing
-about Git: it gets lines and names for its buttons, and says which button was pressed. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
-file, also with the stamp. If the answer is `Stale`, nothing was staged. The window says so, and the next round of questions shows what the file is like now.
+about Git: it gets lines and names for its buttons, and says which button was pressed, and for which old and new lines. `marked_lines` finds these from what is
+marked, and [`go_together`](../crates/ui/src/compared.rs) adds the lines that belong to them. A change without marks is all of its lines. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
+file, also with the stamp. If nothing was staged, the window says why, and the next round of questions shows what the file is like now.
 
 Text in the view can be marked and copied, whatever it shows. `lines` draws a row and tells the view where its letters are, so that `place_at` finds the
 letter nearest to the mouse, also when the mouse is beyond the rows. `press` on a line begins a drag, `scroll_while_dragging` scrolls past the edge with the
@@ -646,9 +664,10 @@ another tab. `marked_in` says what of a row is marked, and `copy` asks each
 2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
    output apart into hunks. Git makes one hunk of edits that are close together, so [`RawHunk::cut`](../crates/git/src/patch.rs) cuts it between them, and each
    run of removed and added lines is a change of its own. The interface gets the changes together with a stamp of the exact output.
-3. The user picks a change, and the interface sends `ApplyHunks` with its position and that stamp.
-4. `Repo` makes and cuts the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
-5. [`select_hunks`](../crates/git/src/patch.rs) drops the changes that were not picked, and corrects the start lines of those below them.
+3. The user picks a change or some lines, and the interface sends `ApplyLines` with the numbers of the old and the new lines and that stamp.
+4. `Repo` makes the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
+5. [`select_lines`](../crates/git/src/patch.rs) goes through Git's own hunks. An old line that was not picked stays as an unchanged one, and a new one is left
+   out. It corrects the start lines of the hunks below. For a file that Git does not follow yet, `diff_of_new` first asks Git for a diff.
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
 
 From the list, `move_files` in [`changes`](../crates/ui/src/changes.rs) sends `ApplyFiles` with the paths of one file or of a group, and no stamp. `Repo::move_files`
@@ -662,6 +681,21 @@ which can be a submodule. Before sending the marks, it checks both the target of
 
 When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
 and the interface hears `GitChanged` and asks again.
+
+## Undoing changes
+
+A single change is undone in the text, and all changes of a file are undone on the disk. Both begin in [`undo`](../crates/ui/src/undo.rs).
+
+1. A click on a mark finds its line with `mark_at` in [`changed_lines`](../crates/ui/src/changed_lines.rs) and sends the action `UndoChanges`, as the key does.
+   `compare_with_commit` opens the tab that also compares an earlier version, see "Keeping earlier versions", but with the last commit.
+2. In each round of questions, `ask` gets the text of the last commit with `LastCommit`, so the view follows a new commit. `Repo::last_commit` in
+   [`undo.rs`](../crates/git/src/undo.rs) has Git write it as it would into the folder. The button edits the text, and nothing else.
+3. For a whole file, `ask_to_undo` first sends `UndoFile` without `seen`. The answer names the file, its changes and what comes in their place by their stamps, or says why this cannot be undone.
+4. `Keep` has the local history record the file at once. It says `Done` only if its last version is the file with that stamp. Only then comes the question.
+   After the answer it is asked once more, and nothing is written if the text is no longer kept, or if the text in the tab has changed.
+5. `UndoFile` with the stamps waits for a commit or a switch that is under way. `undo_file` in [`git.rs`](../crates/backend/src/git.rs) looks at both again. Then it writes the bytes that
+   `git restore` would write as a save does, or with `create_whole` if the file is gone.
+6. A saved text follows its file as after any other program. One that is not saved follows only if it is still the one that the question was about.
 
 ## Making a commit
 
@@ -1277,7 +1311,7 @@ A pin above the open folder is outside the watch, so reopen the folder after cha
 For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks the minimum in `build.zig.zon`.
 ZLS keeps its own settings for `zig`. If the executable has another name, the first message to ZLS gives its path.
 A version warning leaves ZLS available.
-Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
+Each check gets ten seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
 One failed start answers all questions that waited for it.
 
 What the user chose for a language comes before all of that. [`environments`](../crates/ui/src/environments.rs) in the interface keeps it

@@ -6,6 +6,8 @@
 use crate::Link;
 use crate::debugger::DebugAsk;
 use crate::document::explain;
+use crate::keys::StopDebugging;
+use crate::popup::Content;
 use crate::terminal::End;
 use crate::tools::Awaited;
 use crate::workspace::Workspace;
@@ -24,6 +26,9 @@ use std::{
 const MOST_RESTARTS: usize = 5;
 const RESTART_PERIOD: Duration = Duration::from_secs(60);
 
+/// How long a backend that the user no longer trusts may take for its last answers. A hook gets five seconds to end, and its output one.
+const LAST_ANSWERS: Duration = Duration::from_secs(7);
+
 /// How long the messages of the backend may keep the window busy at a time, and for how long it then has time for everything else.
 const LONGEST_WORK: Duration = Duration::from_millis(4);
 const SHORT_PAUSE: Duration = Duration::from_millis(1);
@@ -41,6 +46,8 @@ pub(crate) struct Backend {
     /// A command-line request can share a read with the debugger or a tab from the last session.
     pub(crate) requested_carets: HashMap<String, text::Point>,
     last_id: u64,
+    /// What was asked up to this number went to an earlier backend. One that the user no longer trusts may still answer it.
+    last_before: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
     /// Why the last start failed.
@@ -56,9 +63,14 @@ impl Backend {
             asked: HashMap::new(),
             requested_carets: HashMap::new(),
             last_id: 0,
+            last_before: 0,
             restarts: Vec::new(),
             start_error: None,
         }
+    }
+
+    fn is_current(&self, outbox: &Arc<Outbox>) -> bool {
+        self.outbox.as_ref().is_some_and(|current| Arc::ptr_eq(current, outbox))
     }
 
     /// A pending read can open a tab before the backend reaches a rename.
@@ -141,6 +153,8 @@ pub(crate) enum Asked {
     },
     Debug(DebugAsk),
     Terminal,
+    /// A commit, a switch of the branch, something over the network, or undoing a file.
+    GitWork(oneshot::Sender<Result<Response, Failure>>),
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
     /// The same for the user, who can see what takes so long.
@@ -165,6 +179,7 @@ impl Asked {
             | Self::CheckMove
             | Self::Closed { .. }
             | Self::Terminal
+            | Self::GitWork(_)
             | Self::Debug(
                 DebugAsk::Launch { .. }
                 | DebugAsk::Breakpoints { .. }
@@ -214,13 +229,32 @@ impl Workspace {
         body: Request,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = Result<Response, Failure>> + use<> {
+        self.request_as(Asked::Once, body, cx)
+    }
+
+    /// The same for work of Git that changes something. Its answer still counts if the user takes their trust back.
+    pub(crate) fn request_work(
+        &mut self,
+        body: Request,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Result<Response, Failure>> + use<> {
+        self.request_as(Asked::GitWork, body, cx)
+    }
+
+    fn request_as(
+        &mut self,
+        asked: fn(oneshot::Sender<Result<Response, Failure>>) -> Asked,
+        body: Request,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Result<Response, Failure>> + use<> {
         let (send, receive) = oneshot::channel();
-        self.ask(body, Asked::Once(send), cx);
+        self.ask(body, asked(send), cx);
         async { receive.await.unwrap_or_else(|_| Err(Failure::Failed("the backend ended".into()))) }
     }
 
     /// Starts a backend and tells it all it needs to know.
     pub(crate) fn start_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.backend.last_before = self.backend.last_id;
         let Link { outbox, mut receive } = match (self.backend.connect)() {
             Ok(link) => link,
             Err(error) => {
@@ -229,7 +263,7 @@ impl Workspace {
             }
         };
         self.backend.start_error = None;
-        self.backend.outbox = Some(outbox);
+        self.backend.outbox = Some(outbox.clone());
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
             let executor = cx.background_executor().clone();
             let mut busy_since = executor.now();
@@ -240,7 +274,14 @@ impl Workspace {
                     busy_since = executor.now();
                 }
                 let Some(Some(message)) = message else { break };
-                if workspace.update_in(cx, |workspace, window, cx| workspace.receive(message, window, cx)).is_err() {
+                let receive = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    // Of a backend from before the user took their trust back, only the last answers count, and which file it moves.
+                    let is_last = matches!(message, ToUi::Response { .. } | ToUi::Event(Event::Moving { .. }));
+                    if is_last || workspace.backend.is_current(&outbox) {
+                        workspace.receive(message, window, cx);
+                    }
+                };
+                if workspace.update_in(cx, receive).is_err() {
                     return; // The window was closed.
                 }
                 // A program that prints without end would keep the window from drawing and from hearing the user.
@@ -250,8 +291,8 @@ impl Workspace {
                 }
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                // Without an outbox, the folder was let go for another one, and this view only waits for its own end.
-                if workspace.backend.outbox.is_some() {
+                // Otherwise another one has taken its place, or the folder was let go and this view only waits for its own end.
+                if workspace.backend.is_current(&outbox) {
                     workspace.backend_ended(window, cx);
                 }
             });
@@ -261,7 +302,12 @@ impl Workspace {
         let mut saves = Vec::new();
         for editor in &self.editors {
             editor.update(cx, |editor, _| editor.document.synced = None);
-            if let Some(save) = &editor.read(cx).document.saving {
+            let id = editor.entity_id();
+            let is_under_way = |asked: &Asked| matches!(asked, Asked::Save { id: saved, .. } if *saved == id);
+            // The backend before this one may still be at it.
+            if let Some(save) = &editor.read(cx).document.saving
+                && !self.backend.asked.values().any(is_under_way)
+            {
                 saves.push((editor.clone(), save.request()));
             }
         }
@@ -269,7 +315,9 @@ impl Workspace {
         for (editor, request) in saves {
             self.send_save(&editor, request, cx);
         }
-        self.check_move(window, cx);
+        if !self.backend.asked.values().any(|asked| matches!(asked, Asked::Move)) {
+            self.check_move(window, cx);
+        }
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
         self.list_files(cx);
@@ -289,16 +337,116 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Must be called when the user no longer trusts the open folder. Everything that runs for it ends, and the window looks as if it had
+    /// never been trusted.
+    ///
+    /// A new backend takes the place of the old one, which ends with all that it has started, whatever that hangs in. So nothing that was
+    /// asked under trust can still open or start anything. The old one only finishes what it is writing, or two backends could write the
+    /// same file, and says what became of a commit.
+    pub(crate) fn end_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = window.focused(cx);
+        let is_typing = self.commit.message.read(cx).focus.is_focused(window)
+            || self.popup.as_ref().is_some_and(|popup| matches!(popup.content, Content::NewName { .. }));
+        self.stop_debugging(&StopDebugging, window, cx);
+        self.debugger_is_gone(cx);
+        let reason = "This ended, because you no longer trust the folder";
+        self.terminals_are_gone(&End::Exited { code: None, reason: reason.into() });
+        self.tools.clear();
+        self.forget_problems(cx);
+        self.forget_git(window, cx);
+        self.popup = None;
+        self.show_folders(cx); // An open list still offers to stop trusting.
+        if is_typing || window.focused(cx) != before {
+            window.focus(&self.aside, cx); // Or the next keys would change a file.
+        }
+        cx.notify();
+        let Some(old) = self.backend.outbox.take() else { return }; // The next one is told the truth.
+
+        let is_last = |_: &u64, asked: &mut Asked| {
+            matches!(asked, Asked::Save { .. } | Asked::Create { .. } | Asked::CheckJavaScript { .. })
+                || matches!(asked, Asked::Move | Asked::GitWork(_))
+        };
+        let last: HashMap<_, _> = self.backend.asked.extract_if(is_last).collect();
+        let others = mem::replace(&mut self.backend.asked, last);
+        let waiting: Vec<_> = self.backend.asked.keys().copied().collect();
+        // It stops its tools at once, also if a slow disk holds up the last answers.
+        let path = self.tree.root.clone();
+        for body in [
+            Request::StopGit,
+            Request::StopRemote,
+            Request::OpenFolder { path, trusted: false, chosen: Vec::new(), history: None },
+        ] {
+            self.backend.last_id += 1;
+            old.push(ToBackend::Request { id: self.backend.last_id, body });
+        }
+        let listening = mem::replace(&mut self.backend.listening, Task::ready(()));
+        self.end_backend(old, listening, waiting, window, cx);
+
+        let mut opening = Vec::new();
+        for asked in others.into_values() {
+            match asked {
+                // Reading a file needs no trust.
+                Asked::Open { path } | Asked::Debug(DebugAsk::Source { path, also_open: true, .. }) => {
+                    opening.push(path)
+                }
+                Asked::Once(send) => drop(send.send(Err(Failure::Untrusted))),
+                Asked::Awaited(question) => question.answer(Err(Failure::Untrusted)),
+                asked => self.has_no_answer(asked, cx),
+            }
+        }
+        self.start_backend(window, cx);
+        opening.into_iter().for_each(|path| self.read_for_tab(path, cx));
+        self.search_files(window, cx);
+        self.search_again(cx);
+    }
+
+    /// Lets a backend go once it has answered these requests, and asks the new one for what it has not answered.
+    fn end_backend(
+        &mut self,
+        old: Arc<Outbox>,
+        listening: Task<()>,
+        waiting: Vec<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let end = cx.background_executor().now() + LAST_ANSWERS;
+        cx.spawn_in(window, async move |workspace, cx| {
+            let is_waiting = |workspace: &mut Self, _: &mut Context<Self>| {
+                waiting.iter().any(|id| workspace.backend.asked.contains_key(id))
+            };
+            while workspace.update(cx, is_waiting).unwrap_or(false) && cx.background_executor().now() < end {
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+            }
+            old.close();
+            listening.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                for asked in waiting.iter().filter_map(|id| workspace.backend.asked.remove(id)).collect::<Vec<_>>() {
+                    match asked {
+                        Asked::Save { id, .. } => {
+                            let Some(editor) = workspace.find(id) else { continue };
+                            let save = editor.read(cx).document.saving.as_ref().map(|save| save.request());
+                            save.into_iter().for_each(|request| workspace.send_save(&editor, request, cx));
+                        }
+                        Asked::Move => workspace.check_move(window, cx),
+                        asked => workspace.has_no_answer(asked, cx),
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Starts the backend again, unless that has just been done too often.
     fn backend_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(outbox) = self.backend.outbox.take() {
             outbox.close();
         }
-        for (_, asked) in mem::take(&mut self.backend.asked) {
+        let first = self.backend.last_before + 1;
+        for (_, asked) in self.backend.asked.extract_if(|id, _| *id >= first).collect::<Vec<_>>() {
             self.has_no_answer(asked, cx);
         }
         self.debugger_is_gone(cx);
-        self.terminals_are_gone();
+        self.terminals_are_gone(&End::BackendLost);
         self.tools.clear();
         self.forget_problems(cx); // The tools that found them ended too, and the next ones do not know what to take back.
         let now = cx.background_executor().now();
@@ -347,6 +495,7 @@ impl Workspace {
             | Asked::Closed { .. }
             | Asked::Tab { .. }
             | Asked::Terminal
+            | Asked::GitWork(_)
             | Asked::Once(_) => {}
         }
     }
@@ -492,7 +641,7 @@ impl Workspace {
             }
             Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),
             Asked::Terminal => self.terminal_was_started(id, result, cx),
-            Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
+            Asked::GitWork(send) | Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
             Asked::Awaited(question) => question.answer(result),
         }
     }
