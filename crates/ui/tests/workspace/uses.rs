@@ -286,7 +286,7 @@ fn a_button_in_the_panel_does_the_same() {
 }
 
 #[test]
-fn steps_go_through_the_uses_and_one_way_back_leads_to_the_start() {
+fn steps_go_through_the_uses_and_each_way_back_leads_to_the_start() {
     let (fake, mut screen) = open();
     screen.press("alt-f7");
     fake.answer(uses(found()), &mut screen);
@@ -297,4 +297,8 @@ fn steps_go_through_the_uses_and_one_way_back_leads_to_the_start() {
     assert!(screen.sees("found:3 of 4") && screen.sees("front:b.py") && screen.sees("caret:1:15"));
     screen.press("ctrl-alt-left");
     assert!(screen.sees("front:a.py") && screen.sees("caret:1:5") && !screen.sees("button:Go back"));
+    screen.press("ctrl-alt-up");
+    assert!(screen.sees("found:2 of 4") && screen.sees("caret:2:1"));
+    screen.press("ctrl-alt-left");
+    assert!(screen.sees("caret:1:5"), "the next steps have no way back");
 }

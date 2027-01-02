@@ -5,10 +5,10 @@
 //!
 //! None of this is quick enough for the interface to wait for: a large text can hold millions of matches.
 
-use crate::{Edit, Point};
+use crate::{Buffer, Edit, Point};
 use regex::{Captures, Error, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 /// More matches than this are replaced several at a time, or so many edits would take gigabytes and many seconds.
 const MOST_EDITS: usize = 10_000;
@@ -65,6 +65,29 @@ impl Match {
             text: line[from..shown].into(),
             cut: units(&line[..from]),
         }
+    }
+
+    /// Where the match is in a text that may be another one by now: at its old column, in the line that is the same as this one was. Of
+    /// several, that is the nearest to its old number, and of two as near the upper one.
+    pub fn place_in(&self, buffer: &Buffer) -> Option<usize> {
+        let goes_on = self.text.chars().nth(MOST_SHOWN - 1).is_some();
+        let is_same = |line: &str| {
+            let mut passed = 0;
+            let first = line.find(|character: char| {
+                let is_first = passed == self.cut;
+                passed += character.len_utf16() as u32;
+                is_first
+            });
+            let shown = first.map_or("", |first| line[first..].trim_end_matches(['\r', '\n']));
+            shown == self.text || goes_on && shown.starts_with(&self.text)
+        };
+        let old = self.start.line;
+        // This comes first, because it is quick.
+        let is_there = buffer.line(old as usize).is_some_and(|line| is_same(&line));
+        let all = buffer.text.lines().zip(0..).filter(|(line, _)| is_same(&Cow::from(*line)));
+        let line =
+            if is_there { old } else { all.map(|(_, number)| number).min_by_key(|now: &u32| now.abs_diff(old))? };
+        buffer.offset(Point { line, utf16: self.start.utf16 })
     }
 }
 

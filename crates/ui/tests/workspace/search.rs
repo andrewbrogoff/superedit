@@ -1,6 +1,7 @@
 //! The panel that searches in all files, with a backend that sends the lines when the test says so. The tests of `backend` say what is
 //! found.
 
+use crate::buttons::hears;
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{px, size};
@@ -837,56 +838,70 @@ fn a_row_shows_the_part_of_its_line_with_what_was_found() {
     assert_eq!(path("c"), format!("{}{MAIN_SEPARATOR_STR}c", crate::fake::FOLDER));
 }
 
-/// What the status bar says about a step, and the file in front with the line of the caret, which counts from 1.
+/// Presses keys and lets files be read. The words that a screen reader must hear once name the file in front and the line of its caret.
 #[track_caller]
-fn is_at(screen: &mut Screen, news: &str, file: &str, line: usize) {
-    assert!(screen.sees(&format!("found:{news}")), "the status bar does not say {news:?}");
-    assert!(screen.sees(&format!("front:{file}")), "{file} is not in front");
-    assert_eq!(screen.text()[..screen.caret()].matches('\n').count() + 1, line);
+fn step(fake: &Fake, screen: &mut Screen, keys: &str, words: &str) {
+    screen.press(keys);
+    fake.work(screen);
+    let said: Vec<_> = hears(screen, "Status").into_iter().map(|aria| aria["label"].clone()).collect();
+    assert_eq!(said.iter().filter(|label| **label == inside(words)).count(), 1, "{keys}: {words} in {said:?}");
     screen.check_keyboard();
 }
 
 #[test]
 fn steps_go_through_the_found_lines_of_all_files_and_around_the_end() {
-    let (_, mut screen) = open();
-    screen.press("down ctrl-alt-down");
-    is_at(&mut screen, "There is no found line to go to", "a.rs", 2);
-    assert!(!screen.sees("lower panel"));
+    let (fake, mut screen) = open();
+    step(&fake, &mut screen, "down ctrl-alt-down", "There is no found line to go to");
+    assert!(!screen.sees("lower panel") && screen.caret() == CODE.find("let").unwrap());
     screen.press("alt-3");
     assert!(screen.sees("lower panel") && !screen.sees("button:Next found line"));
 
+    // The keys begin in the field. A chosen line to which the user has not gone is next in either direction.
+    for (keys, words) in [
+        ("ctrl-alt-down", "1 of 3, a.rs, line 1"),
+        ("ctrl-alt-up", "3 of 3, src/b.rs, line 1"),
+        ("down ctrl-alt-down", "1 of 3, a.rs, line 1"),
+        ("down down ctrl-alt-up", "2 of 3, a.rs, line 2"),
+        ("down down enter ctrl-alt-down", "3 of 3, src/b.rs, line 1"),
+        ("ctrl-alt-down alt-3 down down ctrl-alt-down", "2 of 3, a.rs, line 2"),
+        // The last row stays chosen, and the user has been there.
+        ("ctrl-alt-up alt-3 down down ctrl-alt-down", "1 of 3, a.rs, line 1"),
+        // The panel need not be there.
+        ("ctrl-alt-up alt-3 alt-3 ctrl-alt-up", "2 of 3, a.rs, line 2"),
+    ] {
+        let (fake, mut screen, _) = search_one();
+        step(&fake, &mut screen, keys, words);
+    }
+
     let (fake, mut screen, _) = search_one();
-    let step = |screen: &mut Screen, key: &str| {
-        screen.press(key);
-        fake.work(screen);
-    };
-    // The first step goes to the first line, also if that is chosen already.
-    screen.press("down");
-    step(&mut screen, "ctrl-alt-down");
-    is_at(&mut screen, "1 of 3", "a.rs", 1);
-    assert_eq!(screen.caret(), 3);
-    step(&mut screen, "ctrl-alt-down");
-    is_at(&mut screen, "2 of 3", "a.rs", 2);
-    step(&mut screen, "ctrl-alt-down");
-    is_at(&mut screen, "3 of 3", "b.rs", 1);
-    step(&mut screen, "ctrl-alt-down");
-    is_at(&mut screen, "1 of 3", "a.rs", 1);
-    step(&mut screen, "ctrl-alt-up");
-    is_at(&mut screen, "3 of 3", "b.rs", 1);
-
-    // The buttons do the same, and leave the keyboard in the text.
-    screen.click("button:Previous found line");
-    is_at(&mut screen, "2 of 3", "a.rs", 2);
-    screen.click("button:Next found line");
-    is_at(&mut screen, "3 of 3", "b.rs", 1);
-    screen.press("right");
-    assert!(!screen.sees("found:3 of 3"), "the status bar still tells of the last step");
-
-    // The panel need not be there. Of keys that come faster than the files, the last one counts.
-    screen.press("alt-3 shift-escape ctrl-alt-up ctrl-alt-up ctrl-alt-up ctrl-alt-up ctrl-alt-up");
+    screen.click("found:a.rs:2:one:let two = one();").click("button:Next found line");
+    assert!(screen.sees("found:3 of 3"));
+    assert!(!hears(&mut screen, "Status").iter().any(|aria| aria["label"] == "3 of 3"), "the line is not there yet");
     fake.work(&mut screen);
-    is_at(&mut screen, "1 of 3", "a.rs", 1);
-    assert!(!screen.sees("lower panel"));
+    screen.click("button:Previous found line");
+    assert!(screen.sees("found:2 of 3") && screen.caret() == CODE.find("one();").unwrap());
+    screen.press("right");
+    assert!(!screen.sees("found:2 of 3"), "the status bar still tells of the last step");
+}
+
+#[test]
+fn the_keys_for_steps_work_on_each_system() {
+    use gpui::OperatingSystem::{Linux, Mac, Windows};
+    let (arrows, pages) = (["ctrl-alt-down", "ctrl-alt-up"], ["ctrl-alt-pagedown", "ctrl-alt-pageup"]);
+    let mac = ["cmd-alt-down", "cmd-alt-up"];
+    for (os, [next, previous]) in [(Linux, arrows), (Linux, pages), (Windows, arrows), (Windows, pages), (Mac, mac)] {
+        let fake = Fake::with_files(&[("a.rs", CODE)]);
+        let mut screen = Screen::on(os, fake.connect(), &empty_folder("search"));
+        screen.open_folder(crate::fake::FOLDER);
+        screen.click("button:Trust").click("button:Search").type_text("one").wait(250);
+        let (id, _) = last(&fake, &mut screen);
+        fake.say(Event::Found { id, files: found_one()[..1].to_vec() }, &mut screen);
+        for (key, news) in [(next, "1 of 2"), (next, "2 of 2"), (previous, "1 of 2")] {
+            screen.press_exactly(key);
+            assert!(screen.sees(&format!("found:{news}")), "{key} on {os:?}");
+            fake.work(&mut screen);
+        }
+    }
 }
 
 #[test]
@@ -894,86 +909,59 @@ fn a_step_waits_for_a_search_that_runs() {
     let (fake, mut screen, _) = search_one();
     screen.press("ctrl-alt-down alt-3");
     // These rows are still those of `one`.
-    screen.type_text("fn").press("ctrl-alt-down");
-    assert!(screen.sees("found:Still searching") && screen.sees("Search:fn") && screen.caret() == 3);
+    screen.type_text("on").press("ctrl-alt-down");
+    assert!(screen.sees("found:Still searching") && screen.sees("Search:on") && screen.caret() == 3);
     screen.press("enter");
     let (id, _) = last(&fake, &mut screen);
-    let lines = vec![line(0, "fn one() {}", "fn"), line(1, "let two = one();", "two")];
-    fake.say(Event::Found { id, files: vec![file("a.rs", lines)] }, &mut screen);
-    screen.press("ctrl-alt-up");
-    assert!(screen.sees("found:Still searching"));
-    screen.press("ctrl-alt-down ctrl-alt-down");
-    is_at(&mut screen, "2 of 2", "a.rs", 2);
-    screen.press("ctrl-alt-down");
-    is_at(&mut screen, "Still searching", "a.rs", 2);
+    fake.say(Event::Found { id, files: found_one()[..1].to_vec() }, &mut screen);
+    step(&fake, &mut screen, "escape ctrl-alt-up", "Still searching");
+    step(&fake, &mut screen, "ctrl-alt-down", "1 of 2, a.rs, line 1");
+    fake.say(Event::Found { id, files: found_one()[1..].to_vec() }, &mut screen);
+    assert!(screen.sees("found:1 of 3"));
+    assert!(
+        hears(&mut screen, "Status").iter().any(|aria| aria["label"] == "1 of 2, a.rs, line 1"),
+        "it is said again"
+    );
+
+    // The last key comes while the file is being opened.
+    step(&fake, &mut screen, "ctrl-alt-down ctrl-alt-down ctrl-alt-down", "Still searching");
+    assert!(screen.sees("front:b.rs"));
     fake.respond(id, Ok(Response::Searched { left_out: Vec::new(), unread: 0, more: true }));
     screen.cx.run_until_parked();
-    screen.press("ctrl-alt-down");
-    is_at(&mut screen, "1 of more than 2", "a.rs", 1);
+    assert!(!screen.sees("found:Still searching"));
+    step(&fake, &mut screen, "ctrl-alt-down", "1 of more than 3, a.rs, line 1");
 }
 
 #[test]
-fn a_step_passes_a_file_that_is_gone() {
+fn a_step_goes_to_the_line_wherever_it_is_by_now() {
+    let (fake, mut screen, _) = search_one();
+    step(&fake, &mut screen, "ctrl-alt-down ctrl-alt-down", "2 of 3, a.rs, line 2");
+    for (keys, line) in [
+        ("home enter enter", 4),
+        ("home backspace ctrl-z", 4),
+        ("up home shift-down delete shift-down delete ctrl-z ctrl-z", 4),
+        ("up alt-shift-down", 3),
+        // It is no more, so this is its old place.
+        ("end x", 2),
+    ] {
+        step(&fake, &mut screen, &format!("{keys} ctrl-alt-up ctrl-alt-down"), &format!("2 of 3, a.rs, line {line}"));
+    }
+    screen.press("ctrl-f4").click("button:Discard");
+    step(&fake, &mut screen, "ctrl-alt-up", "1 of 3, a.rs, line 1");
+    step(&fake, &mut screen, "ctrl-alt-down", "2 of 3, a.rs, line 2");
+
+    // Another program has changed one file that is open, and one that is not.
+    fake.write("a.rs", Some(&format!("head\n{CODE}foot\n")));
+    fake.write("src/b.rs", Some("head\none more\n"));
+    fake.work(&mut screen);
+    step(&fake, &mut screen, "ctrl-alt-up ctrl-alt-down", "2 of 3, a.rs, line 3");
+    step(&fake, &mut screen, "ctrl-alt-down", "3 of 3, src/b.rs, line 2");
+
     let (fake, mut screen, _) = search_one();
     fake.write("src/b.rs", None);
-    screen.press("ctrl-alt-down ctrl-alt-down ctrl-alt-down");
-    fake.work(&mut screen);
-    is_at(&mut screen, "3 of 3", "a.rs", 2);
-    let gone = path("src/b.rs");
-    assert!(screen.sees(&format!("notice:{gone} cannot be opened: {gone}: no such file")));
-    screen.press("ctrl-alt-down");
-    is_at(&mut screen, "1 of 3", "a.rs", 1);
-}
-
-/// The user goes from line to line and edits on the way.
-#[test]
-fn found_lines_move_along_with_their_text() {
-    let (fake, mut screen, _) = search_one();
-    let in_line = |screen: &mut Screen, number: usize| {
-        screen.press("ctrl-alt-up ctrl-alt-up");
-        fake.work(screen);
-        screen.press("ctrl-alt-down ctrl-alt-down");
-        fake.work(screen);
-        is_at(screen, "2 of 3", "a.rs", number);
-        assert!(screen.sees(&format!("found:a.rs:{number}:one:let two = one();")));
-    };
-    screen.press("ctrl-alt-down ctrl-alt-down ctrl-alt-down");
-    fake.work(&mut screen);
     screen.press("ctrl-alt-up");
-    for (keys, number) in [
-        ("home enter enter", 4),
-        ("up up home shift-down shift-down delete", 2),
-        ("ctrl-z", 4),
-        ("up up home shift-down delete", 3),
-        // The line itself goes and comes back, alone, with the one above it, and after something was typed in its place.
-        ("home shift-down delete ctrl-z", 3),
-        ("up home shift-down shift-down delete ctrl-z", 3),
-        ("up home shift-down shift-down x ctrl-z", 3),
-        // Nothing above it has changed.
-        ("end enter enter", 3),
-        // The rest of the line before comes in front of it, and goes again.
-        ("home backspace", 2),
-        ("ctrl-z", 3),
-        // The line is cut in two: right before the match, and with some of it replaced.
-        ("enter", 4),
-        ("ctrl-z", 3),
-        ("home shift-right enter", 4),
-        ("ctrl-z", 3),
-        ("home right right right right shift-right shift-right shift-right enter", 4),
-        ("ctrl-z", 3),
-    ] {
-        screen.press(keys);
-        in_line(&mut screen, number);
-    }
-    // Two carets make two edits at once.
-    let two_carets = if cfg!(target_os = "macos") { "alt alt-down" } else { "ctrl ctrl-down" };
-    screen.press("up up home");
-    screen.press_exactly(two_carets);
-    screen.press("enter");
-    in_line(&mut screen, 5);
-    // The first one takes away more than there is between the second and the found line.
-    screen.press("up up home");
-    screen.press_exactly(two_carets);
-    screen.type_text("a line that is long enough").press("shift-home enter");
-    in_line(&mut screen, 7);
+    fake.work(&mut screen);
+    let gone = path("src/b.rs");
+    assert!(screen.sees(&format!("notice:{gone} cannot be opened: {gone}: no such file")) && screen.sees("front:a.rs"));
+    step(&fake, &mut screen, "ctrl-alt-down", "1 of 3, a.rs, line 1");
 }

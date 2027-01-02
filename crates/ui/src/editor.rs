@@ -391,6 +391,7 @@ impl Editor {
     pub(crate) fn go_to_place(&mut self, place: Goal, cx: &mut Context<Self>) {
         let offset = match place {
             Goal::Point(point) => self.document.offset(point),
+            Goal::Found(found) => found.place_in(&self.document).or_else(|| self.document.offset(found.start)),
             Goal::Offset(offset) => self.document.point(offset).map(|_| offset),
             Goal::Shown { line, column } => Some(self.shown_place(line, column)),
         };

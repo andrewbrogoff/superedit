@@ -101,6 +101,20 @@ proptest! {
             prop_assert_eq!(pattern.replacements(&text, Some(range), with, MAX_BYTES, &[]), Some((vec![edit], 1)));
         }
     }
+    /// A line that was found in an older text.
+    #[test]
+    fn a_found_line_is_looked_up_in_another_text(
+        text in "([ab]{0,2}(\n|\r|\r\n)){0,12}",
+        wanted in "[ab]{1,2}",
+        number in 0u32..14,
+    ) {
+        let buffer = Buffer::new(&text).unwrap();
+        let place = Point { line: number, utf16: 1 };
+        let same = (0..buffer.line_count() as u32).filter(|line| buffer.line(*line as usize).unwrap() == wanted);
+        let nearest = same.min_by_key(|line| line.abs_diff(number)).map(|line| Point { line, utf16: 1 });
+        let found = Match { start: place, end: place, text: wanted.clone(), cut: 0 };
+        prop_assert_eq!(found.place_in(&buffer), nearest.and_then(|place| buffer.offset(place)));
+    }
 }
 
 #[test]
@@ -189,7 +203,13 @@ fn a_search_ends_as_soon_as_nobody_wants_it() {
 #[test]
 fn of_a_long_line_only_the_part_around_the_match_is_given() {
     let pattern = Pattern::new(&plain("xy")).unwrap();
-    let line = |text: &str| pattern.lines(text, &|| true).next().unwrap();
+    let line = |text: &str| {
+        let found = pattern.lines(text, &|| true).next().unwrap();
+        // It is enough to know the line again, below one that only ends in the same way.
+        let now = Buffer::new(&format!("é{text}\n{text}")).unwrap();
+        assert_eq!(found.place_in(&now), Some("é\n".len() + text.len() + text.find("xy").unwrap()));
+        found
+    };
     let whole = format!("{}xy", "é".repeat(248));
     assert_eq!(line(&whole), Match { start: point(248), end: point(250), text: whole.clone(), cut: 0 });
     // One character more makes it long. The 50 before the match stay, and each of these faces is two units of UTF-16.

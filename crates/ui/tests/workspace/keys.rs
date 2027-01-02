@@ -2,9 +2,8 @@
 
 use crate::fake::{FOLDER, Fake, NOT_TEXT};
 use crate::screen::{Screen, empty_folder};
-use crate::search::{file, line};
 use gpui::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, OperatingSystem, PlatformInput};
-use protocol::{Event, Request, ToBackend, ToolState};
+use protocol::{Event, ToolState};
 
 /// The window before each shortcut, as [`describe`] puts it: the tree, three tabs with the second in front, and its three lines.
 const BEFORE: &str = "tree, a [b] c: 1/!2/3";
@@ -74,39 +73,6 @@ fn each_shortcut_does_on_each_system_what_it_says() {
                 press(&mut screen, keys);
                 assert_eq!(describe(&mut screen), *after, "{what}: {keys} on {os:?}");
             }
-        }
-    }
-}
-
-/// The list of lines comes from the backend, so this is not in the table.
-#[test]
-fn the_keys_for_found_lines_work_on_each_system() {
-    let others = [("ctrl-alt-down", "ctrl-alt-up"), ("ctrl-alt-pagedown", "ctrl-alt-pageup")];
-    let systems = [
-        (OperatingSystem::Linux, &others[..]),
-        (OperatingSystem::Windows, &others),
-        (OperatingSystem::Mac, &[("cmd-alt-down", "cmd-alt-up")]),
-    ];
-    for (os, keys) in systems {
-        for (next, previous) in keys {
-            let fake = Fake::with_files(&[("b", "1\n2\n3")]);
-            let mut screen = Screen::on(os, fake.connect(), &empty_folder("keys"));
-            screen.open_folder(FOLDER);
-            screen.click("button:Trust");
-            fake.work(&mut screen);
-            screen.click("button:Search").type_text("x").wait(250);
-            fake.work(&mut screen);
-            let search = |message: &ToBackend| match message {
-                ToBackend::Request { id, body: Request::Search { .. } } => Some(*id),
-                _ => None,
-            };
-            let id = fake.state().received.iter().filter_map(search).next_back().expect("nothing was searched");
-            let lines = (0..3).zip(["1", "2", "3"]).map(|(number, text)| line(number, text, text)).collect();
-            fake.say(Event::Found { id, files: vec![file("b", lines)] }, &mut screen);
-            press(&mut screen, next);
-            fake.work(&mut screen);
-            press(&mut screen, &format!("{next} {next} {previous}"));
-            assert!(screen.sees("found:2 of 3") && screen.sees("caret:2:1"), "{next} on {os:?}");
         }
     }
 }

@@ -531,15 +531,16 @@ Rules for all of it:
   Folders that may not be opened, or whose rules for Git are too long, are counted by themselves, unless "Only in" leaves them out: "2 folders were not read".
   The files are those that "go to file" lists, so it works without Git and in a folder that is not trusted.
 - A document with unsaved text is searched as it is in the window when the search begins, not as it is on disk. When a file of the list or a folder above it changes after that,
-  also before its lines are there, or a tab is closed without saving its text, the list stays as it is, and the head says "Some of these files have changed"
+  also before its lines are there, or a tab is closed without saving its text, the lines stay as they are, and the head says "Some of these files have changed"
   with a button "Search again". In a narrow window the words of the head are cut short, and the button stays in sight.
-  Lines that the user adds or deletes in an open document move the found lines below them along.
-- Ctrl+Alt+Down and Ctrl+Alt+Up go to the next and the previous line of the list, from the text or from anywhere else but a terminal, also while the panel is hidden. The first step goes to the chosen
-  line if the user has not been there. After the last line comes the first one, as with F2 and F3. The text gets the keyboard, and the status bar says "3 of 41" until the next key or click.
-  As long as a search runs, a step past the end stays where it is and the status bar says "Still searching". A file that cannot be opened says so in a line, and the next step goes on behind it.
-  The uses of a name are stepped through in the same way. Go back then leads to where the user was before the first step.
+- Ctrl+Alt+Down and Ctrl+Alt+Up go to the next and the previous line of the list from wherever the keyboard is, also while the panel is hidden. But a terminal has these keys for its program, except on a Mac.
+  A chosen line to which the user has not gone yet is the first one in either direction. After the last line comes the first one, as with F2 and F3. The text gets the keyboard, and the status bar says "3 of 41"
+  until the next key or click. A screen reader also hears the file and the line. While a search runs, a step past the end stays where it is, and the status bar says "Still searching".
+  A file that cannot be opened says so in a line, and the next step goes on behind it. Uses are stepped through in the same way, and "Go back" leads to where the user was before the steps.
   GNOME switches workspaces with these keys, and some graphics drivers on Windows turn the screen. So Ctrl+Alt+PageDown and Ctrl+Alt+PageUp do the same, and so do the two buttons in the head of the panel.
   On a Mac, it is Cmd and not Ctrl, because VoiceOver keeps Ctrl+Option.
+- A step, Enter or a click looks for the line in the text as it is then, and goes to the one with the same words that is nearest to the old number. So it does not matter what was added above it, by whom, or whether that was undone.
+  Known limits: if the line itself was changed, the caret goes to its old number, or to another line with the same words. If several lines have the same words and the text has moved, two steps can lead to the same one.
   Known limits: there is no replacing in all files. "Only in" still walks the whole folder.
   A document whose file is gone or ignored is not searched, and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
   A pattern without `/` at its start, such as `link/lib.rs`, finds nothing behind a link to a folder and does not say why. And with `src/*.rs`,

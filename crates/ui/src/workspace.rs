@@ -54,7 +54,7 @@ use gpui::{
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
 use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
-use text::{Buffer, Point};
+use text::{Buffer, Match, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
@@ -168,9 +168,11 @@ pub struct Workspace {
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Goal {
     Point(Point),
+    /// A line of the Search panel, wherever it is by now.
+    Found(Match),
     Offset(usize),
     /// As the status bar shows it: both count from one, and a column is a character.
     Shown {
@@ -471,14 +473,18 @@ impl Workspace {
             return self.tell(self.wait_for_move(), cx);
         }
         self.place.stop_waiting_for(&path);
-        self.wanted = Some((path.clone(), place));
+        self.wanted = Some((path.clone(), place.clone()));
         let Some(index) = self.position(&path, cx) else {
             return self.read_for_tab(path, cx);
         };
         self.keep_open(index);
         self.activate(index, window, cx);
         if let Some(place) = place {
+            let is_found = matches!(place, Goal::Found(_));
             self.editors[index].update(cx, |editor, cx| editor.go_to_place(place, cx));
+            if is_found {
+                self.step_arrived(cx);
+            }
         }
     }
 
@@ -588,7 +594,6 @@ impl Workspace {
             workspace.keep_place_of_uses(&editor, &change.edits);
             workspace.look_for_return(&editor, cx);
             workspace.look_at_edit(&editor, cx);
-            workspace.found_lines_follow(editor.read(cx), change);
             workspace.search_saw_edit(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
