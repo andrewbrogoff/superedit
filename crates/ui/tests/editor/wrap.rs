@@ -2,7 +2,7 @@
 
 use crate::painted::{Painted, paint, paint_wrapped, rows};
 use crate::screen::{CARET, COLUMN, LINE, STRIP, Screen};
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+use gpui::{ClipboardItem, Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
 use std::collections::{HashMap, HashSet};
 use ui::Language;
@@ -272,6 +272,18 @@ fn half_a_flag_before_many_others_makes_other_rows_to_the_end() {
     edited.type_text("🇩");
     let mut new = open(&format!("|{}", edited.text()));
     assert_eq!(starts(&mut edited, 10), starts(&mut new, 10));
+}
+
+/// They have no letter in common, so no old row may stay. Both are so long that the rows of the old one are remembered.
+#[test]
+fn another_text_in_place_of_a_long_line_has_its_own_rows() {
+    for (old, new) in [("some words, ", "xyz"), ("xyz", "some words, ")] {
+        let mut edited = open(&format!("|{}", old.repeat(20_000 / old.len())));
+        edited.cx.write_to_clipboard(ClipboardItem::new_string(new.repeat(20_000 / new.len())));
+        edited.press("ctrl-a ctrl-v");
+        let mut fresh = open(&format!("|{}", edited.text()));
+        assert_eq!(starts(&mut edited, 10), starts(&mut fresh, 10));
+    }
 }
 
 /// The line is so long that only the rows near the edit are measured again.
