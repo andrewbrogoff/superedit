@@ -354,10 +354,7 @@ impl Workspace {
     /// writes. It also gets the sizes of the window and its panels, which may not be on the disk yet.
     pub(crate) fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(after) = self.next.take() else {
-            if self.keeps_no(window, cx) {
-                window.remove_window();
-            }
-            return;
+            return window.remove_window();
         };
         withdraw_question(cx); // It was about this folder, and nobody is left to hear the answer.
         self.hears.clear(); // Otherwise `finish` would run when this view goes, and wait.

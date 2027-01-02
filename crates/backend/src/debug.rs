@@ -56,6 +56,9 @@ pub fn run(requests: Receiver<Work>, send: SyncSender<ToUi>) {
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
+            (DebugRequest::Launch(_), None) if wanted.strong_count() == 0 => {
+                Err(Failure::Failed("the program was stopped".into()))
+            }
             (DebugRequest::RunTests(runner, scope), None) => {
                 TestRun::start(&folder, runner, &scope, python.as_deref(), &|| wanted.strong_count() == 0, &send).map(
                     |(tests, command)| {

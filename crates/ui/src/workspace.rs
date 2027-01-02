@@ -74,6 +74,9 @@ pub struct Workspace {
     pub(crate) backend: Backend,
     /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
     pub(crate) focus: FocusHandle,
+    /// Has the keyboard after something has gone in which the user may be typing, until they choose another place. What is typed goes
+    /// nowhere, and all shortcuts work.
+    pub(crate) aside: FocusHandle,
     pub(crate) state_dir: PathBuf,
     pub(crate) state_writer: StateWriter,
     pub(crate) place: Place,
@@ -82,6 +85,8 @@ pub struct Workspace {
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
     pub(crate) unwritten_trust: Unwritten,
+    /// Writes a "no" that the disk does not have before the window closes.
+    pub(crate) keeping_no: Option<Task<()>>,
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
@@ -239,12 +244,14 @@ impl Workspace {
         Self {
             backend: Backend::new(connect),
             focus,
+            aside: cx.focus_handle(),
             state_writer: StateWriter::new(state_dir.clone()),
             state_dir,
             place,
             store: None,
             trusted: None,
             unwritten_trust: Unwritten::default(),
+            keeping_no: None,
             tree: Tree::new(panel_width, cx),
             problems: Problems::new(cx),
             git: Git::default(),
@@ -1150,6 +1157,7 @@ impl Workspace {
     /// The sender can still open another window until this one takes its request.
     pub(crate) fn may_take_requests(&self) -> bool {
         !self.quitting
+            && self.keeping_no.is_none()
             && self.quit_question.upgrade().is_none()
             && !matches!(self.terminals.check, Some((Ending::Window, _)))
     }
@@ -1164,7 +1172,7 @@ impl Workspace {
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.next = None; // An earlier wish for another folder, which the user gave up at one of the questions.
-        self.may_leave(window, cx) && self.keeps_no(window, cx)
+        self.may_leave(window, cx)
     }
 
     /// Says whether the open folder may go now, with the window or for another folder. If not, the user is asked, and it goes later:
@@ -1173,7 +1181,9 @@ impl Workspace {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
         let Some(work) = &self.git.work else {
-            return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
+            return self.keeps_no(window, cx)
+                && self.may_end(Ending::Window, window, cx)
+                && self.may_lose_texts(window, cx);
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
         let (question, may_be) = match &work.branch {
@@ -1187,6 +1197,7 @@ impl Workspace {
         self.ask_user(question, &detail, &[&keep, "Close"], window, cx, move |workspace, answer, window, cx| {
             drop(hold);
             match answer {
+                1 if !workspace.keeps_no(window, cx) => {}
                 1 => workspace.end(Ending::Window, window, cx),
                 _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
             }
@@ -1276,6 +1287,7 @@ impl Workspace {
     pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.keeping_no = None;
         self.terminals.check = None;
     }
 

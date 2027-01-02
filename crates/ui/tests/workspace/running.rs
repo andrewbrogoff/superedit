@@ -2,6 +2,8 @@
 
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::wait_for_file;
+use crate::trust_back::{LOST, TRUSTED, take_back};
 use gpui::EntityInputHandler;
 use protocol::{Request, ToBackend};
 use serde_json::json;
@@ -515,6 +517,21 @@ fn left_to_sender(state: &Path, screen: &mut Screen, other: &str) {
         }
         assert!(!sender.join().unwrap().unwrap());
     });
+}
+
+#[test]
+fn a_window_that_keeps_the_end_of_a_trust_leaves_the_request_to_the_caller() {
+    let (state, _fake, mut screen, other) = editing();
+    wait_for_file(&state.join(TRUSTED), "true");
+    let lock = fs::File::create(state.join(format!("{TRUSTED}.lock"))).unwrap();
+    lock.lock().unwrap();
+    take_back(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    left_to_sender(&state, &mut screen, &other);
+    assert!(screen.wait(6000).sees(LOST));
+    left_to_sender(&state, &mut screen, &other);
+    screen.click("button:Keep the window open");
+    screen.kill();
 }
 
 #[test]

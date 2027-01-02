@@ -198,7 +198,8 @@ What the next start finds again:
 - While the open folder is trusted, the list ends with "Stop trusting this folder". It asks once and says what ends: terminals, language servers, a debugged program, tests and the work of Git.
   Then the folder is as if it had never been trusted, with the line that has "Trust…", and the next start does not ask. Unsaved text and the local history stay, and a save that has begun is finished.
   It counts in every window with the folder and for agents within about two seconds. A yes in one window starts nothing in another.
-  If the answer is not on the disk when the window closes, superedit tries once more, for five seconds. If that fails, it says that the next start may still trust the folder.
+  If the answer is not on the disk when the window closes, superedit tries once more, for five seconds. If that fails, it says that the next start, other windows and agents may still trust the folder, and asks whether to close anyway. Unsaved text is asked about after that.
+  If the keyboard was in something that goes, such as the commit message, the next keys go nowhere and change no file. Shortcuts work.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
 
 Rules for all of it:

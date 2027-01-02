@@ -34,8 +34,8 @@ pub(crate) struct Git {
     pub status: Option<Result<Status, Failure>>,
     /// Whether something may have changed since the last round began.
     pub is_outdated: bool,
-    /// Whether a round is under way, or the pause after it.
-    is_asking: bool,
+    /// The round that is under way, or the pause after it.
+    round: Option<Task<()>>,
     /// How often the user has staged or unstaged something, and how many of these the status shows.
     moves: usize,
     moves_shown: usize,
@@ -148,8 +148,10 @@ impl Workspace {
 
     /// Nothing that Git or the local history has said stays on the screen. A commit that is under way still says how it ends.
     pub(crate) fn forget_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.git.status = None;
+        // Without the round, the answers that are still to come change nothing.
+        self.git = Git { work: self.git.work.take(), ..Git::default() };
         self.git.work.iter_mut().for_each(|work| work.is_stopping = true);
+        self.changes.arrange(&Err(Failure::Untrusted));
         for editor in &self.editors {
             editor.update(cx, |editor, _| editor.changed_lines = None);
         }
@@ -167,11 +169,10 @@ impl Workspace {
     /// Must be called whenever an answer of Git may be another one than before. That may be wrong or too often, and costs little.
     pub(crate) fn git_changed(&mut self, cx: &mut Context<Self>) {
         self.git.is_outdated = true;
-        if self.git.is_asking || !self.may_ask_git() {
+        if self.git.round.is_some() || !self.may_ask_git() {
             return;
         }
-        self.git.is_asking = true;
-        cx.spawn(async move |workspace, cx| {
+        self.git.round = Some(cx.spawn(async move |workspace, cx| {
             // It ends when nothing is left to ask, or when the window was closed.
             while let Ok(true) = workspace.update(cx, |workspace, _| workspace.start_round()) {
                 // The status is asked first and shown last. A commit is checked against the status that is shown, and so the view of
@@ -184,14 +185,14 @@ impl Workspace {
                     cx.background_executor().timer(PAUSE).await;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     fn start_round(&mut self) -> bool {
-        self.git.is_asking = self.git.is_outdated && self.may_ask_git();
-        self.git.is_outdated &= !self.git.is_asking;
-        self.git.is_asking
+        let is_next = self.git.is_outdated && self.may_ask_git();
+        self.git.is_outdated &= !is_next;
+        self.git.round.take_if(|_| !is_next);
+        is_next
     }
 
     /// Without a backend there is nobody to ask. A new one is asked everything anyway.

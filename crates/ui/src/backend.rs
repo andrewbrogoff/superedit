@@ -7,6 +7,7 @@ use crate::Link;
 use crate::debugger::DebugAsk;
 use crate::document::explain;
 use crate::keys::StopDebugging;
+use crate::popup::Content;
 use crate::terminal::End;
 use crate::tools::Awaited;
 use crate::workspace::Workspace;
@@ -45,6 +46,8 @@ pub(crate) struct Backend {
     /// A command-line request can share a read with the debugger or a tab from the last session.
     pub(crate) requested_carets: HashMap<String, text::Point>,
     last_id: u64,
+    /// What was asked up to this number went to an earlier backend. One that the user no longer trusts may still answer it.
+    last_before: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
     /// Why the last start failed.
@@ -60,6 +63,7 @@ impl Backend {
             asked: HashMap::new(),
             requested_carets: HashMap::new(),
             last_id: 0,
+            last_before: 0,
             restarts: Vec::new(),
             start_error: None,
         }
@@ -232,6 +236,7 @@ impl Workspace {
 
     /// Starts a backend and tells it all it needs to know.
     pub(crate) fn start_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.backend.last_before = self.backend.last_id;
         let Link { outbox, mut receive } = match (self.backend.connect)() {
             Ok(link) => link,
             Err(error) => {
@@ -252,8 +257,9 @@ impl Workspace {
                 }
                 let Some(Some(message)) = message else { break };
                 let receive = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    // Of a backend from before the user took their trust back, only the last answers count.
-                    if workspace.backend.is_current(&outbox) || matches!(message, ToUi::Response { .. }) {
+                    // Of a backend from before the user took their trust back, only the last answers count, and which file it moves.
+                    let is_last = matches!(message, ToUi::Response { .. } | ToUi::Event(Event::Moving { .. }));
+                    if is_last || workspace.backend.is_current(&outbox) {
                         workspace.receive(message, window, cx);
                     }
                 };
@@ -320,6 +326,9 @@ impl Workspace {
     /// asked under trust can still open or start anything. The old one only finishes what it is writing, or two backends could write the
     /// same file, and says what became of a commit.
     pub(crate) fn end_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = window.focused(cx);
+        let is_typing = self.commit.message.read(cx).focus.is_focused(window)
+            || self.popup.as_ref().is_some_and(|popup| matches!(popup.content, Content::NewName { .. }));
         self.stop_debugging(&StopDebugging, window, cx);
         self.debugger_is_gone(cx);
         let reason = "This ended, because you no longer trust the folder";
@@ -329,6 +338,9 @@ impl Workspace {
         self.forget_git(window, cx);
         self.popup = None;
         self.show_folders(cx); // An open list still offers to stop trusting.
+        if is_typing || window.focused(cx) != before {
+            window.focus(&self.aside, cx); // Or the next keys would change a file.
+        }
         cx.notify();
         let Some(old) = self.backend.outbox.take() else { return }; // The next one is told the truth.
 
@@ -408,7 +420,8 @@ impl Workspace {
         if let Some(outbox) = self.backend.outbox.take() {
             outbox.close();
         }
-        for (_, asked) in mem::take(&mut self.backend.asked) {
+        let first = self.backend.last_before + 1;
+        for (_, asked) in self.backend.asked.extract_if(|id, _| *id >= first).collect::<Vec<_>>() {
             self.has_no_answer(asked, cx);
         }
         self.debugger_is_gone(cx);

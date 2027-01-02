@@ -143,8 +143,8 @@ struct Dispatcher {
     stop_search: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
     debug: Sender<debug::Work>,
-    /// Stop and a change of folder must reach a version check while the debugger thread is busy.
-    tests_wanted: Arc<()>,
+    /// Stop and a change of folder must reach a start that waits, or checks a version, while the debugger thread is busy.
+    starts_wanted: Arc<()>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -154,6 +154,8 @@ struct Dispatcher {
     search: Option<search::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    /// Set when the user no longer trusts it, or opens another one. What waits behind other work looks at it when it begins.
+    is_untrusted: Arc<AtomicBool>,
     agent: Option<Arc<agent::Copy>>,
     /// Names in the tree are confined to this folder even without trust.
     folder: Option<PathBuf>,
@@ -182,13 +184,14 @@ impl Dispatcher {
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
-            tests_wanted: Arc::default(),
+            starts_wanted: Arc::default(),
             language: Arc::new(Language::start(&send)),
             chosen,
             watch: None,
             walk: None,
             search: None,
             trusted_folder: None,
+            is_untrusted: Arc::default(),
             agent: None,
             folder: None,
             history: None,
@@ -306,8 +309,9 @@ impl Dispatcher {
         }
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
+        mem::take(&mut self.is_untrusted).store(true, Relaxed);
         mem::take(&mut self.stop_search).store(true, Relaxed);
-        self.tests_wanted = Arc::default();
+        self.starts_wanted = Arc::default();
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
@@ -331,12 +335,15 @@ impl Dispatcher {
             // The thread that reads answers, because sending from this thread could wait for the interface.
             return self.files.run(id, || Err(Failure::Untrusted));
         };
+        let is_untrusted = Arc::clone(&self.is_untrusted);
+        let still_trusted = move || if is_untrusted.load(Relaxed) { Err(Failure::Untrusted) } else { Ok(()) };
         match body {
             Request::CheckJavaScript { file, path } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
                 let turn = self.turns.for_write();
                 self.saves.run(id, move || {
                     turn.wait(|| false);
+                    still_trusted()?;
                     // The user agreed to this place. A project file can have come or gone since.
                     if language::javascript_project(&folder, &file) != Some(UncheckedTypes::Create(path.clone())) {
                         return Err(Failure::Failed("the project files have changed. Try again.".into()));
@@ -373,7 +380,7 @@ impl Dispatcher {
                         turn = next.lock().expect(NEVER_POISONED).take()?.turn;
                     }
                     turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
-                    Some(git::run(&folder, request, &stop, &tell))
+                    Some(still_trusted().and_then(|()| git::run(&folder, request, &stop, &tell)))
                 });
             }
             Request::StartTerminal { size } => {
@@ -385,11 +392,11 @@ impl Dispatcher {
             }
             Request::Debug(request) => {
                 if matches!(request, DebugRequest::Stop) {
-                    self.tests_wanted = Arc::default();
+                    self.starts_wanted = Arc::default();
                 }
                 // The next folder can be open by the time the debugger handles this request.
                 let python = environment::choice(&self.chosen, "Python");
-                let work = (id, folder, request, python, Arc::downgrade(&self.tests_wanted));
+                let work = (id, folder, request, python, Arc::downgrade(&self.starts_wanted));
                 self.debug.send(Some(work)).expect(WORKER_CRASHED);
             }
             Request::Language { at, ask } => {

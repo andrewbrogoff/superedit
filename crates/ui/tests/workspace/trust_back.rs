@@ -1,18 +1,18 @@
 //! Users who take their trust in a folder back: what ends, what stays, and who hears of it.
 
 use crate::fake::{FOLDER, Fake, Repo, Running, hunk, path};
-use crate::folders::{FOLDERS, TRUST, copies, name, open, root, row, wait_at_once};
+use crate::folders::{FOLDERS, TRUST, choose, copies, name, open, root, row, wait_at_once};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use protocol::{
     ChangeKind, Diagnostic, Event, FileStatus, Location, Request, Response, Severity, Side, ToBackend, ToolState,
 };
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::{fs, mem, thread};
 use text::Point;
 
-const TRUSTED: &str = "trusted-folders.json";
+pub const TRUSTED: &str = "trusted-folders.json";
 const LINE: &str = "choice:Stop trusting this folder:";
 const QUESTION: &str = "question:Stop trusting this folder?";
 const OFF: &str = "button:Trust…";
@@ -28,7 +28,7 @@ fn told(fake: &Fake, folder: &str) -> Vec<bool> {
 }
 
 /// Says "no", with the keyboard alone.
-fn take_back(screen: &mut Screen) {
+pub fn take_back(screen: &mut Screen) {
     screen.press("alt-shift-o").type_text("stop tru").press("enter");
     assert!(screen.sees(QUESTION));
     screen.press("tab").press_button();
@@ -46,9 +46,18 @@ fn swap(fake: &Fake, other: &mut Option<Running>) {
     mem::swap(&mut fake.state().running, other);
 }
 
+/// Another window or an agent's user has said "no".
+fn say_no(state: &Path) {
+    fs::write(state.join(TRUSTED), serde_json::json!({ FOLDER: false }).to_string()).unwrap();
+}
+
 fn with_file() -> (Fake, Screen) {
+    with_file_in(&empty_folder("trust-back"))
+}
+
+fn with_file_in(state: &Path) -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.py", "one two\nthree"), ("b.py", "b")]);
-    let mut screen = fake.open(&empty_folder("trust-back"));
+    let mut screen = fake.open(state);
     screen.double_click("tree:a.py");
     fake.work(&mut screen);
     (fake, screen)
@@ -167,8 +176,10 @@ fn a_save_on_its_way_ends_where_it_has_begun() {
         screen.type_text("1").press("ctrl-s");
         assert_eq!(fake.saves().len(), 1);
         let mut old = take_back_from(&fake, &mut screen);
-        screen.wait(5000);
-        assert_eq!(fake.saves().len(), 1);
+        screen.wait(3000);
+        fake.end(&mut screen); // The next one can end too.
+        screen.wait(3000);
+        assert!(fake.saves().len() == 1 && fake.state().running.is_some());
         if answers {
             swap(&fake, &mut old);
             fake.work(&mut screen);
@@ -180,6 +191,29 @@ fn a_save_on_its_way_ends_where_it_has_begun() {
         assert_eq!(fake.saves().len(), if answers { 1 } else { 2 });
         assert!(!screen.sees("●:a.py") && fake.read("a.py").unwrap() == "1one two\nthree");
     }
+}
+
+/// The old one said what it moves, and never whether it did.
+#[test]
+fn a_file_that_moved_without_an_answer_is_found_at_its_new_place() {
+    let (fake, mut screen) = with_file();
+    screen.press("alt-1 shift-f6").press("ctrl-a").type_text("c.py").press("enter");
+    fake.take_messages();
+    let id = fake.state().received.iter().rev().find_map(|message| match message {
+        ToBackend::Request { id, body: Request::Move { .. } } => Some(*id),
+        _ => None,
+    });
+    let mut old = take_back_from(&fake, &mut screen);
+    swap(&fake, &mut old);
+    fake.say(Event::Moving { id: id.unwrap(), identity: "original".into() }, &mut screen);
+    swap(&fake, &mut old);
+    fake.write("a.py", None);
+    fake.write("c.py", Some("one two\nthree"));
+    fake.state().moved = Some(path("c.py"));
+    drop(old);
+    screen.wait(8000);
+    fake.work(&mut screen);
+    assert!(screen.sees("front:c.py"));
 }
 
 #[test]
@@ -200,9 +234,8 @@ fn what_needs_no_trust_goes_on_at_the_next_backend() {
     assert_eq!(screen.texts().len(), 2);
 }
 
-#[test]
-fn nothing_of_git_stays_on_the_screen() {
-    let (fake, mut screen) = with_file();
+fn with_changes(state: &Path) -> (Fake, Screen) {
+    let (fake, mut screen) = with_file_in(state);
     let file = FileStatus { path: path("a.py"), staged: None, unstaged: Some(ChangeKind::Modified) };
     let mut repo = Repo { branch: "main".into(), files: vec![file], ..Repo::default() };
     *repo.hunks(&path("a.py"), Side::Unstaged) = vec![hunk(1, 1, "-one\n+one two")];
@@ -211,10 +244,69 @@ fn nothing_of_git_stays_on_the_screen() {
     screen.press("alt-0").double_click("change:Changes:a.py:M");
     fake.work(&mut screen);
     assert!(screen.sees("differences") && screen.sees("branch:main"));
-    take_back(&mut screen);
-    fake.work(&mut screen);
-    assert!(!screen.sees("differences") && !screen.sees("branch:main"));
-    assert!(screen.sees("changes say:Git is off until you trust this folder."));
+    (fake, screen)
+}
+
+/// An answer can be on its way, and the keyboard still be in the list of files.
+#[test]
+fn nothing_of_git_stays_on_the_screen() {
+    for steps in 0..3 {
+        let (fake, mut screen) = with_changes(&empty_folder("trust-back"));
+        screen.click("change:Changes:a.py:M");
+        fake.state().git_waits = true;
+        fake.say(Event::GitChanged, &mut screen);
+        fake.work(&mut screen);
+        fake.state().git_waits = false;
+        for _ in 0..steps {
+            fake.take_messages();
+            while !fake.do_git_work() {
+                assert!(fake.tell(true), "{steps}");
+                screen.cx.run_until_parked();
+                fake.take_messages();
+            }
+            screen.cx.run_until_parked();
+        }
+        let mut old = take_back_from(&fake, &mut screen);
+        swap(&fake, &mut old);
+        fake.work(&mut screen);
+        swap(&fake, &mut old);
+        fake.work(&mut screen);
+        fake.state().received.clear();
+        screen.press("space").press("enter");
+        fake.work(&mut screen);
+        assert!(!screen.sees("differences") && !screen.sees("branch:main"), "{steps}");
+        assert!(screen.sees("changes say:Git is off until you trust this folder."));
+        let is_git = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::Git(_), .. });
+        assert!(!fake.state().received.iter().any(is_git), "{steps}");
+
+        screen.click(OFF).click("button:Trust");
+        fake.work(&mut screen);
+        assert!(screen.sees("branch:main") && screen.sees("change:Changes:a.py:M"), "{steps}");
+    }
+}
+
+/// The "no" of another window comes at any moment.
+#[test]
+fn what_is_typed_on_does_not_land_in_a_file() {
+    for place in ["commit message", "differences", "branch:main", "new name"] {
+        let state = empty_folder("trust-back");
+        let (fake, mut screen) = with_changes(&state);
+        match place {
+            "commit message" => screen.press("ctrl-k"),
+            "new name" => screen.click("tab:a.py").press("shift-f6"),
+            _ => screen.click(place),
+        };
+        screen.type_text("X");
+        assert!(!screen.sees("●:a.py") && !screen.sees(OFF), "{place}");
+        say_no(&state);
+        screen.wait_until_sees(OFF, true);
+        screen.type_text("Y").press("space").press("enter");
+        fake.work(&mut screen);
+        assert!(!screen.sees("●:a.py"), "{place}");
+        screen.check_keyboard();
+        screen.press("alt-1").press("alt-0");
+        assert!(screen.sees("changes"), "{place}: shortcuts work");
+    }
 }
 
 #[test]
@@ -252,6 +344,21 @@ fn a_no_counts_in_every_window_and_a_yes_only_in_its_own() {
     }
     assert!(other.sees(OFF) && !screen.sees(OFF));
     assert_eq!(told(&other_fake, FOLDER), [true, false]);
+}
+
+/// The thread that writes waits for another program, and nothing of that is about trust.
+#[test]
+fn a_no_counts_while_this_window_cannot_write() {
+    let state = empty_folder("trust-back");
+    let (fake, mut screen) = with_file_in(&state);
+    wait_for_file(&state.join(TRUSTED), "true");
+    let lock = fs::File::create(state.join(format!("{FOLDERS}.lock"))).unwrap();
+    lock.lock().unwrap();
+    screen.double_click("tree:b.py");
+    fake.work(&mut screen);
+    screen.wait(5000);
+    say_no(&state);
+    screen.wait_until_sees(OFF, true);
 }
 
 /// A folder in the place of the lock lets everything be read and nothing be written.
@@ -297,73 +404,143 @@ fn a_no_goes_along_to_another_folder_and_back_while_the_disk_is_stuck() {
     assert_eq!(told(&fake, first.to_str().unwrap()).last(), Some(&false));
     lock.unlock().unwrap();
     let is_no = |state: &Path| !fs::read_to_string(state.join(TRUSTED)).unwrap().contains("true");
+    let start = Instant::now();
     while !is_no(&state) {
+        assert!(start.elapsed().as_secs() < 60);
         thread::sleep(Duration::from_millis(5));
     }
 }
 
-#[test]
-fn a_window_closes_only_when_the_no_is_on_the_disk_or_the_user_knows_that_it_is_not() {
-    const LOST: &str = "question:The next start may still trust this folder";
-    let trusted = || {
-        let state = empty_folder("trust-back");
-        let fake = Fake::with_files(&[("a", "a")]);
-        let mut screen = fake.open(&state);
-        screen.double_click("tree:a");
-        fake.work(&mut screen);
-        wait_for_file(&state.join(TRUSTED), "true");
-        let lock = state.join(format!("{TRUSTED}.lock"));
-        (screen, state, lock)
-    };
+pub const LOST: &str = "question:This folder may still be trusted";
 
-    let (mut screen, state, lock) = trusted();
-    let other = fs::File::create(lock).unwrap();
-    other.lock().unwrap();
-    take_back(&mut screen);
-    assert!(!screen.cx.simulate_close() && screen.is_open());
-    other.unlock().unwrap();
-    while screen.is_open() {
+/// The file can be read and not be written, because something stands in the place of its lock, or holds it.
+fn trusted(is_held: bool) -> (Fake, Screen, PathBuf, Option<fs::File>) {
+    let state = empty_folder("trust-back");
+    let (fake, screen) = with_file_in(&state);
+    wait_for_file(&state.join(TRUSTED), "true");
+    let path = state.join(format!("{TRUSTED}.lock"));
+    let lock = is_held.then(|| fs::File::create(&path).unwrap());
+    match &lock {
+        Some(lock) => lock.lock().unwrap(),
+        None => {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        }
+    }
+    (fake, screen, state, lock)
+}
+
+/// Lets the thread that writes go on until the window shows this, or is closed.
+fn wait_for(screen: &mut Screen, mut is_there: impl FnMut(&mut Screen) -> bool) {
+    let start = Instant::now();
+    while !is_there(screen) {
+        assert!(start.elapsed().as_secs() < 60);
         thread::sleep(Duration::from_millis(5));
         screen.cx.run_until_parked();
     }
-    assert!(fs::read_to_string(state.join(TRUSTED)).unwrap().contains("false"));
+}
 
-    let (mut screen, _, lock) = trusted();
-    let other = fs::File::create(lock).unwrap();
-    other.lock().unwrap();
+fn is_no(state: &Path) -> bool {
+    !fs::read_to_string(state.join(TRUSTED)).unwrap().contains("true")
+}
+
+#[test]
+fn a_window_closes_as_soon_as_the_no_is_on_the_disk() {
+    let (_fake, mut screen, state, lock) = trusted(true);
+    screen.type_text("unsaved");
+    take_back(&mut screen);
+    assert!(!screen.cx.simulate_close() && screen.is_open());
+    lock.unwrap().unlock().unwrap();
+    wait_for(&mut screen, |screen| screen.sees("button:Discard"));
+    assert!(is_no(&state));
+    screen.click("button:Discard");
+    assert!(!screen.is_open(), "it asks once");
+}
+
+/// A hook takes its time to end, and the user does not wait for it.
+#[test]
+fn a_window_that_closes_during_a_commit_still_waits_for_the_no() {
+    let (fake, mut screen, state, lock) = trusted(true);
+    let file = FileStatus { path: path("a.py"), staged: Some(ChangeKind::Modified), unstaged: None };
+    fake.state().repo = Some(Repo { branch: "main".into(), files: vec![file], ..Repo::default() });
+    fake.change_repo(&mut screen, |_| {});
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("Fix").press("ctrl-enter");
     take_back(&mut screen);
     assert!(!screen.cx.simulate_close());
-    assert!(screen.wait(6000).sees(LOST));
-    screen.click("button:Keep the window open");
-    assert!(screen.is_open() && !screen.sees(LOST));
-    other.unlock().unwrap();
+    screen.click("button:Close");
+    assert!(screen.is_open());
+    lock.unwrap().unlock().unwrap();
+    wait_for(&mut screen, |screen| !screen.is_open());
+    assert!(is_no(&state));
+}
 
-    let (mut screen, _, lock) = trusted();
-    fs::remove_file(&lock).unwrap();
-    fs::create_dir(&lock).unwrap();
+/// Whoever closes the window again while it waits is asked no later, and the last answer counts.
+#[test]
+fn a_window_stays_open_if_the_user_wants_that_when_the_no_cannot_be_written() {
+    let (_fake, mut screen, state, lock) = trusted(true);
+    take_back(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    assert!(!screen.wait(3000).cx.simulate_close());
+    assert!(screen.wait(2500).sees(LOST));
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Keep the window open");
+    lock.unwrap().unlock().unwrap();
+    wait_for(&mut screen, |_| is_no(&state));
+    assert!(screen.wait(6000).is_open() && !screen.sees(LOST));
+
+    // A save that ends then would close the window.
+    let (fake, mut screen, _, _lock) = trusted(true);
+    screen.type_text("unsaved").press("ctrl-s");
+    assert!(!screen.cx.simulate_close());
+    take_back(&mut screen);
+    screen.wait(8000);
+    fake.work(&mut screen);
+    assert!(fake.read("a.py").unwrap().starts_with("unsaved") && screen.is_open());
+
+    // What is typed meanwhile stops it, as it stops every other wait before the end.
+    let (_fake, mut screen, state, lock) = trusted(true);
+    take_back(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    screen.type_text("more");
+    lock.unwrap().unlock().unwrap();
+    wait_for(&mut screen, |_| is_no(&state));
+    assert!(screen.wait(6000).is_open() && !screen.sees("button:Discard"));
+}
+
+/// The next folder gets the "no", so nothing about it comes in the way of the questions before that.
+#[test]
+fn another_folder_ends_the_wait_for_the_no() {
+    let [other] = copies(["other"]);
+    let (_fake, mut screen, _, _lock) = trusted(true);
     screen.type_text("unsaved");
     take_back(&mut screen);
     assert!(!screen.cx.simulate_close());
-    screen.click("button:Discard");
-    while !screen.sees(LOST) {
-        thread::sleep(Duration::from_millis(5));
-        screen.cx.run_until_parked();
-    }
-    screen.click("button:Close anyway");
-    assert!(!screen.is_open());
+    choose(&mut screen, "enter", &other);
+    assert!(screen.sees("button:Discard"));
+    assert!(screen.wait(6000).sees("button:Discard") && !screen.sees(LOST));
 }
 
-/// On macOS and Windows, both names lead to the same folder.
+/// The texts come last: a text that was given up would no longer be safe from a crash.
 #[test]
-fn a_no_also_takes_back_what_was_said_with_other_capitals() {
-    let state = empty_folder("trust-back");
-    let other = FOLDER.to_uppercase();
-    assert_ne!(other, FOLDER);
-    fs::write(state.join(TRUSTED), serde_json::json!({ &other: true }).to_string()).unwrap();
-    let mut screen = Fake::default().open(&state);
-    wait_for_file(&state.join(TRUSTED), FOLDER.rsplit(['/', '\\']).next().unwrap());
+fn a_window_asks_about_the_no_before_it_asks_about_the_texts() {
+    let (fake, mut screen, state, _) = trusted(false);
+    screen.type_text("unsaved");
     take_back(&mut screen);
-    wait_for_file(&state.join(TRUSTED), "false");
-    let answers: serde_json::Value = serde_json::from_slice(&fs::read(state.join(TRUSTED)).unwrap()).unwrap();
-    assert_eq!(answers[other], cfg!(not(any(windows, target_os = "macos"))));
+    assert!(!screen.cx.simulate_close());
+    wait_for(&mut screen, |screen| screen.sees(LOST));
+    assert!(!screen.sees("button:Discard"));
+    screen.click("button:Keep the window open");
+    fake.work(&mut screen);
+    screen.kill();
+
+    fake.open(&state).shows("unsavedone two\nthree");
+
+    let (_fake, mut screen, ..) = trusted(false);
+    screen.type_text("unsaved");
+    take_back(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    wait_for(&mut screen, |screen| screen.sees(LOST));
+    screen.click("button:Close anyway").click("button:Discard");
+    assert!(!screen.is_open(), "it asks once");
 }

@@ -211,6 +211,7 @@ impl Render for Workspace {
             .when(!has_content && self.panel_width(window).is_none() && self.home_field(cx).is_none(), |window| {
                 window.track_focus(&self.focus)
             })
+            .when(self.aside.is_focused(window), |window| window.track_focus(&self.aside))
             .children(self.render_title_bar(window, cx))
             .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(

@@ -6,10 +6,11 @@
 //! "no" counts for all of them. A "yes" in one window starts nothing in another one.
 
 use crate::state_file::{self, StateWriter};
+use crate::terminal_panel::Ending;
 use crate::workspace::{LAST_WRITES, LOOK_INTERVAL, Workspace};
 use futures::channel::oneshot;
 use futures::future::{Either, select};
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Window};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,13 +52,7 @@ fn remembered(state_dir: &Path, folder: &str) -> io::Result<Option<bool>> {
 }
 
 fn remember(state_dir: &Path, folder: &str, trusted: bool) -> io::Result<()> {
-    // For these systems, `Project` and `project` are the same folder, and an older answer can have the other name.
-    let folded = |name: &str| if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.into() };
     state_file::change(state_dir, FILE, |answers: &mut BTreeMap<String, bool>| {
-        if !trusted {
-            let same = answers.iter_mut().filter(|(name, _)| folded(name) == folded(folder));
-            same.for_each(|(_, answer)| *answer = false);
-        }
         answers.insert(folder.into(), trusted);
     })
 }
@@ -117,9 +112,12 @@ const NEVER_POISONED: &str = "no code panics while holding this lock";
 impl Workspace {
     /// The user has answered. The backend does not know it yet.
     pub(crate) fn set_trust(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        self.stop_closing(); // Or the window could close before the disk has the answer.
         let was_trusted = self.trusted.replace(trusted) == Some(true);
         let lost = match was_trusted {
-            true => "The next start may still trust this folder, because your answer could not be kept",
+            true => {
+                "The next start, other windows and agents may still trust this folder, because your answer could not be kept"
+            }
             false => "Your answer will be asked for again, because it could not be kept",
         };
         let answer = Answer { trusted, was_trusted };
@@ -128,8 +126,8 @@ impl Workspace {
 
     pub(crate) fn ask_to_stop_trusting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let detail = format!(
-            "What runs for it ends at once, also in other windows and for agents: terminals, language servers, a debugged program, \
-            tests and the work of Git. Unsaved text stays as it is. What the local history holds stays too.\n\n{}",
+            "These end at once, also in other windows and for agents: terminals, language servers, a debugged program, tests and the \
+            work of Git. Unsaved text stays as it is. What the local history holds stays too.\n\n{}",
             self.tree.root
         );
         let answers = ["Cancel", "Stop trusting"];
@@ -150,21 +148,16 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(LOOK_INTERVAL).await;
                 let look = workspace.update(cx, |workspace, _| {
-                    if workspace.trusted != Some(true) {
-                        return None;
-                    }
-                    let (folder, unwritten) = (workspace.tree.root.clone(), workspace.unwritten_trust.clone());
-                    // The thread that writes does one thing after the other. So this finds no answer older than one of this window that
-                    // is written.
-                    Some(workspace.state_writer.run(move |state_dir| {
-                        // A file that cannot be read at the moment says nothing.
-                        let is_gone = remembered(state_dir, &folder).is_ok_and(|answer| answer != Some(true));
-                        is_gone && unwritten.get(&folder).is_none()
-                    }))
+                    let folder = workspace.tree.root.clone();
+                    // An answer of this window that the disk does not have yet is newer.
+                    let is_known = workspace.trusted != Some(true) || workspace.unwritten_trust.get(&folder).is_some();
+                    (!is_known).then(|| (workspace.state_dir.clone(), folder))
                 });
                 let Ok(look) = look else { return };
-                let Some(look) = look else { continue };
-                let is_gone = look.await.unwrap_or(false);
+                let Some((state_dir, folder)) = look else { continue };
+                // Not on the thread that writes, which can wait for other windows. A file that cannot be read at the moment says nothing.
+                let answer = cx.background_spawn(async move { remembered(&state_dir, &folder) }).await;
+                let is_gone = answer.is_ok_and(|answer| answer != Some(true));
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
                     if is_gone && workspace.trusted == Some(true) && !workspace.has_left() {
                         workspace.trusted = Some(false);
@@ -176,38 +169,40 @@ impl Workspace {
         .detach();
     }
 
-    /// Whether the disk has every "no" of this window, so that it may close. If not, it is written once more. Then the window closes, or the
-    /// user hears that the next start would trust the folder.
+    /// Whether the disk has every "no" of this window, so that it may close. If not, it is written once more. Then closing goes on, or the
+    /// user hears who would still trust the folder. For another folder, the window stays and has the "no".
     pub(crate) fn keeps_no(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(folder) = self.unwritten_trust.taken_back() else { return true };
+        let Some(folder) = self.unwritten_trust.taken_back().filter(|_| self.next.is_none()) else { return true };
+        if self.keeping_no.is_some() {
+            return false; // Otherwise someone who tries again and again would wait for ever.
+        }
         let written =
             self.unwritten_trust.write(&self.state_writer, &folder, Answer { trusted: false, was_trusted: true });
         let late = cx.background_executor().timer(LAST_WRITES);
-        cx.spawn_in(window, async move |workspace, cx| {
+        self.keeping_no = Some(cx.spawn_in(window, async move |workspace, cx| {
             let problem = match select(written, late).await {
                 Either::Left((Ok(Ok(())), _)) => None,
                 Either::Left((Ok(Err(error)), _)) => Some(error.to_string()),
                 _ => Some("the disk does not answer".into()),
             };
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                let Some(problem) = problem else {
-                    // The user may have typed meanwhile.
-                    if workspace.may_close(window, cx) {
-                        window.remove_window();
-                    }
-                    return;
-                };
-                let question = "The next start may still trust this folder";
-                let detail = format!("That you no longer trust it could not be kept: {problem}.\n\n{folder}");
+                workspace.keeping_no = None;
+                let Some(problem) = problem else { return workspace.end(Ending::Window, window, cx) };
+                let detail = format!(
+                    "That you no longer trust it could not be kept: {problem}. The next start, other windows and agents may still \
+                    trust it.\n\n{folder}"
+                );
                 let answers = ["Keep the window open", "Close anyway"];
-                workspace.ask_user(question, &detail, &answers, window, cx, |_, answer, window, _| {
-                    if answer == 1 {
-                        window.remove_window();
+                let (question, hold) = ("This folder may still be trusted", workspace.hold_requests());
+                workspace.ask_user(question, &detail, &answers, window, cx, move |workspace, answer, window, cx| {
+                    drop(hold);
+                    match answer {
+                        1 => workspace.end(Ending::Window, window, cx),
+                        _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
                     }
                 });
             });
-        })
-        .detach();
+        }));
         false
     }
 }

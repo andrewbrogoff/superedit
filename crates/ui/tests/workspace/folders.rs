@@ -68,7 +68,7 @@ pub fn wait_at_once(screen: &mut Screen, name: &str) {
 }
 
 /// Chooses a folder in the dialog of the system, after these keys on "Open folder…".
-fn choose(screen: &mut Screen, key: &str, folder: &Path) {
+pub fn choose(screen: &mut Screen, key: &str, folder: &Path) {
     screen.press("alt-shift-o").press(key);
     screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.into()]));
     screen.cx.run_until_parked();
