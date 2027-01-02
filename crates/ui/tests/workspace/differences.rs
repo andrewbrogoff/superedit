@@ -399,11 +399,15 @@ fn another_line_in_the_same_place_is_not_the_one_that_was_chosen() {
 
 /// Shows changes of `a.rs` in a window whose pictures can be looked at.
 fn open_picture(text: &str, hunks: Vec<Hunk>) -> Window {
+    open_picture_of("a.rs", text, hunks)
+}
+
+fn open_picture_of(name: &str, text: &str, hunks: Vec<Hunk>) -> Window {
     let mut window = Window::open(Choice::default());
-    window.fake.write("a.rs", Some(text));
+    window.fake.write(name, Some(text));
     let mut repo = Repo::default();
-    *repo.hunks(&path("a.rs"), Side::Unstaged) = hunks;
-    repo.files = vec![status(Some(Modified))];
+    *repo.hunks(&path(name), Side::Unstaged) = hunks;
+    repo.files = vec![FileStatus { path: path(name), ..status(Some(Modified)) }];
     window.fake.state().repo = Some(repo);
     window.trust();
     window.settle();
@@ -536,6 +540,20 @@ fn the_code_has_the_colours_of_the_whole_file() {
     let much = format!("/*\n\n\n\nlet two = 2;\n{}\n*/\n", "x".repeat(1 << 20));
     assert_eq!(colours(&much), [1, 1]);
     assert_ne!(colours(&format!("//\n\n\n\nlet two = 2;\n{}", "\n".repeat(100_000))), [1, 1]);
+}
+
+/// Far above the changed lines, a tag says that they are code.
+#[test]
+fn a_script_of_a_page_has_its_colours_in_a_comparison_too() {
+    let change = hunk(4, 4, "-let one = 1;\n+let two = 2;");
+    for (tag, count) in [("script", 3), ("p", 1)] {
+        let page = format!("<{tag}>\n\n\n\nlet two = 2;\n</{tag}>\n");
+        for (_, code) in painted(&mut open_picture_of("a.html", &page, vec![change.clone()])) {
+            let colours: std::collections::BTreeSet<_> =
+                code.iter().map(|glyph| format!("{:?}", glyph.colour)).collect();
+            assert_eq!(colours.len(), count, "{tag}");
+        }
+    }
 }
 
 /// The largest number needs three digits, so all of them have room for that.

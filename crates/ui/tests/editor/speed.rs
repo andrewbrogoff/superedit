@@ -186,6 +186,7 @@ fn large_files_of_data_and_text_have_colours_and_take_keys_in_time() {
         // The same with types takes no longer.
         (Language::TypeScript, [SCRIPT, TYPES].concat()),
         (Language::Tsx, [SCRIPT, TYPES].concat()),
+        (Language::Html, page_with(SCRIPT)),
     ];
     // All of them are measured before any is judged, so that one run says everything.
     let mut late = Vec::new();
@@ -221,6 +222,7 @@ fn the_largest_documents_stay_usable() {
         ("8 MiB of broken code", fill(&lines_of_code(100)), Some(Language::Rust)),
         ("one line of 8 MiB", fill("let a = \"b\"; "), Some(Language::Rust)),
         ("one word of 8 MiB", fill("x"), Some(Language::Rust)),
+        ("8 MiB of scripts", fill("<script>a</script>"), Some(Language::Html)),
         ("8 MiB of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é\n"), None),
         ("one line of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é"), None),
     ];
@@ -332,6 +334,44 @@ fn typing_in_a_large_document_is_drawn_in_time() {
             let name = format!("{what} in {name}");
             let [middle, most] = measure_both(&name, text, &[caret], Some(language), keys, 300, 20);
             assert!(middle < FRAME / 4 && most < FRAME, "{name}");
+        }
+    }
+}
+
+fn page_with(script: &str) -> String {
+    format!("<h1 class=\"a\">One</h1>\n<style>\nh1 {{ margin: 4px }}\n</style>\n<script>\n{script}</script>\n")
+}
+
+/// Pages in which a key could cost as much as there are scripts, or as one of them is long.
+#[test]
+#[ignore = "needs a release build"]
+fn a_key_in_a_page_with_much_code_is_drawn_in_time() {
+    let text = "<p>One of many lines.</p>\n".repeat(2000);
+    let large = [&page_with(&SCRIPT.repeat(900_000 / SCRIPT.len())), &*text, &page_with(SCRIPT)].concat();
+    let small = page_with("let a = { b: 1 }; f(a);\n").repeat(10_000);
+    let one_line = small.replace('\n', " ");
+    // Without the end of the first tag, all the rest is one mistake.
+    let broken = format!("<div {small}");
+    let end_tag = large.find("</script>").unwrap();
+    let typed = &["<", "s", "c", "r", "i", "p", "t", ">", "enter", "ctrl-z"][..];
+    let again = &["shift-end", "delete", "<", "/", "s", "c", "r", "i", "p", "t", ">", "home"][..];
+    for (name, page, caret, keys) in [
+        ("a letter in a script of 900 KB", &large, end_tag / 2, &["x"][..]),
+        ("all keys in a page of 1 MB", &large, 0, KEYS),
+        ("an end tag again and again", &large, end_tag, again),
+        ("a start tag at the top", &large, 0, typed),
+        ("all keys in 10,000 scripts", &small, 0, KEYS),
+        ("a start tag above 10,000 scripts", &small, 0, typed),
+        ("10,000 scripts in one line", &one_line, one_line.len() / 2, &["x", "right", "backspace"]),
+        ("10,000 scripts behind a mistake", &broken, broken.len() / 2, &["x", "enter"]),
+    ] {
+        // Once the code is read after every key, and once after several.
+        for pause in [1, 7] {
+            let name = format!("{name}, read again after {pause}");
+            let clock = Instant::now();
+            let time = measure(&name, page, caret, Some(Language::Html), keys, 36, pause);
+            println!("  {:.1?} for each key with reading", clock.elapsed() / 36);
+            assert!(time < FRAME, "{name}");
         }
     }
 }

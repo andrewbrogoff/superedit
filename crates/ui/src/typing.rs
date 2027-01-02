@@ -128,7 +128,12 @@ impl Highlighter {
     fn pair_around(&self, place: usize, signs: &str) -> Option<[Node<'_>; 2]> {
         let (opening, closing) = signs.split_at(1);
         // Not the tree near the caret, which ends too soon. But there can be no other one.
-        let mut cursor = self.tree.as_ref().or(self.tree_at(place))?.walk();
+        let embedded = self.embedded_in(place..place).next();
+        let root = match embedded {
+            Some(code) => code.root(),
+            None => self.tree.as_ref().or(self.tree_at(place))?.root_node(),
+        };
+        let mut cursor = root.walk();
         while cursor.goto_first_child_for_byte(place).is_some() {}
         cursor.goto_parent();
         let code = cursor.node();

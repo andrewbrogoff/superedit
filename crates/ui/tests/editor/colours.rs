@@ -29,7 +29,11 @@ const TSX: &str = "// note
 const Page = ({ a }: Props) => <nav title=\"é\" id={a as string}>text</nav>;
 const two = <T,>(a: T) => 42;
 ";
-const HTML: &str = "<!-- note -->\n<p class=\"é\">text</p>\n";
+const HTML: &str = "<!-- note -->\n<p class=\"é\">text</p>
+<style>.box { margin: 4px }</style>
+<script>let area = `é${42}`; // é</script><p>é</p>
+<script type=importmap>{ \"size\": true }</script>
+";
 const CSS: &str = "/* note */\n.box > a { color: \"é\"; margin: 4px }\n@media print { b { top: 0 } }\n";
 const RUST: &str = "// note\nfn area(r: f64) -> Shape { let s = \"é\\n\"; if r > 1.0 { size(s) } }\n";
 const C: &str = "// note\n#define LIMIT 4\nint area(char *s) { return s[LIMIT] + 42; }\nstruct p { int x; };\n";
@@ -38,7 +42,8 @@ const ZIG: &str = "// note\nconst Shape = struct { size: u8 };\nfn area(limit: u
 const JSON: &str = "{\n  \"name\": \"é\\n\",\n  \"size\": [42, true, null]\n}\n";
 const TOML: &str = "# note\n[package.\"a b\"]\nname = \"é\"\n\"size\" = 42\nfast = true\n[['list']]\n";
 const YAML: &str = "# note\nname: é\nsize: 42\nlist:\n  - \"word\"\n  - true\n";
-const MARKDOWN: &str = "# Title\nA `code` and a [link](https://example.org/é).\n\n- one\n\n```\nfenced\n```\n";
+const MARKDOWN: &str =
+    "# Title\nA `code` and a [link](https://example.org/é).\n- one\n```\nfenced\n```\n```rust\nfn é() {}\n```";
 const SHELL: &str = "#!/bin/sh\n# note\nif true; then\n  echo \"é\" > out\nfi\nreadonly a=b\n";
 
 /// After so long without a change, a document is read afresh.
@@ -179,6 +184,14 @@ fn every_language_has_its_colours() {
                 ("class", Syntax::Function),
                 ("é", Syntax::String),
                 ("text", Syntax::Plain),
+                (".box", Syntax::Plain),
+                ("4", Syntax::Number),
+                ("let", Syntax::Keyword),
+                ("`é", Syntax::String),
+                ("42", Syntax::Number),
+                ("// é", Syntax::Comment),
+                ("\"size\"", Syntax::Plain),
+                ("true", Syntax::Number),
             ],
         ),
         (
@@ -279,6 +292,8 @@ fn every_language_has_its_colours() {
                 ("-", Syntax::Keyword),
                 ("one", Syntax::Plain),
                 ("fenced", Syntax::String),
+                ("fn", Syntax::Keyword),
+                ("{}", Syntax::Plain),
             ],
         ),
         (
@@ -299,6 +314,102 @@ fn every_language_has_its_colours() {
         for (word, syntax) in *words {
             assert_eq!(screen.syntax_of(word), *syntax, "{word} in {language:?}");
         }
+    }
+}
+
+/// What a browser would not run stays plain, unless it is data that we know. The `type` counts more than the name of the tag.
+#[test]
+fn the_type_of_a_script_or_a_style_decides_its_language() {
+    // In each language, other words have a colour.
+    const WORDS: &str = "let a = true; let b: string; @media c {}";
+    let colours = |text: &str, language| {
+        let (start, syntax) = (text.find(WORDS).unwrap(), open(text, language).syntax());
+        ["true", "let", "string", "media"].map(|word| syntax[start + WORDS.find(word).unwrap()])
+    };
+    let [script, types, json, style] = [Language::JavaScript, Language::TypeScript, Language::Json, Language::Css]
+        .map(|language| colours(WORDS, language));
+    let plain = [Syntax::Plain; 4];
+    let all = [script, types, json, style, plain];
+    assert!((1..all.len()).all(|next| !all[..next].contains(&all[next])), "{all:?}");
+    for (tag, expected) in [
+        ("script", script),
+        ("SCRIPT TYPE=''", script),
+        ("script type", script),
+        ("script defer src=a type=module", script),
+        ("script type=\" Text/JavaScript \"", script),
+        ("script type=application/x-javascript", script),
+        ("script type=text/babel", script),
+        ("script lang=json", script),
+        ("script lang=ts", types),
+        ("script type=module lang=\"TypeScript\"", types),
+        ("script type='text/typescript'", types),
+        ("script type=application/json", json),
+        ("script type=application/ld+json", json),
+        ("script type=importmap", json),
+        ("script type=speculationrules", json),
+        ("script type=text/template", plain),
+        ("script type=text/x-handlebars lang=ts", plain),
+        ("script data-type=text/template", script),
+        ("style", style),
+        ("Style type=text/css media=print", style),
+        ("style type=text/less", plain),
+    ] {
+        let name = tag.split(' ').next().unwrap();
+        assert_eq!(colours(&format!("<{tag}>{WORDS}</{name}>"), Language::Html), expected, "{tag}");
+        assert_eq!(colours(&format!("<{tag}>{WORDS}"), Language::Html), expected, "{tag} without an end");
+    }
+}
+
+/// Each script is read for itself, and ends where it does in a browser.
+#[test]
+fn a_mistake_in_a_script_does_not_change_what_follows() {
+    let after = "<p class=\"a\">let</p>\r\n<style></style><script>\r\nconst b = 42;\r\n</script>\r\n";
+    for script in ["", "é", "if (", "a = `", "/*", "a = '", "}", "<!--", "a = '</p>"] {
+        for page in ["", "\u{feff}", "<div>\n"] {
+            let screen = open(&format!("{page}<script>{script}</script>{after}"), Language::Html);
+            for (word, syntax) in [
+                ("class", Syntax::Function),
+                ("let", Syntax::Plain),
+                ("const", Syntax::Keyword),
+                ("42", Syntax::Number),
+            ] {
+                assert_eq!(screen.syntax_of(word), syntax, "{word} after {script} in {page}");
+            }
+        }
+    }
+}
+
+/// People write the names in several ways. In a quote, its signs stand between the lines of the code.
+#[test]
+fn a_block_of_markdown_that_names_its_language_has_its_colours() {
+    for (fence, expected) in [
+        ("```rust", Syntax::Keyword),
+        ("~~~ Rust,ignore", Syntax::Keyword),
+        ("```rs title=a", Syntax::Keyword),
+        ("```{.js}", Syntax::Keyword),
+        ("```javascript", Syntax::Keyword),
+        ("```typescript", Syntax::Keyword),
+        ("- ```rust", Syntax::Keyword),
+        ("```python", Syntax::Plain),
+        ("```shell", Syntax::Function),
+        ("```c++", Syntax::Type),
+        ("```", Syntax::String),
+        ("```klingon", Syntax::String),
+        ("> ```rust", Syntax::String),
+    ] {
+        let before = if fence.starts_with('-') {
+            "  "
+        } else if fence.starts_with('>') {
+            "> "
+        } else {
+            ""
+        };
+        let end = if fence.contains('~') { "~~~" } else { "```" };
+        let text = format!("{fence}\n{before}let a;\n{before}let a;\n{before}{end}\n\nb `code`\n");
+        let screen = open(&text, Language::Markdown);
+        assert_eq!(screen.syntax_of("let"), expected, "{fence}");
+        assert_eq!(screen.syntax()[text.rfind("let").unwrap()], expected, "{fence}");
+        assert_eq!(screen.syntax_of("`code`"), Syntax::String, "{fence}");
     }
 }
 
@@ -482,6 +593,75 @@ fn a_key_in_a_large_document_does_not_wait_for_the_colours() {
     assert_eq!(screen.syntax_of("1"), Syntax::String);
 }
 
+/// Nor do the colours of a script wait for a key above it, at its edges or across them.
+#[test]
+fn colours_of_a_script_stay_on_their_words_while_the_page_is_read_again() {
+    let page = "<p>é</p>\n<script>\nlet a = 42;\n// é\n</script>\n<script>let b</script>";
+    // From the top, how far down and right the caret goes, and what is pressed then.
+    for keys in [
+        "x enter",
+        "down end enter a",
+        "down home shift-down x",
+        "down down enter",
+        "down down shift-end x",
+        "down down end shift-down x",
+        "down down down shift-end x",
+        "down down down end shift-down x",
+        "down down down down home a",
+        "down down down down shift-down x",
+    ] {
+        let mut screen = open(page, Language::Html);
+        let keys: Vec<&'static str> = keys.split(' ').collect();
+        keys.iter().for_each(|key| press_only(&mut screen, key));
+        for (word, syntax) in [("let a", Syntax::Keyword), ("42", Syntax::Number), ("let b", Syntax::Keyword)] {
+            let Some(place) = screen.text().find(word) else { continue };
+            assert_eq!(screen.syntax()[place], syntax, "{word} after {keys:?}");
+        }
+        if screen.text().contains("// é") {
+            assert_eq!(screen.syntax_of("// é"), Syntax::Comment, "after {keys:?}");
+        }
+        screen.cx.run_until_parked();
+        assert_eq!(screen.syntax(), open(&screen.text(), Language::Html).syntax(), "{keys:?}");
+    }
+}
+
+/// Most scripts are not read again after a key. These must be.
+#[test]
+fn a_script_is_read_again_when_its_type_or_a_single_letter_changes() {
+    for (page, typed) in [
+        ("<script lang=[js|>let a: string;</script>", "ts"),
+        ("<script type=[module|>let a = true;</script>", "importmap"),
+        ("<script>[l|et a;</script>", "s"),
+        ("<script>/[*| a; let b;</script>", "/"),
+        ("<script>f(a|</script>", ", true)"),
+        ("<script>let a; // b|</script>", "c"),
+        ("<script>|</script><script>let b</script>", "let a"),
+    ] {
+        let mut screen = Screen::with(page, Some(Language::Html), size(px(800.0), px(10.0 * LINE)));
+        let before = screen.syntax();
+        screen.type_text(typed);
+        assert_eq!(screen.syntax(), open(&screen.text(), Language::Html).syntax(), "{page}");
+        assert_ne!(screen.syntax(), before, "{page}");
+    }
+}
+
+/// Without its end, the script goes on to the end of the next one.
+#[test]
+fn an_end_tag_that_is_deleted_and_typed_again_changes_the_colours_both_times() {
+    let page = "<script>\nlet a;\n|</script>\n<p class=\"b\">let</p>\n<style>c { top: 42 }</style>\n";
+    let mut screen = Screen::with(page, Some(Language::Html), size(px(800.0), px(10.0 * LINE)));
+    let fresh = screen.syntax();
+    screen.press("shift-end delete");
+    assert_eq!(screen.syntax(), open(&screen.text(), Language::Html).syntax());
+    assert_ne!(screen.syntax_of("class"), Syntax::Function);
+    for key in ["<", "/", "s", "c", "r", "i", "p", "t", ">"] {
+        screen.press(key);
+    }
+    assert_eq!(screen.text(), page.replace('|', ""));
+    assert_eq!(screen.syntax(), fresh);
+    assert_eq!(screen.syntax_of("class"), Syntax::Function);
+}
+
 /// Until the text is read again, no colour is better than a wrong one.
 #[test]
 fn after_a_thousand_edits_at_once_the_colours_are_right_again() {
@@ -524,7 +704,8 @@ fn action() -> impl Strategy<Value = &'static str> {
     let keys = "left right up down ctrl-left ctrl-right shift-ctrl-right shift-down home end ctrl-home backspace delete \
         ctrl-backspace ctrl-z ctrl-shift-z ctrl-c ctrl-v enter tab space ctrl+ctrl-down escape a é 1 _ \" ' ` / * < > { } ( ) ; = # \\";
     let keys: Vec<_> = keys.split_whitespace().collect();
-    prop_oneof![8 => prop::sample::select(keys), 2 => Just("wait"), 1 => Just("rest")]
+    let tags = prop::sample::select(vec!["<script>", "</script>", "<style>", "</style>", "```rust"]);
+    prop_oneof![8 => prop::sample::select(keys), 1 => tags, 2 => Just("wait"), 1 => Just("rest")]
 }
 
 impl Screen {
@@ -532,6 +713,10 @@ impl Screen {
         match action {
             "wait" => _ = self.cx.executor().tick(),
             "rest" => _ = self.wait(REST),
+            // Letter by letter, as a user does it.
+            tag if tag.starts_with("<s") || tag.starts_with("</") || tag.starts_with("```") => {
+                (0..tag.len()).for_each(|at| press_only(self, &tag[at..=at]));
+            }
             key => press_only(self, key),
         }
     }
@@ -578,15 +763,16 @@ proptest! {
         actions in prop::collection::vec(action(), 1..40),
     ) {
         let (language, text) = SAMPLES[sample];
+        let steps: usize = actions.iter().map(|action| action.len()).sum();
         let mut screen = open(text, language);
         let fresh = screen.syntax();
         actions.iter().for_each(|action| screen.act(action));
         screen.cx.run_until_parked();
-        actions.iter().for_each(|_| screen.act("ctrl-z"));
+        (0..steps).for_each(|_| screen.act("ctrl-z"));
         screen.cx.run_until_parked();
         prop_assert_eq!(screen.text(), text);
         prop_assert_eq!(screen.syntax(), fresh, "after {:?}", actions);
-        actions.iter().for_each(|_| screen.act("ctrl-shift-z"));
+        (0..steps).for_each(|_| screen.act("ctrl-shift-z"));
         screen.cx.run_until_parked();
         screen.act("rest");
         prop_assert_eq!(screen.syntax(), open(&screen.text(), language).syntax(), "{}", screen.text());

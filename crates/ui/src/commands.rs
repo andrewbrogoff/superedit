@@ -170,7 +170,10 @@ impl Editor {
     /// While the code is being read, the tree is only roughly right. Then, and in plain text, there is the line instead.
     fn larger_part(&self, part: Range<usize>, word: Option<Range<usize>>) -> Range<usize> {
         let is_larger = |other: &Range<usize>| other.start <= part.start && part.end <= other.end && *other != part;
-        let tree = self.highlighter.as_ref().filter(|known| known.is_read()).and_then(|known| known.tree.as_ref());
+        let known = self.highlighter.as_ref().filter(|known| known.is_read());
+        let tree = known.and_then(|known| known.tree.as_ref());
+        // Such as a script, and then the page around it.
+        let embedded = known.and_then(|known| known.embedded_in(part.clone()).find(|code| is_larger(&code.place)));
         let line = || {
             let start = Point { line: self.line_of(part.start), utf16: 0 };
             let place = |point| self.document.offset(point).expect("the line exists");
@@ -179,9 +182,9 @@ impl Editor {
         let code = || match tree {
             Some(tree) => {
                 let smallest = tree.root_node().named_descendant_for_byte_range(part.start, part.end);
-                std::iter::successors(smallest, |node| node.parent())
-                    .map(|node| self.without_line_break(node.byte_range()))
-                    .find(is_larger)
+                let parts = std::iter::successors(smallest, |node| node.parent()).map(|node| node.byte_range());
+                let inside = embedded.into_iter().flat_map(|code| code.parts_around(&part));
+                inside.chain(parts).map(|part| self.without_line_break(part)).find(is_larger)
             }
             None => line(),
         };
