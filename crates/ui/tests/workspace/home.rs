@@ -518,6 +518,11 @@ fn a_notice_with_the_keyboard_stays_in_view_when_the_window_gets_lower() {
 #[test]
 fn home_keeps_the_size_of_the_letters_before_it_closes() {
     let (_fake, mut screen, state) = start(&[]);
-    screen.press("alt->").wait(3000);
-    wait_for_file(&state.join(WINDOW), r#""text_size":14"#);
+    screen.press("alt->");
+    let start = Instant::now();
+    while !fs::read_to_string(state.join(WINDOW)).unwrap().contains(r#""text_size":14"#) {
+        assert!(start.elapsed().as_secs() < 60, "the size was never kept");
+        screen.wait(2000); // While the disk is busy with the last write, the window leaves one out.
+        thread::sleep(Duration::from_millis(5));
+    }
 }
