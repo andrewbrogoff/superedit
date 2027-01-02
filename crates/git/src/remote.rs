@@ -103,46 +103,48 @@ impl Repo {
     }
 
     fn over_network(&self) -> Command {
-        self.without_questions(git(&self.root))
+        without_questions(git(&self.root), || self.git(&SSH_SETTING, b"").ok())
     }
+}
 
-    /// Prepares Git for the network, so that it asks nobody for anything. The settings of this repository say which SSH it starts.
-    pub(crate) fn without_questions(&self, mut command: Command) -> Command {
-        // Some of its words are looked for here.
-        command.env("LANGUAGE", "en").args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
-        if let Some(ssh) = self.ssh() {
-            command.env("GIT_SSH_COMMAND", ssh);
+/// Asks Git for the user's own SSH command.
+pub(crate) const SSH_SETTING: [&str; 3] = ["config", "--get", "core.sshCommand"];
+
+/// Prepares Git for the network, so that it asks nobody for anything. `setting` is the answer to [`SSH_SETTING`].
+pub(crate) fn without_questions(mut command: Command, setting: impl FnOnce() -> Option<Vec<u8>>) -> Command {
+    // Some of its words are looked for here.
+    command.env("LANGUAGE", "en").args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
+    if let Some(ssh) = ssh(setting) {
+        command.env("GIT_SSH_COMMAND", ssh);
+    }
+    command
+}
+
+/// The user's own SSH command, which also gives up instead of asking. Without this, SSH would ask on the terminal that superedit was
+/// started from. `None` if it is a program of their own, whose options nobody knows.
+fn ssh(setting: impl FnOnce() -> Option<Vec<u8>>) -> Option<String> {
+    let setting = || Some(String::from_utf8(setting()?).ok()?.trim_end().to_owned());
+    // This one is a program and not a command, so a space belongs to its path.
+    let program = || Some(format!("'{}'", env::var("GIT_SSH").ok()?.replace('\'', r"'\''")));
+    let command = env::var("GIT_SSH_COMMAND").ok().or_else(setting).or_else(program).unwrap_or("ssh".into());
+    let mut start = command.len() - command.trim_start().len();
+    // A command can begin with variables, such as `SSH_AUTH_SOCK=… ssh`.
+    let (program, rest) = loop {
+        let (word, rest) = first_word(&command[start..]);
+        let is_name = |name: &str| name.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_');
+        if !word.split_once('=').is_some_and(|(name, _)| is_name(name)) || rest.is_empty() {
+            break (word, rest);
         }
-        command
-    }
-
-    /// The user's own SSH command, which also gives up instead of asking. Without this, SSH would ask on the terminal that superedit was
-    /// started from. `None` if it is a program of their own, whose options nobody knows.
-    fn ssh(&self) -> Option<String> {
-        let setting = || self.git(&["config", "--get", "core.sshCommand"], b"").ok();
-        let setting = || Some(String::from_utf8(setting()?).ok()?.trim_end().to_owned());
-        // This one is a program and not a command, so a space belongs to its path.
-        let program = || Some(format!("'{}'", env::var("GIT_SSH").ok()?.replace('\'', r"'\''")));
-        let command = env::var("GIT_SSH_COMMAND").ok().or_else(setting).or_else(program).unwrap_or("ssh".into());
-        let mut start = command.len() - command.trim_start().len();
-        // A command can begin with variables, such as `SSH_AUTH_SOCK=… ssh`.
-        let (program, rest) = loop {
-            let (word, rest) = first_word(&command[start..]);
-            let is_name = |name: &str| name.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_');
-            if !word.split_once('=').is_some_and(|(name, _)| is_name(name)) || rest.is_empty() {
-                break (word, rest);
-            }
-            start = command.len() - rest.trim_start().len();
-        };
-        let name = program.trim_matches(['"', '\'']).rsplit(['/', '\\']).next()?.to_lowercase();
-        let option = match name.trim_end_matches(".exe") {
-            "ssh" => "-o BatchMode=yes",
-            "plink" => "-batch",
-            _ => return None,
-        };
-        // First of all, because SSH takes the first value of an option.
-        Some(format!("{} {option}{rest}", &command[..command.len() - rest.len()]))
-    }
+        start = command.len() - rest.trim_start().len();
+    };
+    let name = program.trim_matches(['"', '\'']).rsplit(['/', '\\']).next()?.to_lowercase();
+    let option = match name.trim_end_matches(".exe") {
+        "ssh" => "-o BatchMode=yes",
+        "plink" => "-batch",
+        _ => return None,
+    };
+    // First of all, because SSH takes the first value of an option.
+    Some(format!("{} {option}{rest}", &command[..command.len() - rest.len()]))
 }
 
 /// Cuts after the first word of a command. A space in quotes does not end it.

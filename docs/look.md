@@ -211,6 +211,7 @@ What the next start finds again:
 - "Clone…" opens the same box with an address in place of the kind and the ticks. The address begins with `https://` or `ssh://`, or is one like `user@host:path`. The line below says what is wrong with another one, and a password in it is refused before Git hears of it.
   The name comes from the address until the user changes it, and again once the field is empty. The box says how far Git is, such as "Receiving objects: 45%". A screen reader says only the step.
   Until all is there, it lies in a folder beside the place whose name begins with `.superedit-clone`. If it fails or is stopped, that is removed, the box says what Git said and what helps, and what was typed stays. Git asks nobody for a password or about an unknown server.
+  Settings that Git takes only for some folders, such as the SSH key for work, go by the place. A rule for the name of the new folder itself does not count.
   If something has taken the name meanwhile, the clone is kept and the box says where. The next try only moves it, and "Open it" opens it there. Closing the window asks while a repository is cloned.
   Then the folder opens like a new project, and the question about trust comes. Nothing of the repository has run until then. Its submodules are not fetched: a line says so, and which command gets them.
 - Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.

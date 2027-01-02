@@ -118,6 +118,9 @@ fn the_name_goes_with_the_address_until_the_user_changes_it() {
     // A name of the user's own stays, also if the address has the same one for a moment.
     screen.press("tab tab").type_text("5").press("shift-tab shift-tab").type_text("56");
     assert!(screen.sees("Name:shop2345") && screen.sees("Address:git@example.com:ann/shop23456"));
+    // And also if they go back to one that it had from the address.
+    screen.press("tab tab backspace shift-tab shift-tab").type_text("7");
+    assert!(screen.sees("Name:shop234") && screen.sees("Address:git@example.com:ann/shop234567"));
 }
 
 /// The sentence comes from the same check as in the backend.

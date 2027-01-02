@@ -116,6 +116,18 @@ fn a_setting_for_the_place_of_the_clone_counts() {
     });
 }
 
+/// On a network drive or one of another system, the files seem to belong to somebody else. Git refuses a repository there that it finds
+/// by itself, unless the user has named it.
+#[test]
+fn a_clone_works_where_files_belong_to_somebody_else() {
+    let named = "[safe]\n    directory = ~/work\n    directory = ~/server\n";
+    isolated(named, &[SSH[0], SSH[1], ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")], |sandbox| {
+        sandbox.commit("file", "1\n");
+        sandbox.git(&["clone", "--quiet", "--bare", ".", "../server"]);
+        assert_eq!(clone_with(&sandbox, SERVE, "server"), Ok(String::new()));
+    });
+}
+
 #[test]
 fn a_setting_for_the_address_counts() {
     isolated(

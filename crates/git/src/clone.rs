@@ -5,8 +5,8 @@
 //! left out.
 
 use crate::commit::{End, run_heard};
-use crate::remote::{with_advice, without_passwords};
-use crate::{Repo, failed, git, not_started};
+use crate::remote::{SSH_SETTING, with_advice, without_passwords, without_questions};
+use crate::{failed, git, not_started, output};
 use protocol::{Event, Failure};
 use std::fs;
 use std::path::Path;
@@ -22,13 +22,19 @@ const MOST_WARNINGS: usize = 10;
 pub fn clone(address: &str, folder: &Path, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<String, Failure> {
     // Some settings of the user are only for a place or an address, such as the SSH key for their work. Git has to be in a repository to
     // find them, so there is one for a moment.
-    let here = Repo { root: folder.into() };
-    here.git(&["init", "--quiet"], b"")?;
-    here.git(&["config", "remote.origin.url", address], b"")?;
-    let hooks = here.git(&["config", "--type=path", "--get", "core.hooksPath"], b"").unwrap_or_default();
-    // Only the user's own settings count. At the root of the disk, Git finds none of a repository around the new folder.
-    let mut command = here.without_questions(git(folder.ancestors().last().unwrap_or(folder)));
+    // On a drive whose files belong to somebody else, Git takes a repository only if it is named.
     let own = folder.join(".git");
+    let ask = |arguments: &[&str]| {
+        let mut command = git(folder);
+        command.arg("--git-dir").arg(&own).args(arguments);
+        output(command, b"")
+    };
+    ask(&["init", "--quiet"])?;
+    ask(&["config", "remote.origin.url", address])?;
+    let hooks = ask(&["config", "--type=path", "--get", "core.hooksPath"]).unwrap_or_default();
+    // Only the user's own settings count. At the root of the disk, Git finds none of a repository around the new folder.
+    let command = git(folder.ancestors().last().unwrap_or(folder));
+    let mut command = without_questions(command, || ask(&SSH_SETTING).ok());
     fs::remove_dir_all(&own).map_err(|error| failed(format!("{} cannot be removed: {error}", own.display())))?;
     // From such a path, Git would take the hooks of the cloned repository. Instead, it gets the usual one, where Git LFS puts its own.
     if !hooks.is_empty() && !Path::new(&*String::from_utf8_lossy(&hooks)).has_root() {

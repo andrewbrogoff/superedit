@@ -47,9 +47,14 @@ impl Workspace {
         let taken = clone_address(&address).map_or("", |(_, name)| name);
         let name = new.name.read(cx).document.text();
         let before = mem::replace(&mut source.taken, taken.into());
-        if taken != before && (name.is_empty() || name == source.given) {
+        if taken == before {
+            return;
+        }
+        if name.is_empty() || name == source.given {
             source.given = taken.into();
             fill(&new.name, taken.into(), taken.len(), cx);
+        } else {
+            source.given.clear(); // The user may go back to that name, and then it is their own.
         }
     }
 
