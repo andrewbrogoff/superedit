@@ -196,8 +196,12 @@ fn a_pull_goes_only_to_the_branch_that_was_meant() {
         sandbox.git(&["switch", "--quiet", "--create", "other", "--track", "origin/main"]);
         sandbox.git(&["reset", "--quiet", "--hard", "main"]);
         assert_eq!(meant(), Err(Failure::Stale));
+        // The window only knows the short name of the commit then.
         sandbox.git(&["switch", "--quiet", "--detach"]);
-        assert_eq!(meant(), Err(Failure::Stale));
+        let fetch = GitRequest::Fetch { branch: Some(sandbox.branch()) };
+        for request in [fetch, GitRequest::FastForward { branch: sandbox.branch() }] {
+            assert!(sandbox.failure(request).starts_with("No branch is checked out"));
+        }
         assert_eq!(fs::read(sandbox.path("file")).unwrap(), b"1\n");
     });
 }

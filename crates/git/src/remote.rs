@@ -11,7 +11,7 @@
 use crate::branches::SWITCH;
 use crate::commit::{End, run};
 use crate::records::{LOCAL, Settings, for_merging};
-use crate::{Repo, apart, failed, first_line, git};
+use crate::{Head, Repo, apart, failed, first_line, git};
 use protocol::{Apart, Event, Failure, Followed, Outcome, Response};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -56,14 +56,12 @@ impl Repo {
         stop: &AtomicBool,
         tell: &dyn Fn(Event),
     ) -> Result<Response, Failure> {
-        let (head, listing) = (self.head()?.0, self.list_settings()?);
+        let head = branch.map_or_else(|| self.head(), |branch| self.head_on(branch))?.0;
+        let listing = self.list_settings()?;
         let (current, settings) = (head.trim_end().strip_prefix(LOCAL), Settings::read(&listing));
         let remote = current.and_then(|current| settings.remote(current));
         let remote = remote.filter(|remote| branch.is_some() || *remote != ".").map(String::from);
         if let Some(branch) = branch {
-            if current != Some(branch) {
-                return Err(Failure::Stale);
-            }
             let Some((remote, there)) = settings.followed(branch) else {
                 let text = format!("{branch} follows no remote branch, so there is nowhere to pull from.");
                 return Err(failed(format!(
@@ -114,6 +112,18 @@ impl Repo {
         Ok(())
     }
 
+    /// The last commit, if this branch is checked out. The window has asked about it, and another one can have come since.
+    fn head_on(&self, branch: &str) -> Result<Head, Failure> {
+        let head = self.head()?;
+        match head.0.trim_end().strip_prefix(LOCAL) {
+            Some(current) if current == branch => Ok(head),
+            Some(_) => Err(Failure::Stale),
+            None => Err(failed(
+                "No branch is checked out, as on a tag or during a rebase. Finish what has begun, or switch to a branch. Then try again.",
+            )),
+        }
+    }
+
     /// Goes on to the last commit of the branch that this one follows. Git refuses if a file would be lost.
     pub(crate) fn fast_forward(
         &self,
@@ -121,10 +131,7 @@ impl Repo {
         stop: &AtomicBool,
         tell: &dyn Fn(Event),
     ) -> Result<Response, Failure> {
-        let before = self.head()?;
-        if before.0.trim_end().strip_prefix(LOCAL) != Some(branch) {
-            return Err(Failure::Stale);
-        }
+        let before = self.head_on(branch)?;
         let mut command = in_english(git(&self.root));
         if before.1 == self.empty_folder()? {
             // Before the first commit, `merge` would replace files that Git ignores, whatever it is told.
