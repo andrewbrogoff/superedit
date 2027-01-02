@@ -15,11 +15,11 @@ use crate::editor::Editor;
 use crate::go_to::Purpose;
 use crate::highlight::{Highlighter, Language, start_of};
 use crate::icon::RUN;
-use crate::keys::RunTest;
+use crate::keys::{DebugTest, RunTest};
 use crate::picker::Row;
 use crate::test_panel::{FADED, render_sign, sign_of};
 use crate::test_results::{Lines, NODE, is_failure, worst};
-use crate::test_run::{NAMELESS, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, TestSelection};
+use crate::test_run::{NAMELESS, NO_TEST, NOT_OF_NODE, NOT_READ, ONLY_PYTHON, REPLACED, TestRun, TestSelection};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -474,15 +474,35 @@ pub(crate) fn test_signs(editor: Entity<Editor>, cx: &mut Context<Workspace>) ->
 impl Workspace {
     /// Runs the test at the caret, or what is chosen in the panel if that has the keyboard.
     pub(crate) fn run_test(&mut self, _: &RunTest, window: &mut Window, cx: &mut Context<Self>) {
-        if self.test_panel.focus.contains_focused(window, cx) {
-            return self.run_chosen_tests(window, cx);
-        }
-        let editor = self.editor().map(|editor| editor.read(cx));
-        let (line, caret) = editor.map_or((0, 0), |editor| (editor.line_of(editor.lead().head), editor.lead().head));
-        self.run_tests_around(line, Some(caret), window, cx);
+        self.run_test_here(false, window, cx);
     }
 
-    fn run_tests_around(&mut self, line: u32, caret: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The same under the debugger.
+    pub(crate) fn debug_test(&mut self, _: &DebugTest, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_test_here(true, window, cx);
+    }
+
+    fn run_test_here(&mut self, is_debugged: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.test_panel.focus.contains_focused(window, cx) {
+            return self.run_chosen_tests(is_debugged, window, cx);
+        }
+        let editor = self.editor().map(|editor| editor.read(cx));
+        let tool = editor.and_then(Editor::test_tool);
+        if is_debugged && tool.is_some_and(|tool| tool != TestRunner::Pytest) {
+            return self.tell(ONLY_PYTHON.into(), cx);
+        }
+        let (line, caret) = editor.map_or((0, 0), |editor| (editor.line_of(editor.lead().head), editor.lead().head));
+        self.run_tests_around(line, Some(caret), is_debugged, window, cx);
+    }
+
+    fn run_tests_around(
+        &mut self,
+        line: u32,
+        caret: Option<usize>,
+        is_debugged: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let around = self.editor().map_or(Err(NO_TEST.into()), |editor| editor.read(cx).tests_around(line, caret));
         match around {
             Ok((_, tests)) if tests.len() > 1 => {
@@ -492,7 +512,13 @@ impl Workspace {
                 }
                 self.show_tests(cx);
             }
-            Ok((runner, mut tests)) => self.run_tests(runner, tests.remove(0), window, cx),
+            Ok((runner, mut tests)) => {
+                let mut selected = tests.remove(0);
+                selected.is_debugged = is_debugged;
+                if !(is_debugged && self.offer_known_tests(&selected.scope, window, cx)) {
+                    self.run_tests(runner, selected, window, cx);
+                }
+            }
             Err(why) if why == NAMELESS => self.offer_file(window, cx),
             Err(why) => self.tell(why, cx),
         }
@@ -595,7 +621,7 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.run_tests_around(line, None, window, cx);
+                workspace.run_tests_around(line, None, false, window, cx);
             }))
     }
 }

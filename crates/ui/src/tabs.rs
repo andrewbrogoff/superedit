@@ -199,6 +199,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::run_all_tests))
             .on_action(cx.listener(Self::run_test))
+            .on_action(cx.listener(Self::debug_test))
             .on_action(cx.listener(Self::debug_panel))
             .on_action(cx.listener(Self::test_panel))
             .on_action(cx.listener(|workspace, _: &Resume, _, cx| workspace.step(Step::Continue, cx)))

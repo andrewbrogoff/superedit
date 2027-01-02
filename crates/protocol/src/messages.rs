@@ -1018,6 +1018,16 @@ pub enum DebugRequest {
     Launch(Launch),
     /// Run tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
     RunTests(TestRunner, TestScope),
+    /// Run one test of the open folder under the debugger, as `RunTests` would run it without one. Answered and refused like that. Then
+    /// it can be paused like a program. If the scope has several tests, none runs, and each is told as [`TestOutcome::NotRun`].
+    DebugTest {
+        /// What runs the test.
+        runner: TestRunner,
+        /// Which test.
+        scope: TestScope,
+        /// As in [`Launch::breakpoints`].
+        breakpoints: Vec<(String, Vec<u32>)>,
+    },
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -1195,6 +1205,8 @@ pub enum TestOutcome {
     NotCounted,
     /// Node passed the file but reported no tests from it.
     NoTests,
+    /// It was only found. Several were to be debugged, which is possible with one at a time.
+    NotRun,
 }
 
 /// The program to debug.

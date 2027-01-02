@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::iter;
 
 /// How the tests can end, in the order in which they are counted for the user.
-const OUTCOMES: [TestOutcome; 9] = [
+const OUTCOMES: [TestOutcome; 10] = [
     TestOutcome::Failed,
     TestOutcome::SetupFailed,
     TestOutcome::CleanupFailed,
@@ -19,6 +19,7 @@ const OUTCOMES: [TestOutcome; 9] = [
     TestOutcome::ExpectedFailure,
     TestOutcome::NotCounted,
     TestOutcome::NoTests,
+    TestOutcome::NotRun,
 ];
 
 /// The separator in the names of Node.
@@ -35,6 +36,7 @@ pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
         TestOutcome::ExpectedFailure => "failed as expected",
         TestOutcome::NotCounted => "not counted",
         TestOutcome::NoTests => "no tests reported",
+        TestOutcome::NotRun => "not run",
     }
 }
 
@@ -329,6 +331,16 @@ impl TestResults {
         self.groups[*self.places.get(file)?].by_name.get(name)
     }
 
+    /// The rows of the tests that a name in the code of a file stands for, such as the cases of a test. The failed ones come first.
+    pub fn rows_of(&self, file: &str, name: &str) -> impl Iterator<Item = Row> {
+        let is_one = move |row: &Row| {
+            let test = self.test(*row).filter(|test| test.group == file);
+            let rest = test.and_then(|test| test.name.strip_prefix(name));
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', ':']))
+        };
+        self.rows().filter(is_one)
+    }
+
     pub fn has_selected(&self) -> bool {
         self.selected.iter().any(|count| *count > 0)
     }
@@ -363,6 +375,9 @@ impl TestResults {
 
 fn outcome(counts: &Counts, complete: bool) -> Option<(TestOutcome, String)> {
     let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
+    if worst == TestOutcome::NotRun {
+        return None;
+    }
     let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
     (is_failure(worst) || complete).then_some((worst, words))
 }
