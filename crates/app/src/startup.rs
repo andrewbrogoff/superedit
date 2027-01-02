@@ -1,6 +1,7 @@
 //! What must be known before the window opens: the folder to work on, and where to keep what must survive a crash.
 //! On Linux, also a setting for the window's memory.
 
+use crate::new_window;
 use std::fs::DirBuilder;
 use std::path::{Path, PathBuf, absolute};
 use std::{env, io};
@@ -38,7 +39,7 @@ pub fn window_to_open(argument: &Path, state_dir: PathBuf) -> Result<Option<ui::
         Some(file) => Some(file.for_new_window(&state_dir).map_err(explain)?),
         None => folder,
     };
-    Ok(Some(ui::Options { folder, file, state_dir, smoke: false }))
+    Ok(Some(ui::Options { folder, file, state_dir, smoke: false, new_window }))
 }
 
 /// Check an existing file or the parent of a new one without losing the path the user typed.

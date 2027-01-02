@@ -20,6 +20,7 @@ use crate::keys::{
 };
 use crate::line::{Line, Look, TAB_COLUMNS, column_width};
 use crate::mouse::{SCROLL_INTERVAL, beyond};
+use crate::text_size::{keep_place, size_wheel, sized};
 use crate::theme::{Theme, theme};
 use gpui::{
     App, Bounds, Canvas, ClickEvent, ClipboardItem, ContentMask, Context, CursorStyle, Div, Entity, EventEmitter,
@@ -30,7 +31,7 @@ use gpui::{
 use protocol::LineKind;
 use std::{ops::Range, rc::Rc};
 
-/// As high as a line of the editor.
+/// The height of a row with letters of the normal size, which is that of a line of the editor.
 const ROW: Pixels = px(22.0);
 
 /// How many columns an arrow key scrolls sideways.
@@ -101,6 +102,8 @@ impl Marked {
 /// The left mouse button went down on the lines and is still down. Then the marks follow the mouse.
 struct Drag {
     pointer: Point<Pixels>,
+    /// The letters have another size since the mouse moved and the lines were scrolled. Nobody has marked what is under the mouse now.
+    is_kept: bool,
     /// Scrolls while the mouse is beyond the edge, where no events come if it stays still. It ends with the drag.
     _scrolling: Task<()>,
 }
@@ -130,6 +133,10 @@ pub(crate) struct Differences {
     /// Of the sign on its tab that closes it.
     pub close_focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The height of a row when it was drawn last.
+    row: Pixels,
+    /// The width of a column then.
+    column: Pixels,
     /// How far the code is scrolled sideways, in columns.
     left: f32,
 }
@@ -148,6 +155,8 @@ impl Differences {
             focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            row: sized(ROW, cx),
+            column: px(8.0),
             left: 0.0,
         }
     }
@@ -157,9 +166,9 @@ impl Differences {
         let old = std::mem::replace(&mut self.content, Rc::new(content));
         let base = self.scroll.0.borrow().base_handle.clone();
         let offset = base.offset();
-        let top = (-offset.y / ROW) as usize;
+        let top = (-offset.y / self.row) as usize;
         let moved = find_again(&old.rows, top, &self.content.rows) as f32 - top as f32;
-        base.set_offset(point(offset.x, (offset.y - ROW * moved).min(px(0.0))));
+        base.set_offset(point(offset.x, (offset.y - self.row * moved).min(px(0.0))));
         self.chosen = find_again(&old.rows, self.chosen, &self.content.rows);
         self.marked = None; // Other text may be in its place now.
         self.end_drag();
@@ -222,7 +231,7 @@ impl Differences {
     /// The place of the letter that is nearest to the mouse, among the lines that were drawn last.
     fn place_at(&self, mouse: Point<Pixels>) -> Option<Place> {
         let first = self.drawn.first()?;
-        let index = first.index as f32 + ((mouse.y - first.area.top()) / ROW).floor();
+        let index = first.index as f32 + ((mouse.y - first.area.top()) / self.row).floor();
         // The title of a change is not among the lines. The line above it is the nearest one then.
         let drawn = self.drawn.iter().rfind(|drawn| drawn.index as f32 <= index).unwrap_or(first);
         // Left of the code are the numbers of the line. Letters can be hidden behind them, and nobody means those.
@@ -230,7 +239,7 @@ impl Differences {
     }
 
     /// The left mouse button went down on a line. With Shift, the marks reach from where they began to there.
-    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         // The lines that were drawn can be gone by now. Then the place means nothing in those that took their place.
         let Some(place) = self.place_at(event.position).filter(|_| self.is_as_pressed()) else { return };
         let anchor = match self.marked {
@@ -238,15 +247,15 @@ impl Differences {
             None if event.modifiers.shift => (self.chosen, 0),
             None => place,
         };
-        let scrolling = cx.spawn_in(window, async move |view, cx| {
+        let scrolling = cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(SCROLL_INTERVAL).await;
-                if view.update_in(cx, |view, window, cx| view.scroll_while_dragging(window, cx)).is_err() {
+                if view.update(cx, |view, cx| view.scroll_while_dragging(cx)).is_err() {
                     return; // The view was closed.
                 }
             }
         });
-        self.drag = Some(Drag { pointer: event.position, _scrolling: scrolling });
+        self.drag = Some(Drag { pointer: event.position, is_kept: false, _scrolling: scrolling });
         self.mark(anchor, place, false, cx);
     }
 
@@ -273,7 +282,8 @@ impl Differences {
     /// Makes the marks reach to the mouse, if its button went down here.
     fn drag_to(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         // Without a drag, nobody asks which letter the mouse is on. And a key can have taken the marks away.
-        if let (Some(drag), Some(marked)) = (self.drag.take(), self.marked)
+        let is_wanted = |drag: &mut Drag| !(drag.is_kept && drag.pointer == pointer);
+        if let (Some(drag), Some(marked)) = (self.drag.take_if(is_wanted), self.marked)
             && let Some(place) = self.place_at(pointer)
         {
             self.drag = Some(Drag { pointer, ..drag });
@@ -283,13 +293,14 @@ impl Differences {
     }
 
     /// Scrolls faster the further the mouse is beyond the edge, as a text does.
-    fn scroll_while_dragging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = &self.drag else { return };
+    fn scroll_while_dragging(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
         let base = self.scroll.0.borrow().base_handle.clone();
         // The numbers of the lines are inside. A press on one of them is no drag beyond an edge.
         let (pointer, beyond) = (drag.pointer, beyond(drag.pointer, base.bounds()));
+        drag.is_kept &= beyond == Point::default();
         if beyond.x != px(0.0) {
-            self.scroll_sideways(beyond.x / column_width(window), cx); // This measures every line.
+            self.scroll_sideways(beyond.x / self.column, cx); // This measures every line.
         }
         if beyond != Point::default() {
             // The list does not go past its end, but it would go past its start.
@@ -364,8 +375,26 @@ impl Differences {
         );
     }
 
+    /// If the letters have another size now, the rows stay in their place, and the chosen one in view.
+    fn follow_size(&mut self, cx: &App) {
+        let row = sized(ROW, cx);
+        if row == self.row {
+            return;
+        }
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let chosen = self.row * self.chosen as f32 + list.offset().y;
+        keep_place(&list, &self.focus, row / self.row, cx);
+        if (px(0.0)..list.bounds().size.height).contains(&chosen) {
+            self.scroll.scroll_to_item(self.chosen, ScrollStrategy::Nearest);
+        }
+        self.row = row;
+        if let Some(drag) = &mut self.drag {
+            drag.is_kept = true;
+        }
+    }
+
     fn page(&self) -> usize {
-        ((self.scroll.0.borrow().base_handle.bounds().size.height / ROW) as usize).max(1)
+        ((self.scroll.0.borrow().base_handle.bounds().size.height / self.row) as usize).max(1)
     }
 
     fn next_change(&mut self, _: &NextChange, _: &mut Window, cx: &mut Context<Self>) {
@@ -427,11 +456,14 @@ impl Differences {
         cx.notify();
     }
 
-    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn scrolled(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.drag {
+            drag.is_kept = false;
+        }
         // The list scrolls up and down by itself.
-        let x = event.delta.pixel_delta(ROW).x;
+        let x = event.delta.pixel_delta(self.row).x;
         if x != px(0.0) {
-            self.scroll_sideways(-x / column_width(window), cx);
+            self.scroll_sideways(-x / self.column, cx);
         }
     }
 }
@@ -466,6 +498,7 @@ impl Focusable for Differences {
 
 impl Render for Differences {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_size(cx);
         self.drawn.clear(); // Each line that is painted now says anew where it is.
         let theme = theme(cx);
         let content = self.content.clone();
@@ -486,10 +519,13 @@ impl Render for Differences {
             .flex_1()
             .min_h_0()
             .font(code_font())
-            .line_height(ROW)
+            .text_size(sized(px(13.0), cx))
+            .line_height(self.row)
             .on_scroll(cx.listener(Self::scrolled))
             .child(uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll))
-            .child(follow_mouse(cx.entity()));
+            .child(follow_mouse(cx.entity()))
+            .relative()
+            .child(size_wheel(self.focus.clone()));
         self.listen(view.child(list), cx)
     }
 }
@@ -578,14 +614,18 @@ impl Differences {
             .aria_selected(index == self.chosen)
             .relative()
             .w_full()
-            .h(ROW)
+            .h(self.row)
             .flex()
             .items_center()
             .when(row.kind == RowKind::Title, |line| {
                 let text = div().flex_1().pl(px(14.0)).text_color(rgb(theme.faint_text)).child(label.clone());
                 let hunk = row.hunk;
                 let button = content.change_button.map(|name| {
-                    let button = button("change", name, cx).py_0().line_height(px(18.0)).tab_stop(false);
+                    let button = button("change", name, cx)
+                        .py_0()
+                        .text_size(sized(px(13.0), cx))
+                        .line_height(sized(px(18.0), cx))
+                        .tab_stop(false);
                     button.on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation(); // Or the click would also choose the line.
                         if view.is_as_pressed() {
@@ -593,7 +633,7 @@ impl Differences {
                         }
                     }))
                 });
-                line.bg(rgb(theme.panel)).pr(px(8.0)).text_size(px(12.0)).child(text).children(button)
+                line.bg(rgb(theme.panel)).pr(px(8.0)).text_size(sized(px(12.0), cx)).child(text).children(button)
             })
             .when(row.kind != RowKind::Title, |line| {
                 let marked = self.marked.and_then(|marked| self.marked_in(&marked, index));
@@ -716,7 +756,10 @@ fn lines(
             line.paint(origin, window, cx);
         });
         window.set_cursor_style(CursorStyle::IBeam, &hitbox);
-        view.update(cx, |view, _| view.drawn.push(Drawn { index, area, start: origin.x, line }));
+        view.update(cx, |view, _| {
+            view.column = column;
+            view.drawn.push(Drawn { index, area, start: origin.x, line });
+        });
     };
     canvas(code, paint).absolute().size_full()
 }

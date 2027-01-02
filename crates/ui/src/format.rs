@@ -56,7 +56,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = self.find(spot.editor) else { return };
+        let Some(editor) = self.find(spot.editor).filter(|_| !self.has_left()) else { return };
         let is_same_text = editor.read(cx).document.version() == spot.version;
         let is_in_the_way = self.is_busy_with(spot.editor);
         let result = match answer {

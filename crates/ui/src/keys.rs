@@ -5,6 +5,7 @@
 //!
 //! An element inside another one comes first. So Tab indents in the editor, and moves to the next button everywhere else.
 
+use crate::text_size::listen_for_keys;
 use gpui::{Action, App, Global, KeyBinding, Modifiers, ModifiersChangedEvent, OperatingSystem, Window, actions};
 use text::Motion;
 
@@ -44,10 +45,10 @@ actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLin
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, RunTest, DebugPanel, TestPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
-actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
+actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools, RecentFolders]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
-actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
-actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash]);
+actions!(panel, [SelectAbove, SelectBelow, OpenSelected, OpenAside, RemoveSelected, LeavePanel, HidePanel]);
+actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash, LeaveOut]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
 actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
@@ -57,6 +58,7 @@ actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, Sh
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
 actions!(find, [SearchFiles, SearchPanel]);
+actions!(text_size, [LargerText, SmallerText, NormalText]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -113,6 +115,7 @@ pub(crate) fn shortcut(action: &dyn Action, cx: &App) -> String {
 
 /// Sets all keys. Call this once, when the program starts.
 pub fn bind_keys(cx: &mut App) {
+    listen_for_keys(cx);
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
@@ -132,9 +135,11 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(&list, "escape", LeavePanel, cx);
     }
     // Shift is often still held after a capital letter. A field has no line below.
-    for field in [NEW_NAME, PICKER] {
-        bind_in(&format!("{field} > {EDITOR}"), "shift-enter", OpenSelected, cx);
-    }
+    bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
+    bind_in(&format!("{PICKER} > {EDITOR}"), "shift-enter", OpenAside, cx);
+    // The key that a Mac calls "delete" deletes backwards.
+    let remove = if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" };
+    bind_in(&format!("{PICKER} > {EDITOR}"), remove, RemoveSelected, cx);
 
     // From a field of the panel to its list. A field has no line below.
     bind_in(&format!("{SEARCH} > {EDITOR}"), "down", SelectBelow, cx);
@@ -157,6 +162,7 @@ pub fn bind_keys(cx: &mut App) {
     }
     bind_in(TREE, "shift-f6", Rename, cx);
     bind_in(TREE, if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" }, MoveToTrash, cx);
+    bind_in(TREE, "secondary-shift-h", LeaveOut, cx);
     bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
     bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);
@@ -317,6 +323,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-e", GoToFile, cx);
         bind_in(WORKSPACE, "cmd-l", GoToLine, cx);
         bind_in(WORKSPACE, "cmd-,", ChooseTools, cx);
+        bind_in(WORKSPACE, "ctrl-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
         bind_in(WORKSPACE, "ctrl-shift-r", RunTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
@@ -333,6 +340,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-e", GoToFile, cx);
         bind_in(WORKSPACE, "ctrl-g", GoToLine, cx);
         bind_in(WORKSPACE, "ctrl-alt-s", ChooseTools, cx);
+        bind_in(WORKSPACE, "alt-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
         bind_in(WORKSPACE, "ctrl-shift-f10", RunTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
@@ -371,6 +379,18 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-2", StopDebugging, cx);
     }
     bind_in(WORKSPACE, "shift shift", ShiftTwice, cx);
+    // Every system sends the sign that Shift makes of a key. Of `.` and `,` that is `>` and `<`, or `:` and `;` in much of Europe. Every
+    // keyboard has the plain signs. In a terminal, they are for its program: emacs uses most of them.
+    let held = if cx.platform_info().is_mac() { "ctrl" } else { "alt" };
+    for sign in [".", ">", ":"] {
+        bind_in(WORKSPACE, &format!("{held}-{sign}"), LargerText, cx);
+    }
+    for sign in [",", "<", ";"] {
+        bind_in(WORKSPACE, &format!("{held}-{sign}"), SmallerText, cx);
+    }
+    for sign in ["/", "?"] {
+        bind_in(WORKSPACE, &format!("{held}-{sign}"), NormalText, cx);
+    }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);

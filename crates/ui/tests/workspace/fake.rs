@@ -79,6 +79,8 @@ pub struct State {
     pub history_waits: bool,
     /// How much room the local history says it takes.
     pub history_bytes: u64,
+    /// What the local history was told to leave out.
+    pub left_out: Vec<String>,
     /// The paths of the files that a link leads to by now.
     pub links: BTreeSet<String>,
     /// What runs in the terminals beside the shells.
@@ -355,14 +357,19 @@ impl Fake {
         let state = &mut *self.state();
         let Some(running) = state.running.as_mut().filter(|_| !state.history_waits) else { return false };
         let Some((id, request)) = running.history_work.pop_front() else { return false };
+        if request == HistoryRequest::Kept {
+            let kept = Response::Kept { bytes: state.history_bytes, left_out: state.left_out.clone() };
+            let _ = running.send.try_send(ToUi::Response { id, result: Ok(kept) });
+            return true;
+        }
         let kept = |path: &str| state.history.get(path).into_iter().flatten();
-        let mut put_back = None;
+        let (mut put_back, mut cleared) = (None, false);
         let result = state.history_says.pop_front().unwrap_or_else(|| match request {
             HistoryRequest::Versions { path, text } => {
                 let others = kept(&path).rev().filter(|(_, kept)| Some(kept) != text.as_ref());
                 let version =
                     |(time, _): &(u64, String)| Version { at: time.to_string(), time: *time, path: path.clone() };
-                Ok(Response::Versions { versions: others.map(version).collect(), bytes: state.history_bytes })
+                Ok(Response::Versions(others.map(version).collect()))
             }
             HistoryRequest::Read { at, path } => match kept(&path).find(|(time, _)| time.to_string() == at) {
                 Some((_, text)) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
@@ -376,7 +383,7 @@ impl Fake {
                 let mut versions: Vec<_> =
                     last.map(|(path, time)| Version { at: time.to_string(), time, path: path.clone() }).collect();
                 versions.sort_by_key(|version| std::cmp::Reverse(version.time));
-                Ok(Response::Versions { versions, bytes: state.history_bytes })
+                Ok(Response::Versions(versions))
             }
             HistoryRequest::PutBack { at, path } => {
                 let text = kept(&path).find(|(time, _)| time.to_string() == at).map(|(_, text)| text.clone());
@@ -384,10 +391,24 @@ impl Fake {
                 let refusal = || Failure::Unsupported("something has its name by now".into());
                 put_back.as_ref().map(|_| Response::Done).ok_or_else(refusal)
             }
+            HistoryRequest::LeaveOut { path, leave } => {
+                state.left_out.retain(|out| *out != path);
+                state.left_out.extend(leave.then_some(path));
+                Ok(Response::Done)
+            }
+            HistoryRequest::Clear { leaving_out } => {
+                state.left_out.extend(leaving_out);
+                cleared = true;
+                Ok(Response::Done)
+            }
+            HistoryRequest::Kept => unreachable!("it was answered above"),
         });
         let _ = running.send.try_send(ToUi::Response { id, result });
         if let Some((path, text)) = put_back {
             state.change(path, Some(text));
+        }
+        if cleared {
+            state.history.clear();
         }
         true
     }

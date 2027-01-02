@@ -101,8 +101,13 @@ impl Recorder {
                     if due.take_if(|(due, _)| *due <= now).is_some() {
                         self.record();
                     }
+                    let changes = matches!(request, HistoryRequest::LeaveOut { .. } | HistoryRequest::Clear { .. });
                     let result = self.answer(request);
                     self.send(ToUi::Response { id, result });
+                    if changes {
+                        // The next question finds the folder as it is kept from now on.
+                        due = Some((now, now));
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     due = None;
@@ -148,7 +153,6 @@ impl Recorder {
 
     fn answer(&mut self, request: HistoryRequest) -> Result<Response, Failure> {
         let history = self.history()?;
-        let listed = |versions| Ok(Response::Versions { versions, bytes: history.size()? });
         match request {
             HistoryRequest::Versions { path, text } => {
                 let versions = history.versions(&path, text.as_deref());
@@ -156,10 +160,10 @@ impl Recorder {
                 let is_listed = versions.as_ref().is_ok_and(|versions| !versions.is_empty());
                 match (!is_listed).then(|| history.why_not(&path)).flatten() {
                     Some(reason) => Err(Failure::Unsupported(reason)),
-                    None => listed(versions?),
+                    None => versions.map(Response::Versions),
                 }
             }
-            HistoryRequest::Deleted => listed(history.deleted()?),
+            HistoryRequest::Deleted => history.deleted().map(Response::Versions),
             HistoryRequest::Read { at, path } => {
                 // A window may still show the list from before the link. What it put back from there, a save would write into
                 // the file behind the link. This is the one way to a version, so nothing of the old list can be compared.
@@ -186,6 +190,12 @@ impl Recorder {
                     .map(|()| Response::Done)
                     .map_err(refused)
             }
+            HistoryRequest::LeaveOut { path, leave } => history.leave_out(&path, leave).map(|()| Response::Done),
+            HistoryRequest::Clear { leaving_out } => {
+                leaving_out.map_or(Ok(()), |path| history.leave_out(&path, true))?;
+                history.clear().map(|()| Response::Done)
+            }
+            HistoryRequest::Kept => Ok(Response::Kept { bytes: history.size()?, left_out: history.left_out()? }),
         }
     }
 

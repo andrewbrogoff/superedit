@@ -20,6 +20,7 @@ use crate::documentation::Asking;
 use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::environments::Environments;
 use crate::find::Find;
+use crate::folders::Recent;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
@@ -38,13 +39,15 @@ use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
 use crate::terminal_panel::{Ending, TerminalPanel};
 use crate::test_panel::TestPanel;
+use crate::text_size::set_text_size;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
 use crate::{Link, real_folder, state_file, trust};
+use futures::channel::oneshot;
 use gpui::{
-    App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Task, Window,
-    prelude::*,
+    App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Subscription,
+    Task, Window, prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
@@ -62,7 +65,7 @@ pub(crate) const LONG_SAVE: Duration = Duration::from_secs(1);
 
 /// How long the window waits at its end for the journals and the state folder. A sleeping drive is mostly awake by then. The window may
 /// stay on the screen that long. Any longer would look like a hang.
-const LAST_WRITES: Duration = Duration::from_secs(5);
+pub(crate) const LAST_WRITES: Duration = Duration::from_secs(5);
 
 /// The view that fills the window.
 pub struct Workspace {
@@ -143,6 +146,15 @@ pub struct Workspace {
     quit_question: std::rc::Weak<()>,
     /// Starting to close the window revokes even a poll that already started checking a slow path.
     pub(crate) accepting: std::sync::Arc<()>,
+    /// The folder that takes the place of the open one as soon as the user lets go of that, see `folders.rs`. Without one, the window
+    /// closes then.
+    pub(crate) next_folder: Option<String>,
+    /// The folders in the list of those that were opened lately.
+    pub(crate) recent: Vec<Recent>,
+    /// Looks at the folder that the user chose last. A new choice takes its place, so an older one that answers late changes nothing.
+    pub(crate) looking_at: Task<()>,
+    /// Hears of every key, and of the end of this view. One that has left its folder for another one hears no more: see `folders.rs`.
+    pub(crate) hears: Vec<Subscription>,
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
@@ -166,6 +178,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
+        let workspace = Self::with(Rc::new(connect), state_dir, window, cx);
+        set_text_size(workspace.place.text_size(), cx);
+        workspace
+    }
+
+    /// The same, for a window that had another folder before.
+    pub(crate) fn with(
+        connect: Rc<dyn Fn() -> io::Result<Link>>,
+        state_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         show_questions(cx.weak_entity(), cx);
         // Such as after the Enter key on a button that then goes away. GPUI calls this at the end of a drawing, and plans no other
         // one if the focus changes right here. What is typed would then go nowhere, so this asks for another one. The focus itself
@@ -177,14 +202,12 @@ impl Workspace {
         .detach();
         // This comes before the key does anything. So Enter in the tree first ends the old wish, and then makes a new one.
         let workspace = cx.weak_entity();
-        cx.intercept_keystrokes(move |event, _, cx| {
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
             if event.keystroke.is_modifier_key() {
                 return; // Such as Ctrl, held for a click and then let go.
             }
             let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
-        })
-        .detach();
-        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
+        });
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
@@ -200,7 +223,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.
-        cx.on_release(Self::finish).detach();
+        let end = cx.on_release(Self::finish);
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
@@ -257,20 +280,23 @@ impl Workspace {
             quitting: false,
             quit_question: std::rc::Weak::new(),
             accepting: std::sync::Arc::new(()),
+            next_folder: None,
+            recent: Vec::new(),
+            looking_at: Task::ready(()),
+            hears: vec![keys, end],
         }
     }
 
-    /// Lets the user pick the folder to open.
-    pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets the user pick the folder to open, in a new window if `aside`.
+    pub fn choose_folder(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |workspace, cx| {
             let Ok(chosen) = chosen.await else { return };
             let _ = workspace.update_in(cx, |workspace, window, cx| match chosen {
                 Ok(paths) => {
-                    // There can be two dialogs, if the user clicked again before the first one was there.
-                    if let Some(folder) = paths.into_iter().flatten().next().filter(|_| workspace.store.is_none()) {
-                        workspace.open_folder(&folder, window, cx);
+                    if let Some(folder) = paths.into_iter().flatten().next() {
+                        workspace.go_to_folder(folder, aside, window, cx);
                     }
                 }
                 Err(error) => workspace.tell(format!("No folder can be chosen here: {error}"), cx),
@@ -296,7 +322,12 @@ impl Workspace {
             return;
         }
         self.bring_back(window, cx);
-        if self.trusted.is_none() {
+        if let Some(open) = &self.picking {
+            // The user is choosing another folder meanwhile. What they type must not go into a tab that comes back, and Enter must not
+            // answer a question. The button "Trust…" stays for that.
+            self.wanted = None;
+            window.focus(&open.view.read(cx).field.read(cx).focus.clone(), cx);
+        } else if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
         self.listening = self.listen(file, window, cx);
@@ -307,6 +338,7 @@ impl Workspace {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         self.tree.root = folder.clone();
+        self.place.looking_for = None;
         self.commit = Commit::new(&kept_message(&self.state_dir, &folder), cx);
         self.program_is_over("", cx);
         self.debugger = Debugger::new();
@@ -1108,17 +1140,25 @@ impl Workspace {
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.next_folder = None; // An earlier wish for another folder, which the user gave up at one of the questions.
+        self.may_leave(window, cx)
+    }
+
+    /// Says whether the open folder may go now, with the window or for another folder. If not, the user is asked, and it goes later:
+    /// see [`Self::leave`].
+    pub(crate) fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.accepting = std::sync::Arc::new(());
         self.note_window(window, cx);
         if self.commit.started.is_none() {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }
         self.stop_closing();
+        let what = if self.next_folder.is_some() { "folder" } else { "window" };
         let question = "A commit is still running";
-        let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
-        let answers = &["Keep the window open", "Close"];
+        let detail = format!("If the {what} closes now, Git and its hooks are stopped, and there may be no commit.");
+        let keep = format!("Keep the {what} open");
         let hold = self.hold_requests();
-        self.ask_user(question, detail, answers, window, cx, move |workspace, answer, window, cx| {
+        self.ask_user(question, &detail, &[&keep, "Close"], window, cx, move |workspace, answer, window, cx| {
             drop(hold);
             match answer {
                 1 => workspace.end(Ending::Window, window, cx),
@@ -1164,7 +1204,7 @@ impl Workspace {
                     for editor in unsaved {
                         editor.update(cx, |editor, _| editor.document.discard());
                     }
-                    window.remove_window();
+                    workspace.leave(window, cx);
                 }
                 // Another text is only here by now, because its file has gone. The question was not about that one.
                 1 => {
@@ -1182,7 +1222,7 @@ impl Workspace {
         if let Some(editor) = self.unsaved(cx).first() {
             self.save(editor, window, cx);
         } else if self.terminals.check.is_none() {
-            window.remove_window();
+            self.leave(window, cx);
         }
     }
 
@@ -1225,6 +1265,25 @@ fn what_is_lost(is_saving: bool) -> &'static str {
 
 /// Asking the user.
 impl Workspace {
+    /// Whether the window goes on with another folder. This view still lives until the next drawing, and an answer can come until then.
+    /// It must change no text, because nobody would see that and the journal would bring it back.
+    pub(crate) fn has_left(&self) -> bool {
+        self.hears.is_empty()
+    }
+
+    /// Shows a question above everything else, and returns the position of the answer. A view that has left its folder shows none: it
+    /// would stand above the next one.
+    pub(crate) fn show_question(
+        &self,
+        question: &str,
+        detail: &str,
+        answers: &[&str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<usize>> {
+        (!self.has_left()).then(|| window.prompt(PromptLevel::Info, question, Some(detail), answers, cx))
+    }
+
     /// Shows a question above everything else. `then` gets the position of the chosen answer, or a position that no answer has if the
     /// user chose none. If another question takes its place, `then` is never called, because the user has not decided anything.
     /// What stands after an empty line in `detail` is shown letter by letter, such as commands.
@@ -1237,7 +1296,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let answer = window.prompt(PromptLevel::Info, question, Some(detail), answers, cx);
+        let Some(answer) = self.show_question(question, detail, answers, window, cx) else { return };
         cx.spawn_in(window, async move |workspace, cx| {
             // It fails if another question has taken its place.
             if let Ok(answer) = answer.await {
