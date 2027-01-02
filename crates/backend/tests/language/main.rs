@@ -641,7 +641,7 @@ fn uses_get_a_new_server_only_if_it_has_lost_track_of_a_file() {
         ("zls", "a.zig", "b.zig", "b.zig", true),
         ("ty", "a.py", "b.py", "b.py", false),
     ] {
-        let mut editor = Editor::start("uses", &[server]);
+        let mut editor = Editor::start(&format!("uses {read}"), &[server]);
         editor.write(file, "a");
         editor.write(other, "b");
         editor.interface.open(&editor.folder.clone(), true);
@@ -677,8 +677,8 @@ fn uses_get_a_new_server_only_if_it_has_lost_track_of_a_file() {
 /// The user would lose what they wait for if clangd were stopped for a list.
 #[test]
 fn uses_wait_for_an_edit_before_they_get_a_new_server() {
-    for edit in [rename(), LanguageAsk::Format { tab: 4, spaces: true }] {
-        let mut editor = Editor::trusted("uses wait", &["clangd"]);
+    for (edit, folder) in [(rename(), "uses rename"), (LanguageAsk::Format { tab: 4, spaces: true }, "uses format")] {
+        let mut editor = Editor::trusted(folder, &["clangd"]);
         editor.sync("a.c", 1, "a");
         drop(editor.server("clangd"));
         editor.wait_for_end_of("clangd");
@@ -1027,7 +1027,9 @@ fn uses_leave_out_a_file_that_was_changed_since_the_question() {
     for (left, count) in [(&["a.py", "c.py"][..], 1), (&["a.py"], 2)] {
         let id = editor.request("a.py", LanguageAsk::Uses);
         let question = ty.expect("textDocument/references");
-        other_names.iter().for_each(|name| fs::write(name, "another text").unwrap());
+        // Windows tells the watcher of such a change too, once somebody opens the file. So the one of the question stays as it is there.
+        let changed = &other_names[usize::from(cfg!(windows))..];
+        changed.iter().for_each(|name| fs::write(name, "another text").unwrap());
         if count == 2 {
             editor.write("c.py", "changed where the watcher sees it");
             ty.expect(NEWS);
