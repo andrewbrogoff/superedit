@@ -207,7 +207,8 @@ impl Editor {
         if self.follows_end.is_some() && is_smaller && self.is_drawn() && self.shows_end() {
             self.top = line_count as f64; // Otherwise the end would be out of view, as if the user had scrolled up.
         }
-        self.top = self.top.min(self.below(line_count as f64, -lines_in_view)).max(0.0);
+        let most = self.below(line_count as f64, -lines_in_view);
+        self.top = self.top.min(most).max(0.0);
 
         // The first row can start above the view.
         let (first, rows_above, hidden) = self.row_at(self.top);
@@ -234,6 +235,7 @@ impl Editor {
             strip: Bounds::new(area.top_right(), size(strip, area.size.height)),
             above: self.top / count,
             shown: (self.below(self.top, lines_in_view) - self.top) / count,
+            most: most / count,
         };
         let on_scrollbar = if scrollbar.thumb().is_some() { scrollbar.strip } else { Bounds::default() };
 

@@ -17,15 +17,15 @@ use crate::keys::{self, Delete, Move};
 use crate::long_line::Widths;
 use crate::mouse::Drag;
 use crate::problems::Mark;
-use crate::scrollbar::Scrollbar;
+use crate::scrollbar::HeldThumb;
 use crate::text_size::{size_wheel, sized};
 use crate::theme::theme;
 use crate::workspace::Goal;
 use futures::channel::oneshot;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window,
-    div, prelude::*, px, rgb,
+    ModifiersChangedEvent, MouseButton, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window, div,
+    prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
@@ -81,9 +81,7 @@ pub struct Editor {
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
-    /// While the mouse holds the thumb of the scrollbar, how far below its upper end, and the scrollbar as it was then. If lines are wrapped,
-    /// another number of them is in view at each place. With the newest one, the text would jump to and fro.
-    pub(crate) held_thumb: Option<(Scrollbar, Pixels)>,
+    pub(crate) held_thumb: Option<HeldThumb>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
     /// The places with the text that the user looks for, from top to bottom.

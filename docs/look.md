@@ -92,9 +92,8 @@ From top to bottom:
 - **Scrollbar** at the right of a text, if not all of it is in view, also beside the output of programs. The thumb says which part that is.
   A press or a drag goes elsewhere, and leaves the keyboard and the caret where they are. Marks show what is out of view: changed lines on the left,
   errors and warnings at the right edge, and in the middle the matches as long as the bar for finding is open. A click on a mark goes to its line.
-  An error is wider than a warning and hides it where both are. What is only good to know has no mark, and neither have the caret and breakpoints:
-  the more marks, the less each says. All of it counts lines. So a wrapped line of a thousand rows moves the thumb no further than a short one.
-  Fields, the commit message and the view of differences have none. There is none for scrolling sideways either.
+  In the mark of many changed lines, the place counts. An error is wider than a warning and hides it where both are.
+  All of it counts lines. So a wrapped line of a thousand rows moves the thumb no further than a short one.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
   It is in the line about that and in the question. "-" is the file on disk, and "+" the own text. "Take theirs" takes a single change from the file,
   "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.

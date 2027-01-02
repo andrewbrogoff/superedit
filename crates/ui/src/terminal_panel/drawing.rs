@@ -125,7 +125,7 @@ impl Grid {
         let all = (rows + history).max(1.0); // There are no rows before the first picture.
         let corner = self.area.top_right() - point(STRIP, px(0.0));
         let strip = Bounds::new(corner, size(STRIP, self.area.size.height));
-        Scrollbar { strip, above: (history - back) / all, shown: 1.0 - history / all }
+        Scrollbar { strip, above: (history - back) / all, shown: 1.0 - history / all, most: history / all }
     }
 
     fn cells(&self, row: usize, column: usize, count: usize) -> Bounds<Pixels> {

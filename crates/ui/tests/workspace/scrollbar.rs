@@ -124,7 +124,7 @@ fn a_press_on_a_mark_goes_to_its_line() {
     let (fake, mut screen) = open(&[change(30, 5, 0), change(64, 1, 1)]);
     report(&fake, &mut screen, "ty", "file", vec![problem(Severity::Error, 80), problem(Severity::Warning, 45)]);
     screen.press("ctrl-f").type_text("a77").click("text");
-    for (width, index, line) in [(CHANGE, 1, 64), (ERROR, 0, 80), (CHANGE, 0, 30), (FOUND, 0, 77), (WARNING, 2, 45)] {
+    for (width, index, line) in [(CHANGE, 1, 64), (ERROR, 0, 80), (CHANGE, 0, 32), (FOUND, 0, 77), (WARNING, 2, 45)] {
         let place = painted(&mut screen, width)[index].0;
         screen.cx.simulate_click(place.center(), Modifiers::none());
         assert_eq!(line_of_caret(&screen), line, "{place:?}");
@@ -135,6 +135,97 @@ fn a_press_on_a_mark_goes_to_its_line() {
     assert_eq!(line_of_caret(&screen), 45);
     screen.cx.simulate_click(point(place.left(), place.bottom()), Modifiers::none());
     assert_eq!(line_of_caret(&screen), 80);
+}
+
+/// Opens one with 400 lines, so that each mark stands for several.
+fn open_long(changes: &[LineChange]) -> (Fake, Screen) {
+    let (fake, mut screen) = open(changes);
+    let text = (0..400).map(|line| format!("a{line}")).collect::<Vec<_>>().join("\n");
+    fake.write("file", Some(&text));
+    fake.settle(&mut screen);
+    (fake, screen)
+}
+
+fn press(screen: &mut Screen, place: gpui::Point<Pixels>) -> usize {
+    screen.cx.simulate_click(place, Modifiers::none());
+    line_of_caret(screen)
+}
+
+/// Such as a whole new file.
+#[test]
+fn a_press_on_many_changed_lines_goes_to_the_place_that_was_pressed() {
+    let (_fake, mut screen) = open_long(&[change(100, 300, 0)]);
+    let place = painted(&mut screen, CHANGE)[0].0;
+    for (part, line) in [(0.0, 100), (0.5, 250), (1.0, 399)] {
+        let height = (place.size.height * part).min(place.size.height - px(1.0));
+        let pressed = press(&mut screen, point(place.center().x, place.top() + height));
+        assert!(pressed.abs_diff(line) <= 3, "{pressed} and not {line}");
+    }
+    assert_eq!(press(&mut screen, place.origin), 100);
+}
+
+#[test]
+fn a_press_finds_the_first_of_the_lines_that_share_a_mark() {
+    let (fake, mut screen) = open_long(&[]);
+    let height = screen.cx.debug_bounds("text").unwrap().size.height;
+    let count = (height / px(3.0)) as usize;
+    let start_of = |group: usize| (group * 400).div_ceil(count);
+    // A group with at least three lines, and the one below it.
+    let group = (50..).find(|group| start_of(group + 1) - start_of(*group) >= 3).unwrap();
+    let (first, next) = (start_of(group) + 1, start_of(group + 1));
+    let problems = [(Severity::Warning, first), (Severity::Warning, first + 1), (Severity::Error, next)];
+    report(&fake, &mut screen, "ty", "file", problems.map(|(kind, line)| problem(kind, line as u32)).to_vec());
+    screen.press("ctrl-f").type_text(&format!("a{first}"));
+    let places = |screen: &mut Screen, width| painted(screen, width).into_iter().map(|(place, _)| place).next_back();
+    // Later the thumb lies on it.
+    let found = places(&mut screen, FOUND).unwrap();
+    assert_eq!(press(&mut screen, found.center()), first);
+    let (warning, error) = (places(&mut screen, WARNING).unwrap(), places(&mut screen, ERROR).unwrap());
+    assert_eq!(press(&mut screen, warning.center()), first);
+    // They touch, and the first pixel of the lower one is not for the upper one.
+    assert_eq!(press(&mut screen, point(error.center().x, error.top())), next);
+}
+
+/// The one who looks for something goes on typing in the bar, also after a press on what was found.
+#[test]
+fn a_press_on_a_find_leaves_the_keyboard_in_the_bar() {
+    let (_fake, mut screen) = open(&[]);
+    screen.press("ctrl-f").type_text("a7");
+    let place = painted(&mut screen, FOUND).last().unwrap().0.center();
+    assert_eq!(press(&mut screen, place), 79);
+    screen.type_text("7");
+    assert_eq!(found(&mut screen), [77]);
+}
+
+/// Otherwise the text would go on moving when its tab comes back.
+#[test]
+fn another_tab_takes_the_thumb_from_the_mouse() {
+    let (fake, mut screen) = open(&[]);
+    screen.double_click("tree:short");
+    fake.settle(&mut screen);
+    screen.press("alt-left");
+    let start = painted(&mut screen, THUMB)[0].0;
+    screen.cx.simulate_mouse_down(start.center(), gpui::MouseButton::Left, Modifiers::none());
+    screen.press("alt-right alt-left");
+    let to = start.center() + point(px(0.0), px(100.0));
+    screen.cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    assert_eq!(painted(&mut screen, THUMB)[0].0, start);
+}
+
+#[test]
+fn a_field_has_no_scrollbar() {
+    let fake = Fake::with_files(&[("file", "a\n")]);
+    fake.state().repo.get_or_insert_default();
+    let mut screen = fake.open(&empty_folder("scrollbar-field"));
+    fake.settle(&mut screen);
+    let words = "word ".repeat(2000);
+    screen.press("ctrl-k").type_text(&words);
+    let (quads, scale) = screen.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let sizes = quads.iter().map(|quad| quad.bounds.size.map(|side| side.as_f32() / scale));
+    assert!(
+        screen.sees(&format!("commit message:{words}"))
+            && sizes.into_iter().all(|size| size.width != THUMB || size.height < 24.0)
+    );
 }
 
 /// The user wants to see the next match, and goes on typing in the bar. And the thumb can be held, whatever lies on it.

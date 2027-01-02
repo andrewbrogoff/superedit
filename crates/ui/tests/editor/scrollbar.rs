@@ -94,6 +94,38 @@ fn a_wrapped_line_has_as_much_room_as_any_other() {
     assert!(end.bottom() == px(HEIGHT) && end.size.height > px(HEIGHT * 0.9), "{end:?}");
 }
 
+/// Fewer of the long ones are in view, so the way is longer than the thumb says.
+#[test]
+fn no_line_is_skipped_where_wrapped_lines_become_longer() {
+    let mut screen = Screen::open(&format!("{}\n{}", lines(10), vec!["word ".repeat(90); 10].join("\n")));
+    screen.cx.update(|_, cx| screen.editor.update(cx, |editor, _| editor.wraps = true));
+    screen.press("right");
+    let start = thumb(&mut screen).unwrap().center();
+    let mut firsts = Vec::new();
+    for y in 0..=HEIGHT as usize {
+        screen.press("ctrl-home").mouse_down(start, 1, Modifiers::none());
+        let place = start + point(px(0.0), px(y as f32));
+        screen.drag(place).mouse_up(place);
+        let first = screen.place(0, 0.0);
+        let text = screen.click(first, Modifiers::none()).marked();
+        firsts.push(text[..text.find('|').unwrap()].matches('\n').count());
+    }
+    assert!(firsts.windows(2).all(|pair| (pair[0]..=pair[0] + 1).contains(&pair[1])), "{firsts:?}");
+    assert!(firsts[0] == 0 && *firsts.last().unwrap() > 15, "{firsts:?}");
+}
+
+/// The thumb is elsewhere in the new text, so what was held is gone.
+#[test]
+fn a_change_of_the_text_takes_the_thumb_from_the_mouse() {
+    let mut screen = Screen::open(&lines(100));
+    let start = thumb(&mut screen).unwrap().center();
+    screen.mouse_down(start, 1, Modifiers::none()).drag(start + point(px(0.0), px(50.0)));
+    screen.press("enter");
+    let after = thumb(&mut screen);
+    screen.drag(start + point(px(0.0), px(90.0)));
+    assert_eq!(thumb(&mut screen), after);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

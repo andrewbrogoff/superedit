@@ -39,13 +39,26 @@ pub(crate) struct Scrollbar {
     /// How much of the whole is above the view, and how much is in view. All of it is 1.
     pub above: f64,
     pub shown: f64,
+    /// How much can be above the view at most.
+    pub most: f64,
+}
+
+/// What the mouse holds while its button is down.
+pub(crate) struct HeldThumb {
+    /// As it was then. If lines are wrapped, another number of them is in view at each place. With the newest one, the text would jump to
+    /// and fro.
+    scrollbar: Scrollbar,
+    /// How far below the upper end of the thumb.
+    held: Pixels,
+    /// Of the text. In another one, the thumb is elsewhere.
+    version: u64,
 }
 
 impl Scrollbar {
     /// The part that stands for what is in view, if there is more.
     pub fn thumb(&self) -> Option<Bounds<Pixels>> {
         let height = self.strip.size.height;
-        if self.shown >= 1.0 || height <= px(0.0) {
+        if self.shown >= 1.0 || self.strip.is_empty() {
             return None;
         }
         let length = (height * self.shown as f32).max(LEAST_THUMB.min(height / 2.0));
@@ -67,11 +80,20 @@ impl Scrollbar {
     }
 
     /// Returns how much is above the view when the thumb has followed the mouse. One that fills its strip stays where it is.
-    /// At its lower end that is everything, because nobody knows how many wrapped lines are in view there. Whoever scrolls stops at the end.
+    /// At its lower end that is everything, and whoever scrolls stops at the end.
+    ///
+    /// Where wrapped lines are longer than here, fewer of them are in view. So the way down can be longer than the thumb says, and is spread
+    /// over what is left of the strip. Otherwise the last of them would be skipped.
     pub fn drag(&self, pointer: Point<Pixels>, held: Pixels) -> Option<f64> {
         let travel = self.strip.size.height - self.thumb()?.size.height;
         let down = (pointer.y - held - self.strip.top()) / travel;
-        let above = if down < 1.0 { f64::from(down.max(0.0)) * (1.0 - self.shown) } else { 1.0 };
+        let (down, rest) = (f64::from(down.max(0.0)), 1.0 - self.shown);
+        let start = self.above / rest;
+        let above = match down {
+            1.0.. => 1.0,
+            _ if down <= start => down * rest,
+            _ => self.above + (down - start) / (1.0 - start) * (self.most.max(rest) - self.above),
+        };
         (travel > px(0.0)).then_some(above)
     }
 
@@ -88,6 +110,8 @@ struct Mark {
     colour: u32,
     /// Where it is in the text.
     goal: usize,
+    /// Whether the user looks for it, and goes on typing in the bar for that.
+    is_found: bool,
 }
 
 impl Editor {
@@ -104,18 +128,26 @@ impl Editor {
         let is_on_thumb = self.screen.scrollbar.thumb().is_some_and(|thumb| thumb.contains(&pointer));
         let marks = if is_on_thumb { Vec::new() } else { self.scrollbar_marks(theme(cx)) };
         // They are small, so a pixel beside one is enough.
-        if let Some(mark) = marks.iter().find(|mark| mark.place.dilate(px(1.0)).contains(&pointer)) {
-            return self.go_to(mark.goal, cx);
+        let under = |more| marks.iter().find(|mark| mark.place.dilate(more).contains(&pointer));
+        let mark = under(px(0.0)).or_else(|| under(px(1.0)));
+        if mark.is_none_or(|mark| mark.is_found) {
+            window.prevent_default();
         }
-        window.prevent_default();
         let scrollbar = self.screen.scrollbar;
-        self.held_thumb = scrollbar.press(pointer).map(|held| (scrollbar, held));
+        if let Some(mark) = mark {
+            // A mark can be as high as the whole strip.
+            let place = pointer.y.min(mark.place.bottom() - px(1.0));
+            return self.go_to(mark.goal.max(Groups::new(scrollbar.strip, &self.document).start_at(place)), cx);
+        }
+        let version = self.document.version();
+        self.held_thumb = scrollbar.press(pointer).map(|held| HeldThumb { scrollbar, held, version });
         self.drag_thumb(pointer, cx);
     }
 
     pub(crate) fn drag_thumb(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some((scrollbar, held)) = self.held_thumb else { return };
-        if let Some(above) = scrollbar.drag(pointer, held) {
+        let version = self.document.version();
+        let Some(thumb) = self.held_thumb.as_ref().filter(|thumb| thumb.version == version) else { return };
+        if let Some(above) = thumb.scrollbar.drag(pointer, thumb.held) {
             self.top = above * self.document.line_count() as f64;
             cx.notify();
         }
@@ -207,12 +239,18 @@ impl Groups {
         (line as usize).min(self.lines - 1) * self.starts.len() / self.lines
     }
 
+    /// Where the group begins that is at this height in the window.
+    fn start_at(&self, place: Pixels) -> usize {
+        let is_above = |group: &usize| self.strip.top() + self.top(*group) <= place;
+        self.starts[(0..self.starts.len()).rev().find(is_above).unwrap_or(0)]
+    }
+
     fn top(&self, group: usize) -> Pixels {
         (self.strip.size.height * (group as f32 / self.starts.len() as f32)).round()
     }
 
     fn mark(&self, group: usize, left: Pixels, width: Pixels, colour: u32, goal: usize) -> Mark {
         let place = Bounds::new(self.strip.origin + point(left, self.top(group)), size(width, MARK));
-        Mark { place, colour, goal }
+        Mark { place, colour, goal, is_found: width == FOUND }
     }
 }
