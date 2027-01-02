@@ -171,7 +171,9 @@ pub fn select_lines(
         let lines_above = hunk.old.lines_above().saturating_add(put_in).saturating_sub(taken_out);
         patch.extend(format!("@@ -{} +{}", hunk.old, Span::below(lines_above, new)).bytes());
         patch.extend(hunk.title);
-        write_lines(&lines, &mut patch);
+        // From the whole hunk, because the only line that has one may not be chosen.
+        let ending: &[u8] = if hunk.lines.iter().any(|line| line.ends_with(b"\r\n")) { b"\r\n" } else { b"\n" };
+        write_lines(&lines, ending, &mut patch);
         (taken_out, put_in) = (taken_out + old, put_in + new);
     }
     patch
@@ -210,10 +212,9 @@ impl<'a> RawHunk<'a> {
 }
 
 /// Writes the lines of one hunk. What was the last line of the file, without a line ending, can have others below it now. Then it
-/// gets one, or it would become one line with the next.
-fn write_lines(lines: &[Line<'_>], patch: &mut Vec<u8>) {
+/// gets this one, or it would become one line with the next.
+fn write_lines(lines: &[Line<'_>], ending: &[u8], patch: &mut Vec<u8>) {
     let last = lines.iter().rposition(|line| line.sign != b'-');
-    let ending: &[u8] = if lines.iter().any(|line| line.text.ends_with(b"\r\n")) { b"\r\n" } else { b"\n" };
     for (index, line) in lines.iter().enumerate() {
         let needs_ending = !line.ends && line.sign != b'-' && Some(index) != last;
         if !needs_ending || line.sign == b' ' {
@@ -224,10 +225,14 @@ fn write_lines(lines: &[Line<'_>], patch: &mut Vec<u8>) {
             }
         }
         if needs_ending {
-            let text = line.text.strip_suffix(b"\n").unwrap_or(line.text);
             patch.push(b'+');
-            patch.extend(text.strip_suffix(b"\r").unwrap_or(text));
+            patch.extend(without_ending(line.text));
             patch.extend(ending);
         }
     }
+}
+
+pub(crate) fn without_ending(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
 }

@@ -862,6 +862,17 @@ fn marked_lines_are_staged_with_what_belongs_to_them() {
     }
 }
 
+/// The backend does not cut a very large diff into changes.
+#[test]
+fn all_lines_of_two_edits_in_one_hunk_are_staged() {
+    let (fake, mut screen) = open(vec![hunk(0, 0, "-a\n+A\n same\n-b\n+B\n+C")]);
+    screen.press("ctrl-a");
+    assert!(screen.sees("button:Stage 5 lines"));
+    screen.press("space");
+    fake.settle(&mut screen);
+    assert_eq!(moves(&fake), [(Side::Unstaged, vec![0, 2], vec![0, 2, 3])]);
+}
+
 #[test]
 fn marked_lines_go_back_with_the_same_key() {
     let (fake, mut screen) = open(to_mark());

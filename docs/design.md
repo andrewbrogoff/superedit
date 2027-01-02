@@ -413,9 +413,9 @@ impl Repo {
   and removed swapped, so each line on screen is one in the patch. From there staging and unstaging are the same: one pure function keeps only the lines
   the user chose, then corrects the start lines of the hunks below, because what was left out no longer moves them.
   A whole change is all of its lines, so there is no second way.
+  The diff is recomputed first and must match the stamp the user saw. That also holds for the button for the whole file in the view.
 - **Part of a file can need another diff than the whole.** A last line without an ending gets one if a line now follows. A file that keeps some lines is not
   deleted, so that is taken out of the header.
-  The diff is recomputed first and must match the stamp the user saw. That also holds for the button for the whole file in the view.
 - **From the list, a file is staged as it is now**, because the list shows only names. There is one call of Git for each kind:
   `update-index --force-remove` for files that are gone, `update-index --remove` for folders in the place of a file, and `add --ignore-errors` for the rest. The last one
   stages what it can and still fails if a file is ignored or cannot be read. So after a failure we ask `status` what is really left, sort again because an agent
@@ -428,7 +428,7 @@ impl Repo {
   them is above or below the file to be moved, and was not chosen too, that file stays, and the reason says what to do first.
   A file is gone only if the system says that there is none. If it may not look, or `ls-files -v` says that Git was told to leave the file alone, it stays too.
 - **Git has no diff for a file that it does not follow.** We make one in which every line is new, so that it is shown, and staged only as it was seen.
-  To stage some of its lines, `git diff --no-index` says how Git would keep it. If a filter changes the lines, only the whole file can be staged.
+  To stage some of its lines, `git diff --no-index` says how Git would keep it. If a filter changes the lines, or a setting such as `-diff` hides them, only the whole file can be staged.
 - **A commit takes what the panel shows.** `Status` has a stamp of the branch, its commit and what is staged, and `Commit` brings it back.
   Changes that are not staged do not count, and what a hook changes after the check is Git's business. The stamp comes from `diff-index --cached`, which does
   not look at the files in the folder: a slow filter would hold up the check, and an agent could stage something meanwhile.
