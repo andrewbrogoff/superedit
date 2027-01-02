@@ -2,6 +2,7 @@
 //! found.
 
 use crate::buttons::hears;
+use crate::command_list::run;
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{px, size};
@@ -874,6 +875,8 @@ fn steps_go_through_the_found_lines_of_all_files_and_around_the_end() {
     }
 
     let (fake, mut screen, _) = search_one();
+    run(&mut screen, "Next found line");
+    assert!(screen.sees("found:1 of 3") && screen.caret() == CODE.find("one").unwrap());
     screen.click("found:a.rs:2:one:let two = one();").click("button:Next found line");
     assert!(screen.sees("found:3 of 3"));
     assert!(!hears(&mut screen, "Status").iter().any(|aria| aria["label"] == "3 of 3"), "the line is not there yet");

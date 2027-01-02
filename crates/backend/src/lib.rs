@@ -155,8 +155,8 @@ struct Dispatcher {
     stop_search: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
     debug: Sender<debug::Work>,
-    /// Stop and a change of folder must reach a version check while the debugger thread is busy.
-    tests_wanted: Arc<()>,
+    /// Stop and a change of folder must reach a start that waits, or checks a version, while the debugger thread is busy.
+    starts_wanted: Arc<()>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -166,6 +166,8 @@ struct Dispatcher {
     search: Option<search::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    /// Set when the user no longer trusts it, or opens another one. What waits behind other work looks at it when it begins.
+    is_untrusted: Arc<AtomicBool>,
     agent: Option<Arc<agent::Copy>>,
     /// Names in the tree are confined to this folder even without trust.
     folder: Option<PathBuf>,
@@ -195,13 +197,14 @@ impl Dispatcher {
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
-            tests_wanted: Arc::default(),
+            starts_wanted: Arc::default(),
             language: Arc::new(Language::start(&send)),
             chosen,
             watch: None,
             walk: None,
             search: None,
             trusted_folder: None,
+            is_untrusted: Arc::default(),
             agent: None,
             folder: None,
             history: None,
@@ -308,6 +311,7 @@ impl Dispatcher {
             | Request::Language { .. }
             | Request::RestartTool { .. }
             | Request::Git(_)
+            | Request::UndoFile { .. }
             | Request::Debug(_)
             | Request::History(_)
             | Request::Environment { .. }
@@ -336,8 +340,9 @@ impl Dispatcher {
         }
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
+        mem::take(&mut self.is_untrusted).store(true, Relaxed);
         mem::take(&mut self.stop_search).store(true, Relaxed);
-        self.tests_wanted = Arc::default();
+        self.starts_wanted = Arc::default();
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
@@ -383,12 +388,15 @@ impl Dispatcher {
             // The thread that reads answers, because sending from this thread could wait for the interface.
             return self.files.run(id, || Err(Failure::Untrusted));
         };
+        let is_untrusted = Arc::clone(&self.is_untrusted);
+        let still_trusted = move || if is_untrusted.load(Relaxed) { Err(Failure::Untrusted) } else { Ok(()) };
         match body {
             Request::CheckJavaScript { file, path } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());
                 let turn = self.turn_to_write();
                 self.saves.run(id, move || {
                     turn.wait(|| false);
+                    still_trusted()?;
                     // The user agreed to this place. A project file can have come or gone since.
                     if language::javascript_project(&folder, &file) != Some(UncheckedTypes::Create(path.clone())) {
                         return Err(Failure::Failed("the project files have changed. Try again.".into()));
@@ -400,7 +408,12 @@ impl Dispatcher {
                     Ok(Response::Done)
                 });
             }
-            Request::Git(request) => self.git_request(id, folder, request),
+            Request::Git(request) => self.git_request(id, folder, request, still_trusted),
+            // By the thread of the commits, switches and pulls, so it waits for them: they can change what is staged, and the file.
+            Request::UndoFile { path, seen } => self.git.run(id, move || {
+                still_trusted()?;
+                git::undo_file(&folder, &path, seen)
+            }),
             Request::StartTerminal { size } => {
                 let chosen = Arc::clone(&self.chosen);
                 let started = self.terminals.start(id, folder, size, chosen, SyncSender::clone(&self.send));
@@ -410,11 +423,11 @@ impl Dispatcher {
             }
             Request::Debug(request) => {
                 if matches!(request, DebugRequest::Stop) {
-                    self.tests_wanted = Arc::default();
+                    self.starts_wanted = Arc::default();
                 }
                 // The next folder can be open by the time the debugger handles this request.
                 let python = environment::choice(&self.chosen, "Python");
-                let work = (id, folder, request, python, Arc::downgrade(&self.tests_wanted));
+                let work = (id, folder, request, python, Arc::downgrade(&self.starts_wanted));
                 self.debug.send(Some(work)).expect(WORKER_CRASHED);
             }
             Request::Language { at, ask } => {
@@ -459,7 +472,13 @@ impl Dispatcher {
         }
     }
 
-    fn git_request(&mut self, id: u64, folder: PathBuf, request: GitRequest) {
+    fn git_request(
+        &mut self,
+        id: u64,
+        folder: PathBuf,
+        request: GitRequest,
+        still_trusted: impl Fn() -> Result<(), Failure> + Send + 'static,
+    ) {
         let (said, tell) = (String::new(), self.teller());
         let not_done =
             Response::Remote { outcome: Outcome::NotDone { has_begun: false, was_stopped: true }, said: String::new() };
@@ -487,12 +506,14 @@ impl Dispatcher {
             // Not before Git gets to it. It can be busy with a commit whose hook takes minutes, and no save waits for that.
             let turn = writes_files.then(|| turns.lock().expect(NEVER_POISONED).for_switch());
             turn.iter().for_each(|turn| turn.wait(|| stop.load(Relaxed)));
-            Some(git::run(&folder, request, &stop, &tell))
+            Some(still_trusted().and_then(|()| git::run(&folder, request, &stop, &tell)))
         });
     }
 
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
+        // The window ends this backend also when the user takes their trust back, and that news does not always come through before.
+        self.is_untrusted.store(true, Relaxed);
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
         self.last_change.stop(&self.files);
         self.last_remote.stop(&self.files);

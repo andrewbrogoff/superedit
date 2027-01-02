@@ -37,15 +37,18 @@ pub fn save(snapshot: &Snapshot, expected: Option<Stamp>) -> Result<Response, Fa
     if text.len() > MAX_BYTES {
         return Err(Failure::TooLarge);
     }
+    let stamp = put(Path::new(&snapshot.path), text, expected)?.ok_or(Failure::Conflict)?;
+    Ok(Response::Saved { version: snapshot.version, stamp })
+}
+
+/// Makes the file hold `text`, as [`write()`] does, and tries again for a while.
+pub fn put(path: &Path, text: &[u8], expected: Option<Stamp>) -> Result<Option<Stamp>, Failure> {
     // On Windows a virus scanner or another program can block a file for a moment, so an error counts only after a second.
     let start = Instant::now();
     loop {
-        match write(Path::new(&snapshot.path), text, expected) {
-            Ok(Some(stamp)) => return Ok(Response::Saved { version: snapshot.version, stamp }),
-            Ok(None) => return Err(Failure::Conflict),
-            Err(error) if start.elapsed().as_secs() > 0 => {
-                return Err(Failure::Failed(reason(&error, Path::new(&snapshot.path))));
-            }
+        match write(path, text, expected) {
+            Ok(stamp) => return Ok(stamp),
+            Err(error) if start.elapsed().as_secs() > 0 => return Err(Failure::Failed(reason(&error, path))),
             Err(_) => thread::sleep(Duration::from_millis(50)),
         }
     }

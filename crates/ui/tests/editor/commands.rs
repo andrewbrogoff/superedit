@@ -88,6 +88,39 @@ fn script_and_style_in_html_have_the_comments_of_their_own_language() {
     changed("  a();", "[  // a();|");
     changed("  b { }", "[  /* b { } */|");
     changed("<p>", "<!-- [<p> -->|");
+    // A script can hold something else.
+    for (kind, commented) in [("application/json", "// [a|"), ("text/template", "<!-- [a -->|")] {
+        let page = |line: &str| format!("<script type=\"{kind}\">\n{line}\n</script>\n<p>");
+        check(Some(Language::Html), "ctrl-/", &page("[a|"), &page(commented));
+    }
+}
+
+/// The lines with the signs around a block are Markdown, and so is a block whose opening signs are chosen too.
+#[test]
+fn a_block_of_markdown_has_the_comments_of_its_own_language() {
+    let check = |before: &str, after: &str| check(Some(Language::Markdown), "ctrl-/", before, after);
+    check("```js\n[a();|\n```\n", "```js\n// [a();|\n```\n");
+    check("a\n\n~~~ python\nb()\n[a()|\n\n~~~", "a\n\n~~~ python\nb()\n# [a()|\n\n~~~");
+    check("```css\n[a {}|\n```", "```css\n/* [a {} */|\n```");
+    check("- ```js\n  [a();|\n  ```\n", "- ```js\n  // [a();|\n  ```\n");
+    check("```js\n[a();|", "```js\n// [a();|");
+    for name in ["", "klingon", "html"] {
+        check(&format!("```{name}\n[a|\n```"), &format!("```{name}\n<!-- [a -->|\n```"));
+    }
+    check("> ```js\n[> a();|\n> ```", "> ```js\n<!-- [> a(); -->|\n> ```");
+    for blank in ["", "\n"] {
+        // Without its closing signs, a block would go on below them.
+        check(&format!("```js\na();\n{blank}[```|"), &format!("```js\na();\n{blank}[```|"));
+        check(&format!("```js\n[a();\n{blank}```|"), &format!("```js\n[a();\n{blank}```|"));
+    }
+    check("[```js\na();|\n```", "<!-- [```js -->\n<!-- a(); -->|\n```");
+    check("[```js\na();\n```|", "<!-- [```js -->\n<!-- a(); -->\n<!-- ``` -->|");
+    check("- ~~~\n  ~~~|\n", "- ~~~\n  ~~~|\n");
+    check("```js\na();\n```\n[b|", "```js\na();\n```\n<!-- [b -->|");
+    // All signs go into one column, and the lower block ends where a line begins before its own.
+    let mut screen = open("```js\nrun();\n```\n- ```js\n  run();\n  ```\n", Language::Markdown);
+    let text = screen.press("down shift-end alt-j").text();
+    assert_eq!(screen.press("ctrl-/").text(), text);
 }
 
 /// It ends the script or style, also inside a comment of the page, which would then be cut in two.
@@ -379,6 +412,30 @@ fn the_selection_grows_with_the_code_and_shrinks_over_the_same_steps() {
         screen.press("ctrl-shift-w").shows(step);
     }
     screen.press("ctrl-shift-w").shows(STEPS[0]);
+}
+
+#[test]
+fn the_selection_grows_through_a_script_and_then_through_the_page() {
+    let mut screen = open("<p>é</p><script>f(a, b|);</script>", Language::Html);
+    for step in [
+        "<p>é</p><script>f(a, [b|);</script>",
+        "<p>é</p><script>f[(a, b)|;</script>",
+        "<p>é</p><script>[f(a, b)|;</script>",
+        "<p>é</p><script>[f(a, b);|</script>",
+        "<p>é</p>[<script>f(a, b);</script>|",
+        "[<p>é</p><script>f(a, b);</script>|",
+    ] {
+        screen.press("ctrl-w").shows(step);
+    }
+}
+
+/// The caret is at the edge of the script, where the tag ends.
+#[test]
+fn the_selection_grows_from_the_start_of_a_script() {
+    let mut screen = open("<script>|(a); b</script>", Language::Html);
+    for step in ["<script>[(a)|; b</script>", "<script>[(a);| b</script>", "<script>[(a); b|</script>"] {
+        screen.press("ctrl-w").shows(step);
+    }
 }
 
 #[test]

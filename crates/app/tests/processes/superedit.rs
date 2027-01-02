@@ -147,6 +147,20 @@ impl Superedit {
         child.trim().into()
     }
 
+    /// The numbers of all processes that somebody here has started, directly or not. They have the address among their variables.
+    #[cfg(target_os = "linux")]
+    pub fn all_processes(&self) -> Vec<String> {
+        let address = format!("{}={}", roles::ADDRESS, self.address);
+        let has_address = |process: &std::fs::DirEntry| {
+            let variables = std::fs::read(process.path().join("environ")).unwrap_or_default();
+            variables.split(|byte| *byte == 0).any(|variable| variable == address.as_bytes())
+        };
+        let processes = std::fs::read_dir("/proc").unwrap().map(Result::unwrap).filter(has_address);
+        let mut processes: Vec<_> = processes.map(|process| process.file_name().into_string().unwrap()).collect();
+        processes.sort();
+        processes
+    }
+
     pub fn next_message(&mut self) -> ToUi {
         self.messages.recv_timeout(PATIENCE).expect("superedit said nothing more")
     }
