@@ -78,6 +78,7 @@ impl Workspace {
     }
 
     pub(crate) fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_panel.has_way_back = false;
         let here = self.here(cx);
         while let Some((path, place)) = self.way_back.pop() {
             // The definition may have been right here, or its file could not be opened.

@@ -29,7 +29,7 @@ pub use buffer::Buffer;
 pub use lines::{CommentSigns, LineBreak};
 pub use place::{place, split_place};
 pub use printed::Printed;
-pub use search::{Match, Pattern, Query};
+pub use search::{Match, Pattern, Query, Twins};
 pub use typing::{Companion, Typed};
 
 use serde::{Deserialize, Serialize};

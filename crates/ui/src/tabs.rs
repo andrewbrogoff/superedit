@@ -213,6 +213,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_match))
             .on_action(cx.listener(Self::search_in_files))
             .on_action(cx.listener(Self::search_panel))
+            .on_action(cx.listener(|workspace, _: &keys::NextFound, window, cx| workspace.step_found(true, window, cx)))
+            .on_action(
+                cx.listener(|workspace, _: &keys::PreviousFound, window, cx| workspace.step_found(false, window, cx)),
+            )
             .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::run_program))

@@ -45,6 +45,8 @@ enum Needs {
     Name,
     Copied,
     WayBack,
+    /// A line in the panel Search, which need not be shown.
+    FoundLine,
     Program,
     Pause,
     /// A folder, and a system for which there are terminals.
@@ -152,6 +154,8 @@ const COMMANDS: &[(&str, &[Command])] = &[
             ("Go to a line…", &GoToLine, Document),
             ("Go to the definition", &GoToDefinition, Servers),
             ("Uses of the name at the caret", &ShowUses, Text),
+            ("Next found line", &NextFound, FoundLine),
+            ("Previous found line", &PreviousFound, FoundLine),
             ("Go back", &GoBack, WayBack),
             ("Next problem", &NextProblem, Document),
             ("Previous problem", &PreviousProblem, Document),
@@ -333,6 +337,7 @@ impl Workspace {
             Name => (has_chosen, "This works on a name in the text of a tab, and on what is chosen in Files."),
             Copied => (can_copy(), "This works where something is selected."),
             WayBack => (!self.way_back.is_empty(), "There is no place to go back to."),
+            FoundLine => (self.search_panel.has_rows(), "There is no found line to go to."),
             Program => (self.debugger.is_active(), "Nothing is running."),
             Pause => (self.debugger.is_paused(), "No program is paused."),
             Message if has_key(*action) => (self.can_commit(window, cx), "Nothing can be committed here."),

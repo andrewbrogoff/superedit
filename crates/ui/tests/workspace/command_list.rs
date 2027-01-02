@@ -278,6 +278,7 @@ fn another_box_stays() {
 fn what_is_missing_is_named() {
     let (fake, mut screen) = open(Linux);
     assert_eq!(why_not(&mut screen, "Go back"), "There is no place to go back to.");
+    assert_eq!(why_not(&mut screen, "Next found line"), "There is no found line to go to.");
     screen.press_exactly("ctrl-g");
     screen.type_text("3").press_exactly("enter");
     run(&mut screen, "Go back");

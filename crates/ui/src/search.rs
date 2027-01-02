@@ -12,8 +12,9 @@ use crate::button::{button, line_id, tooltip};
 use crate::debug_panel::{List, line};
 use crate::document::explain;
 use crate::editor::{Editor, range_of};
-use crate::find::{MOST_LOOKED_FOR, field, render_field, switch_button, with_commas};
+use crate::find::{MOST_LOOKED_FOR, bar_button, field, render_field, switch_button, with_commas};
 use crate::font::with_keycaps;
+use crate::icon::{ARROW_DOWN, ARROW_UP, icon};
 use crate::keys::{
     self, HidePanel, LeavePanel, MatchCase, OpenSelected, PreviousMatch, RegularExpression, SearchFiles, SelectAbove,
     SelectBelow, ShowUses, WholeWords,
@@ -30,7 +31,7 @@ use protocol::{Failure, FileMatches, MOST_FOUND_BYTES, MOST_FOUND_LINES, Request
 use std::collections::{HashMap, HashSet};
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::{mem, ops::Range, rc::Rc, sync::Arc, time::Duration};
-use text::{Match, Pattern, Query};
+use text::{Match, Pattern, Query, Twins};
 
 /// It searches once nothing was typed for this long, because each letter would start a walk through all files.
 const DELAY: Duration = Duration::from_millis(250);
@@ -48,6 +49,13 @@ pub(crate) struct SearchPanel {
     /// A row for each file with lines, and below it one for each of these lines.
     rows: Vec<Row>,
     pub chosen: usize,
+    /// The row that the user went to last. If another one is chosen, a step goes to that.
+    visited: Option<usize>,
+    /// Every row that the user went to.
+    seen: HashSet<usize>,
+    /// Whether "Go back" already leads to where the user was before the steps through the uses.
+    pub has_way_back: bool,
+    news: Option<News>,
     /// The files with rows, to know when one of them changes.
     files: HashSet<Rc<str>>,
     /// The bytes of the paths and lines in the rows. They have a limit like the number of lines.
@@ -100,6 +108,16 @@ struct Row {
     line: Option<Match>,
 }
 
+/// What has become of the last step.
+struct News {
+    /// What `Workspace::acts` was. The next key or click ends the news.
+    acts: u64,
+    /// If not, there was no line to go to.
+    has_gone: bool,
+    /// What a screen reader says once the line is in front. It stays the same when the search finds more.
+    label: Option<String>,
+}
+
 impl SearchPanel {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
@@ -112,6 +130,10 @@ impl SearchPanel {
             list: List::new(cx),
             rows: Vec::new(),
             chosen: 0,
+            visited: None,
+            seen: HashSet::new(),
+            has_way_back: false,
+            news: None,
             files: HashSet::new(),
             bytes: 0,
             state: State::Idle,
@@ -140,6 +162,8 @@ impl SearchPanel {
             self.files.clear();
             self.above.clear();
             (self.bytes, self.chosen, self.is_full) = (0, 0, false);
+            (self.visited, self.has_way_back) = (None, false);
+            self.seen.clear();
             self.list.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
@@ -489,14 +513,90 @@ impl Workspace {
 
     /// Opens the file of the chosen row, with the caret at what was found.
     fn open_found(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Row { path, line }) = self.search_panel.rows.get(self.search_panel.chosen).cloned() {
-            let goal = line.map(|line| Goal::Point(line.start));
-            match self.search_panel.uses {
-                // The user comes from the code that they asked about.
-                Some(_) => self.leave_for(path.to_string(), goal, window, cx),
-                None => self.open_file(path.to_string(), goal, window, cx),
-            }
+        self.search_panel.has_way_back = false;
+        self.visit_chosen(window, cx);
+    }
+
+    fn visit_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &mut self.search_panel;
+        let Some(Row { path, line }) = panel.rows.get(panel.chosen).cloned() else { return };
+        panel.visited = Some(panel.chosen);
+        let goal = line.map(|found| {
+            let is_same = |index: &usize| {
+                let Row { path: inside, line } = &panel.rows[*index];
+                let is_like = |other: &Match| (&other.text, other.cut) == (&found.text, found.cut);
+                *inside == path && line.as_ref().is_some_and(is_like)
+            };
+            // How many there are, and whether the user has been to one.
+            let count = |rows: Range<usize>| {
+                let same = rows.filter(is_same);
+                (same.clone().count(), same.clone().any(|index| panel.seen.contains(&index)))
+            };
+            let (above, went_above) = count(0..panel.chosen);
+            let (below, went_below) = count(panel.chosen + 1..panel.rows.len());
+            // A use is not each line with the same words.
+            let are_all = panel.uses.is_none() && matches!(panel.state, State::Done { more: false, .. });
+            Goal::Found(found, Twins { above, below, went_above, went_below, are_all })
+        });
+        panel.seen.insert(panel.chosen);
+        // The user comes from the code that they asked about.
+        match panel.uses.is_some() && !mem::replace(&mut panel.has_way_back, true) {
+            true => self.leave_for(path.to_string(), goal, window, cx),
+            false => self.open_file(path.to_string(), goal, window, cx),
         }
+    }
+
+    /// Goes to the next found line or to the one before, and around the end, also while the panel is hidden.
+    pub(crate) fn step_found(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &self.search_panel;
+        let (chosen, count) = (panel.chosen, panel.rows.len());
+        let was_visited = panel.visited == Some(chosen);
+        let is_line = |index: &usize| panel.rows[*index].line.is_some();
+        let (ahead, around) = match forward {
+            true => ((chosen + usize::from(was_visited)..count).find(is_line), (0..count).find(is_line)),
+            false => ((0..count.min(chosen + usize::from(!was_visited))).rfind(is_line), (0..count).rfind(is_line)),
+        };
+        // Nobody looks for the rows of the search before any more, and behind the last row there may soon be another one.
+        let goal = match panel.state {
+            State::Searching => ahead.filter(|_| !panel.are_old),
+            _ => ahead.or(around),
+        };
+        // This key has cancelled the opening of the file that the last step goes to.
+        let is_coming = || self.backend.opening_paths().any(|path| *path == *panel.rows[chosen].path);
+        let goal = goal.or_else(|| (was_visited && !panel.are_old && is_coming()).then_some(chosen));
+        self.search_panel.news = Some(News { acts: self.acts, has_gone: goal.is_some(), label: None });
+        cx.notify();
+        if let Some(goal) = goal {
+            self.choose_found(goal, cx);
+            self.visit_chosen(window, cx);
+        }
+    }
+
+    /// Must be called when the caret is at the place that a file was opened for.
+    pub(crate) fn step_arrived(&mut self, cx: &App) {
+        let Some(((news, None), editor)) = self.found_news().zip(self.editor()) else { return };
+        let editor = editor.read(cx);
+        let path = self.path_inside(editor.document.path().unwrap_or_default());
+        let label = Some(format!("{news}, {path}, line {}", editor.line_of(editor.lead().head) + 1));
+        self.search_panel.news = Some(News { acts: self.acts, has_gone: true, label });
+    }
+
+    /// What the status bar shows about the last step, and what a screen reader says once it has arrived.
+    pub(crate) fn found_news(&self) -> Option<(String, Option<String>)> {
+        let panel = &self.search_panel;
+        let news = panel.news.as_ref().filter(|news| news.acts == self.acts)?;
+        if !news.has_gone {
+            let why = match panel.state {
+                State::Searching => "Still searching",
+                _ if panel.has_rows() => return None, // The search has ended since.
+                _ => "There is no found line to go to",
+            };
+            return Some((why.into(), Some(why.into())));
+        }
+        let place = panel.rows[..=panel.chosen].iter().filter(|row| row.line.is_some()).count();
+        let more = if matches!(panel.state, State::Done { more: true, .. }) { "more than " } else { "" };
+        let text = format!("{} of {more}{}", with_commas(place), with_commas(panel.line_count()));
+        Some((text, news.label.clone()))
     }
 }
 
@@ -590,6 +690,14 @@ impl Workspace {
             let words = faint().debug_selector(|| "files have changed".into());
             words.child("Some of these files have changed")
         });
+        let step = |name, shortcut: &dyn gpui::Action, sign, forward| {
+            bar_button(name, shortcut, icon(sign, px(16.0), theme.faint_text), cx)
+                .on_click(cx.listener(move |workspace, _, window, cx| workspace.step_found(forward, window, cx)))
+        };
+        let steps = panel.has_rows().then(|| {
+            let previous = step("Previous found line", &keys::PreviousFound, ARROW_UP, false);
+            div().flex_none().flex().child(previous).child(step("Next found line", &keys::NextFound, ARROW_DOWN, true))
+        });
         // More can be there as soon as the server has read more, and nobody says when that is.
         let can_ask_again = !matches!(panel.state, State::Searching) && self.place_of_uses().is_some();
         let again = (can_ask_again || changed.is_some() && panel.uses.is_none()).then(|| {
@@ -642,6 +750,7 @@ impl Workspace {
             .children(unread)
             .children(changed)
             .child(div().flex_1())
+            .children(steps)
             .children(again)
             .children(uses)
             .children(back);

@@ -284,3 +284,45 @@ fn a_button_in_the_panel_does_the_same() {
     screen.press("escape ctrl-f4").click("button:Back to the search");
     assert!(!screen.sees("button:Find uses"), "no document is open");
 }
+
+#[test]
+fn steps_go_through_the_uses_and_each_way_back_leads_to_the_start() {
+    let (fake, mut screen) = open();
+    screen.press("alt-f7");
+    fake.answer(uses(found()), &mut screen);
+    screen.press("ctrl-alt-down");
+    assert!(screen.sees("found:1 of 4") && screen.sees("caret:1:5"));
+    screen.press("ctrl-alt-down ctrl-alt-down");
+    fake.work(&mut screen);
+    assert!(screen.sees("found:3 of 4") && screen.sees("front:b.py") && screen.sees("caret:1:15"));
+    screen.press("ctrl-alt-left");
+    assert!(screen.sees("front:a.py") && screen.sees("caret:1:5") && !screen.sees("button:Go back"));
+    screen.press("ctrl-alt-up");
+    assert!(screen.sees("found:2 of 4") && screen.sees("caret:2:1"));
+    screen.press("ctrl-alt-left");
+    assert!(screen.sees("caret:1:5"), "the next steps have no way back");
+
+    // Neither another question nor a click belongs to the steps before.
+    screen.press("ctrl-alt-up right alt-f7");
+    fake.answer(uses(found()), &mut screen);
+    screen.press("ctrl-alt-down ctrl-alt-left");
+    assert!(screen.sees("caret:1:6"), "the steps through another list have no way back");
+    screen.press("ctrl-alt-down").click("found:a.py:1:one:def one(): pass").press("ctrl-alt-left");
+    assert!(screen.sees("caret:2:1"), "a click has no way back");
+}
+
+#[test]
+fn a_step_does_not_take_another_line_with_the_same_words_for_a_use() {
+    let text = "def one(i):\n  i += 1\n  i += 1\ndef two(i):\n  i += 1\n";
+    let fake = Fake::with_files(&[("a.py", text)]);
+    let mut screen = fake.open(&empty_folder("uses"));
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    screen.press("down right right alt-f7");
+    let lines = vec![line(0, "def one(i):", "i"), line(1, "  i += 1", "i"), line(2, "  i += 1", "i")];
+    fake.answer(uses(vec![file(&path("a.py"), lines)]), &mut screen);
+    screen.press("ctrl-alt-down ctrl-alt-down");
+    assert!(screen.sees("found:2 of 3") && screen.sees("caret:2:3"));
+    screen.press("x ctrl-alt-down");
+    assert!(screen.sees("found:3 of 3") && screen.sees("caret:3:3"));
+}
