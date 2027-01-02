@@ -331,6 +331,46 @@ fn a_window_follows_the_answer_about_its_repository() {
     assert!(screen.sees(TRUST) && !screen.sees(&tick(false)));
 }
 
+/// Opens another copy in the same window, and waits until that has looked at the answers.
+fn change_folder(screen: &mut Screen, folder: &Path) {
+    screen.press("alt-shift-o");
+    let row = format!("choice:main:{} · {}", folder.display(), name(folder));
+    wait_at_once(screen, &row);
+    screen.click(&row);
+    screen.workspace = root(screen);
+    assert!(screen.wait(6000).sees(&format!("folder:{}", name(folder))));
+    look_three_times(screen);
+}
+
+fn wait_until_closed(screen: &mut Screen) {
+    let start = std::time::Instant::now();
+    while screen.is_open() {
+        assert!(start.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        screen.cx.run_until_parked();
+    }
+}
+
+#[test]
+fn of_several_answers_that_wait_for_the_disk_the_last_one_counts() {
+    let ([main, _, second], all, state) = repository();
+    fs::write(state.join(FOLDERS), json!([{ "path": main }, { "path": second }]).to_string()).unwrap();
+    let lock = fs::File::create(state.join(format!("{TRUSTED}.lock"))).unwrap();
+    lock.lock().unwrap();
+    let (_fake, mut screen) = open(&state, &second);
+    screen.click(&tick(false)).click("button:Trust");
+    change_folder(&mut screen, &main);
+    assert!(!screen.sees(OFF));
+    stop(&mut screen, "button:All worktrees");
+    change_folder(&mut screen, &second);
+    assert!(screen.sees(OFF) && screen.sees(TRUST));
+    screen.click("button:Trust");
+    assert!(!screen.sees(OFF) && !screen.cx.simulate_close());
+    lock.unlock().unwrap();
+    wait_until_closed(&mut screen);
+    assert_eq!([&all, &main, &second].map(|name| said(&state, name)), [Some(false), Some(false), Some(true)]);
+}
+
 /// The disk says the opposite all the time, and the window opens the other copies nevertheless.
 #[test]
 fn the_answer_about_a_repository_goes_along_while_the_disk_is_stuck() {
@@ -356,13 +396,7 @@ fn the_answer_about_a_repository_goes_along_while_the_disk_is_stuck() {
             screen.click("button:All worktrees");
         }
         for folder in [&first, &second] {
-            screen.press("alt-shift-o");
-            let row = format!("choice:main:{} · {}", folder.display(), name(folder));
-            wait_at_once(&mut screen, &row);
-            screen.type_text(name(folder)).press("enter");
-            screen.workspace = root(&mut screen);
-            assert!(screen.wait(6000).sees(&format!("folder:{}", name(folder))));
-            look_three_times(&mut screen);
+            change_folder(&mut screen, folder);
             assert_eq!(!screen.sees(OFF), trusted, "{}", folder.display());
             if screen.sees(TRUST) {
                 screen.press("escape");
@@ -371,12 +405,7 @@ fn the_answer_about_a_repository_goes_along_while_the_disk_is_stuck() {
         if !trusted {
             assert!(!screen.cx.simulate_close(), "the disk has to hear of it");
             lock.unlock().unwrap();
-            let start = std::time::Instant::now();
-            while screen.is_open() {
-                assert!(start.elapsed().as_secs() < 60);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                screen.cx.run_until_parked();
-            }
+            wait_until_closed(&mut screen);
             assert_eq!([&main, &first, &second].map(|folder| is_trusted(&state, folder)), [Some(false); 3]);
         }
     }

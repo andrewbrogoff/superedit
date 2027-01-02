@@ -137,20 +137,36 @@ impl Unwritten {
         let mut waiting = unwritten.lock().expect(NEVER_POISONED);
         let was_trusted =
             was_trusted || names.iter().any(|name| waiting.get(name).is_some_and(|last| last.was_trusted));
+        if !trusted && names.iter().any(|name| name.ends_with('/')) {
+            waiting.retain(|_, earlier| !earlier.trusted); // It can be about another copy. If not, the user is asked again.
+        }
         let answer = Arc::new(Answer { trusted, was_trusted });
         waiting.extend(names.iter().map(|name| (name.clone(), answer.clone())));
         drop(waiting);
+        self.write_waiting(writer, names)
+    }
+
+    /// Writes what the user has said last about these names, except what the disk has by the time it is its turn.
+    fn write_waiting(&self, writer: &StateWriter, names: Vec<String>) -> oneshot::Receiver<io::Result<()>> {
+        let unwritten = self.0.clone();
         writer.run(move |state_dir| {
-            let repositories = names.iter().filter(|name| name.ends_with('/') && !trusted);
-            let copies: Vec<_> = repositories.flat_map(|repository| copies_of(repository)).collect();
+            let waiting = unwritten.lock().expect(NEVER_POISONED).clone();
+            let answers_of = names.into_iter().filter_map(|name| Some((waiting.get(&name)?, name)));
+            let said: Vec<_> = answers_of.collect();
+            if said.is_empty() {
+                return Ok(());
+            }
+            let repositories = said.iter().filter(|(answer, name)| name.ends_with('/') && !answer.trusted);
+            let copies: Vec<_> = repositories.flat_map(|(_, repository)| copies_of(repository)).collect();
             state_file::change(state_dir, FILE, |answers: &mut Answers| {
                 for (known, answer) in &mut *answers {
                     *answer &= !copies.iter().any(|copy| is_same(known, copy, IGNORES_CAPITALS));
                 }
-                names.iter().for_each(|name| set_answer(answers, name, trusted, IGNORES_CAPITALS));
+                said.iter().for_each(|(answer, name)| set_answer(answers, name, answer.trusted, IGNORES_CAPITALS));
             })?;
             // A newer answer still waits for its turn.
-            unwritten.lock().expect(NEVER_POISONED).retain(|_, newest| !Arc::ptr_eq(newest, &answer));
+            let is_written = |newest: &Arc<Answer>| said.iter().any(|(answer, _)| Arc::ptr_eq(newest, answer));
+            unwritten.lock().expect(NEVER_POISONED).retain(|_, newest| !is_written(newest));
             Ok(())
         })
     }
@@ -345,7 +361,7 @@ impl Workspace {
         if self.keeping_no.is_some() {
             return false; // Otherwise someone who tries again and again would wait for ever.
         }
-        let written = self.unwritten_trust.write(&self.state_writer, taken_back.clone(), false, true);
+        let written = self.unwritten_trust.write_waiting(&self.state_writer, taken_back.clone());
         let late = cx.background_executor().timer(LAST_WRITES);
         self.keeping_no = Some(cx.spawn_in(window, async move |workspace, cx| {
             let problem = match select(written, late).await {
