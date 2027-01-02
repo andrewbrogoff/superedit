@@ -9,13 +9,13 @@ use crate::environment::{self, Chosen, Environment};
 use crate::tools::find_tool;
 use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
 use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState, UncheckedTypes};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, Scope};
 
 /// After this many servers in a row that ended before they answered or reported anything, none is started until a folder is opened again.
 const MOST_FAILURES: u32 = 3;
@@ -318,7 +318,7 @@ impl Server {
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));
             let (shown, folder) = ((!self.agent).then(|| Arc::clone(&self.shown_notes)), folder.to_owned());
-            move || pass_on(messages, &send, &health, shown.as_ref(), &folder)
+            move || thread::scope(|scope| pass_on(scope, messages, &send, &health, shown.as_ref(), &folder))
         });
         Ok(Running { client, environment, health, messages })
     }
@@ -342,15 +342,16 @@ impl Server {
 }
 
 /// Passes on what a server says until it was stopped, and notes how it is doing.
-fn pass_on(
+fn pass_on<'scope>(
+    scope: &'scope Scope<'scope, '_>,
     messages: Receiver<ToUi>,
-    send: &SyncSender<ToUi>,
-    health: &Arc<Health>,
+    send: &'scope SyncSender<ToUi>,
+    health: &'scope Health,
     shown: Option<&ShownNotes>,
-    folder: &Path,
+    folder: &'scope Path,
 ) {
     // Once one event has to wait for a look at the settings, all later ones go the same way, so that they stay in order.
-    let mut settling: Option<(Sender<Event>, JoinHandle<()>)> = None;
+    let mut settling: Option<Sender<Event>> = None;
     for mut message in messages {
         if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
             &message
@@ -377,8 +378,8 @@ fn pass_on(
                 }
                 if settling.is_none() && matches!(unchecked_types, Some(UncheckedTypes::Unresolved { .. })) {
                     let (sender, events) = channel();
-                    let (send, health, folder) = (send.clone(), Arc::clone(health), folder.to_owned());
-                    settling = Some((sender, thread::spawn(move || settle_types(events, &send, &health, &folder))));
+                    scope.spawn(move || settle_types(events, send, health, folder));
+                    settling = Some(sender);
                 }
             }
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
@@ -393,13 +394,9 @@ fn pass_on(
         }
         // Go on even if this fails, because the server waits for us.
         let _ = match (message, &settling) {
-            (ToUi::Event(event), Some((events, _))) => events.send(event).map_err(drop),
+            (ToUi::Event(event), Some(events)) => events.send(event).map_err(drop),
             (message, _) => send.send(message).map_err(drop),
         };
-    }
-    if let Some((events, thread)) = settling {
-        drop(events);
-        let _ = thread.join();
     }
 }
 
@@ -409,7 +406,15 @@ fn settle_types(events: Receiver<Event>, send: &SyncSender<ToUi>, health: &Healt
     let tell = |event| drop(send.send(ToUi::Event(event)));
     let mut settings = HashMap::new();
     let mut last_revision = 0;
-    for mut event in events {
+    let mut waiting = VecDeque::new();
+    while let Some(mut event) = waiting.pop_front().or_else(|| events.recv().ok()) {
+        waiting.extend(events.try_iter());
+        // A newer report on the same file takes the place of this one.
+        if let Event::Diagnostics { path, .. } = &event
+            && waiting.iter().any(|later| matches!(later, Event::Diagnostics { path: same, .. } if same == path))
+        {
+            continue;
+        }
         if let Event::Diagnostics { unchecked_types, .. } = &mut event
             && let Some(UncheckedTypes::Unresolved { path, check, revision }) = unchecked_types
         {

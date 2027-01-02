@@ -342,6 +342,9 @@ impl Workspace {
         let unchecked = "JavaScript types were not checked.";
         let text = match &reason {
             UncheckedTypes::Create(_) => unchecked.to_owned(),
+            UncheckedTypes::NoProject(_) if protocol::is_in_package(std::path::Path::new(&self.path_inside(&file))) => {
+                unchecked.into()
+            }
             UncheckedTypes::NoProject(_) => format!("{unchecked} Start this file with // @ts-check to check it alone."),
             UncheckedTypes::Configure(path) => format!(
                 "{unchecked} Set \"checkJs\" to true in compilerOptions in {}, and remove \"noCheck\" if it is on.",
@@ -369,12 +372,10 @@ impl Workspace {
             .child(div().min_w_0().child(text.clone()));
         let UncheckedTypes::Create(path) = reason else { return Some((text, line)) };
         let check = button("check types", "Check types…", cx).on_click(cx.listener(move |workspace, _, window, cx| {
-            let Some(folder) = std::path::Path::new(&path).parent() else { return };
             let question = format!("Add {}?", workspace.path_inside(&path));
             let detail = format!(
-                "TypeScript then checks the types of the JavaScript files in {} and the folders in it. It also reports packages that \
-                 are not installed. Some of what it reports may not be a mistake. To undo this, delete the file. This will be in it:\n\n{}",
-                folder.display(),
+                "TypeScript then checks the JavaScript in its folder and below. Some of what it reports may not be a mistake. \
+                 To undo this, delete the file. This will be in it:\n\n{}",
                 protocol::JSCONFIG.trim_end()
             );
             let (file, path) = (file.clone(), path.clone());

@@ -219,10 +219,7 @@ const NEVER_POISONED: &str = "no code panics while holding this lock";
 /// where it would take files away from it. TypeScript reads a tsconfig.json first if both are in one folder.
 pub(crate) fn javascript_project(folder: &Path, file: &str) -> Option<UncheckedTypes> {
     let file = Path::new(file);
-    let inside = protocol::tree_path(folder, file).ok()?;
-    let is_of_packages =
-        |name| ["node_modules", "bower_components", "jspm_packages"].iter().any(|other| name == *other);
-    if inside.iter().any(is_of_packages) {
+    if protocol::is_in_package(protocol::tree_path(folder, file).ok()?) {
         return None;
     }
     let has = |parent: &Path, name| parent.join(name).symlink_metadata().is_ok();
@@ -244,10 +241,18 @@ pub(crate) fn javascript_project(folder: &Path, file: &str) -> Option<UncheckedT
     };
     // TypeScript passes over hidden names and minified files by itself, and `JSCONFIG` leaves out the two folders.
     // Some disks do not tell `Build` from `build`.
-    let is_left_out = |name: &str| {
-        name.starts_with('.') || name.ends_with(".min.js") || ["dist", "build"].contains(&&*name.to_ascii_lowercase())
-    };
+    let is_left_out = |name: &str| name.starts_with('.') || ["dist", "build"].contains(&&*name.to_ascii_lowercase());
     let covers =
         file.strip_prefix(project).ok()?.iter().all(|name| name.to_str().is_some_and(|name| !is_left_out(name)));
-    covers.then(|| text(project.join("jsconfig.json")).map(UncheckedTypes::Create))?
+    // Of files that differ only in these endings, it takes the first.
+    let winners: &[&str] = match file.extension()?.to_str()? {
+        "js" => &["ts", "tsx"],
+        "jsx" => &["ts", "tsx", "js"],
+        "mjs" => &["mts", "d.mts"],
+        "cjs" => &["cts", "d.cts"],
+        _ => &[],
+    };
+    let loses = winners.iter().any(|ending| file.with_extension(ending).is_file());
+    (covers && !loses && !file.to_str()?.ends_with(".min.js"))
+        .then(|| text(project.join("jsconfig.json")).map(UncheckedTypes::Create))?
 }

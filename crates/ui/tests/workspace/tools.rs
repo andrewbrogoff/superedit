@@ -347,12 +347,12 @@ fn checking_javascript_needs_permission_and_leaves_the_source_in_front() {
     assert!(screen.sees("types:JavaScript types were not checked."));
     assert!(!screen.sees("no problems:tsc reports no problems."));
     screen.click(CHECK);
-    let (question, folder) = (path("sub/jsconfig.json"), path("sub"));
+    let question = path("sub/jsconfig.json");
     let question = std::path::Path::new(&question).strip_prefix(crate::fake::FOLDER).unwrap().display().to_string();
     assert!(screen.sees(&format!("question:Add {question}?")));
     let detail = format!(
-        "detail:TypeScript then checks the types of the JavaScript files in {folder} and the folders in it. It also reports packages \
-         that are not installed. Some of what it reports may not be a mistake. To undo this, delete the file. This will be in it:\n\n{}",
+        "detail:TypeScript then checks the JavaScript in its folder and below. Some of what it reports may not be a mistake. \
+         To undo this, delete the file. This will be in it:\n\n{}",
         protocol::JSCONFIG.trim_end()
     );
     assert!(screen.sees(&detail));
@@ -381,6 +381,22 @@ fn checking_javascript_needs_permission_and_leaves_the_source_in_front() {
         screen
             .sees(&format!("notice:{} was not created: this is not possible at the moment", path("sub/jsconfig.json")))
     );
+}
+
+/// What is wrong in there is up to others.
+#[test]
+fn nobody_is_told_to_check_the_types_of_a_package() {
+    let fake = Fake::with_files(&[("Node_Modules/a.js", "one")]);
+    let mut screen = fake.open(&empty_folder("tools-package"));
+    screen.double_click("tree:Node_Modules");
+    fake.work(&mut screen);
+    screen.double_click("tree:a.js");
+    fake.work(&mut screen);
+    screen.press("alt-6 escape");
+    let (tool, path) = ("tsc".into(), path("Node_Modules/a.js"));
+    let unchecked_types = Some(protocol::UncheckedTypes::NoProject(0));
+    fake.say(Event::Diagnostics { tool, path, version: Some(1), items: vec![], unchecked_types }, &mut screen);
+    assert!(screen.sees("types:JavaScript types were not checked."));
 }
 
 /// Whether a screen reader is told this name for the list.

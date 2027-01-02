@@ -1063,15 +1063,18 @@ fn javascript_settings_need_trust_and_a_new_file_in_the_confirmed_folder() {
     assert!(!root.join("jsconfig.json").exists());
 
     // What the new file leaves out depends on its own place.
-    let beside = |folder: &str| {
-        let file = root.join(folder).join("a.js");
-        Request::CheckJavaScript { file: text_of(&file), path: text_of(&root.join("sub/build/own/jsconfig.json")) }
+    let beside = |file: &str| {
+        let (file, path) = (root.join("sub/build/own").join(file), root.join("sub/build/own/jsconfig.json"));
+        Request::CheckJavaScript { file: text_of(&file), path: text_of(&path) }
     };
     fs::create_dir_all(root.join("sub/build/own")).unwrap();
     fs::write(root.join("sub/build/own/package.json"), "{}").unwrap();
     fs::remove_file(root.join("sub/jsconfig.json")).unwrap();
-    assert!(is_refused(backend.ask(beside("sub/build/own/dist"))));
-    assert_eq!(backend.ask(beside("sub/build/own")), Ok(Response::Done));
+    assert!(is_refused(backend.ask(beside("dist/a.js"))));
+    // TypeScript takes only one of two files with the same name.
+    fs::write(root.join("sub/build/own/a.js"), "").unwrap();
+    assert!(is_refused(backend.ask(beside("a.jsx"))));
+    assert_eq!(backend.ask(beside("a.js")), Ok(Response::Done));
     fs::write(root.join("sub/jsconfig.json"), "{}").unwrap();
 
     // Nothing of ours goes into a package, outside the folder, or below a project file outside the folder.

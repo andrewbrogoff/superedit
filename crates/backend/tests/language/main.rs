@@ -11,12 +11,13 @@ mod support;
 mod toolchains;
 
 use fake::{Editor, Fake, NEWS, address, rename};
-use protocol::{Event, Failure, LanguageAsk, Request, Response, ToolState, UncheckedTypes};
+use protocol::{Event, Failure, LanguageAsk, Place, Request, Response, ToolState, UncheckedTypes};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 use support::{saved, text_of};
+use text::Point;
 
 fn failure_text(answer: Result<Response, Failure>) -> String {
     let Err(Failure::Failed(reason) | Failure::Unsupported(reason)) = answer else { panic!("{answer:?}") };
@@ -1110,31 +1111,51 @@ fn a_slow_look_at_the_javascript_settings_holds_up_nothing_but_the_problems() {
     let slow = editor.silent_server();
     assert!(slow.args.contains(&"--showConfig".into()), "{:?}", slow.args);
 
-    let id = editor.request("a.js", LanguageAsk::Complete);
-    let question = server.expect("textDocument/completion");
-    server.reply(&question, json!([]));
-    assert_eq!(editor.interface.answer(id), Ok(Response::Completions(vec![])));
-    assert!(slow.is_waiting(), "the answer came only after the settings");
-
-    // The report on the next text needs no such look. It still comes after the older one.
-    editor.sync("a.js", 2, "two");
-    server.expect("textDocument/didChange");
-    report(&mut server, "");
-    assert!(slow.is_waiting());
+    // The reports on the next texts need no such look. They still come after the older one, and only the newest of them.
+    for version in [2, 3] {
+        editor.sync("a.js", version, &format!("next {version}"));
+        server.expect("textDocument/didChange");
+        report(&mut server, "");
+        let at = Place { path: editor.path("a.js"), version, point: Point { line: 0, utf16: 0 } };
+        let id = editor.interface.request(Request::Language { at, ask: LanguageAsk::Complete });
+        let question = server.expect("textDocument/completion");
+        server.reply(&question, json!([]));
+        assert_eq!(editor.interface.answer(id), Ok(Response::Completions(vec![])));
+        assert!(slow.is_waiting(), "the answer came only after the settings");
+    }
     slow.print(r#"{ "compilerOptions": { "checkJs": false } }"#);
-    for expected in [Some(1), Some(2)] {
+    for expected in [Some(1), Some(3)] {
         let event = editor.interface.wait_for(|event| matches!(event, Event::Diagnostics { version: Some(_), .. }));
         let Event::Diagnostics { version, unchecked_types, .. } = event else { unreachable!() };
         let is_settled = matches!(unchecked_types, Some(UncheckedTypes::Configure(_))) == (version == Some(1));
         assert!(version == expected && is_settled, "{version:?} {unchecked_types:?}");
     }
 
-    // The end of the backend does not wait for it either.
-    editor.sync("a.js", 3, "three");
+    // The server crashes in the meantime. Nothing that it said comes after that.
+    editor.sync("a.js", 4, "four");
     server.expect("textDocument/didChange");
     report(&mut server, &other);
     let slow = editor.silent_server();
     drop(server);
-    assert_eq!(editor.end(), ["tsc", "tsc", "tsc"]);
+    let is_late = |event: &Event| {
+        matches!(
+            event,
+            Event::Diagnostics { version: Some(4), .. } | Event::Tool { state: ToolState::Stopped { .. }, .. }
+        )
+    };
+    let first = editor.interface.wait_for(is_late);
+    assert!(matches!(first, Event::Diagnostics { .. }), "{first:?}");
+    editor.wait_for_end_of("tsc");
+    slow.wait_until_killed();
+
+    // The end of the backend does not wait for it either.
+    editor.sync("a.js", 5, "five");
+    let mut server = editor.silent_server();
+    server.begin_with(json!({ "diagnosticProvider": { "identifier": "typescript" } }));
+    server.expect("textDocument/didOpen");
+    report(&mut server, &other);
+    let slow = editor.silent_server();
+    drop(server);
+    assert_eq!(editor.end(), ["tsc"; 5]);
     slow.wait_until_killed();
 }

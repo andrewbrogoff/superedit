@@ -322,9 +322,21 @@ fn a_new_javascript_configuration_is_only_offered_to_files_that_it_covers() {
         ("dist/a.js", PAGE),
         ("tools/build/deep/a.js", PAGE),
         ("bower_components/a/a.js", PAGE),
-        ("jspm_packages/a/a.js", PAGE),
+        // TypeScript passes over packages in any letters.
+        ("Jspm_Packages/a/a.js", PAGE),
         ("node_modules/a/a.js", PAGE),
+        ("lib.min.js/a.js", PAGE),
+        ("src/of_ts.js", PAGE),
+        ("src/of_tsx.js", PAGE),
+        ("src/of_mts.mjs", PAGE),
+        ("src/of_d_mts.mjs", PAGE),
+        ("src/of_cts.cjs", PAGE),
+        ("src/of_d_cts.cjs", PAGE),
+        ("src/of_d_ts.js", PAGE),
     ];
+    // All but the last win over the script with their name.
+    const SISTERS: [&str; 7] =
+        ["of_ts.ts", "of_tsx.tsx", "of_mts.mts", "of_d_mts.d.mts", "of_cts.cts", "of_d_cts.d.cts", "of_d_ts.d.ts"];
     let project = Project { files: FILES, ..project::JAVASCRIPT };
     let mut editor = Editor::open_as("javascript coverage", &project, |_| {});
     // npm can leave an empty folder behind.
@@ -332,6 +344,9 @@ fn a_new_javascript_configuration_is_only_offered_to_files_that_it_covers() {
         fs::create_dir_all(editor.path(&format!("node_modules/@types/{name}"))).unwrap();
     }
     fs::write(editor.path("node_modules/@types/x/index.d.ts"), "declare const provided: number;\n").unwrap();
+    for name in SISTERS {
+        fs::write(editor.path(&format!("src/{name}")), "export {};\n").unwrap();
+    }
     let names: BTreeMap<_, _> = FILES.iter().map(|(name, _)| (address(&editor.path(name)), *name)).collect();
     let wait = |editor: &mut Editor, is_done: fn(&Option<protocol::UncheckedTypes>) -> bool| {
         let mut reports = BTreeMap::new();
