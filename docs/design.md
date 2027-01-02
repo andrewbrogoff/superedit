@@ -224,7 +224,7 @@ pub enum SwitchTo { Local(String), Remote(String), New(String) } // Remote: make
 pub struct Branch { pub name: String, pub is_remote: bool, pub is_current: bool, pub elsewhere: Option<String> } // elsewhere: the folder of another worktree that has it
 pub enum Side { Unstaged, Staged }
 pub enum DebugRequest {
-    Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
+    Launch(Launch), Run { program: String, args: Vec<String> }, Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
 pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, PutBack { at: String, path: String }, LeaveOut { path: String, leave: bool }, Clear { leaving_out: Option<String> }, Kept } // PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
@@ -541,6 +541,8 @@ On Unix the worker reads while ending the session, then allows up to 1 MiB more 
 Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. On Linux `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
 Another folder, or the end of the backend, ends the program, also while it is still being started.
+`Run` starts the program without a debug adapter. Their own `noDebug` was tried: js-debug still attaches to Node and never learns the exit code, and lldb-dap holds the
+program and pauses it at a signal. Python and Node print into a pipe, as under their debuggers, and a built program prints into a terminal of its own on Unix.
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
 and on Linux `.git` in the open folder, where a repository may be in the making. It tells
@@ -629,6 +631,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Waiting for Windows test programs and hooks to release files | `win32job` 2 lists the job members and `winsafe` waits on their process handles |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
 | Starting a shell in a terminal, and the rows that its programs print | `alacritty_terminal` =0.26.0 without default features (Apache 2.0) |
+| A terminal for what a built program prints | `rustix-openpty` 0.2, which `alacritty_terminal` uses too |
 | How many cells a character fills | `unicode-width` 0.2, which `alacritty_terminal` uses too, so both agree |
 | Asking for the session of a program | `nix` 0.32, which `process-wrap` uses too. In a container the answer can be 0, and `rustix` cannot return that |
 | Tests only | `proptest` 1 |

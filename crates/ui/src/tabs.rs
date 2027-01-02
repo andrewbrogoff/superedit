@@ -207,6 +207,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::search_panel))
             .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
+            .on_action(cx.listener(Self::run_program))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::run_all_tests))
             .on_action(cx.listener(Self::run_test))

@@ -14,6 +14,7 @@ mod git;
 mod history;
 mod ignored;
 mod new_project;
+mod program_run;
 mod support;
 mod test_run;
 mod together;
@@ -69,6 +70,7 @@ fn run_tests() {
     #[cfg(unix)]
     tests.extend(history::ONLY_ON_UNIX);
     tests.extend(test_run::TESTS);
+    tests.extend(program_run::TESTS);
     tests.extend(ignored::TESTS);
     tests.extend(new_project::TESTS);
     #[cfg(unix)]

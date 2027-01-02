@@ -360,6 +360,7 @@ fn on_mac(key: &str) -> String {
         "alt-7" => "cmd-7".into(),
         "alt-0" => "cmd-0".into(),
         "shift-f9" => "ctrl-d".into(),
+        "shift-f10" => "ctrl-r".into(),
         "ctrl-space" => key.into(),
         "ctrl-shift-f10" => "ctrl-shift-r".into(),
         "ctrl-shift-f9" => "ctrl-shift-d".into(),

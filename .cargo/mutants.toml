@@ -68,6 +68,7 @@ exclude_re = [
     'terminal/unix\.rs.*replace watch ->',
     # Linux does not compile these either.
     '(delete !|replace && with \|\|) in Repo::move_head$',
+    'program_run\.rs.*replace start_built ->',
     'terminal/(process|session)\.rs.* ps( |$)',
     'replace == with != in Session::record$',
     'terminal/session\.rs:\d+:51: replace == with != in inspect$',

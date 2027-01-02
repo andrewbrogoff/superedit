@@ -3,6 +3,7 @@
 //! The backend runs in a process of its own, because it must find other tools than this one.
 
 use crate::git::Home;
+use crate::program_run::run;
 use crate::support::{Interface, PATIENCE, empty_folder, text_of};
 use crate::test_run::{debug_test, run_tests};
 use crate::{end, start};
@@ -139,8 +140,10 @@ pub fn any_order() {
     let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
     let programs = ["program", "program", "a.js", "a.py"].map(launch);
     let test = debug_test(&project.join("test_a.py"), "test_a", &[]);
+    fs::write(project.join("plain.py"), "").unwrap();
+    let plain = ["plain.py", "gone"].map(|name| run(&project.join(name), &[]));
     let requests =
-        [&programs[..], &[test, run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
+        [&programs[..], &plain, &[test, run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
     let strategy = prop::collection::vec((select(requests.to_vec()), any::<bool>()), 0..12);
     // All cases share a backend, so after a failure a shorter example would say nothing.
     let config = Config { cases: 60, max_shrink_iters: 0, failure_persistence: None, ..Config::default() };
@@ -242,7 +245,7 @@ pub fn missing_debuggers() {
 }
 
 /// The programs that the tests of the `dap` crate debug.
-fn programs() -> PathBuf {
+pub fn programs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs")
 }
 
@@ -274,17 +277,21 @@ pub fn python_environments() {
     };
     // Returns the environment of the program, the one it was told, and the one of the Python that it starts.
     let run = |interface: &mut Interface, folder: &Path| {
-        assert_eq!(interface.ask(launch(&text_of(&folder.join("where.py")))), Ok(Response::Done));
+        let program = folder.join("where.py");
         let mut output = String::new();
-        interface.wait_for(|event| {
-            if let Event::Output { text } = event {
-                output += text;
-            }
-            is_end(event)
-        });
+        // Under the debugger, and without it.
+        for start in [launch(&text_of(&program)), crate::program_run::run(&program, &[])] {
+            assert_eq!(interface.ask(start), Ok(Response::Done));
+            interface.wait_for(|event| {
+                if let Event::Output { text } = event {
+                    output += text;
+                }
+                is_end(event)
+            });
+        }
         output.lines().map(|line| fs::canonicalize(line).unwrap_or_else(|_| line.into())).collect::<Vec<_>>()
     };
-    let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 3];
+    let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 6];
 
     let part = project.join("part");
     let elsewhere = project.with_file_name("elsewhere");
@@ -307,9 +314,12 @@ pub fn python_environments() {
     let broken = project.join(".venv");
     let python = broken.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
     let refuses = |interface: &mut Interface| {
-        let answer = interface.ask(launch(&text_of(&project.join("where.py"))));
-        let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
-        assert!(reason.starts_with(&format!("The Python environment {} is broken", text_of(&broken))), "{reason}");
+        let program = project.join("where.py");
+        for start in [launch(&text_of(&program)), crate::program_run::run(&program, &[])] {
+            let answer = interface.ask(start);
+            let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
+            assert!(reason.starts_with(&format!("The Python environment {} is broken", text_of(&broken))), "{reason}");
+        }
     };
     let settings = fs::read_to_string(broken.join("pyvenv.cfg")).unwrap();
     for wrong in [&*format!("home = {}\n", text_of(&project.join("gone"))), "version = 3.14\n"] {

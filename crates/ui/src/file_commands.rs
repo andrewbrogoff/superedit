@@ -516,8 +516,9 @@ impl Workspace {
             self.files.recent.retain(|path| !Path::new(path).starts_with(&to));
             self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&to));
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
-            let programs =
-                self.debugger.last.iter_mut().chain(&mut self.debugger.built).chain(&mut self.debugger.choices);
+            let debugger = &mut self.debugger;
+            let programs = [&mut debugger.chosen, &mut debugger.last, &mut debugger.built].into_iter().flatten();
+            let programs = programs.chain(&mut debugger.choices);
             for path in self
                 .files
                 .recent
@@ -531,6 +532,7 @@ impl Workspace {
                     *path = new;
                 }
             }
+            self.arguments_follow(&to, destination, cx);
             self.closed_breakpoints.retain(|path, _| !Path::new(path).starts_with(&to));
             for (path, points) in std::mem::take(&mut self.closed_breakpoints) {
                 self.closed_breakpoints.insert(destination(&path).unwrap_or(path), points);

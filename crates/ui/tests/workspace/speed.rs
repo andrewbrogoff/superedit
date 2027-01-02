@@ -351,7 +351,7 @@ fn a_program_that_prints_without_end_does_not_slow_typing_down() {
 fn twenty_thousand_results_do_not_slow_a_key_down() {
     let fake = Fake::with_files(&[("test_a.py", "pass\n")]);
     let mut opened = open(&fake, &empty_folder("speed"));
-    for key in ["down", "enter", "shift-f10"] {
+    for key in ["down", "enter", "alt-shift-f10"] {
         time_of(&[key], &fake, &mut opened);
     }
     fake.send(Event::DebugStarted { pid: None });
@@ -451,7 +451,7 @@ fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
     ] {
         let fake = Fake::with_files(&[(project, ""), (file, &text)]);
         let mut opened = open(&fake, &empty_folder("speed"));
-        for key in ["down", "down", "enter", "shift-f10"] {
+        for key in ["down", "down", "enter", "alt-shift-f10"] {
             time_of(&[key], &fake, &mut opened);
         }
         let (runner, command, count) = if file == "test_a.py" {

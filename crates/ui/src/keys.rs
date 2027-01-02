@@ -48,7 +48,17 @@ actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLin
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(
     debugger,
-    [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, RunTest, DebugTest, DebugPanel, TestPanel]
+    [
+        ToggleBreakpoint,
+        StartDebugging,
+        RunProgram,
+        StopDebugging,
+        RunAllTests,
+        RunTest,
+        DebugTest,
+        DebugPanel,
+        TestPanel
+    ]
 );
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools, RecentFolders]);
@@ -343,6 +353,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-,", ChooseTools, cx);
         bind_in(WORKSPACE, "ctrl-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
+        bind_in(WORKSPACE, "ctrl-r", RunProgram, cx);
         bind_in(WORKSPACE, "ctrl-shift-r", RunTest, cx);
         bind_in(WORKSPACE, "ctrl-shift-d", DebugTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
@@ -361,6 +372,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-alt-s", ChooseTools, cx);
         bind_in(WORKSPACE, "alt-shift-o", RecentFolders, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
+        bind_in(WORKSPACE, "shift-f10", RunProgram, cx);
         bind_in(WORKSPACE, "ctrl-shift-f10", RunTest, cx);
         bind_in(WORKSPACE, "ctrl-shift-f9", DebugTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
@@ -392,7 +404,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(TERMINAL, "ctrl-c", CopyDocumentation, cx);
     }
     bind_in(TERMINAL, "shift-escape", HidePanel, cx);
-    bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
+    bind_in(WORKSPACE, "alt-shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
     if !cx.platform_info().is_mac() {
         // KDE keeps Ctrl+F2 for itself.

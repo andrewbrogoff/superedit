@@ -44,6 +44,7 @@ mod picture;
 mod place;
 mod printout;
 mod problems;
+mod program_run;
 #[path = "../../../backend/tests/language/project.rs"]
 mod project;
 mod push;

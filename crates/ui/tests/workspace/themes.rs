@@ -258,7 +258,7 @@ impl Window {
 
     /// Two tests have ended, and the keyboard is on the line of the bad one.
     fn show_tests(&mut self) {
-        self.press("shift-f10");
+        self.press("alt-shift-f10");
         self.fake.send(Event::DebugStarted { pid: None });
         self.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
         let test = |name: &str, outcome| {
@@ -907,6 +907,7 @@ fn icons_are_painted_on_their_buttons() {
         "arrow:src",
         "button:New file",
         "arrow beside the folder",
+        "button:Run",
         "button:Debug",
         "button:Stop",
     ];

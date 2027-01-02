@@ -13,7 +13,7 @@
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
-//! - one serves each language server (`language.rs`), and one the debugger and the tests (`debug.rs`);
+//! - one serves each language server (`language.rs`), and one the user's program and the tests (`debug.rs`);
 //! - one serves Git (`git.rs`) and new projects (`new_project.rs`, `new_environment.rs` and `clone.rs`), and another one what Git does over the
 //!   network, so that a slow server holds up nothing else;
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
@@ -34,6 +34,7 @@ mod language;
 mod names;
 mod new_environment;
 mod new_project;
+mod program_run;
 mod save;
 mod search;
 #[cfg_attr(windows, path = "terminal/windows.rs")]

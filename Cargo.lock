@@ -570,6 +570,7 @@ dependencies = [
  "proptest",
  "protocol",
  "rustix",
+ "rustix-openpty",
  "same-file",
  "semver",
  "serde",

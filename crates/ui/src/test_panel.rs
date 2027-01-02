@@ -412,7 +412,7 @@ impl Workspace {
         let (printout, is_searched) = self.render_printout(self.test_panel.shown_printout(), window, cx);
         let notes = match &self.debugger.tests {
             Some(tests) => tests.notes(),
-            None => vec!["No tests have run yet. Shift+F10 runs all of them.".into()],
+            None => vec!["No tests have run yet. Alt+Shift+F10 runs all of them.".into()],
         };
         // The command belongs to the whole output. There, it takes no room from the list.
         let command = self.debugger.tests.as_ref().and_then(|tests| tests.command.clone());

@@ -132,7 +132,8 @@ impl Workspace {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
             }));
-            let text = "Terminals, language servers, Git, debuggers and tests are off until you trust this folder.";
+            let text =
+                "Terminals, language servers, Git, debuggers, tests and programs are off until you trust this folder.";
             add(text.into(), vec![trust]);
         }
         // Those with "Dismiss" come last and together, so that the keyboard can go from one to the next.
@@ -292,9 +293,9 @@ impl Render for Question {
         let row = title_bar::height(window);
         let theme = theme(cx);
         let answers = self.answers.iter().enumerate().map(|(index, (answer, focus))| {
-            button(index, answer.label().clone(), cx).track_focus(focus).on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(PromptResponse(index));
-            }))
+            let answer = button(index, answer.label().clone(), cx).track_focus(focus);
+            // The name of a program in it can be wider than the window.
+            answer.max_w_full().truncate().on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(index))))
         });
         let answers = div().flex().flex_wrap().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
         let detail = self.detail.clone().map(|detail| {

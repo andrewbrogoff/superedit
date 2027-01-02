@@ -6,6 +6,7 @@
 //! The window holds one [`Workspace`]: the open folder with its files, tabs and messages. Each open document has an [`Editor`]. The text
 //! itself, and what keeps it from being lost, is in a [`Document`].
 
+mod arguments;
 mod backend;
 mod bar;
 mod branches;

@@ -11,7 +11,7 @@ use protocol::{
 };
 use text::{Match, Point};
 
-const KEYS: [&str; 40] = [
+const KEYS: [&str; 41] = [
     "ctrl-f",
     "ctrl-r",
     "f3",
@@ -42,6 +42,7 @@ const KEYS: [&str; 40] = [
     "alt-7",
     "f8",
     "ctrl-f2",
+    "shift-f10",
     "shift-escape",
     "ctrl-tab",
     "ctrl-f4",
@@ -54,7 +55,7 @@ const KEYS: [&str; 40] = [
     "escape",
 ];
 
-const PLACES: [&str; 42] = [
+const PLACES: [&str; 44] = [
     "button:Close search",
     "button:Replace",
     "button:Replace all",
@@ -88,6 +89,8 @@ const PLACES: [&str; 42] = [
     "terminal behind:bash",
     "button:Step into",
     "button:Resume",
+    "program:a.py",
+    "button:Arguments of a.py…",
     "stack",
     "variables",
     "printout",
@@ -266,7 +269,7 @@ proptest! {
                     fake.say(event, &mut screen);
                 }
                 Step::Test(event) => {
-                    screen.press("shift-f10").press("escape");
+                    screen.press("alt-shift-f10").press("escape");
                     fake.say(event, &mut screen);
                 }
                 Step::Tell => {

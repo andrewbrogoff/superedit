@@ -733,7 +733,7 @@ def test_exit(): sys.exit(3)
 "#;
 
 fn debugged_tests() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-debugged", &json!({}), None);
@@ -799,7 +799,7 @@ fn debugged_tests() {
 
 /// What the project's settings name besides, a time that is over and other cases never come between the user and the test.
 fn only_what_was_asked_for() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-only-one", &json!({}), None);
@@ -882,7 +882,7 @@ fn debugged_like_a_program() {
     // Only a Python that says nothing else has no pytest.
     let test = tell_test("'one'", "''");
     let says = |text| format!("sys.stdout.write('{text}')\nsys.stdout.flush()\n");
-    let (first, second) = (says("first"), says("x: No module named pytest"));
+    let (first, second) = (says("first"), says("\\nx: No module named pytest"));
     pretend(&project, &listener, &format!("{REPORT}{test}{first}{WAITS}\n{second}"));
     debug(&mut interface);
     let mut friend = accept(&listener);
@@ -892,7 +892,7 @@ fn debugged_like_a_program() {
     assert_eq!(interface.ask(debug_test(&file, "test_a", &[])), failed("a program is already being debugged"));
     friend.write_all(b"x").unwrap();
     let (output, told, exit) = everything(&mut interface);
-    assert_eq!(output, "x: No module named pytest");
+    assert_eq!(output, "\nx: No module named pytest");
     assert_eq!((results(&told).count(), told.contains(&TestNews::End), exit), (1, false, Some(0)));
     assert_eq!(private_folders(), 0, "the report has been read");
 
@@ -1041,7 +1041,7 @@ fn more_than_once() {
 /// The tests of the user must run as if we did not listen, also if the disk is full or somebody has removed our file.
 #[cfg(unix)]
 pub fn unwritable_reports() {
-    if !has("pytest") {
+    if !has("pytest") || !has("debugpy") {
         return;
     }
     let (child, mut interface, project) = start_backend("tests-unwritable-report", &json!({}), None);

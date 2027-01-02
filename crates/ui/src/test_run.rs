@@ -31,7 +31,7 @@ const RUNNERS: [(TestRunner, &str); 3] = [
 ];
 
 pub(crate) const NO_TEST: &str = "There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. \
-     Shift+F10 runs all tests.";
+     Alt+Shift+F10 runs all tests.";
 
 pub(crate) const NOT_OF_NODE: &str = "This file does not import node:test. superedit runs only Node’s own test runner.";
 
