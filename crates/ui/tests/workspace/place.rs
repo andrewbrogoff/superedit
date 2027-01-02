@@ -374,6 +374,18 @@ fn a_window_without_tabs_and_panels_still_hears_the_keys() {
 }
 
 #[test]
+fn the_keys_work_when_only_the_list_of_changes_comes_back() {
+    let fake = Fake::with_files(&[("a", "")]);
+    let state_dir = empty_folder("place");
+    let mut screen = fake.open(&state_dir);
+    screen.press("alt-0");
+    leave(screen, &state_dir);
+    let mut screen = fake.open(&state_dir);
+    screen.check_keyboard();
+    assert!(screen.sees("panel") && screen.press("ctrl-e").sees("picker"));
+}
+
+#[test]
 fn the_tests_panel_comes_back_without_running_anything() {
     let state_dir = empty_folder("place");
     let fake = Fake::with_files(&[("Cargo.toml", "")]);

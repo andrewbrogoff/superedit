@@ -25,21 +25,29 @@ pub struct Screen {
 impl Screen {
     /// Opens a window without a folder.
     pub fn empty(connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path) -> Self {
-        Self::with(TestAppContext::single(), connect, state_dir)
+        Self::with(TestAppContext::single(), connect, state_dir, None)
     }
 
     /// The same, with the keys of another system than the one that runs the tests.
     pub fn on(os: OperatingSystem, connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path) -> Self {
         let mut cx = TestAppContext::single();
         cx.set_platform_info(PlatformInfo { os, target: PlatformTarget::Native });
-        Self::with(cx, connect, state_dir)
+        Self::with(cx, connect, state_dir, None)
     }
 
-    fn with(mut cx: TestAppContext, connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path) -> Self {
+    fn with(
+        mut cx: TestAppContext,
+        connect: impl Fn() -> io::Result<Link> + 'static,
+        state_dir: &Path,
+        folder: Option<&str>,
+    ) -> Self {
         cx.update(ui::bind_keys);
         let state_dir = state_dir.to_path_buf();
-        let window =
-            cx.open_window(size(px(2000.0), px(600.0)), |window, cx| Workspace::new(connect, state_dir, window, cx));
+        let window = cx.open_window(size(px(2000.0), px(600.0)), |window, cx| {
+            let mut workspace = Workspace::new(connect, state_dir, window, cx);
+            folder.into_iter().for_each(|folder| workspace.open_folder(folder.as_ref(), window, cx));
+            workspace
+        });
         let workspace = window.root(&mut cx).unwrap();
         workspace.update(&mut cx, |workspace, _| workspace.mouse_is_here = |_| true);
         let screen = Self { cx: VisualTestContext::from_window(window.into(), &cx), workspace };
@@ -47,11 +55,9 @@ impl Screen {
         screen
     }
 
-    /// Opens a window with a folder.
+    /// Opens a window with a folder. As in the program, the folder is there before anything is drawn.
     pub fn open(connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path, folder: &str) -> Self {
-        let mut screen = Self::empty(connect, state_dir);
-        screen.open_folder(folder);
-        screen
+        Self::with(TestAppContext::single(), connect, state_dir, Some(folder))
     }
 
     pub fn open_folder(&mut self, folder: impl AsRef<Path>) {
