@@ -1277,6 +1277,22 @@ pub enum DebugRequest {
         /// The [`Variable::reference`].
         reference: i64,
     },
+    /// Work out what the user has typed, in this frame. It can change the program. Answered with `Variables`: one, which has the
+    /// expression as its name.
+    Evaluate {
+        /// The [`Frame::id`].
+        frame: i64,
+        /// The expression, in the language of the program.
+        expression: String,
+    },
+    /// What does this name hold in this frame? Answered as `Evaluate` is. The user has not asked for it to be worked out, so nothing
+    /// but names gets to the debugger.
+    Value {
+        /// The [`Frame::id`].
+        frame: i64,
+        /// A variable, and the way to what is inside it: `self` and `items` for `self.items`.
+        names: Vec<String>,
+    },
     /// End the program and the debugger, or the tests. Answered with `Done`.
     Stop,
 }

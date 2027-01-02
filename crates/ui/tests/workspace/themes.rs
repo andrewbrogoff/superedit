@@ -855,13 +855,14 @@ fn the_debugger_panel_shows_what_can_be_used() {
             let is_in_panel = |quad: &&gpui::Quad| quad.bounds.top() > px(380.0).scale(2.0);
             quads.iter().filter(has_ring).filter(is_in_panel).count()
         };
-        assert_eq!(rings(&mut window), 0, "{choice:?}");
+        // The field has an edge in any case.
+        let without = rings(&mut window);
         window.press("alt-5");
         let in_functions = rings(&mut window);
-        window.press("tab");
-        assert!(in_functions > 0 && rings(&mut window) == in_functions, "{choice:?}: one ring each");
+        window.press("tab tab");
+        assert!(in_functions > without && rings(&mut window) == in_functions, "{choice:?}: one ring each");
         window.press("escape");
-        assert_eq!(rings(&mut window), 0);
+        assert_eq!(rings(&mut window), without);
 
         // The first button for steps, and the last one in the bar, which stops the program.
         let buttons = |window: &mut Window| {

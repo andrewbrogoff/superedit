@@ -21,6 +21,7 @@ mod differences;
 mod documentation;
 mod ending;
 mod environments;
+mod evaluate;
 mod fake;
 mod find;
 mod folders;

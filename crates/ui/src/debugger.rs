@@ -11,6 +11,7 @@ use crate::backend::Asked;
 use crate::document::explain;
 use crate::editor::Editor;
 use crate::file_commands::destination;
+use crate::popup::Spot;
 use crate::test_run::TestRun;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Task, Window};
@@ -157,6 +158,17 @@ pub(crate) enum DebugAsk {
         number: u64,
         place: Vec<usize>,
     },
+    /// What the user has typed.
+    Expression {
+        number: u64,
+    },
+    /// The name at `at`, which the mouse or a key has asked about.
+    Value {
+        number: u64,
+        spot: Spot,
+        at: usize,
+        by_mouse: bool,
+    },
     Stop,
 }
 
@@ -284,6 +296,10 @@ impl Workspace {
             DebugAsk::Inside { number, place } if self.is_about_this_stop(number) => {
                 self.inside_was_told(&place, result, cx);
             }
+            DebugAsk::Expression { number } => self.was_worked_out(number, result, cx),
+            DebugAsk::Value { number, spot, at, by_mouse } => {
+                self.value_was_told((number, spot, at, by_mouse), result, window, cx);
+            }
             _ => {}
         }
         self.show_stop(cx);
@@ -395,6 +411,7 @@ impl Workspace {
             self.program_is_over(&format!("The backend ended, and {what} with it"), cx);
         }
         self.debugger.unanswered_stops = 0;
+        (self.expressions.is_waiting, self.expressions.waits_for_value) = (false, false);
     }
 
     /// Tells the debugger about the breakpoints of a document, if there is a program.

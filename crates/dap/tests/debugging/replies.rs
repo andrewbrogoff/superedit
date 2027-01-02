@@ -37,3 +37,13 @@ fn the_longest_reason_for_a_refusal_is_shown() {
     assert_eq!(replies::refusal(Some("notStopped".into()), &json!(null)), reason("notStopped"));
     assert_eq!(replies::refusal(None, &json!({})), reason("the debugger refused, without a reason"));
 }
+
+#[test]
+fn only_a_part_of_a_tuple_is_taken_for_one() {
+    for expression in ["pair.0", "self.pair.1 + 1", "(pair).0", "pairs[2].0", "1 + pair_2.0"] {
+        assert!(replies::has_part_of_tuple(expression), "{expression}");
+    }
+    for expression in ["", ".", "1.5", "2 * 1.5", ".5", "pair.__0", "pair.first", "a + .5", "0x1.8p1", "pair."] {
+        assert!(!replies::has_part_of_tuple(expression), "{expression}");
+    }
+}

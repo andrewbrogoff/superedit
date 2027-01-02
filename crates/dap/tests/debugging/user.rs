@@ -149,6 +149,24 @@ impl User {
         }
     }
 
+    /// What an expression gives in a frame, or why it gives nothing.
+    pub fn evaluate(&mut self, frame: i64, expression: &str) -> Result<Variable, String> {
+        self.worked_out(DebugRequest::Evaluate { frame, expression: expression.into() })
+    }
+
+    /// What is found under these names in a frame, such as `self.items`.
+    pub fn value(&mut self, frame: i64, names: &str) -> Result<Variable, String> {
+        self.worked_out(DebugRequest::Value { frame, names: names.split('.').map(String::from).collect() })
+    }
+
+    fn worked_out(&mut self, request: DebugRequest) -> Result<Variable, String> {
+        match self.ask(request) {
+            Ok(Response::Variables(mut found)) if found.len() == 1 => Ok(found.remove(0)),
+            Err(Failure::Failed(reason)) => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The variables of the function the thread is in.
     pub fn locals(&mut self, thread: i64) -> Vec<Variable> {
         let frame = self.stack(thread)[0].id;

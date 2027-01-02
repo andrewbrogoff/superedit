@@ -201,6 +201,8 @@ impl Workspace {
     pub(crate) fn close_old_popup(&mut self, window: &Window, cx: &App) {
         let Some(popup) = &self.popup else { return };
         let is_there = match &popup.content {
+            // The program has run on, so it can be another value by now.
+            Content::Known(Known { value: Some((number, _)), .. }) if *number != self.paused.number => false,
             Content::NewName { field, .. } => {
                 let is_there = self.spot(cx).is_some_and(|now| now.is_same_place(popup.spot));
                 is_there && field.read(cx).focus.is_focused(window)
