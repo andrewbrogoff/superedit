@@ -95,7 +95,8 @@ impl Repo {
         for change in changes {
             let unchanged = (change.start - done) as usize;
             lines.extend(new.by_ref().take(unchanged));
-            lines.extend(old.by_ref().skip(unchanged).take(change.removed as usize));
+            old.by_ref().take(unchanged).for_each(drop);
+            lines.extend(old.by_ref().take(change.removed as usize));
             done = change.start + change.added;
             new.by_ref().take(change.added as usize).for_each(drop);
         }

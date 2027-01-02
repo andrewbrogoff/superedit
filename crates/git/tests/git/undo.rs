@@ -215,6 +215,7 @@ fn line_endings_that_git_takes_for_the_same_are_no_difference() {
             ("input", "a\nb\nc\nd\ne", "A\nb\r\nC\nnew\r\ne", "a\nb\r\nc\nd\ne"),
             ("input", "a\nb\nc\n", "b\r\nc\n", "a\r\nb\r\nc\n"),
             ("input", "a\nb\n", "0\na\r\nb\n", "a\r\nb\n"),
+            ("input", "a\nb\nc\n", "a\nnew\nb\r\nC\n", "a\nb\r\nc\n"),
             ("false", "a\nb\n", "a\r\nb\n", "a\nb\n"),
             // Git compares no lines here, or says of none that it has changed. But the file is another one.
             ("input", "a\nb\nc\n", "a\nb\r\r\nc\n", "a\nb\nc\n"),
