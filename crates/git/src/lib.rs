@@ -4,7 +4,8 @@
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
-//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit, which can be stopped.
+//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit or, with [`init`],
+//! a repository. Both can be stopped.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
@@ -14,6 +15,7 @@ mod history;
 pub mod patch;
 mod records;
 
+pub use commit::init;
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;
 

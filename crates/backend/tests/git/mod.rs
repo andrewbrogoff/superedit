@@ -469,14 +469,14 @@ fn stopped_commit() {
     interface.open(&folder, true);
     stage(&mut interface, &folder.join("file"));
     // It is too early, and must not reach the commit that comes later.
-    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let body = commit_request(&mut interface);
     let commit = interface.request(body.clone());
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
     // Whoever takes back their trust can still stop it.
     interface.open(&folder, false);
     assert!(!interface.is_answered(commit));
-    assert_eq!(interface.ask(Request::StopCommit), Ok(Response::Done));
+    assert_eq!(interface.ask(Request::StopGit), Ok(Response::Done));
     let answer = interface.answer(commit);
     assert!(matches!(answer, Ok(Response::CommitStopped { made: Some(false), .. })), "{answer:?}");
 

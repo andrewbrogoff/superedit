@@ -42,6 +42,7 @@ mod keys;
 mod line;
 mod long_line;
 mod mouse;
+mod new_project;
 mod notice;
 mod output;
 mod panel;

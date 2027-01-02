@@ -272,7 +272,7 @@ impl Fake {
                     let result = Ok(Response::Running { programs: programs.collect() });
                     let answer = ToUi::Response { id: *id, result };
                     running.from_watcher.extend((!*is_stuck).then_some(answer));
-                } else if *body == Request::StopCommit {
+                } else if *body == Request::StopGit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
                     running.file_work.push_back((*id, body.clone()));
@@ -410,7 +410,7 @@ impl Fake {
     /// Whether the interface has asked for the end of a commit.
     pub fn is_told_to_stop(&self) -> bool {
         self.take_messages();
-        let is_stop = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::StopCommit, .. });
+        let is_stop = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::StopGit, .. });
         self.state().received.iter().any(is_stop)
     }
 

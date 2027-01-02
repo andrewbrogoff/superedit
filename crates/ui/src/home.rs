@@ -1,7 +1,8 @@
 //! Home: what a window without a folder shows, and how one gets there.
 //!
-//! It has a button for any folder of the computer, and below it the list of `folders.rs`, which is open for as long as Home is. That
-//! is the first start, after "Close project", and if the last folder is gone or another window has it. Nothing in a listed folder runs.
+//! It has a button for any folder of the computer and one for a new project, and below them the list of `folders.rs`,
+//! which is open for as long as Home is. That is the first start, after "Close project", and if the last folder is gone or another window
+//! has it. Nothing in a listed folder runs.
 
 use crate::button::button;
 use crate::folders::Next;
@@ -56,13 +57,15 @@ impl Workspace {
         let faint = rgb(theme(cx).faint_text);
         let open = button("open", "Open…", cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.choose_folder(false, window, cx)));
+        let new = button("new project", "New project…", cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_project(window, cx)));
         let hint = |hint: String| div().debug_selector(|| format!("hint:{hint}")).text_color(faint).child(hint);
         // The folder that the user has chosen, or that of the last time, which comes unless the user does something here.
         let opening =
             self.opening.as_ref().or(self.place.looking_for.as_ref()).map(|folder| hint(format!("Opening {folder}…")));
         let list = self.home_field(cx).and(self.picking.as_ref()).map(|open| open.view.clone());
         let is_empty = list.is_none();
-        let first = div().flex_none().flex().items_center().gap_3().child(open);
+        let first = div().flex_none().flex().items_center().gap_3().child(open).child(new);
         let home = div()
             .key_context(keys::HOME)
             .size_full()

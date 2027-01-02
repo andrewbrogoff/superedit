@@ -1,0 +1,529 @@
+//! "New project": a box that asks for the kind, the name and the place of a project, has it made, and opens it.
+//!
+//! A backend makes the files, because a disk can be slow and Git can run the user's hooks. There is none without an open folder, and the
+//! one of the open folder has other work. So the box starts one of its own, asks it one thing, and lets it go. If that one dies, nothing
+//! is asked again: a second try would find the half of the first.
+//!
+//! A folder of this name may have been there before, and the user may have trusted it. The new one is another folder. So everything kept
+//! about the old one and the folders in it is forgotten on the disk before anything is made.
+//!
+//! The box is a part of the window and no [`Question`](crate::notice), because it has a field. Like a question it keeps the keyboard and
+//! the mouse to itself: the whole window has other keys while it is open, see [`NEW_PROJECT`](crate::keys::NEW_PROJECT).
+
+use crate::Link;
+use crate::button::button;
+use crate::document::explain;
+use crate::editor::{Edited, Editor};
+use crate::environments;
+use crate::find::{keep_one_line, render_field};
+use crate::folders::{Next, why};
+use crate::icon::{CHECK, icon};
+use crate::keys::{LeavePanel, NextButton, OpenSelected, PreviousButton};
+use crate::theme::theme;
+use crate::title_bar;
+use crate::trust;
+use crate::workspace::Workspace;
+use crate::{real_folder, running::OpenFile};
+use futures::StreamExt;
+use gpui::{
+    AsyncWindowContext, Context, Div, Entity, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Task, Toggled,
+    WeakEntity, Window, div, prelude::*, px, rgb, rgba, transparent_black,
+};
+use protocol::{Failure, Outbox, ProjectKind, Request, Response, ToBackend, ToUi, project_name};
+use std::io::{self, ErrorKind};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use std::{env, fs};
+
+const KINDS: [(ProjectKind, &str); 4] = [
+    (ProjectKind::Empty, "Empty"),
+    (ProjectKind::Python, "Python"),
+    (ProjectKind::JavaScript, "JavaScript"),
+    (ProjectKind::Rust, "Rust"),
+];
+
+/// Most projects are made before this. Until then there is no button to stop it, which would only flicker.
+const STOPPABLE: Duration = Duration::from_secs(1);
+
+/// The box while it is open.
+pub(crate) struct NewProject {
+    kind: ProjectKind,
+    pub name: Entity<Editor>,
+    /// The path of the folder in which the new one will be.
+    around: String,
+    repository: bool,
+    problem: Option<Problem>,
+    making: Option<Making>,
+    /// What had the keyboard.
+    before: FocusHandle,
+    focus: FocusHandle,
+    /// Around each line of the box, to bring the one into view that gets the keyboard. A low window does not show all of them.
+    lines: [FocusHandle; 5],
+    with_keyboard: Option<usize>,
+    scroll: ScrollHandle,
+}
+
+/// Why there is no new project, or only a part of one.
+struct Problem {
+    text: String,
+    /// A folder that is there, and that the user may want to open.
+    folder: Option<String>,
+}
+
+impl From<String> for Problem {
+    fn from(text: String) -> Self {
+        Self { text, folder: None }
+    }
+}
+
+/// A project that is being made.
+struct Making {
+    path: String,
+    since: Instant,
+    /// `None` until something can have been made.
+    outbox: Option<Arc<Outbox>>,
+    is_stopping: bool,
+    /// Ends with this.
+    _work: Task<()>,
+}
+
+impl Drop for Making {
+    /// Ends the backend, whether it is done or not.
+    fn drop(&mut self) {
+        self.outbox.iter().for_each(|outbox| outbox.close());
+    }
+}
+
+/// A project that is there.
+pub(crate) struct Made {
+    folder: String,
+    main_file: Option<&'static str>,
+    without_repository: Option<Failure>,
+}
+
+impl Made {
+    fn says(&self) -> String {
+        let why = |failure: &Failure| format!(" It has no Git repository: {}", explain(failure.clone()));
+        let missing = self.without_repository.as_ref().map(why).unwrap_or_default();
+        format!("The new project is in {}.{missing}", self.folder)
+    }
+}
+
+/// Where projects go if no folder was opened yet. It is the only folder that is made if it is missing: any other was there when it was
+/// chosen, and its disk may be gone.
+fn projects() -> String {
+    let home = env::home_dir().unwrap_or_else(|| MAIN_SEPARATOR_STR.into());
+    home.join("Projects").to_string_lossy().into_owned()
+}
+
+/// The real path of the new folder, and whether the one around it must be made too. It asks the disk, which can take long.
+fn find_place(around: &str, name: &str) -> Result<(String, bool), Problem> {
+    let chosen = Path::new(around);
+    let (real, is_missing) = match fs::read_dir(chosen) {
+        Ok(_) => (real_folder(chosen), false),
+        Err(error) if error.kind() == ErrorKind::NotFound && around == projects() => {
+            (chosen.parent().map(real_folder).unwrap_or_default().join("Projects"), true)
+        }
+        Err(error) => return Err(format!("{around} cannot be used: {}", why(&error)).into()),
+    };
+    let path = real.join(name).into_os_string().into_string();
+    let path = path.map_err(|path| format!("{}: a name that is not valid Unicode cannot be used", path.display()))?;
+    // Not where a link leads: one that leads nowhere is in the way too.
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok((path, is_missing)),
+        Err(error) => Err(format!("{path} cannot be used: {}", why(&error)).into()),
+        Ok(_) if Path::new(&path).is_dir() => {
+            Err(Problem { text: format!("There is a folder {path} already."), folder: Some(path) })
+        }
+        Ok(_) => Err(format!("There is something else at {path} already.").into()),
+    }
+}
+
+/// Forgets whether the user trusts a folder and which tools they chose for it, also for each folder in it.
+fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
+    trust::forget(state_dir, folder)?;
+    environments::forget(state_dir, folder)
+}
+
+/// Opening and closing the box.
+impl Workspace {
+    pub(crate) fn ask_for_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A folder that was chosen before this does not open behind the box.
+        (self.looking_at, self.opening) = (Task::ready(()), None);
+        let name = cx.new(|cx| {
+            let mut name = Editor::field("Name", "", cx);
+            name.focus = name.focus.tab_stop(true);
+            name
+        });
+        cx.subscribe(&name, |workspace, name, _: &Edited, cx| {
+            workspace.user_acted(cx); // Input methods write without a key.
+            keep_one_line(&name, cx);
+            workspace.change_project(|new| new.problem = None, cx);
+        })
+        .detach();
+        let newest = Some(&self.tree.root).filter(|root| !root.is_empty());
+        let newest = newest.or_else(|| Some(&self.recent.as_ref()?.first()?.path));
+        let around = newest.and_then(|folder| Some(Path::new(folder).parent()?.to_string_lossy().into_owned()));
+        let before = window.focused(cx).unwrap_or(self.focus.clone());
+        window.focus(&name.read(cx).focus.clone(), cx);
+        self.new_project = Some(NewProject {
+            kind: ProjectKind::Empty,
+            name,
+            around: around.unwrap_or_else(projects),
+            repository: true,
+            problem: None,
+            making: None,
+            before,
+            focus: cx.focus_handle(),
+            lines: std::array::from_fn(|_| cx.focus_handle()),
+            with_keyboard: None,
+            scroll: ScrollHandle::new(),
+        });
+        cx.notify();
+    }
+
+    fn change_project(&mut self, change: impl FnOnce(&mut NewProject), cx: &mut Context<Self>) {
+        if let Some(new) = &mut self.new_project {
+            change(new);
+        }
+        cx.notify();
+    }
+
+    /// Closes the box, but not while a project is being made: then nobody would hear how that ends.
+    fn leave_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_project.as_ref().is_some_and(|new| new.making.is_none()) {
+            self.close_new_project(window, cx);
+        }
+    }
+
+    fn close_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(new) = self.new_project.take() {
+            window.focus(&new.before, cx);
+        }
+        cx.notify();
+    }
+
+    fn choose_around(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder(window, cx, |workspace, folder, _, cx| {
+            let folder = folder.and_then(|folder| {
+                let shown = folder.display().to_string();
+                let folder = folder.into_os_string().into_string();
+                folder.map_err(|_| format!("{shown}: a name that is not valid Unicode cannot be used"))
+            });
+            workspace.change_project(
+                |new| match folder {
+                    Ok(folder) => (new.around, new.problem) = (folder, None),
+                    Err(reason) => new.problem = Some(reason.into()),
+                },
+                cx,
+            );
+        });
+    }
+}
+
+impl NewProject {
+    /// The path of the new folder, or what is wrong with the name.
+    fn planned(&self, cx: &Context<Workspace>) -> Result<String, String> {
+        let name = self.name.read(cx).document.text();
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give the project a name.".into());
+        }
+        project_name(name).map_err(|error| format!("This name cannot be used: {error}."))?;
+        Ok(Path::new(&self.around).join(name).to_string_lossy().into_owned())
+    }
+}
+
+/// Making the project.
+impl Workspace {
+    fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = self.new_project.as_mut().filter(|new| new.making.is_none()) else { return };
+        let Ok(path) = new.planned(cx) else {
+            return window.focus(&new.name.read(cx).focus.clone(), cx); // The box says what is wrong with it.
+        };
+        let (around, name) = (new.around.clone(), new.name.read(cx).document.text().trim().to_owned());
+        let (kind, repository) = (new.kind, new.repository);
+        let place = cx.background_spawn(async move { find_place(&around, &name) });
+        let work = cx.spawn_in(window, async move |workspace, cx| {
+            let result = make(&workspace, place, kind, repository, cx).await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| match result {
+                Ok(made) => workspace.project_was_made(made, window, cx),
+                Err(problem) => workspace.project_failed(problem, cx),
+            });
+        });
+        let since = cx.background_executor().now();
+        new.problem = None;
+        new.making = Some(Making { path, since, outbox: None, is_stopping: false, _work: work });
+        cx.notify();
+        cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(STOPPABLE).await;
+            let _ = workspace.update(cx, |_, cx| cx.notify()); // From now on it can be stopped.
+        })
+        .detach();
+    }
+
+    /// Starts the backend for the new project and asks it for that.
+    fn ask_to_create(&mut self, body: Request) -> Result<Link, Problem> {
+        let started = (self.backend.connect)();
+        let link =
+            started.map_err(|error| format!("Nothing was made, because the backend cannot be started: {error}"))?;
+        link.outbox.push(ToBackend::Request { id: 1, body });
+        if let Some(making) = self.new_project.as_mut().and_then(|new| new.making.as_mut()) {
+            making.outbox = Some(link.outbox.clone());
+        }
+        Ok(link)
+    }
+
+    fn project_failed(&mut self, problem: Problem, cx: &mut Context<Self>) {
+        self.change_project(
+            |new| {
+                (new.making, new.problem) = (None, Some(problem));
+                new.scroll.scroll_to_bottom(); // In a low window.
+            },
+            cx,
+        );
+    }
+
+    /// The first time, it stops Git, and the answer says what there is. If even that does not come, such as from a disk that is gone,
+    /// the second time gives up.
+    fn stop_making(&mut self, cx: &mut Context<Self>) {
+        let Some(making) = self.new_project.as_mut().and_then(|new| new.making.as_mut()) else { return };
+        let text = match &making.outbox {
+            Some(outbox) if !making.is_stopping => {
+                outbox.push(ToBackend::Request { id: 2, body: Request::StopGit });
+                making.is_stopping = true;
+                return cx.notify();
+            }
+            Some(_) => format!("Nobody knows how much of the project was made. Look at {} first.", making.path),
+            None => "Nothing was made.".into(),
+        };
+        self.project_failed(text.into(), cx);
+    }
+
+    fn project_was_made(&mut self, made: Made, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_new_project(window, cx);
+        if self.store.is_none() {
+            return self.open_made(made, window, cx);
+        }
+        // The user sees this only if they stay here after all.
+        self.tell(made.says(), cx);
+        // The window may be closing. That question is about the open folder, and its answer must not open another one.
+        if !window.has_active_prompt() {
+            self.end_for(Next::Project(made), window, cx);
+        }
+    }
+
+    /// Opens the new project in a window without a folder, with its main file in front, so that F5 knows what to run.
+    pub(crate) fn open_made(&mut self, made: Made, window: &mut Window, cx: &mut Context<Self>) {
+        if made.without_repository.is_some() {
+            self.tell(made.says(), cx);
+        }
+        let file = made.main_file.map(|name| {
+            let path: PathBuf = Path::new(&made.folder).join(name).components().collect();
+            OpenFile { path: path.to_string_lossy().into_owned(), point: None }
+        });
+        self.open_after_writes(made.folder, file, window, cx);
+    }
+}
+
+async fn make(
+    workspace: &WeakEntity<Workspace>,
+    place: Task<Result<(String, bool), Problem>>,
+    kind: ProjectKind,
+    repository: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<Made, Problem> {
+    let (path, parent) = place.await?;
+    let gone = |_| Problem::from("The window was closed.".to_owned());
+    let folder = path.clone();
+    let forgotten = workspace.update(cx, |workspace, _| workspace.state_writer.run(move |dir| forget(dir, &folder)));
+    forgotten.map_err(gone)?.await.unwrap_or_else(|_| Err(ErrorKind::BrokenPipe.into())).map_err(|error| {
+        format!("Nothing was made, because the answers about an earlier folder {path} could not be taken back: {error}")
+    })?;
+    let body = Request::CreateProject { path: path.clone(), kind, parent, repository };
+    let mut link = workspace.update(cx, |workspace, _| workspace.ask_to_create(body)).map_err(gone)??;
+    let reason = loop {
+        match link.receive.next().await {
+            Some(ToUi::Response { id: 1, result: Ok(Response::ProjectCreated { without_repository }) }) => {
+                return Ok(Made { folder: path, main_file: kind.main_file(), without_repository });
+            }
+            Some(ToUi::Response { id: 1, result: Err(failure) }) => break explain(failure),
+            Some(_) => {} // Which programs run, and the answer to Stop.
+            None => break "the backend ended meanwhile".into(),
+        }
+    };
+    let folder = path.clone();
+    let is_there = cx.background_spawn(async move { Path::new(&folder).is_dir() }).await;
+    Err(match is_there {
+        true => Problem { text: format!("The project in {path} is not complete: {reason}"), folder: Some(path) },
+        false => format!("The project was not made: {reason}").into(),
+    })
+}
+
+/// Drawing it.
+impl Workspace {
+    /// Brings the line into view that has got the keyboard. After that, the mouse can scroll to another one.
+    pub(crate) fn follow_keyboard_in_project(&mut self, window: &Window, cx: &Context<Self>) {
+        let Some(new) = &mut self.new_project else { return };
+        let now = new.lines.iter().position(|line| line.contains_focused(window, cx));
+        if now != new.with_keyboard {
+            new.with_keyboard = now;
+            now.into_iter().for_each(|line| new.scroll.scroll_to_item(line));
+        }
+    }
+
+    pub(crate) fn render_new_project(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let new = self.new_project.as_ref()?;
+        let theme = theme(cx);
+        let faint = |text: String| {
+            div().debug_selector(|| format!("new project says:{text}")).text_color(rgb(theme.faint_text)).child(text)
+        };
+        let toggled = |is_on| if is_on { Toggled::True } else { Toggled::False };
+        let called = |label: &'static str| div().w(px(40.0)).flex_none().child(label);
+
+        let kinds = KINDS.map(|(kind, name)| {
+            let choose = button(name, name, cx).aria_toggled(toggled(kind == new.kind));
+            let choose = choose.on_click(cx.listener(move |workspace, _, _, cx| {
+                workspace.change_project(|new| (new.kind, new.problem) = (kind, None), cx);
+            }));
+            choose.when(kind != new.kind, |choose| choose.bg(transparent_black()).border_color(transparent_black()))
+        });
+        let kinds = div().id("kinds").role(Role::Group).aria_label("Kind").flex().flex_wrap().gap_1().children(kinds);
+        let name = render_field(&new.name, window, cx).max_w_full();
+        let around = new.around.clone();
+        let choose = button("around", "Choose…", cx)
+            .aria_label(format!("In {around}. Choose another folder"))
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.choose_around(window, cx)));
+        // All of a long path is in the line below.
+        let around = div().debug_selector(|| format!("around:{around}")).flex_1().min_w_0().truncate().child(around);
+        let planned = new.planned(cx);
+        let plan = match &planned {
+            Ok(path) => format!("It will be in {path}"),
+            Err(reason) => reason.clone(),
+        };
+        let lines = [
+            div().child(called("Kind")).child(kinds),
+            div().child(called("Name")).child(name),
+            div().child(called("In")).child(around).child(choose),
+            div().child(
+                // Without a least width a long path takes more lines instead of going out of the box.
+                faint(plan.clone()).id("plan").role(Role::Status).aria_label(plan.clone()).flex_1().min_w_0(),
+            ),
+            div().child(tick("Create a Git repository", new.repository, cx).on_click(cx.listener(
+                |workspace, _, _, cx| {
+                    workspace.change_project(|new| new.repository = !new.repository, cx);
+                },
+            ))),
+        ];
+        let lines = lines.into_iter().zip(&new.lines).map(|(line, focus)| {
+            // A click beside a button leaves the keyboard where it is.
+            let line = line.track_focus(focus).on_any_mouse_down(|_, window, _| window.prevent_default());
+            line.flex_none().flex().items_center().gap_2()
+        });
+        let can_stop = |making: &&Making| cx.background_executor().now().duration_since(making.since) >= STOPPABLE;
+        let news = match (&new.making, &new.problem) {
+            (Some(making), _) if making.is_stopping => Some("Stopping Git…".into()),
+            (Some(making), _) => Some(format!("Making {}…", making.path)),
+            (None, problem) => problem.as_ref().map(|problem| problem.text.clone()),
+        };
+        let news = news.map(|text| {
+            let colour = if new.problem.is_some() { theme.error } else { theme.faint_text };
+            let role = if new.problem.is_some() { Role::Alert } else { Role::Status };
+            let line = div().id("news").debug_selector(|| format!("new project news:{text}")).flex_none();
+            line.role(role).aria_label(text.clone()).text_color(rgb(colour)).child(text)
+        });
+        // They can have a very long path, and the buttons below them must stay in the window.
+        let words = div().id("words").flex().flex_col().gap_2().overflow_y_scroll().track_scroll(&new.scroll);
+
+        let open = new.problem.as_ref().and_then(|problem| problem.folder.clone()).map(|folder| {
+            let open = button("open made", "Open it", cx).aria_label(format!("Open {folder}"));
+            open.on_click(cx.listener(move |workspace, _, window, cx| {
+                workspace.close_new_project(window, cx);
+                workspace.go_to_folder(folder.clone().into(), false, window, cx);
+            }))
+        });
+        let leave = match &new.making {
+            None => {
+                let cancel = button("cancel", "Cancel", cx);
+                Some(cancel.on_click(cx.listener(|workspace, _, window, cx| workspace.leave_new_project(window, cx))))
+            }
+            Some(making) => Some(making).filter(can_stop).map(|making| {
+                let label = if making.is_stopping { "Stop waiting" } else { "Stop" };
+                button("stop", label, cx).on_click(cx.listener(|workspace, _, _, cx| workspace.stop_making(cx)))
+            }),
+        };
+        // It stays while it does nothing, so that the keyboard stays on it.
+        let create = button("create", "Create", cx)
+            .aria_description(plan)
+            .when(planned.is_err() || new.making.is_some(), |create| create.text_color(rgb(theme.faint_text)))
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.create_project(window, cx)));
+        let buttons = div().flex_none().flex().flex_wrap().justify_end().gap_2().pt_2();
+
+        let row = title_bar::height(window);
+        let frame = div()
+            .id("project box")
+            .debug_selector(|| "new project".into())
+            .role(Role::Dialog)
+            .aria_label("New project")
+            .track_focus(&new.focus)
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_action(cx.listener(|workspace, _: &NextButton, window, cx| {
+                workspace.go_round_project(Window::focus_next, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &PreviousButton, window, cx| {
+                workspace.go_round_project(Window::focus_prev, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &OpenSelected, window, cx| workspace.create_project(window, cx)))
+            .on_action(cx.listener(|workspace, _: &LeavePanel, window, cx| workspace.leave_new_project(window, cx)))
+            .w(px(500.0))
+            .max_w_full()
+            .max_h_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.panel))
+            .child(div().flex_none().text_size(px(15.0)).child("New project"))
+            .child(words.children(lines).children(news))
+            .child(buttons.children(open).children(leave).child(create));
+        let behind = div().absolute().top(row).h(window.viewport_size().height - row).w_full().occlude();
+        Some(behind.flex().items_center().justify_center().bg(rgba(0x00000080)).child(frame))
+    }
+
+    /// Moves the keyboard to the next button of the box, or to the one before. What is behind the box gets none.
+    fn go_round_project(&mut self, go: fn(&mut Window, &mut gpui::App), window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = &self.new_project else { return };
+        go(window, cx);
+        let first = window.focused(cx);
+        while !new.focus.contains_focused(window, cx) {
+            go(window, cx);
+            if window.focused(cx) == first {
+                return; // Nothing in the box can have it.
+            }
+        }
+    }
+}
+
+/// A box that can have a tick, and what that means.
+fn tick(label: &'static str, is_on: bool, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let theme = theme(cx);
+    let sign = div().size(px(16.0)).border_1().border_color(rgb(theme.faint_text)).rounded_sm();
+    let sign = sign.when(is_on, |sign| sign.child(icon(CHECK, px(14.0), theme.text)));
+    button(SharedString::from(label), "", cx)
+        .debug_selector(|| format!("tick:{label}:{is_on}"))
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(if is_on { Toggled::True } else { Toggled::False })
+        .px_1()
+        .bg(transparent_black())
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(sign)
+        .child(label)
+}

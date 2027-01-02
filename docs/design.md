@@ -199,7 +199,8 @@ pub enum Request {
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
-    StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
+    CreateProject { path: String, kind: ProjectKind, parent: bool, repository: bool }, // parent: make the folder around it too
+    StopGit,                                                     // goes past the worker for Git, which is busy with a commit or a new project
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }

@@ -75,7 +75,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Opening another folder
 
 1. A click on the folder's name in the [`bar`](../crates/ui/src/bar.rs), or its key, calls `recent_folders` in [`folders`](../crates/ui/src/folders.rs).
-   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
+   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…", "New project…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
    Then `look_at` starts a thread for each folder, where [`working_copy`](../crates/ui/src/working_copy.rs) reads the start of `.git`, `HEAD` and `commondir`, if they are files.
    Each answer goes into its line as it comes, so a folder that never answers only stays without a branch. While it has not answered, a list that is opened again
    waits for the same thread. `show_folders` puts the working copies of a repository together.
@@ -104,6 +104,18 @@ They talk through two pipes, one for each direction. The interface does everythi
    window and does not float. It stays open until `show_folder` or `open_after_writes` calls `leave_home`.
 3. "Close project" in the list calls `close_project`. It goes the way of another folder, through `end_for`, `may_leave` and `leave`, with `Next::Home` in place of a folder. The new `Workspace` has `is_closed` written by
    `note_closed`, and its list waits for what the old folder still had to write. The first write of a folder that opens takes the flag back. `write_frame` keeps it as it is on the disk, because other windows write the same file.
+
+## Making a new project
+
+1. The button on Home and the line "New project…" in the list call `ask_for_project` in [`new_project`](../crates/ui/src/new_project.rs). While its box is open, the window has the keys of `NEW_PROJECT` in place of its
+   own, and `go_round_project` keeps Tab inside. `project_name` in [`protocol`](../crates/protocol/src/lib.rs) says whether the typed name is one name and not a path, and the backend asks it again.
+2. Create calls `create_project`, and `make` does the steps one after the other. On another thread, `find_place` finds the real path and looks that nothing is there. Then `forget` takes the answers about trust
+   and the chosen tools for that path and all below it out of their files, because an earlier folder may have had that path. If that fails, nothing is made.
+3. `ask_to_create` starts a backend of its own with the same `connect` as for a folder, and sends one `CreateProject`. Dropping `Making` ends that backend, whether it was done, given up, or went with the window.
+4. `create` in the backend's [`new_project`](../crates/backend/src/new_project.rs) makes the folder, which fails if anything is there, and the starter files. Then `init` in [`commit`](../crates/git/src/commit.rs) runs
+   `git init` in a `Group`, because a template of the user can bring hooks. `StopGit` ends it as it ends a commit. Without Git, the project is whole all the same, and the answer says why it has no repository.
+   No folder is open in this backend, so nobody is asked for trust, and nothing that was made runs.
+5. `project_was_made` goes the way of another folder, with `Next::Project`. `open_made` gives the main file to `open_at`, which opens it once the question about trust has an answer, as for a file from the command line.
 
 ## Opening a file
 
@@ -604,7 +616,7 @@ and the interface hears `GitChanged` and asks again.
    is killed, and there is no commit unless Git had already made it.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
-5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
+5. A hook can hang. After a second there is a button "Stop", which sends `StopGit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_git`,
    and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
    Windows can report an empty job while a child still holds a file. Before ending the job, [`Group`](../crates/git/src/group/windows.rs)

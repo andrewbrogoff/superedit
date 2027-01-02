@@ -12,6 +12,7 @@ mod fake_server;
 mod git;
 mod history;
 mod ignored;
+mod new_project;
 mod support;
 mod test_run;
 mod together;
@@ -68,6 +69,9 @@ fn run_tests() {
     tests.extend(history::ONLY_ON_UNIX);
     tests.extend(test_run::TESTS);
     tests.extend(ignored::TESTS);
+    tests.extend(new_project::TESTS);
+    #[cfg(unix)]
+    tests.extend(new_project::ONLY_ON_UNIX);
     #[cfg(unix)]
     tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     #[cfg(unix)]

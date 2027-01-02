@@ -219,9 +219,22 @@ pub enum Request {
     },
     /// Do something with Git.
     Git(GitRequest),
-    /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
-    /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
-    StopCommit,
+    /// Make a folder with the first files of a project, which nothing has to trust yet. Answered with `ProjectCreated`. What was made before
+    /// a failure stays. Never repeat this after a disconnect.
+    CreateProject {
+        /// The path of the new folder. If anything is there, it fails.
+        path: String,
+        /// What goes into it.
+        kind: ProjectKind,
+        /// Whether to make the folder around it too, if that is missing.
+        parent: bool,
+        /// Whether to make a Git repository of it.
+        repository: bool,
+    },
+    /// Stop the last [`GitRequest::Commit`] or the Git of the last `CreateProject`, which can wait for a hook that hangs. Answered with
+    /// `Done`, also if it is over already. What was stopped gets its own answer after a few seconds at most. A program that a hook has
+    /// set free, such as with `setsid`, goes on.
+    StopGit,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
     /// now on. Another `OpenFolder` ends it, also while it starts.
     StartTerminal {
@@ -250,6 +263,31 @@ pub enum Request {
     },
     /// Look into the local history of the open folder. `Unsupported` if none is recorded.
     History(HistoryRequest),
+}
+
+/// What a new project starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectKind {
+    /// No files.
+    Empty,
+    /// A program and a test for pytest.
+    Python,
+    /// A program and a test for Node, with types checked.
+    JavaScript,
+    /// A package for Cargo with a test.
+    Rust,
+}
+
+impl ProjectKind {
+    /// The file to begin with, from the project's folder on.
+    pub fn main_file(self) -> Option<&'static str> {
+        match self {
+            Self::Empty => None,
+            Self::Python => Some("main.py"),
+            Self::JavaScript => Some("main.js"),
+            Self::Rust => Some("src/main.rs"),
+        }
+    }
 }
 
 /// The successful answer to a [`Request`].
@@ -332,13 +370,18 @@ pub enum Response {
         /// [`GitRequest::Commit`].
         stamp: Stamp,
     },
-    /// A commit was stopped by [`Request::StopCommit`].
+    /// A commit was stopped by [`Request::StopGit`].
     CommitStopped {
         /// Whether there is a new commit all the same, because it can also be the hook after a commit that hangs. `None` if nobody can
         /// tell, because the last commit is neither the one before nor surely ours.
         made: Option<bool>,
         /// The end of what Git and the hooks have printed.
         said: String,
+    },
+    /// The project has all its files.
+    ProjectCreated {
+        /// Why it has no Git repository, if it should have one.
+        without_repository: Option<Failure>,
     },
     /// The files that are still where they were, each with the reason.
     LeftOut(Vec<(String, String)>),
@@ -724,6 +767,24 @@ pub enum Base {
     /// The content on disk with this stamp, for a file that is not open.
     Disk(Stamp),
 }
+
+/// What the user's new jsconfig.json says. The interface shows it in the question and the backend writes it.
+/// Without `strict: false` most problems are missing annotations, and without `jsx` each tag is a problem.
+/// TypeScript 7 passes over the installed type declarations, such as those of Node, unless `types` asks for them.
+/// Without the depth, a file of a package fills the list with other people's mistakes as soon as it is opened. So TypeScript knows
+/// packages only by their type declarations, as it does without this file. Build folders hold copies of the scripts, and then it
+/// says in the originals that their names exist twice.
+pub const JSCONFIG: &str = r#"{
+  "compilerOptions": {
+    "checkJs": true,
+    "strict": false,
+    "jsx": "preserve",
+    "types": ["*"],
+    "maxNodeModuleJsDepth": 0
+  },
+  "exclude": ["**/dist", "**/build"]
+}
+"#;
 
 /// A problem in a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

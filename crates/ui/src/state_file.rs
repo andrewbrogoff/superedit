@@ -10,6 +10,7 @@
 use futures::channel::oneshot;
 use journal::create_private;
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -77,6 +78,18 @@ pub(crate) fn change<T: DeserializeOwned + Default + Serialize>(
     file.sync_all()?;
     drop(file);
     replace(&new_path, &path)
+}
+
+/// Forgets what a file holds for a folder and for each one below it. On some disks, other capital letters name the same folder.
+pub(crate) fn forget_folder<T: DeserializeOwned + Serialize>(
+    state_dir: &Path,
+    name: &str,
+    folder: &str,
+) -> io::Result<()> {
+    let folder = folder.to_lowercase();
+    change(state_dir, name, |kept: &mut BTreeMap<String, T>| {
+        kept.retain(|path, _| !Path::new(&path.to_lowercase()).starts_with(&folder));
+    })
 }
 
 /// On Windows, another program such as a virus scanner can block a file for a moment. So an error counts only after a second.

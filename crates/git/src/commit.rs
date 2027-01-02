@@ -1,4 +1,5 @@
-//! Making a commit. Unlike anything else that Git is asked for, it runs the user's hooks, and a hook can hang or print without end.
+//! Making a commit or a repository. Unlike anything else that Git is asked for, it runs the user's hooks,
+//! and a hook can hang or print without end.
 //!
 //! So another thread can stop it, and only the end of what is printed is kept. Ending only Git would leave the hook running. Therefore
 //! Git and its hooks are a [`Group`], and all of it is ended.
@@ -8,6 +9,7 @@ use crate::{Head, Repo, failed, git, not_started};
 use protocol::{Event, Failure, Response, Stamp};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -15,6 +17,18 @@ use std::thread;
 
 /// How much is kept of what Git and the hooks print. What went wrong is mostly said at the end.
 const MOST_KEPT: usize = 1 << 20;
+
+/// Makes a repository of a folder. What Git has made before a failure stays, and making one again completes it.
+pub fn init(folder: &Path, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<(), Failure> {
+    let mut command = git(folder);
+    command.args(["init", "--quiet"]);
+    let End { has_worked, was_stopped, said } = run(command, "", stop, tell)?;
+    match (has_worked, was_stopped) {
+        (true, _) => Ok(()),
+        (false, true) => Err(failed("Git was stopped")),
+        (false, false) => Err(failed(said)),
+    }
+}
 
 impl Repo {
     /// Commits what is staged, if that is still what the user has seen.

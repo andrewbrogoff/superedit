@@ -65,6 +65,19 @@ fn a_name_stays_inside_the_folder_and_can_be_used_on_windows() {
 }
 
 #[test]
+fn a_project_name_is_one_name_in_the_chosen_folder() {
+    for name in ["shop", "My shop 2", "Größe", ".config", "a..b", "-x", " a"] {
+        assert!(protocol::project_name(name).is_ok(), "{name}");
+    }
+    for name in ["", ".", "..", "/", "/shop", "shop/", "shop/.", "./shop", "a/b", "../shop", "a\0b"] {
+        assert!(protocol::project_name(name).is_err(), "{name:?}");
+    }
+    for name in ["con", "a\\b", "C:", "C:shop", "shop.", "a?"] {
+        assert_eq!(protocol::project_name(name).is_err(), cfg!(windows), "{name}");
+    }
+}
+
+#[test]
 fn temporary_saves_match_only_the_names_the_writer_produces() {
     let long = "🍎".repeat(50);
     let file = protocol::temporary_save_name(&format!("{long}x"), u32::MAX);

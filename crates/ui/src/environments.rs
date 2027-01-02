@@ -66,6 +66,11 @@ fn keep(state_dir: &Path, folder: String, language: &str, choice: Option<String>
     })
 }
 
+/// Forgets the choices for a folder and all folders in it, because a new one takes their place.
+pub(crate) fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
+    state_file::forget_folder::<BTreeMap<String, String>>(state_dir, FILE, folder)
+}
+
 /// The choices for this folder, shared by the window and agents.
 pub fn chosen_environments(state_dir: &Path, folder: &str) -> io::Result<BTreeMap<String, String>> {
     Ok(state_file::read::<Kept>(state_dir, FILE)?.remove(folder).unwrap_or_default())

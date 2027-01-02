@@ -46,3 +46,8 @@ pub(crate) fn remember(state_dir: &Path, folder: &str, trusted: bool) -> io::Res
         answers.insert(folder.into(), trusted);
     })
 }
+
+/// Forgets the answers about a folder and all folders in it, because a new one takes their place.
+pub(crate) fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
+    state_file::forget_folder::<bool>(state_dir, FILE, folder)
+}

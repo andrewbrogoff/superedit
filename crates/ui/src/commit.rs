@@ -217,7 +217,7 @@ impl Workspace {
     fn stop_commit(&mut self, cx: &mut Context<Self>) {
         self.commit.is_stopping = true;
         // The answer to the commit itself says how it went.
-        drop(self.request(Request::StopCommit, cx));
+        drop(self.request(Request::StopGit, cx));
         cx.notify();
     }
 

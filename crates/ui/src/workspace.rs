@@ -26,6 +26,7 @@ use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
 use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
+use crate::new_project::NewProject;
 use crate::notice::show_questions;
 use crate::output::Output;
 use crate::paused::Paused;
@@ -132,6 +133,7 @@ pub struct Workspace {
     pub(crate) files: Files,
     /// The box for going to a file or a line, or for choosing tools.
     pub(crate) picking: Option<Picking>,
+    pub(crate) new_project: Option<NewProject>,
     pub(crate) environments: Environments,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
@@ -274,6 +276,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            new_project: None,
             environments: Environments::default(),
             messages: Vec::new(),
             tools: Tools::default(),
@@ -293,18 +296,29 @@ impl Workspace {
 
     /// Lets the user pick the folder to open, in a new window if `aside`.
     pub fn choose_folder(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder(window, cx, move |workspace, folder, window, cx| match folder {
+            Ok(folder) => workspace.go_to_folder(folder, aside, window, cx),
+            Err(problem) => workspace.tell(problem, cx),
+        });
+    }
+
+    /// Lets the user pick a folder in the dialog of the system. `then` hears of it, or why there is no dialog, unless they pick none.
+    pub(crate) fn pick_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<PathBuf, String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |workspace, cx| {
             let Ok(chosen) = chosen.await else { return };
-            let _ = workspace.update_in(cx, |workspace, window, cx| match chosen {
-                Ok(paths) => {
-                    if let Some(folder) = paths.into_iter().flatten().next() {
-                        workspace.go_to_folder(folder, aside, window, cx);
-                    }
-                }
-                Err(error) => workspace.tell(format!("No folder can be chosen here: {error}"), cx),
-            });
+            let picked = match chosen {
+                Ok(paths) => paths.into_iter().flatten().next().map(Ok),
+                Err(error) => Some(Err(format!("No folder can be chosen here: {error}"))),
+            };
+            let Some(picked) = picked else { return };
+            let _ = workspace.update_in(cx, |workspace, window, cx| then(workspace, picked, window, cx));
         })
         .detach();
     }
@@ -331,6 +345,9 @@ impl Workspace {
             // answer a question. The button "Trust…" stays for that.
             self.wanted = None;
             window.focus(&open.view.read(cx).field.read(cx).focus.clone(), cx);
+        } else if self.new_project.is_some() {
+            self.wanted = None;
+            self.focus_document(window, cx); // To the box.
         } else if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }

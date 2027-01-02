@@ -192,5 +192,11 @@ path = "fuzz_targets/node_name.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "project_name"
+path = "fuzz_targets/project_name.rs"
+test = false
+doc = false
+
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]

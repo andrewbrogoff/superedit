@@ -12,8 +12,8 @@
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - six search the text of these files, four of which read them (`search.rs`);
-//! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
-//!   (`debug.rs`);
+//! - one serves each language server (`language.rs`), one Git (`git.rs`) and new projects (`new_project.rs`),
+//!   and one the debugger and the tests (`debug.rs`);
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
 //! - one records the local history of the open folder (`history.rs`);
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
@@ -28,6 +28,7 @@ mod git;
 mod history;
 mod language;
 mod names;
+mod new_project;
 mod save;
 mod search;
 #[cfg_attr(windows, path = "terminal/windows.rs")]
@@ -43,13 +44,14 @@ pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, tool_version, toolchain};
 pub use history::history_paths;
 pub use names::create_whole;
+pub use new_project::package_name;
 pub use search::{Only, only_in};
 pub use test_run::cargo_selection;
 pub use tools::find_tool;
 
 use history::Work;
 use language::Language;
-use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
+use protocol::{DebugRequest, Event, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -128,8 +130,8 @@ struct Dispatcher {
     saves: Worker,
     rules: Worker,
     git: Worker,
-    /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
-    stop_commit: Arc<AtomicBool>,
+    /// Stops the last commit or new project when set. Each has its own, so that a late stop never reaches the next one.
+    stop_git: Arc<AtomicBool>,
     environments: Worker,
     chosen: environment::Chosen,
     /// Stops what `environments` does for a folder that is no longer open or trusted.
@@ -169,7 +171,7 @@ impl Dispatcher {
             saves: Worker::start(send.clone()),
             rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
-            stop_commit: Arc::default(),
+            stop_git: Arc::default(),
             environments: Worker::start(send.clone()),
             stop_search: Arc::default(),
             debug,
@@ -234,7 +236,7 @@ impl Dispatcher {
                 let worker = if let Request::Trash { .. } = body { &Worker::start(send.clone()) } else { worker };
                 worker.run(id, move || {
                     names::change(folder.as_deref(), body, |identity| {
-                        let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
+                        let _ = send.send(ToUi::Event(Event::Moving { id, identity }));
                     })
                 });
             }
@@ -257,9 +259,15 @@ impl Dispatcher {
                     Ok(saved)
                 });
             }
+            // It runs nothing of a folder, so it needs no trust.
+            Request::CreateProject { path, kind, parent, repository } => {
+                self.stop_git = Arc::default();
+                let (stop, tell) = self.about_git();
+                self.git.run(id, move || new_project::create(&path, kind, parent, repository, &stop, &tell));
+            }
             // The worker for Git is busy with the commit. The trust may be gone since that began.
-            Request::StopCommit => {
-                self.stop_commit.store(true, Relaxed);
+            Request::StopGit => {
+                self.stop_git.store(true, Relaxed);
                 self.files.run(id, || Ok(Response::Done));
             }
             Request::StartTerminal { .. }
@@ -304,6 +312,13 @@ impl Dispatcher {
         self.watch = Some(watch::start(id, folder, trusted, send, language, self.history_listener(), state));
     }
 
+    /// How the work for Git hears that it must stop, and how it tells which programs it runs.
+    fn about_git(&self) -> (Arc<AtomicBool>, impl Fn(Event) + Send + 'static) {
+        let send = SyncSender::clone(&self.send);
+        // Sending fails only while the backend ends.
+        (Arc::clone(&self.stop_git), move |event| drop(send.send(ToUi::Event(event))))
+    }
+
     fn history_listener(&self) -> history::Listener {
         self.history.as_ref().map(Arc::downgrade).unwrap_or_default()
     }
@@ -317,11 +332,9 @@ impl Dispatcher {
         match body {
             Request::Git(request) => {
                 if matches!(request, GitRequest::Commit { .. }) {
-                    self.stop_commit = Arc::default();
+                    self.stop_git = Arc::default();
                 }
-                let (stop, send) = (Arc::clone(&self.stop_commit), SyncSender::clone(&self.send));
-                // Sending fails only while the backend ends.
-                let tell = move |event| drop(send.send(ToUi::Event(event)));
+                let (stop, tell) = self.about_git();
                 self.git.run(id, move || git::run(&folder, request, &stop, &tell));
             }
             Request::StartTerminal { size } => {
@@ -377,7 +390,7 @@ impl Dispatcher {
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
-        self.stop_commit.store(true, Relaxed);
+        self.stop_git.store(true, Relaxed);
         self.stop_search.store(true, Relaxed);
         self.language.stop();
     }
