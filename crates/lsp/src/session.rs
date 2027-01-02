@@ -9,6 +9,7 @@
 use crate::address::{self, HERE};
 use crate::answer::{self, Refusal, Source, unreadable};
 use crate::change;
+use crate::fixes;
 use crate::message::{DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
 use crate::process::Process;
 use crate::server::{Loading, Server};
@@ -30,8 +31,9 @@ const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 /// How long a question may wait for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// How long the uses of a name wait for the project. After that, a list that may lack some is better than none.
-const PATIENCE_FOR_USES: Duration = Duration::from_secs(10);
+/// How long the uses of a name wait for the project, and fixes for the problems of the newest text. After that, a list that may lack some
+/// is better than none.
+const PATIENCE_FOR_A_LIST: Duration = Duration::from_secs(10);
 
 /// How long to wait before a definition is asked for again that was not found while the project loads. rust-analyzer can find many long
 /// before it says that it has finished.
@@ -117,6 +119,8 @@ struct Document {
     text: String,
     /// The newest version of which the server has reported the problems, or that there are none.
     reported: Option<u64>,
+    /// The last report as the server wrote it, because it wants to read some of it again when it is asked for fixes.
+    report: Value,
     /// Which texts the server was sent, by their numbers, back to the one in `last_report`. Only for a server that is not asked.
     sent: BTreeMap<i64, Stamp>,
     /// What such a server said last, and about which text. See [`Session::show_last_report`].
@@ -327,6 +331,7 @@ impl Session {
                 number,
                 text,
                 reported: None,
+                report: Value::Null,
                 sent: BTreeMap::new(),
                 last_report: None,
                 checked: false,
@@ -455,8 +460,8 @@ impl Session {
             needs_preparation: false,
             project: None,
         };
-        if question.ask == LanguageAsk::Uses {
-            question.ask_again_at = Some(question.since + PATIENCE_FOR_USES);
+        if matches!(question.ask, LanguageAsk::Uses | LanguageAsk::Fixes { .. }) {
+            question.ask_again_at = Some(question.since + PATIENCE_FOR_A_LIST);
         }
         if question.is_about_project() {
             question.project = self.server.project(Path::new(&question.at.path), &self.root);
@@ -574,7 +579,7 @@ impl Session {
                         return Ok(());
                     }
                 }
-                let found = answer::problems(published.diagnostics, self.server.name())?;
+                let found = answer::problems(published.diagnostics.clone(), self.server.name())?;
                 if !self.reports_when_asked
                     && let Some(document) = self.documents.get_mut(&address)
                 {
@@ -586,6 +591,7 @@ impl Session {
                         && let Some(stamp) = document.sent.get(&number)
                     {
                         document.last_report = Some((*stamp, found));
+                        document.report = published.diagnostics;
                         document.sent = document.sent.split_off(&number);
                         self.show_last_report(&address);
                     }
@@ -691,7 +697,10 @@ impl Session {
                 Some(time) => Instant::now() >= time,
                 None => !question.waits_for_project(self.server),
             };
-            question.is_early = !self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            question.is_early = match question.ask {
+                LanguageAsk::Fixes { .. } => self.newest_report(&question.address).is_none(),
+                _ => !self.server.is_ready(&self.loading, question.project.is_some(), all_checked),
+            };
             let ready = may_be_early || !question.is_early;
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
@@ -699,12 +708,23 @@ impl Session {
                 self.prepare(question);
             } else if ready {
                 question.loaded_times = self.loading.times;
-                let (method, params) = question.for_server();
+                let (method, mut params) = question.for_server();
+                if matches!(question.ask, LanguageAsk::Fixes { .. }) {
+                    // Ruff takes its edits from there, so a report on an older text would damage this one.
+                    let report = self.newest_report(&question.address).unwrap_or(&Value::Null);
+                    params["context"]["diagnostics"] = fixes::problems_at(question.at.point, report).into();
+                }
                 self.call(method, params, Purpose::Answer(question));
             } else {
                 self.waiting.push(question);
             }
         }
+    }
+
+    /// What the server has said about the newest text of a document.
+    fn newest_report(&self, address: &str) -> Option<&Value> {
+        let document = self.documents.get(address)?;
+        (document.reported == Some(document.version)).then_some(&document.report)
     }
 
     /// Asks what must be answered before a rename. The other two servers need no such question.
@@ -785,6 +805,9 @@ impl Session {
             {
                 self.answer(question.id, Err(self.still_loading()));
             }
+            Ok(Response::Fixes(fixes)) if fixes.is_empty() && question.is_early => {
+                self.answer(question.id, Err(self.still_loading()));
+            }
             Ok(response) => self.answer(question.id, Ok(response)),
             Err(Refusal::Failed(failure)) => self.answer(question.id, Err(failure)),
             Err(Refusal::Broken(reason)) => {
@@ -809,16 +832,38 @@ impl Session {
                 self.server.warning(&self.loading, file, question.project.as_deref(), &self.root)
             })
             .flatten();
-        let answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
+        let is_about_fixes = matches!(question.ask, LanguageAsk::Fixes { .. });
+        let answer = match answer {
+            // rust-analyzer refuses to answer at all if one of its fixes would make a file.
+            Err(error) if is_about_fixes && error.is_refusal() => Ok(Value::Null),
+            answer => answer,
+        };
+        let mut answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
             (true, _) => Failure::Stale,
             (false, None) => Failure::Failed(error.message),
             (false, Some(warning)) => Failure::Failed(format!("{}\n{warning}", error.message)),
         })?;
+        if is_about_fixes && let Some(document) = self.documents.get(&question.address) {
+            if self.server == Server::Zls {
+                let report = self.newest_report(&question.address).unwrap_or(&Value::Null);
+                fixes::keep_those_about(&fixes::problems_at(question.at.point, report), &document.text, &mut answer);
+            } else if self.server == Server::RustAnalyzer {
+                let problems = self.problems.get(&question.address);
+                let saved = problems.and_then(|problems| problems.saved_text.as_deref());
+                fixes::keep_those_that_fit(&question.address, &document.text, saved, &mut answer);
+            }
+        }
         let find = |path: &str| self.find(path, question);
         let mut response = answer::read(&question.ask, &question.at, answer, &find)?;
         if let Response::Rename { files, warning: shown } = &mut response {
             self.check_files(files)?;
             *shown = warning;
+        } else if let Response::Fixes(fixes) = &mut response {
+            // Before a rename, such a server starts again. A fix is not worth that wait, so other files must not change.
+            let knows_all = |files: &[FileEdits]| {
+                !self.server.loses_track_of_files() || files.iter().all(|file| file.path == question.at.path)
+            };
+            fixes.retain(|fix| knows_all(&fix.files) && self.check_files(&fix.files).is_ok());
         } else if let Response::Uses { warning: shown, .. } = &mut response {
             let name = self.server.name();
             let is_early = || format!("Some uses may be missing, because {name} is still loading the project.");
@@ -840,7 +885,7 @@ impl Session {
         let mut source = read_file(path)?;
         // TypeScript does not count this invisible first character in files it reads itself, so its edits would be off by one.
         source.has_mark = self.server == Server::TypeScript && source.text.starts_with('\u{feff}');
-        if source.has_mark && question.is_rename() {
+        if source.has_mark && (question.is_rename() || matches!(question.ask, LanguageAsk::Fixes { .. })) {
             return Err(Failure::Failed(format!(
                 "{path} starts with a byte order mark. Open that file, then rename again."
             )));
@@ -998,8 +1043,10 @@ impl Session {
             let report: DiagnosticReport = serde_json::from_value(answer)?;
             answer::problems(report.items, self.server.name())
         };
+        let report = answer.as_ref().map(|answer: &Value| answer["items"].clone());
         let found = answer.map(decode).transpose()?;
         document.asked = false;
+        document.report = report.unwrap_or_else(|| std::mem::take(&mut document.report));
         let ask_again = document.ask_again;
         if let Some(found) = found {
             // Otherwise this is about an older text, or not about the whole project.
@@ -1213,6 +1260,12 @@ impl Question {
                 "textDocument/formatting"
             }
             LanguageAsk::Hover => "textDocument/hover",
+            LanguageAsk::Fixes { .. } => {
+                params["range"] = json!({ "start": params["position"], "end": params["position"] });
+                const INVOKED: u8 = 1;
+                params["context"] = json!({ "diagnostics": [], "triggerKind": INVOKED });
+                "textDocument/codeAction"
+            }
         };
         (method, params)
     }
@@ -1239,6 +1292,11 @@ fn hello(server: Server, folder_address: &str) -> Value {
                 "publishDiagnostics": {},
                 "diagnostic": {},
                 "hover": { "contentFormat": [documentation] },
+                // Nothing here says that edits could be asked for later, so they come at once. Without the kinds, only commands come.
+                "codeAction": {
+                    "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor"] } },
+                    "isPreferredSupport": true,
+                },
             },
             // rust-analyzer reports on its loading only with this.
             "experimental": { "serverStatusNotification": true },

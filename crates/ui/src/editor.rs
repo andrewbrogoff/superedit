@@ -390,7 +390,7 @@ impl Editor {
 
     pub(crate) fn go_to_place(&mut self, place: Goal, cx: &mut Context<Self>) {
         let offset = match place {
-            Goal::Point(point) => self.document.offset(point),
+            Goal::Point(point) | Goal::Problem(point) => self.document.offset(point),
             Goal::Offset(offset) => self.document.point(offset).map(|_| offset),
             Goal::Shown { line, column } => Some(self.shown_place(line, column)),
         };

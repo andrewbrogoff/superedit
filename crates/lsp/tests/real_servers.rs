@@ -1083,3 +1083,68 @@ fn leading_comments_count_as_typescript_reads_them() {
         }
     }
 }
+
+/// Opens a file, waits for a problem with this message, and asks at `word` what the server can do. The project may still be loading.
+#[track_caller]
+fn fix(server: &str, files: &[(&str, &str)], problem: &str, word: &str, title: &str, fixed: &str) {
+    let mut editor = Editor::start(server, files);
+    let (name, text) = files[0];
+    editor.open(&[name]);
+    editor.wait_for_problems(name, |found| found.iter().any(|found| found.message.contains(problem)));
+    let end = Instant::now() + LIMIT;
+    let fixes = loop {
+        match editor.ask(name, word, LanguageAsk::Fixes { server: String::new() }) {
+            Ok(Response::Fixes(fixes)) if fixes.iter().any(|fix| fix.title.contains(title)) => break fixes,
+            answer => assert!(Instant::now() < end, "{server}: {answer:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(100)); // rust-analyzer needs a moment after it has loaded the project.
+    };
+    assert!(fixes.is_sorted_by_key(|fix| fix.kind), "{server}: {fixes:?}");
+    let best = fixes.iter().find(|fix| fix.title.contains(title)).unwrap();
+    let [file] = &best.files[..] else { panic!("{server}: {best:?}") };
+    assert_eq!((&file.path, file.base), (&editor.folder.path(name), Base::Version(1)));
+    assert_eq!(apply(text, &file.edits), fixed, "{server}: {best:?}");
+}
+
+/// None of them needs a second question for the edits.
+#[test]
+fn every_server_offers_a_fix_with_its_edits() {
+    let python = "import os\n\nmath.pi\n";
+    let noqa = "import os\n\nmath.pi  # noqa: F821\n";
+    let script = "import { one } from './b';\none(two);\n";
+    let imported = "import { one, two } from './b';\none(two);\n";
+    let rust = "pub fn f() -> HashMap<u8, u8> {\n    loop {}\n}\n";
+    let c = "int main(void) {\n  int length = 1;\n  return lengt;\n}\n";
+    let zig = "pub fn main() void {\n    const a = 1;\n}\nfn f(a: u8) void {}\n";
+    let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n";
+    let b = "export const two = 2;\nexport function one(a: number) { return a; }\n";
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            fix("ty server", &[("a.py", python)], "math", "math", "import math", &format!("import math\n{python}"));
+        });
+        scope.spawn(|| fix("ruff server", &[("a.py", python)], "os", "os", "Remove", "\nmath.pi\n"));
+        scope.spawn(|| fix("ruff server", &[("a.py", python)], "math", "math", "F821", noqa));
+        scope.spawn(|| {
+            fix(
+                "tsc --lsp --stdio",
+                &[("a.ts", script), ("b.ts", b), ("tsconfig.json", "{}")],
+                "two",
+                "two",
+                "import",
+                imported,
+            );
+        });
+        scope.spawn(|| {
+            let files = [("src/lib.rs", rust), ("Cargo.toml", manifest)];
+            let fixed = format!("use std::collections::HashMap;\n\n{rust}");
+            fix("rust-analyzer", &files, "HashMap", "HashMap", "Import `std::collections::HashMap`", &fixed);
+        });
+        scope.spawn(|| {
+            fix("clangd", &[("a.c", c)], "lengt", "lengt;", "length", &c.replace("lengt;", "length;"));
+        });
+        scope.spawn(|| {
+            let fixed = zig.replace("a = 1;", "a = 1;\n    _ = a; // autofix");
+            fix("zls", &[("a.zig", zig)], "unused local constant", "a = 1", "discard value", &fixed);
+        });
+    });
+}

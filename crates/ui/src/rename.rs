@@ -19,7 +19,7 @@ use std::{cmp::Ordering, collections::HashMap, ops::Range};
 use text::{Buffer, Edit, Group, Selection};
 
 /// Every open document, with the version of its text. One that is closed meanwhile is kept here, so that it can still be compared.
-type OpenTexts = Vec<(Entity<Editor>, u64)>;
+pub(crate) type OpenTexts = Vec<(Entity<Editor>, u64)>;
 
 /// The text and the stamp of each file without a tab, by its path.
 type ReadFiles = HashMap<String, (String, Stamp)>;
@@ -75,32 +75,38 @@ impl Workspace {
         let Some(at) = self.place_to_ask(caret, cx) else { return };
         let (ask, work) = (LanguageAsk::Rename { name: name.clone() }, format!("looking for the uses of {old}"));
         let answer = self.ask_patiently(at, ask, Some(work), None, cx);
-        self.renaming = Some(old.clone());
+        self.renaming = Some(format!("Renaming {old}"));
         cx.spawn_in(window, async move |workspace, cx| {
             let result = match answer.await {
                 Some(Ok(Response::Rename { files, warning })) => {
                     let question = format!("Rename {old} to {name} anyway?");
-                    change_files(&workspace, files, warning.map(|warning| (question, warning)), before, cx).await
+                    let warning = warning.map(|warning| (question, warning));
+                    change_files(&workspace, files, "rename", warning, before, cx).await
                 }
                 Some(Err(failure)) => Err(failure),
                 Some(Ok(_)) | None => Ok(()),
             };
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.renaming = None;
-                workspace.closed_while_renaming.clear();
-                if let Err(failure) = result {
-                    let reason = Some(explain(failure)).filter(|reason| !workspace.tools.is_told(reason));
-                    let reason = reason.map_or(".".into(), |reason| format!(": {reason}"));
-                    workspace.tell(format!("{old} was not renamed, and nothing was changed{reason}"), cx);
-                }
-                cx.notify();
+                workspace.change_ended(result, &format!("{old} was not renamed, and nothing was changed"), cx);
             });
         })
         .detach();
         cx.notify();
     }
 
-    fn open_texts(&self, cx: &App) -> OpenTexts {
+    /// A rename or a fix is over. `failed` is what to say if it has failed.
+    pub(crate) fn change_ended(&mut self, result: Result<(), Failure>, failed: &str, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.closed_while_renaming.clear();
+        if let Err(failure) = result {
+            let reason = Some(explain(failure)).filter(|reason| !self.tools.is_told(reason));
+            let reason = reason.map_or(".".into(), |reason| format!(": {reason}"));
+            self.tell(format!("{failed}{reason}"), cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_texts(&self, cx: &App) -> OpenTexts {
         self.editors.iter().map(|editor| (editor.clone(), editor.read(cx).document.version())).collect()
     }
 
@@ -124,10 +130,11 @@ impl Workspace {
 }
 
 /// Makes all the edits, or none if something is not as it was when the question was asked. `warning` is a question for the user, and
-/// what they should know before they answer it.
-async fn change_files(
+/// what they should know before they answer it. `what` changes them: a rename or a fix.
+pub(crate) async fn change_files(
     workspace: &WeakEntity<Workspace>,
     files: Vec<FileEdits>,
+    what: &'static str,
     warning: Option<(String, String)>,
     before: OpenTexts,
     cx: &mut AsyncWindowContext,
@@ -156,7 +163,7 @@ async fn change_files(
         };
     }
     workspace
-        .update_in(cx, |workspace, window, cx| workspace.make_edits(files, read, &before, window, cx))
+        .update_in(cx, |workspace, window, cx| workspace.make_edits(files, what, read, &before, window, cx))
         .map_err(closed)?
 }
 
@@ -184,6 +191,7 @@ impl Workspace {
     fn make_edits(
         &mut self,
         files: Vec<FileEdits>,
+        what: &'static str,
         mut read: ReadFiles,
         before: &OpenTexts,
         window: &mut Window,
@@ -218,6 +226,16 @@ impl Workspace {
             }
         }
 
+        // The user sees that this text is not saved, and the key undoes it. What a rename has changed before still counts.
+        if what == "fix"
+            && let [(_, Some(editor), edits)] = &checked[..]
+            && self.editor() == Some(editor)
+        {
+            editor.clone().update(cx, |editor, cx| editor.edit_in_place(edits.clone(), window, cx));
+            self.sync_now(cx);
+            return Ok(());
+        }
+        self.last_change = what;
         self.renamed = self.unsaved_after_rename(cx).iter().map(Entity::entity_id).collect();
         self.last_rename.clear();
         for (path, open, edits) in checked {
@@ -276,7 +294,10 @@ impl Workspace {
             }
         }
         if kept > 0 {
-            self.tell(format!("Nothing was undone in {}: changed or closed since the rename", files(kept)), cx);
+            self.tell(
+                format!("Nothing was undone in {}: changed or closed since the {}", files(kept), self.last_change),
+                cx,
+            );
         }
     }
 }
@@ -289,7 +310,9 @@ pub(crate) fn files(count: usize) -> String {
 /// there are no edits.
 pub(crate) fn check(text: &str, edits: Vec<TextEdit>) -> Result<(Vec<Edit>, String), Failure> {
     let mut copy = Buffer::new(text).map_err(|_| Failure::TooLarge)?;
-    let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(&copy, edit)).collect();
+    // A server does not always look which line endings the file has.
+    let fitted = |edit: Edit| Edit { insert: copy.with_line_endings(&edit.insert), ..edit };
+    let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(&copy, edit).map(fitted)).collect();
     let edits = edits.ok_or(Failure::Stale)?;
     let change = copy.edit(edits, Group::New).map_err(|error| match error {
         text::EditError::TooLarge => Failure::TooLarge,

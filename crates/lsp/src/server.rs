@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Server {
     Ty,
-    /// Looks for problems and reformats. Everything else is asked of ty.
+    /// Looks for problems, offers fixes for them and reformats. Everything else is asked of ty.
     Ruff,
     TypeScript,
     RustAnalyzer,

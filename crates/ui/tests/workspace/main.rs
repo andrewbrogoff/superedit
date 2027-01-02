@@ -23,6 +23,7 @@ mod ending;
 mod environments;
 mod fake;
 mod find;
+mod fixes;
 mod folders;
 mod format;
 mod go_to;

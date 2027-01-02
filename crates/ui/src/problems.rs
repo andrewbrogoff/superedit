@@ -11,7 +11,7 @@ use crate::editor::Editor;
 use crate::font::with_keycaps;
 use crate::keys::{
     self, HidePanel, LeavePanel, NextProblem, OpenSelected, PreviousProblem, ProblemsPanel, SelectAbove, SelectBelow,
-    ShowProblem,
+    ShowFixes, ShowProblem,
 };
 use crate::popup::{Content, Popup};
 use crate::theme::theme;
@@ -331,6 +331,14 @@ impl Workspace {
         }
     }
 
+    /// Goes to the chosen problem and asks there what can be done about it.
+    fn fix_chosen(&mut self, _: &ShowFixes, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.problem_rows(cx);
+        if let Some(Row { path, place, .. }) = rows.get(self.problems.chosen).or(rows.last()) {
+            self.open_file(path.to_string(), Some(Goal::Problem(*place)), window, cx);
+        }
+    }
+
     /// This is about the file in front, even when the list has problems in other files.
     fn unchecked_types(&self, cx: &App) -> Option<(String, UncheckedTypes)> {
         let editor = self.editor()?.read(cx);
@@ -428,11 +436,16 @@ impl Workspace {
             .on_action(cx.listener(Self::problem_above))
             .on_action(cx.listener(Self::problem_below))
             .on_action(cx.listener(Self::open_problem))
+            .on_action(cx.listener(Self::fix_chosen))
             .flex_1()
             .min_h_0()
             .px_2()
             .pb_1()
             .child(content);
+        let fix = (count > 0).then(|| {
+            let fix = button("fix chosen", "Fix…", cx);
+            fix.on_click(cx.listener(|workspace, _, window, cx| workspace.fix_chosen(&ShowFixes, window, cx)))
+        });
         let again =
             self.tools_in_front(cx).iter().map(|tool| start_again_button(tool, None, cx).flex_shrink(1.0).truncate());
         let title = div()
@@ -442,6 +455,7 @@ impl Workspace {
             .gap_2()
             .child(title)
             .child(number.child(count.to_string()))
+            .children(fix)
             .children(again);
         let body = div().flex().flex_col().flex_1().min_h_0().children(notice).child(lines);
         self.render_lower_panel(title, body, window, cx)

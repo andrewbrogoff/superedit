@@ -50,6 +50,13 @@ fn only_a_wish_to_reformat_goes_to_the_formatter() {
 }
 
 #[test]
+fn each_server_of_a_file_can_be_asked_for_fixes() {
+    let asked = |path, server: &str| asked_server(path, &LanguageAsk::Fixes { server: server.into() });
+    assert_eq!([asked("a.py", "ty"), asked("a.py", "ruff")], [Some("ty"), Some("ruff")]);
+    assert_eq!([asked("a.rs", "ruff"), asked("a.txt", "ty")], [None, None]);
+}
+
+#[test]
 fn each_form_of_javascript_has_its_endings() {
     use Dialect::*;
     for (endings, dialect, is_typed, runs_in_node) in [

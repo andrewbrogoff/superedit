@@ -28,12 +28,15 @@ use unicode_width::UnicodeWidthStr;
 const REST: Duration = Duration::from_millis(500);
 
 /// So long a key waits for the answer before the window says that it is on its way.
-const SHORT: Duration = Duration::from_millis(500);
+pub(crate) const SHORT: Duration = Duration::from_millis(500);
 
 /// The largest width of the window, and what its edges take of its width and of its height.
 const WIDTH: Pixels = px(560.0);
 const EDGES: Pixels = px(18.0);
 const EDGES_ABOVE_AND_BELOW: Pixels = px(10.0);
+
+/// The height of the button that asks for fixes, with the gap above it.
+const BUTTON: Pixels = px(34.0);
 
 /// What the small window says about a place.
 pub(crate) struct Known {
@@ -325,7 +328,8 @@ impl Known {
         let view = window.viewport_size();
         let width = WIDTH.min(view.width);
         let room = room.min(view.height / 2.0);
-        let inside = room - EDGES_ABOVE_AND_BELOW;
+        let has_button = !self.problems.is_empty();
+        let inside = room - EDGES_ABOVE_AND_BELOW - if has_button { BUTTON } else { px(0.0) };
         let mut height = px(0.0);
         let documentation = self.documentation.as_ref().map(|documentation| match documentation {
             Ok(editor) => {
@@ -344,6 +348,7 @@ impl Known {
         let frame = frame.max_w(width).max_h(room).flex().flex_col();
         // That is what an editor has behind its text.
         let frame = frame.bg(rgb(theme(cx).background));
-        frame.children(problems).children(documentation).into_any_element()
+        let fix = has_button.then(|| div().flex().flex_none().pt_1().child(Workspace::fix_button(cx)));
+        frame.children(problems).children(documentation).children(fix).into_any_element()
     }
 }

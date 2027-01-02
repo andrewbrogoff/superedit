@@ -210,7 +210,7 @@ pub enum Request {
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Uses, Hover, Rename { name: String }, Format { tab: u32, spaces: bool } }
+pub enum LanguageAsk { Complete, Definition, Uses, Hover, Rename { name: String }, Format { tab: u32, spaces: bool }, Fixes { server: String } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -242,6 +242,7 @@ pub enum Response {
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Uses { files: Vec<FileMatches>, left_out: Vec<(String, u32)>, more: bool, warning: Option<String> }, // with whole paths, and the definition too
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
+    Fixes(Vec<Fix>),                                             // the best first. Each has a title, a kind and the FileEdits of a rename
     Status { branch: String, follows: Option<Followed>, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
     Remote { outcome: Outcome, said: String },                   // to Fetch, FastForward and Push
     Cloned { folder: String, elsewhere: Option<Failure>, remarks: String }, // elsewhere: why the whole clone is still in a folder with another name
@@ -387,9 +388,17 @@ impl Repo {
 - **ZLS names no text**, so its report counts for the newest one. After quick typing this can be wrong for a few milliseconds, until the next report.
   Its reports cannot be counted instead: it sends one for each text, but one more when it has built a project whose `build.zig` has a `check` step.
 - **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
-  The last one reformats, because ty cannot.
+  The last one reformats, because ty cannot. Each is asked for fixes.
   Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool. ty alone is not enough:
   it can be missing, and reports nothing for a file that its configuration leaves out.
+- **A fix is a rename that the server thought of.** It takes the same checks and the same way into the texts. We do not claim `resolveSupport`, so all six servers send the edits with the list,
+  and nobody can choose a fix that turns out to be impossible. Ruff and rust-analyzer would otherwise want a second question, `codeAction/resolve`. Commands are never run.
+  | Server | What it needs or does |
+  | --- | --- |
+  | ty, TypeScript, clangd | Their own problems at the caret, sent back to them |
+  | Ruff | The same, with its `data`: it takes the edits from there. So it is asked only after its report on the newest text |
+  | rust-analyzer | It sends the fixes of rustc without a version, and they are about the saved text. They count only while that is on the screen. If a fix would make a file, as for `mod new;`, it refuses to answer at all |
+  | ZLS | It names the fixes for the whole file and does not say which is for which. `fixes` in `lsp` finds those for the caret by their place and name |
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
 - **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.
