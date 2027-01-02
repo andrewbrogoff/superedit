@@ -1,6 +1,7 @@
 //! Compare the history reader with the changes we put in a Git log, keeping file names as arbitrary bytes.
 #![no_main]
 
+#[allow(dead_code, reason = "the branches have a target of their own")]
 #[path = "../../crates/git/src/records.rs"]
 mod records;
 
