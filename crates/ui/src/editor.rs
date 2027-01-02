@@ -97,6 +97,7 @@ pub struct Editor {
     pub(crate) follows_end: Option<bool>,
     /// The newest version of the text that each tool has reported on, by the name of the tool.
     pub(crate) reported: BTreeMap<String, Option<u64>>,
+    pub(crate) unchecked_types: Option<protocol::UncheckedTypes>,
     /// `None` as long as Git has not said it.
     pub(crate) changed_lines: Option<ChangedLines>,
     /// Waits for the text to be reformatted. Dropping it means that nobody wants that any more.
@@ -150,6 +151,7 @@ pub(crate) struct Copied {
 impl Editor {
     /// Shows a document. Without a language, its text has no colours.
     pub fn new(document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Self {
+        let language = language.or_else(|| Language::of_first_line(document.path(), &document));
         let mut editor = Self {
             document,
             highlighter: language.map(Highlighter::new),
@@ -179,6 +181,7 @@ impl Editor {
             paused_at: None,
             follows_end: None,
             reported: BTreeMap::new(),
+            unchecked_types: None,
             changed_lines: None,
             reformatting: None,
             name: None,
@@ -267,7 +270,8 @@ impl Editor {
 
     /// Gives a document its new path and the colours that go with it.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
-        self.highlighter = Language::of(&path).map(Highlighter::new);
+        let language = Language::of(&path).or_else(|| Language::of_first_line(Some(&path), &self.document));
+        self.highlighter = language.map(Highlighter::new);
         self.parse(false, cx);
         self.document.set_path(path);
         cx.notify();
@@ -280,7 +284,7 @@ impl Editor {
 
     /// Whether the document is in a programming language that we know.
     pub(crate) fn is_code(&self) -> bool {
-        self.highlighter.is_some()
+        self.highlighter.as_ref().is_some_and(|known| known.language.is_code())
     }
 
     /// Whether everything that can have a colour has it.

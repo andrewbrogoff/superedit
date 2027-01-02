@@ -162,7 +162,8 @@ impl Workspace {
         }
         let editor = editor.read(cx);
         let line = editor.line_before_caret();
-        if editor.is_code() && is_worth_asking(&line) && (was_open || typed == Typed::Text) {
+        let has_server = editor.document.path().is_some_and(|path| !language_servers(path).is_empty());
+        if has_server && is_worth_asking(&line) && (was_open || typed == Typed::Text) {
             self.wish_for_suggestions(false, window, cx);
         }
     }

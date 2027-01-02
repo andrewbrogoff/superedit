@@ -138,6 +138,13 @@ pub enum Request {
         /// Make a folder instead of an empty file.
         folder: bool,
     },
+    /// Make a new jsconfig.json after the user confirmed its place in a trusted folder.
+    CheckJavaScript {
+        /// The JavaScript file in front.
+        file: String,
+        /// The exact destination the user agreed to.
+        path: String,
+    },
     /// Rename a file or folder. Never replace anything or repeat after a disconnect.
     Move {
         /// The old path.
@@ -219,9 +226,10 @@ pub enum Request {
     },
     /// Do something with Git.
     Git(GitRequest),
-    /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
-    /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
-    StopCommit,
+    /// Stop the last [`GitRequest::Commit`] or [`GitRequest::Switch`], which can wait for a hook that hangs. Answered with `Done`, also if
+    /// that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`,
+    /// goes on.
+    StopGit,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
     /// now on. Another `OpenFolder` ends it, also while it starts.
     StartTerminal {
@@ -332,12 +340,24 @@ pub enum Response {
         /// [`GitRequest::Commit`].
         stamp: Stamp,
     },
-    /// A commit was stopped by [`Request::StopCommit`].
+    /// A commit was stopped by [`Request::StopGit`].
     CommitStopped {
         /// Whether there is a new commit all the same, because it can also be the hook after a commit that hangs. `None` if nobody can
         /// tell, because the last commit is neither the one before nor surely ours.
         made: Option<bool>,
         /// The end of what Git and the hooks have printed.
+        said: String,
+    },
+    /// The branches, in the order in which to show them: the one that is checked out, those that were used last, then those with the newest
+    /// commits. All local ones come before the remote ones.
+    Branches(Vec<Branch>),
+    /// A switch to another branch is over.
+    Switched {
+        /// Whether the branch is checked out now. That can also be so after a stop, because a hook runs after the switch.
+        switched: bool,
+        /// Whether some files can be those of the other branch, also if it is not. Git writes them first.
+        has_begun: bool,
+        /// What Git and the hooks have printed. Git says nothing if all went well.
         said: String,
     },
     /// The files that are still where they were, each with the reason.
@@ -453,6 +473,8 @@ pub enum Event {
         /// The newest version of the open document that the tool has reported on. `None` if it has reported on none, if it has ended since, or
         /// if the file is not open.
         version: Option<u64>,
+        /// Why this report does not cover JavaScript types.
+        unchecked_types: Option<UncheckedTypes>,
         /// The problems.
         items: Vec<Diagnostic>,
     },
@@ -725,6 +747,51 @@ pub enum Base {
     Disk(Stamp),
 }
 
+/// What the user's new jsconfig.json says. The interface shows it in the question and the backend writes it.
+/// Without `strict: false` most problems are missing annotations, and without `jsx` each tag is a problem.
+/// TypeScript 7 passes over the installed type declarations, such as those of Node, unless `types` asks for them.
+/// Without the depth, a file of a package fills the list with other people's mistakes as soon as it is opened. So TypeScript knows
+/// packages only by their type declarations, as it does without this file. Build folders hold copies of the scripts, and then it
+/// says in the originals that their names exist twice.
+pub const JSCONFIG: &str = r#"{
+  "compilerOptions": {
+    "checkJs": true,
+    "strict": false,
+    "jsx": "preserve",
+    "types": ["*"],
+    "maxNodeModuleJsDepth": 0
+  },
+  "exclude": ["**/dist", "**/build"]
+}
+"#;
+
+/// What stops TypeScript from checking types in a JavaScript file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UncheckedTypes {
+    /// No configuration covers this file. The backend looks for a place to offer one.
+    /// The revision changes when a package.json could have appeared or moved.
+    NoProject(u64),
+    /// Where to put a new jsconfig.json.
+    Create(String),
+    /// The project file there leaves this file out.
+    Excluded(String),
+    /// The project needs checkJs. Or it has noCheck, which overrides even @ts-check.
+    Configure(String),
+    /// The server named a configuration that needs TypeScript itself to read it.
+    Unresolved {
+        /// The configuration to ask about.
+        path: String,
+        /// Whether this file has its own @ts-check.
+        check: bool,
+        /// Changes to inherited settings matter even when the text and reports did not change.
+        revision: u64,
+    },
+    /// The file opts out.
+    Directive,
+    /// The server could not identify the project.
+    Unknown,
+}
+
 /// A problem in a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
@@ -816,6 +883,36 @@ pub enum GitRequest {
         /// this is refused as `Stale`. After that, the user's hooks may still change what is staged.
         seen: Stamp,
     },
+    /// Which branches are there? Answered with `Branches`.
+    Branches,
+    /// Check out a branch, and take along what is not committed. Answered with `Switched`. Git refuses if a file would be lost by it.
+    Switch(SwitchTo),
+}
+
+/// Where a switch goes. The names are as in [`Branch::name`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SwitchTo {
+    /// A local branch.
+    Local(String),
+    /// A new local branch that follows this remote one, and has its name from the first `/` on. Git does not ask whether the
+    /// name of the remote has one too.
+    Remote(String),
+    /// A new branch with this name, from the last commit. Git decides whether the name is allowed.
+    New(String),
+}
+
+/// A branch in the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    /// Its name, such as `main`, or `origin/main` if it is remote.
+    pub name: String,
+    /// Whether it is one of another repository, as it was when Git last asked there. One that a local branch of the same
+    /// name follows is not listed.
+    pub is_remote: bool,
+    /// Whether it is checked out in the open folder.
+    pub is_current: bool,
+    /// The other folder in which it is checked out. Git allows that in one folder at a time.
+    pub elsewhere: Option<String>,
 }
 
 /// The two places Git keeps changes before a commit.

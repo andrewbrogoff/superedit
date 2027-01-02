@@ -153,7 +153,7 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.user_acted(); // Input methods write without a key.
+        self.user_acted(cx); // Input methods write without a key.
         self.terminals.composing.clear();
         // The shell can have ended since the window was drawn.
         if !text.is_empty() && self.terminals.takes_keys(window) {
@@ -170,7 +170,7 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.user_acted();
+        self.user_acted(cx);
         if !text.is_empty() && self.terminals.takes_keys(window) {
             self.keep_terminal(self.terminals.tabs[self.terminals.active].id);
         }

@@ -1070,7 +1070,13 @@ fn starting_gives_the_place_of_the_problems_to_the_panel() {
         source: "y".into(),
         code: None,
     };
-    story.say(Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: None, items: vec![item] });
+    story.say(Event::Diagnostics {
+        unchecked_types: None,
+        tool: "ty".into(),
+        path: path("a.py"),
+        version: None,
+        items: vec![item],
+    });
     story.screen.press("alt-6");
     story.start();
     assert!(!story.sees("problems:1") && story.sees("why:Running"));

@@ -37,7 +37,7 @@ impl Editor {
     pub(crate) fn type_sign(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let sign = text.chars().next().filter(|sign| text.len() == sign.len_utf8());
         let is_special = |known: &Highlighter, sign| pair_with(sign).or(known.language.quote(sign)).is_some();
-        let Some(sign) = sign.filter(|sign| self.highlighter.as_ref().is_some_and(|known| is_special(known, *sign)))
+        let Some(sign) = sign.filter(|sign| code_in(&self.highlighter).is_some_and(|known| is_special(known, *sign)))
         else {
             return self.type_text(text, window, cx);
         };
@@ -55,12 +55,12 @@ impl Editor {
     pub(crate) fn backspace(&mut self, group: Group) -> Option<Change> {
         let unit = self.indent_unit();
         let is_between_signs = |one: &Selection| {
-            self.highlighter.as_ref().is_some_and(|known| known.is_between_signs(&self.document, one.head))
+            code_in(&self.highlighter).is_some_and(|known| known.is_between_signs(&self.document, one.head))
         };
         if self.document.selections().iter().any(is_between_signs) {
             self.read_code();
         }
-        let known = self.highlighter.as_ref();
+        let known = code_in(&self.highlighter);
         let closing_behind = |buffer: &Buffer, caret| match known {
             Some(known) if known.is_between_signs(buffer, caret) => known.closing_behind(buffer, caret),
             _ => 0,
@@ -70,10 +70,18 @@ impl Editor {
 
     /// Finds out what is code around the carets as the text is now.
     pub(crate) fn read_code(&mut self) {
-        if let Some(highlighter) = &mut self.highlighter {
+        if code_in(&self.highlighter).is_some()
+            && let Some(highlighter) = &mut self.highlighter
+        {
             highlighter.read_near_carets(&self.document);
         }
     }
+}
+
+/// What knows the code of a document. In Markdown and YAML, text needs no quotes, so nobody can tell whether a typed sign is code. Nothing is
+/// closed there, and Enter goes no level deeper.
+pub(crate) fn code_in(highlighter: &Option<Highlighter>) -> Option<&Highlighter> {
+    highlighter.as_ref().filter(|known| !matches!(known.language, Language::Markdown | Language::Yaml))
 }
 
 /// How deep the line is that Enter starts when it replaces `place`.
@@ -182,7 +190,8 @@ impl Highlighter {
                 && !self.is_in_unfinished_text(buffer, caret)
                 && self.partner(buffer, pair, caret, 0) != Partner::Missing;
         }
-        let is_quoted = |text: Node| ["string", "char", "quoted"].iter().any(|kind| text.kind().contains(kind));
+        let is_quoted =
+            |text: Node| ["string", "char", "quoted", "heredoc_start"].iter().any(|kind| text.kind().contains(kind));
         self.quotes_behind(buffer, caret).is_some_and(|(text, _)| is_quoted(text))
             // Such as `''` in C, which is no character yet.
             || self.is_between_signs(buffer, caret) && self.is_loose(&mut Walk::new(self), buffer, sign, caret)
@@ -405,18 +414,42 @@ impl Highlighter {
         first == Some('#')
     }
 
-    /// Whether a comment such as `/* a` or a string such as `r#"a` begins before the caret and has no end in the document. Then there is
-    /// nothing like it in the tree, and its start counts as code.
+    /// Whether a comment such as `/* a`, a string such as `r#"a` or a here-document begins before the caret and has no end in the document.
+    /// Then there is nothing like it in the tree, and its start counts as code.
     fn is_behind_loose_start(&self, buffer: &Buffer, caret: usize) -> bool {
         let starts: &[&str] = match self.language {
-            Language::Python | Language::Html | Language::Zig => return false,
+            Language::Python | Language::Html | Language::Zig | Language::Toml => return false,
+            Language::Shell => &["<<"],
             Language::Rust => &["/*", "r\"", "#\""],
             _ => &["/*"],
+        };
+        // If it is missing, the tree can have an empty one instead, or the rest of the text. The name can stand in quotes.
+        let has_end = |document: Node| {
+            let mut parts = document.walk();
+            let text_of = |kind: &str| {
+                let part = document.children(&mut parts).find(|part| part.kind() == kind)?;
+                buffer.slice(part.byte_range())
+            };
+            let [name, end] = ["heredoc_start", "heredoc_end"].map(text_of).map(Option::unwrap_or_default);
+            !end.is_empty() && end.trim() == name.replace(['\'', '"', '\\'], "")
         };
         let start = near(buffer, caret).start;
         let before = buffer.slice(start..caret).unwrap_or_default();
         let mut walk = Walk::new(self);
-        starts.iter().any(|sign| before.match_indices(sign).any(|(at, _)| walk.is_code(start + at)))
+        let mut begins_text = |at: usize| match self.language {
+            // A here-document, which begins in the next line. In `$((1 << 2))`, the sign is a part of something whole.
+            Language::Shell if before[at..].contains('\n') => {
+                // Not with the `Walk`. Right after a change, that stops above a here-document without an end.
+                let sign = self
+                    .tree_at(start + at)
+                    .and_then(|tree| tree.root_node().descendant_for_byte_range(start + at, start + at + 1));
+                sign.and_then(|sign| sign.parent())
+                    .is_some_and(|code| code.is_error() || code.kind() == "heredoc_redirect" && !has_end(code))
+            }
+            Language::Shell => false,
+            _ => walk.is_code(start + at),
+        };
+        starts.iter().any(|sign| before.match_indices(sign).any(|(at, _)| begins_text(at)))
     }
 
     /// Whether a string begins before the caret in its line and has no end.
@@ -466,8 +499,8 @@ impl Language {
     fn quote(self, sign: char) -> Option<&'static str> {
         Some(match sign {
             '"' => "\"",
-            // In Rust it is most often the start of a lifetime.
-            '\'' if self != Self::Rust => "'",
+            // In Rust it is most often the start of a lifetime. JSON has no such quotes.
+            '\'' if !matches!(self, Self::Rust | Self::Json) => "'",
             '`' if self == Self::JavaScript => "`",
             _ => return None,
         })

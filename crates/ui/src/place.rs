@@ -16,10 +16,12 @@ use crate::editor::Editor;
 use crate::folders::why;
 use crate::keys::{self, GoToFile};
 use crate::panel::{FIRST_HEIGHT, FIRST_WIDTH};
+use crate::running::has_window;
 use crate::state_file;
 use crate::text_size::{NORMAL, chosen_size};
 use crate::workspace::{Goal, Workspace};
 use futures::channel::oneshot::{self, Canceled};
+use futures::future::{Either, select};
 use gpui::{
     App, Bounds, Context, DEFAULT_WINDOW_SIZE, DisplayId, Pixels, PlatformDisplay, Point, Size, Window, WindowBounds,
     WindowOptions, prelude::*, px, size,
@@ -30,16 +32,19 @@ use std::cmp::Reverse;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::mem;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const FOLDERS: &str = "folders.json";
 const WINDOW: &str = "window.json";
 
 const MOST_FOLDERS: usize = 30;
 const MOST_TABS: usize = 100;
+
+/// Home appears if the last folder has not answered by then. Sooner, it would flash by at each start.
+const HOME_COMES: Duration = Duration::from_millis(300);
 
 /// How small the user can make the window. The files, and beside them a few lines of text, still fit.
 pub const LEAST_SIZE: Size<Pixels> = size(px(bounds::LEAST_WIDTH), px(bounds::LEAST_HEIGHT));
@@ -103,6 +108,8 @@ struct Frame {
     is_maximized: bool,
     panel_width: Pixels,
     lower_height: Pixels,
+    /// Whether the user has closed the last folder and opened none since. Only [`note_closed`] changes this in the file.
+    is_closed: bool,
     text_size: i32,
     text_size_changed: Option<SystemTime>,
 }
@@ -117,6 +124,7 @@ impl Default for Frame {
             is_maximized: false,
             panel_width,
             lower_height,
+            is_closed: false,
             text_size: NORMAL,
             text_size_changed: None,
         }
@@ -187,6 +195,7 @@ impl OnDisk {
         if self.frame != frame {
             state_file::change(state_dir, WINDOW, |kept: &mut Frame| {
                 let old = std::mem::replace(kept, frame.clone());
+                kept.is_closed = old.is_closed; // Another window can have noted that since.
                 // The user may have changed it in another window since. A time that is still to come is from a wrong clock.
                 if old.text_size_changed > kept.text_size_changed && old.text_size_changed <= Some(SystemTime::now()) {
                     (kept.text_size, kept.text_size_changed) = (old.text_size, old.text_size_changed);
@@ -215,6 +224,9 @@ impl OnDisk {
             folders.sort_by_key(|folder| Reverse(folder.opened));
             folders.truncate(MOST_FOLDERS);
         })?;
+        if self.folder.is_none() {
+            note_closed(state_dir, false)?; // This folder opens just now.
+        }
         self.folder = Some(folder);
         Ok(())
     }
@@ -410,6 +422,11 @@ pub(crate) fn forget(state_dir: &Path, path: &str) -> io::Result<()> {
     state_file::change(state_dir, FOLDERS, |folders: &mut Vec<Folder>| folders.retain(|folder| folder.path != path))
 }
 
+/// Notes whether the user has closed the last folder, so that the next start shows Home and not that folder.
+pub(crate) fn note_closed(state_dir: &Path, is_closed: bool) -> io::Result<()> {
+    state_file::change(state_dir, WINDOW, |frame: &mut Frame| frame.is_closed = is_closed)
+}
+
 /// Coming back.
 impl Workspace {
     /// Whether all tabs of the last time are open again, except for those that cannot be. Reading a text for its colours can end the
@@ -419,30 +436,42 @@ impl Workspace {
         is_open && self.editors.iter().all(|editor| editor.read(cx).is_coloured())
     }
 
-    /// Opens the folder that was opened last. If there is none any more, the user is asked for one.
+    /// Opens the folder that was opened last. If the user has closed it, if it cannot be opened or if another window has it, Home appears.
     pub fn open_last_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Folder { path, .. }) = folders(&self.state_dir).into_iter().next() else {
-            return self.choose_folder(false, window, cx);
-        };
+        let last = folders(&self.state_dir).into_iter().next().filter(|_| !self.place.frame.is_closed);
+        let Some(Folder { path, .. }) = last else { return self.go_home(window, cx) };
         self.place.looking_for = Some(path.clone());
         // The window must not wait for it, because it can be on a computer in the network that does not answer.
         let looked = cx.background_spawn({
-            let path = path.clone();
-            async move { fs::read_dir(path).map(drop) }
+            let (folder, state_dir) = (PathBuf::from(&path), self.state_dir.clone());
+            async move { fs::read_dir(&folder).map(|_| has_window(&state_dir, &folder)) }
         });
+        let late = cx.background_executor().timer(HOME_COMES);
         cx.spawn_in(window, async move |workspace, cx| {
-            let looked = looked.await;
+            let looked = match select(looked, late).await {
+                Either::Left((looked, _)) => looked,
+                Either::Right((_, looked)) => {
+                    let _ = workspace.update_in(cx, |workspace, window, cx| {
+                        if workspace.place.looking_for.as_ref() == Some(&path) {
+                            workspace.go_home(window, cx);
+                        }
+                    });
+                    looked.await
+                }
+            };
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 if workspace.place.looking_for.take_if(|wanted| *wanted == path).is_none() {
-                    return; // The user has chosen another one meanwhile.
+                    return; // The user has chosen another one meanwhile, or has begun something on Home.
                 }
                 match looked {
-                    Ok(()) => workspace.open_folder(Path::new(&path), window, cx),
+                    Ok(false) => return workspace.open_folder(Path::new(&path), window, cx),
+                    Ok(true) => {} // Two windows do not see each other's unsaved text.
                     Err(error) => {
                         workspace.tell(format!("The last folder, {path}, cannot be opened: {}", why(&error)), cx);
-                        workspace.choose_folder(false, window, cx);
                     }
                 }
+                workspace.go_home(window, cx);
+                cx.notify();
             });
         })
         .detach();
@@ -563,7 +592,8 @@ impl Workspace {
 impl Workspace {
     /// Writes what has changed since the last time. This is called every two seconds.
     pub(crate) fn keep_place(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.is_back(cx) {
+        // Home has no tabs to wait for.
+        if self.store.is_some() && !self.is_back(cx) {
             return;
         }
         self.note_window(window, cx);

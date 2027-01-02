@@ -619,3 +619,35 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
         Some(&text[..end])
     })
 }
+
+/// Only a line comment before the first token can change how TypeScript checks this file.
+/// When two disagree, the last one wins.
+pub fn check_javascript(text: &str) -> Option<bool> {
+    let mut check = None;
+    let ends = ['\r', '\n', '\u{2028}', '\u{2029}'];
+    let mut rest = text.trim_start_matches('\u{feff}');
+    if rest.starts_with("#!") {
+        rest = rest.split_once(ends)?.1;
+    }
+    loop {
+        // TypeScript counts these two as white space as well.
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || ['\u{feff}', '\u{200b}'].contains(&c));
+        if let Some(block) = rest.strip_prefix("/*") {
+            let Some((_, after)) = block.split_once("*/") else { break };
+            rest = after;
+            continue;
+        }
+        let Some(line) = rest.strip_prefix("//") else { break };
+        let (comment, after) = line.split_once(ends).unwrap_or((line, ""));
+        rest = after;
+        let comment = comment.strip_prefix('/').unwrap_or(comment).trim_start_matches([' ', '\t']);
+        let Some(name) = comment.strip_prefix('@') else { continue };
+        let name = name.split(|c: char| !c.is_ascii_alphabetic() && c != '-').next().unwrap();
+        if name.eq_ignore_ascii_case("ts-check") {
+            check = Some(true);
+        } else if name.eq_ignore_ascii_case("ts-nocheck") {
+            check = Some(false);
+        }
+    }
+    check
+}

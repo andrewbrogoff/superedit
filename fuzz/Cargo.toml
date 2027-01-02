@@ -21,6 +21,7 @@ tempfile = "3"
 text = { path = "../crates/text" }
 tree-sitter = "0.27"
 tree-sitter-javascript = "0.25"
+tree-sitter-yaml = "0.7"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 
@@ -177,6 +178,12 @@ doc = false
 [[bin]]
 name = "only_in"
 path = "fuzz_targets/only_in.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "yaml_depth"
+path = "fuzz_targets/yaml_depth.rs"
 test = false
 doc = false
 

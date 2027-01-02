@@ -151,12 +151,14 @@ fn colour(rows: &mut [Row], language: Language, file: Option<&str>) -> Option<()
     let read = |text: String| {
         let mut highlighter = Highlighter::new(language);
         highlighter.tree = language.parse(|offset| text.as_bytes().get(offset..).unwrap_or_default(), None);
-        Some(highlighter.syntax(&Buffer::new(&text).ok()?, 0..text.len()))
+        Some((highlighter, Buffer::new(&text).ok()?))
     };
     let (old, new) = (read(old)?, read(new)?);
     let lines = rows.iter_mut().filter(|row| matches!(row.kind, RowKind::Line(_)));
     for (row, (is_old, place)) in lines.zip(places) {
-        row.code = if is_old { &old } else { &new }[place].to_vec();
+        // Only the lines that are shown. All of a file can take a second, in Markdown.
+        let (highlighter, buffer) = if is_old { &old } else { &new };
+        row.code = highlighter.syntax(buffer, place);
     }
     Some(())
 }
