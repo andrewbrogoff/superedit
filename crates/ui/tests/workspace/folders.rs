@@ -476,7 +476,7 @@ fn a_late_answer_changes_and_asks_nothing_when_the_folder_was_left() {
         screen.kill();
         assert_eq!(fake.read("a.py").unwrap(), "1area\n");
         let mut screen = fake.open(&state);
-        fake.work(&mut screen);
+        fake.bring_back(&mut screen);
         assert!(!screen.shows("1area\n").sees("●:a.py"), "nothing comes back that the user has not seen");
     }
 }
