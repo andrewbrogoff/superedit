@@ -738,8 +738,9 @@ fn debugged_tests() {
     }
     let (child, mut interface, project) = start_backend("tests-debugged", &json!({}), None);
     // Whatever a project does to the variables, this stays a debugged test.
-    let conftest =
-        "import os, pytest; os.environ.clear()\n@pytest.fixture\ndef stock():\n    yield 3\n    print('tidy')\n";
+    // Only SYSTEMROOT stays, because without it nobody can open a socket on Windows, and pytest-rerunfailures does.
+    let conftest = "import os, pytest; [os.environ.pop(name) for name in list(os.environ) if name != 'SYSTEMROOT']\n\
+        @pytest.fixture\ndef stock():\n    yield 3\n    print('tidy')\n";
     write(&project, &[("part/test_shop.py", DEBUGGED), ("conftest.py", conftest)]);
     // The debugger would see nothing of what these do in other processes, or in its own place, and time goes on while the user looks.
     let options = [
