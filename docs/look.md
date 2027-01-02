@@ -104,7 +104,7 @@ From top to bottom:
 - **Search**, **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
   until it is closed or one of the five is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
   So the shortcut of another panel first shows what waits there, and the next press shows the panel.
-  In a trusted folder, Problems says when TypeScript did not check the types of the JavaScript file in front.
+  In a trusted folder, Problems says when TypeScript did not check the types of the JavaScript file in front. Those of a TypeScript file are checked unless the project turns that off with `noCheck`.
   If a project file is in the way, the line names it and the setting to change. Otherwise "Check types…" shows a new `jsconfig.json` and asks before
   adding it. It goes beside the nearest `tsconfig.json`, else beside the nearest `package.json`, else into the open folder, and opens in a tab behind
   the source. Shift+Tab goes from the list to the button. A file that the new one would leave out gets no button but the advice to start with `// @ts-check`, such as one in `dist` or `build`, a hidden or a minified one, or `a.js` beside `a.ts`. A file of an installed package gets neither.
@@ -135,7 +135,7 @@ From top to bottom:
   stand under it. Such a run gets no tick. Suites do not count, unless one is broken itself. If Node passes a file without reporting any tests,
   the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
   Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
-  A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
+  A file that cannot run gets a failure of its own. Node runs only its own tests. If it is too old for TypeScript and the folder has such tests, they get one line, "not counted", and the run gets no tick.
   If a tool gives no report, such as when pytest is missing or a build has failed, there is only the output and exit code.
   A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, with tests that were only found for the debugger a line, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
@@ -211,7 +211,7 @@ Rules for all of it:
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running a program without it is a triangle alone. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone too, but in their panel or beside the text.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
-  Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, and in a JavaScript file that imports `node:test`,
+  Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, and in a JavaScript or TypeScript file that imports `node:test`,
   each test and each class of tests or suite has one too. A click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
   cases, a class or a suite, it is a cross as soon as one has failed, and it is a tick only when all have run that the project's own settings choose, for example with `addopts = -m "not slow"`.
   If a file has several tests of one name, such as in the branches of an `if`, only the one that ran has a result. A click on one that a later one replaces runs nothing and says so. Out of date, it gets fainter. If the file itself has changed, the triangles are back.
@@ -364,7 +364,7 @@ Rules for all of it:
   If a function with another name has made the test, that has a result in the panel, but no sign. If the panel cannot tell which test a subtest belongs to, Run again offers the whole file.
   If edits leave the test's line uncertain, the panel withholds the tick and suggests running the test from the file.
   Node reports the line to the panel. Two declarations with the same name on that line can share a tick.
-  One test alone needs Node 22.15, 23.9 or newer, because older ones do not tell enough to check the result. In TypeScript, only whole files run so far. A path with a `{` is refused, because Node would
+  One test alone needs Node 22.15, 23.9 or newer, because older ones do not tell enough to check the result. A path with a `{` is refused, because Node would
   read it as a choice between several files.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
   Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
@@ -408,7 +408,7 @@ Rules for all of it:
   bring three in Python. In Rust, `'` is most often a lifetime and stays alone, and JSON has no such quotes. With a selection, both signs go around it, and it stays selected.
   A bracket whose other one is there already gets none, as when the `{` of `if a {` is typed again above its lines.
 - Nothing is closed in strings, comments and macros, nor behind `\`. In HTML only the values of attributes are closed, and in the text between the tags
-  of JavaScript only `{`. A missing sign is better than a wrong one.
+  of JavaScript or TypeScript only `{`. A missing sign is better than a wrong one.
   In Markdown and YAML, text needs no quotes, so nobody can tell whether a sign is code. Nothing is closed there, and Enter keeps the indentation.
   Nothing is closed in the here-documents of a shell script either.
 - A closing sign that is typed in front of the same sign steps over it, if none is missing around it: `foo(1|)` needs no other one, but
@@ -447,7 +447,13 @@ Rules for all of it:
   Known limits: a YAML file of more than 32,768 lines has no colours, because its grammar counts lines no further, and neither has one with more than
   120 levels inside of each other, or with as many pairs such as `a: 1` in one line, or with a line of more than 32,767 letters. A paragraph of Markdown with more than 10,000 bytes, or with more than 500 of the signs `*`, `_`, `~` and `[`,
   has no colours inside. A script that only its first line makes one has colours, but no tools, and none where changes are shown.
-- Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
+- TypeScript can do what JavaScript can: `.ts`, `.mts` and `.cts` files have types, and `.tsx` files have tags such as `<p>` too. Node runs the first three by leaving out
+  the types, and does not check them. A Node older than 22.18 or 23.6 cannot, and no Node runs `.jsx` and `.tsx` files. superedit says so instead of starting one.
+  Known limits: an `enum` is more than a type, and Node ends with an error that names it. Node does not follow the `paths` of a `tsconfig.json` either.
+  Translations for Qt also end in `.ts`. They open as TypeScript, full of errors.
+  For a file that no `tsconfig.json` covers, and for JavaScript, TypeScript's server fetches the type descriptions of the packages in use through `npm`, into its own cache. It
+  runs none of their code, and it does so only in a trusted folder.
+- Known limits: inside the tags of a `.jsx` or `.tsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
   user looks for, unless it is the match that was just found, or longer than 1,000 bytes. Otherwise the bar still has the last text. Matches are marked while the user types,

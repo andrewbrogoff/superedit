@@ -61,6 +61,30 @@ fn typescript_warns_if_no_configuration_covers_the_file() {
         let warning = finish_rename(&mut fake, id, &address);
         assert_eq!(warning.is_some_and(|warning| warning.contains("jsconfig.json")), warns);
     }
+    // A jsconfig.json would not cover this one.
+    fake.open(&folder.path("a.tsx"), 1, "old");
+    fake.ask(4, &folder.path("a.tsx"), (0, 0), rename());
+    let question = fake.expect("custom/projectInfo");
+    fake.reply(&question, Value::Null);
+    let warning = finish_rename(&mut fake, 4, &folder.address("a.tsx")).unwrap();
+    assert!(warning.contains("Add a tsconfig.json") && !warning.contains("jsconfig.json"), "{warning}");
+}
+
+/// The server reads a file by this name, and not by its ending.
+#[test]
+fn typescript_hears_which_form_of_javascript_a_file_has() {
+    let folder = Folder::with(&[]);
+    let mut fake = Fake::start("tsc", &folder);
+    for (file, language) in [
+        ("a.mjs", "javascript"),
+        ("a.jsx", "javascriptreact"),
+        ("a.ts", "typescript"),
+        ("a.d.cts", "typescript"),
+        ("a b.tsx", "typescriptreact"),
+    ] {
+        let opened = fake.open(&folder.path(file), 1, "text");
+        assert_eq!(opened["params"]["textDocument"]["languageId"], language, "{file}");
+    }
 }
 
 /// One folder can have several paths. On Windows, even a folder without links has two.
@@ -705,9 +729,12 @@ fn a_report_about_javascript_waits_until_the_project_is_known() {
     }
 
     // No such question about other files or to other servers.
-    for (server, file, identifier) in
-        [("tsc", "a.ts", "typescript"), ("tsc", "a.js", "other"), ("ty", "a.js", "typescript")]
-    {
+    for (server, file, identifier) in [
+        ("tsc", "a.ts", "typescript"),
+        ("tsc", "a.tsx", "typescript"),
+        ("tsc", "a.js", "other"),
+        ("ty", "a.js", "typescript"),
+    ] {
         let provider = json!({ "diagnosticProvider": { "identifier": identifier } });
         let mut fake = Fake::start_with(server, &folder, provider);
         fake.open(&folder.path(file), 1, "old");

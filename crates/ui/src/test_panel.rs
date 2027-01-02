@@ -322,8 +322,9 @@ impl Workspace {
             }
             return Some(TestScope::Cargo { group: target, names, features: tests.features.clone() }.into());
         }
-        if results.unknown_caller || group.is_helper() {
-            return Some(tests.selected.clone()); // The source can be a helper that registers nothing on its own.
+        // The source can be a helper that registers nothing on its own, and the line for tests that an old Node leaves out has no file.
+        if results.unknown_caller || group.is_helper() || !Path::new(&group.name).is_absolute() {
+            return Some(tests.selected.clone());
         }
         let path = group.name.clone();
         let Some(test) =

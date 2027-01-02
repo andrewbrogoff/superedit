@@ -15,7 +15,7 @@ use crate::keys::{RunProgram, StartDebugging, StopDebugging};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Entity, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
-use protocol::{DebugRequest, Launch, TestRunner, TestScope};
+use protocol::{DebugRequest, Dialect, Launch, TestRunner, TestScope};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -44,7 +44,7 @@ enum Then {
 
 /// Whether the file itself can be started. Other programs must be built.
 fn is_script(path: &str) -> bool {
-    matches!(Path::new(path).extension().and_then(|ending| ending.to_str()), Some("py" | "js" | "mjs" | "cjs"))
+    path.ends_with(".py") || Dialect::of(path).is_some_and(Dialect::runs_in_node)
 }
 
 fn is_source_of_built(path: &str) -> bool {
@@ -120,8 +120,8 @@ impl Workspace {
         answers.push("Choose a file…".into());
         answers.extend(named.iter().map(|program| format!("Arguments of {}…", name_of(Some(program)))));
         let answers: Vec<_> = answers.iter().map(String::as_str).collect();
-        let detail =
-            "A Python or JavaScript file, or a program that you have built. superedit does not build programs yet.";
+        let detail = "A Python, JavaScript or TypeScript file, or a program that you have built. \
+            superedit does not build programs yet, and Node runs no .jsx or .tsx files.";
         let choose_file = programs.len() + 1;
         self.debugger.choices = programs;
         self.ask_user(question, detail, &answers, window, cx, move |workspace, answer, window, cx| {

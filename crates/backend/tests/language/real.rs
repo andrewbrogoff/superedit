@@ -26,6 +26,11 @@ fn javascript() {
 }
 
 #[test]
+fn typescript() {
+    script(&project::TYPESCRIPT);
+}
+
+#[test]
 fn rust() {
     script(&project::RUST);
 }

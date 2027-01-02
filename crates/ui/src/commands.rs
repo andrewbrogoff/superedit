@@ -207,7 +207,9 @@ impl Language {
             Self::Html | Self::Markdown => ("<!--", "-->", &[][..]),
             Self::Css => ("/*", "*/", &[][..]),
             // Plain JSON has no comments, but many of its files are read by tools that allow these.
-            Self::JavaScript | Self::C | Self::Cpp | Self::Json => ("//", "", &["///"][..]),
+            Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Json => {
+                ("//", "", &["///"][..])
+            }
             Self::Rust | Self::Zig => ("//", "", &["///", "//!"][..]),
         };
         CommentSigns { start, end, code }
@@ -216,7 +218,8 @@ impl Language {
     /// One level of indentation in most code of this language.
     fn usual_indentation(self) -> &'static str {
         match self {
-            Self::JavaScript | Self::Html | Self::Css | Self::Json | Self::Yaml => "  ",
+            Self::Html | Self::Css | Self::Json | Self::Yaml => "  ",
+            _ if self.is_javascript() => "  ",
             _ => "    ",
         }
     }

@@ -22,7 +22,7 @@ mod stamp;
 
 pub use messages::*;
 pub use outbox::Outbox;
-pub use servers::{asked_server, formatter, language_servers};
+pub use servers::{Dialect, asked_server, formatter, is_node_test, language_servers};
 pub use stamp::{RealPlace, Stamp};
 
 use std::ffi::OsString;

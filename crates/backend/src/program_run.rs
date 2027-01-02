@@ -4,12 +4,12 @@
 //! lldb-dap still holds the program and pauses it at a signal. So this needs no debugger to be installed either. What a program gets
 //! besides its arguments is the same as under its debugger, so that it prints the same.
 
+use crate::debug::NO_TAGS;
 use crate::environment::{self, Environment, PYTHON};
 use crate::test_run::{Forwarding, NEVER_POISONED, Run, pass_on, tell, wait_for_end, wait_for_output};
 use crate::tools::{find_on_path, find_or_explain};
 use git::Group;
-use protocol::{Event, Failure, ToUi};
-use std::ffi::OsStr;
+use protocol::{Dialect, Event, Failure, ToUi, ToolCommand};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -20,18 +20,21 @@ use std::thread;
 
 type Output = Box<dyn Read + Send>;
 
-/// Starts it in the open folder. Tells that it has started, what it prints, and its end.
+/// Starts it in the open folder. Tells that it has started, what it prints, and its end. `runs_types` refuses a Node that cannot run
+/// TypeScript.
 pub fn start(
     folder: &Path,
     program: &str,
     args: &[String],
     python: Option<&str>,
+    runs_types: &dyn Fn(&ToolCommand) -> Result<(), Failure>,
     send: &SyncSender<ToUi>,
 ) -> Result<Run, Failure> {
-    let ending = Path::new(program).extension().and_then(OsStr::to_str);
-    let is_built = !matches!(ending, Some("py" | "js" | "mjs" | "cjs"));
-    let mut command = match ending {
-        Some("py") => {
+    let dialect = Dialect::of(program);
+    let is_python = program.ends_with(".py");
+    let is_built = !is_python && dialect.is_none();
+    let mut command = match dialect {
+        _ if is_python => {
             let Environment { interpreter, variables, .. } = environment::python(folder, python)?;
             let mut command = Command::new(interpreter.map_or_else(|| find_on_path(PYTHON), Ok)?);
             // As debugpy does. Otherwise Python keeps what it prints until there is much of it, and Windows writes it in an old encoding.
@@ -39,9 +42,13 @@ pub fn start(
             command.arg(program);
             command
         }
-        _ if is_built => Command::new(program),
-        _ => {
+        None => Command::new(program),
+        Some(dialect) if !dialect.runs_in_node() => return Err(Failure::Failed(NO_TAGS.into())),
+        Some(dialect) => {
             let node = find_or_explain("node", &[], "It is part of Node.js, see https://nodejs.org")?;
+            if dialect.is_typed() {
+                runs_types(&node)?;
+            }
             let mut command = Command::new(node.program);
             command.args(node.args).arg(program);
             command

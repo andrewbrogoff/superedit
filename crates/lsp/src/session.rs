@@ -12,7 +12,7 @@ use crate::change;
 use crate::message::{DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
 use crate::process::Process;
 use crate::server::{Loading, Server};
-use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
+use protocol::{Base, Diagnostic, Dialect, Event, Failure, FileEdits, LanguageAsk, Place};
 use protocol::{RealPlace, Response, Snapshot, Stamp, ToUi, ToolState, UncheckedTypes};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -346,7 +346,7 @@ impl Session {
         let params = json!({
             "textDocument": {
                 "uri": address,
-                "languageId": self.server.language(),
+                "languageId": self.server.language(address),
                 "version": number,
                 "text": text,
             },
@@ -620,8 +620,8 @@ impl Session {
             Purpose::Answer(question) => return self.finish(question, answer),
             Purpose::Problems(address) => {
                 let document = &self.documents[&address];
-                let extension = Path::new(&document.path).extension().and_then(|s| s.to_str());
-                let javascript = self.typescript && matches!(extension, Some("js" | "mjs" | "cjs" | "jsx"));
+                // TypeScript needs no permission to check its own files.
+                let javascript = self.typescript && !Dialect::of(&document.path).is_some_and(Dialect::is_typed);
                 match answer {
                     Ok(report) if javascript && !document.ask_again => {
                         let params = json!({ "textDocument": { "uri": address } });

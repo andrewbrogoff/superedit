@@ -30,6 +30,15 @@ fn javascript() {
 }
 
 #[test]
+fn typescript() {
+    script(
+        &project::TYPESCRIPT,
+        "let x:number[] = [1,2];\n\nif(x){\n  let y = <b>{ 1 }</b>;\n      f( z as string );\n}\n",
+        "let x: number[] = [1, 2];\n\nif (x) {\n  let y = <b>{1}</b>;\n  f(z as string);\n}\n",
+    );
+}
+
+#[test]
 fn rust() {
     // Only since the edition of 2018 can a function be `async`.
     script(&project::RUST, "async fn f(){\n\n\n\n  g( z )\n}\n", "async fn f() {\n    g(z)\n}\n");

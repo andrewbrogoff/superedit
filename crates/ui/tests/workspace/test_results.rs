@@ -403,7 +403,7 @@ fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
     tell(&fake, &mut screen, vec![TestNews::Found(1), passed("test")]);
     fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
-    screen.click("chosen test:All tests").press(RUN).click("button:JavaScript: node --test");
+    screen.click("chosen test:All tests").press(RUN).click("button:JavaScript and TypeScript: node --test");
     fake.work(&mut screen);
     fake.say(Event::DebugStarted { pid: Some(8) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "node --test".into() }), &mut screen);

@@ -300,6 +300,24 @@ pub fn node_reporter(
     (reporter, version.major >= 21)
 }
 
+/// Refuses a Node that cannot leave out types, which it would only call an unknown ending. Newer ones do that by themselves and some older
+/// ones with an option, so Node itself is asked. If it gives no clear answer, it may try.
+pub fn node_runs_typescript(
+    folder: &Path,
+    node: &ToolCommand,
+    cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(Event),
+) -> Result<(), Failure> {
+    let check = Check { folder, cancelled, tell, toolchain: None };
+    let answer = check.run(node, &["--print", "process.version + ' ' + process.features.typescript"]);
+    match answer.as_deref().unwrap_or_default().split_once(' ') {
+        Some((version, "false" | "undefined")) => Err(Failure::Failed(format!(
+            "Node {version} cannot run TypeScript. Install Node 22.18, 23.6 or newer, which can"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The first word after the exact prefix must start with an ASCII digit. Python can add a distribution name after it.
 pub fn tool_version<'a>(answer: &'a str, prefix: &str) -> Option<&'a str> {
     let word = answer.strip_prefix(prefix)?.split_whitespace().next()?;

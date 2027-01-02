@@ -471,7 +471,8 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Colouring code
 
-`Language::of` in [`highlight`](../crates/ui/src/highlight.rs) tells the language by the ending of the file's name or by a well known name. For
+`Language::of` in [`highlight`](../crates/ui/src/highlight.rs) tells the language by the ending of the file's name or by a well known name. `Dialect` in
+[`servers`](../crates/protocol/src/servers.rs) knows the endings of JavaScript and TypeScript for all crates. For
 a name without an ending, `Language::of_first_line` reads which program the first line names. `Language::is_code` tells programs from data and text,
 for which nobody has suggestions.
 
@@ -738,8 +739,8 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
 
 1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs
    [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
-   program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
-   says how to get it. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
+   program that does the real debugging: debugpy for Python, js-debug for JavaScript and TypeScript, lldb-dap for the rest. If it is not there, the answer
+   says how to get it. For a TypeScript file, `node_runs_typescript` first asks Node whether it can run one, here and before a test. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
    [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty and the tests ask there too.
    If another program is being debugged, or the tests run, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
@@ -777,7 +778,7 @@ The section above tells what the backend does. This is the same program, seen fr
    really is, or that it cannot stop there. Then its dot is only an outline. Undo brings back a breakpoint that an edit has taken away, because
    `breakpoints_follow` remembers those from before each undo step. The debugger counts the lines of the text at the start. When Undo has led back to
    that text, `look_for_return` sends the breakpoints again, and gives the paused line its colour back. The same happens when a tab is closed without saving.
-2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python or JavaScript file is run as it is. For any other language the user
+2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python, JavaScript or TypeScript file is run as it is. For any other language the user
    chooses the built program, once. `save_and_start` saves everything first, because the debugger reads the files on disk, and reads the files again that have breakpoints
    but no tab. `go_on_starting` waits for both. If the file in front is newer than
    the built program, the user is asked what to do. Then `launch` sends `DebugRequest::Launch` with all breakpoints, and the panel opens. `Started` keeps the stamps of the files, so the panel can
@@ -880,7 +881,7 @@ The tests take the place of a debugged program, in the window and in the backend
    If a different file takes the old name, `TestPanel::still_here` keeps the old result out of the new file, even before the watcher reports the move.
    For Python and Node, `TestRun::became` looks each up by its file and name. `became` knows nothing about a file in `changed`. It calls
    a single test good at once, and a class, a suite or a test with several cases only if all of it was asked for and the tool came to its end. `can_be` compares the lines that the tool tells, because a file can have several tests of one name. A single test of Node must have run in its own place.
-   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript.
+   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript and TypeScript.
    [`plain_text`](../crates/ui/src/test_signs/node_name.rs) reads a literal Node test name from the syntax tree. If it cannot tell the name,
    `offer_file` asks about running the whole file. The same goes for a suite whose full name exceeds 1000 UTF-16 units,
    including the separators, and for everything inside it. Calls that give a variable its value can also register a test.

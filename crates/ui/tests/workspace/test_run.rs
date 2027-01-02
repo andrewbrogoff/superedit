@@ -57,7 +57,7 @@ fn the_files_at_the_top_of_the_folder_say_which_tool_runs_the_tests() {
 fn if_several_tools_fit_the_user_picks_one_and_enter_picks_it_again() {
     let (fake, mut screen) = open(&["Cargo.toml", "setup.py"]);
     screen.press(RUN);
-    assert!(screen.sees(QUESTION) && !screen.sees("button:JavaScript: node --test"));
+    assert!(screen.sees(QUESTION) && !screen.sees("button:JavaScript and TypeScript: node --test"));
     screen.click("button:Cancel");
     assert_eq!(fake.debugging(), []);
     screen.press(RUN).click("button:Python: pytest");
@@ -72,7 +72,7 @@ fn if_several_tools_fit_the_user_picks_one_and_enter_picks_it_again() {
 fn if_no_tool_fits_the_user_can_still_pick_any() {
     let (fake, mut screen) = open(&["notes.txt", "part/Cargo.toml"]);
     for (answer, request) in
-        [("Rust: cargo test", CARGO), ("Python: pytest", PYTEST), ("JavaScript: node --test", NODE)]
+        [("Rust: cargo test", CARGO), ("Python: pytest", PYTEST), ("JavaScript and TypeScript: node --test", NODE)]
     {
         screen.press(RUN).click(&format!("button:{answer}"));
         assert_eq!(fake.debugging(), [request]);

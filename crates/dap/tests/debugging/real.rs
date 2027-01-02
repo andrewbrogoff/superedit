@@ -178,6 +178,13 @@ fn javascript() {
     story(js_debug(), &source, source.to_str().unwrap());
 }
 
+/// Node puts blanks in the place of the types, so each line stays where it is.
+#[test]
+fn typescript() {
+    let source = source("story.ts");
+    story(js_debug(), &source, source.to_str().unwrap());
+}
+
 #[test]
 fn rust() {
     let source = source("story.rs");

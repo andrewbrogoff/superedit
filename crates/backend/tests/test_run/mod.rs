@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 29] = [
+pub const TESTS: [(&str, fn()); 30] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("node_keeps_the_users_options_and_reporter", node_options),
     ("node_keeps_the_usual_reporter_for_each_version", node_reporters),
+    ("a_node_that_passes_over_typescript_gets_no_tick", node_passes_over_types),
     ("node_checks_both_summaries_and_drains_even_if_it_cannot_write", node_summaries),
     ("a_lost_or_repeated_result_never_counts_as_a_whole_report", node_faults),
     ("a_stopped_version_check_never_starts_the_tests", stop_node_check),
@@ -307,6 +308,41 @@ console.log(process.argv.includes('--version') ? process.argv[2] : reporter || '
         let path = if version == "v20.19.0" { "./[id].test.cjs" } else { "./[[]id].test.cjs" };
         assert!(command.ends_with(path), "{version}: {command}");
         assert_eq!(result(&mut interface).1, Some(0));
+        end(child, interface);
+    }
+}
+
+/// An older Node runs the tests in JavaScript and says nothing about those in TypeScript.
+fn node_passes_over_types() {
+    let home = crate::git::Home::new("node-passes-over-types", "");
+    let project = home.0.join("project");
+    let old = "console.log(process.argv.includes('--print') ? 'v20.19.0 undefined' : 'v20.19.0');";
+    let passes = "require('node:test')('one', () => {});";
+    let hidden = ("node_modules/a/b.test.ts", "");
+    write(&project, &[("old.cjs", old), ("a.test.cjs", passes), hidden, (".b/b.test.ts", ""), (".gitignore", "part")]);
+    let old = json!({ "node": ["node", "old.cjs"] });
+    for (tools, options, can) in
+        [(&old, "", false), (&json!({}), "--no-experimental-strip-types", false), (&json!({}), "", true)]
+    {
+        home.set_tools(tools);
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", options));
+        interface.open(&project, true);
+        let typed = project.join("part/b.test.cts");
+        for has_typed in [false, true] {
+            write(&project, if has_typed { &[("part/b.test.cts", "throw 1 as number;")] } else { &[] });
+            start(&mut interface, TestRunner::Node);
+            let (output, news, exit) = everything(&mut interface);
+            assert_eq!(exit, Some((has_typed && can).into()), "{output}");
+            let uncounted: Vec<_> = results(&news).filter(|test| test.outcome == TestOutcome::NotCounted).collect();
+            assert_eq!(uncounted.len(), usize::from(has_typed && !can), "{news:?}");
+            assert!(uncounted.iter().all(|test| test.group == "TypeScript" && test.message.contains("22.18")));
+            let end = news.iter().position(|news| matches!(news, TestNews::End));
+            assert!(end.is_none_or(|end| end == news.len() - 1), "{news:?}");
+        }
+        let one = TestScope::File(text_of(&typed));
+        let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, one)));
+        assert_eq!(answer.is_ok(), can, "{answer:?}");
+        fs::remove_file(typed).unwrap();
         end(child, interface);
     }
 }

@@ -54,12 +54,19 @@ fn each_command_is_on_the_key_that_each_system_uses() {
 #[test]
 fn each_language_has_its_own_comments() {
     use Language::*;
-    for (language, signs) in
-        [(Python, "# "), (JavaScript, "// "), (Rust, "// "), (C, "// "), (Cpp, "// "), (Zig, "// ")]
-    {
+    for (language, signs) in [
+        (Python, "# "),
+        (JavaScript, "// "),
+        (TypeScript, "// "),
+        (Tsx, "// "),
+        (Rust, "// "),
+        (C, "// "),
+        (Cpp, "// "),
+        (Zig, "// "),
+    ] {
         check(Some(language), "ctrl-/", "a|", &format!("{signs}a|"));
     }
-    for language in [Rust, Zig, C, Cpp, JavaScript] {
+    for language in [Rust, Zig, C, Cpp, JavaScript, TypeScript, Tsx] {
         check(Some(language), "ctrl-/", "/// a|", "// /// a|");
     }
     for language in [Rust, Zig] {
@@ -263,7 +270,7 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     }
     check(None, "tab", "a\n\t[b|", "a\n\t\t[b|");
     check(Some(Language::Python), "tab", "|", "    |");
-    for language in [Language::Html, Language::Json, Language::Yaml] {
+    for language in [Language::Html, Language::Json, Language::Yaml, Language::TypeScript, Language::Tsx] {
         check(Some(language), "tab", "|", "  |");
     }
     check(Some(Language::Rust), "tab", "fn a() {\n\tb\n[c\nd|", "fn a() {\n\tb\n\t[c\n\td|");

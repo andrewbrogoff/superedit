@@ -120,7 +120,7 @@ fn each_file_goes_to_the_servers_of_its_language() {
     let clangd = ("clangd", &["--background-index", "--rename-file-limit=0"][..]);
     for (servers, endings) in [
         (&[("ty", &["server"][..]), ("ruff", &["server"])][..], &["py", "pyi"][..]),
-        (&[("tsc", &["--lsp", "--stdio"])], &["js", "mjs", "cjs", "jsx"]),
+        (&[("tsc", &["--lsp", "--stdio"])], &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"]),
         (&[("rust-analyzer", &[])], &["rs"]),
         (&[clangd], &["c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx"]),
         (&[("zls", &[])], &["zig"]),

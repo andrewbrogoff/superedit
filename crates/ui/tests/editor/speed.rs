@@ -135,6 +135,24 @@ fn a_large_python_file_opens_in_time() {
     assert!(until_text < Duration::from_millis(250) && until_text + until_colours < Duration::from_secs(1));
 }
 
+const SCRIPT: &str = "// A note.
+export class Basket extends Base {
+  find(name, by = () => true) {
+    const all = this.names.get(name) ?? [];
+    if (all.length > 20 || name === \"(\") {
+      throw new Error(`${name} has (${all.length})`);
+    }
+    return all.filter((one) => by(one)).map(({ price }) => price * 1.2);
+  }
+}
+";
+
+const TYPES: &str = "interface Price<T extends object = {}> { readonly sum: number; note?: string | null }
+export function total(prices: Price<Map<string, number[]>>[], by: (one: Price) => number): number {
+  return prices.map(by).reduce((a: number, b) => a + (b as number), 0);
+}
+";
+
 /// What a user may do, all over the document.
 const KEYS: &[&str] =
     &["pagedown", "x", "down", "enter", "ctrl-end", "y", "pageup", "backspace", "end", "ctrl-z", "ctrl-home"];
@@ -149,7 +167,7 @@ fn a_hundred_thousand_lines_are_drawn_in_time() {
     assert!(measure("100,000 lines", &lines_of_code(100_000), 0, Some(Language::Rust), KEYS, 300, 20) < FRAME);
 }
 
-/// A hundred thousand lines of each language without a server, but no more than 4 MB, as large as so much Python: the last line has colours a
+/// A hundred thousand lines of each language whose grammar came after the first ones, but no more than 4 MB, as large as so much Python: the last line has colours a
 /// second after the file is opened, and no key takes longer than a frame. YAML's grammar counts lines in 16 bits and gives up behind line 32,768.
 #[test]
 #[ignore = "needs a release build"]
@@ -164,6 +182,10 @@ fn large_files_of_data_and_text_have_colours_and_take_keys_in_time() {
         // So many paragraphs beside each other that looking at each of them would take too long.
         (Language::Markdown, "a `b`\n\n".into()),
         (Language::Shell, include_str!("../../../../ci/install-debuggers.sh").into()),
+        (Language::JavaScript, SCRIPT.into()),
+        // The same with types takes no longer.
+        (Language::TypeScript, [SCRIPT, TYPES].concat()),
+        (Language::Tsx, [SCRIPT, TYPES].concat()),
     ];
     // All of them are measured before any is judged, so that one run says everything.
     let mut late = Vec::new();

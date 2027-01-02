@@ -93,7 +93,7 @@ pub(crate) fn line_break(known: Option<&Highlighter>, buffer: &Buffer, place: Ra
     let mut behind = buffer.characters_after(place.end).skip_while(|next| is_blank(*next));
     let next = behind.next();
     // Between the tags of an element, such as `<div>|</div>`.
-    let has_tags = matches!(known.language, Language::Html | Language::JavaScript);
+    let has_tags = known.language == Language::Html || known.language.is_javascript();
     if has_tags && last == '>' && next == Some('<') && behind.next() == Some('/') {
         return LineBreak::Between;
     }
@@ -190,8 +190,9 @@ impl Highlighter {
                 && !self.is_in_unfinished_text(buffer, caret)
                 && self.partner(buffer, pair, caret, 0) != Partner::Missing;
         }
-        let is_quoted =
-            |text: Node| ["string", "char", "quoted", "heredoc_start"].iter().any(|kind| text.kind().contains(kind));
+        let is_quoted = |text: Node| {
+            ["string", "char", "quoted", "heredoc_start", "template"].iter().any(|kind| text.kind().contains(kind))
+        };
         self.quotes_behind(buffer, caret).is_some_and(|(text, _)| is_quoted(text))
             // Such as `''` in C, which is no character yet.
             || self.is_between_signs(buffer, caret) && self.is_loose(&mut Walk::new(self), buffer, sign, caret)
@@ -472,7 +473,7 @@ impl Highlighter {
         let is_kind = |leaf: Node| leaf.kind().ends_with(sign) || leaf.kind() == "string_start";
         let divides = |leaf: Node| sign == '/' && leaf.parent().is_some_and(|code| code.kind() == "binary_expression");
         let may_begin = self.language.quote(sign).is_some()
-            || sign == '/' && self.language == Language::JavaScript && begins_expression(buffer, at);
+            || sign == '/' && self.language.is_javascript() && begins_expression(buffer, at);
         may_begin && walk.is_code(at) && walk.leaf(at).is_some_and(|leaf| is_kind(leaf) && !divides(leaf))
     }
 
@@ -501,7 +502,7 @@ impl Language {
             '"' => "\"",
             // In Rust it is most often the start of a lifetime. JSON has no such quotes.
             '\'' if !matches!(self, Self::Rust | Self::Json) => "'",
-            '`' if self == Self::JavaScript => "`",
+            '`' if self.is_javascript() => "`",
             _ => return None,
         })
     }
