@@ -177,7 +177,7 @@ impl Workspace {
     fn switch(&mut self, to: SwitchTo, window: &mut Window, cx: &mut Context<Self>) {
         let (SwitchTo::Local(name) | SwitchTo::Remote(name) | SwitchTo::New(name)) = to.clone();
         let (send, receive) = oneshot::channel();
-        self.ask(Request::Git(GitRequest::Switch(to)), Asked::Once(send), cx);
+        self.ask(Request::Git(GitRequest::Switch(to)), Asked::GitWork(send), cx);
         self.work_begins(Job::Switch(name), cx);
         cx.spawn_in(window, async move |workspace, cx| {
             let answer = receive.await.ok();

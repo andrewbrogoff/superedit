@@ -150,7 +150,7 @@ fn colour(rows: &mut [Row], language: Language, file: Option<&str>) -> Option<()
     }
     let read = |text: String| {
         let mut highlighter = Highlighter::new(language);
-        highlighter.tree = language.parse(|offset| text.as_bytes().get(offset..).unwrap_or_default(), None);
+        highlighter.catch_up(language.read(&text, None)?);
         Some((highlighter, Buffer::new(&text).ok()?))
     };
     let (old, new) = (read(old)?, read(new)?);
@@ -163,13 +163,42 @@ fn colour(rows: &mut [Row], language: Language, file: Option<&str>) -> Option<()
     Some(())
 }
 
+/// The old and the new lines of a change, by their place in it.
+fn sides(change: &[Row]) -> [Vec<usize>; 2] {
+    [LineKind::Removed, LineKind::Added].map(|kind| {
+        let is_it = |(index, row): (usize, &Row)| (row.kind == RowKind::Line(kind)).then_some(index);
+        change.iter().enumerate().filter_map(is_it).collect()
+    })
+}
+
+/// The rows of the changed lines that go together with the marked ones, and these themselves, from top to bottom.
+///
+/// If as many lines are new as are gone, a line goes with its counterpart, which `compare` has shown to the user. Otherwise nobody knows
+/// which line took which place, so only what is marked goes. But whoever marks all new lines does not want to keep the old ones
+/// beside them.
+pub(crate) fn go_together(rows: &[Row], is_marked: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut start = 0;
+    let mut together = Vec::new();
+    for change in rows.chunk_by(|one, other| one.hunk == other.hunk) {
+        let sides = sides(change);
+        let [removed, added] = &sides;
+        let is_marked = |line: &usize| is_marked(start + line);
+        let is_pair = removed.len() == added.len();
+        let is_all = !added.is_empty() && added.iter().all(is_marked);
+        for (lines, others) in [(removed, added), (added, removed)] {
+            let goes =
+                |(place, line): &(usize, &usize)| is_all || is_marked(line) || is_pair && is_marked(&others[*place]);
+            together.extend(lines.iter().enumerate().filter(goes).map(|(_, line)| start + line));
+        }
+        start += change.len();
+    }
+    together.sort_unstable(); // A very large change from the backend can have several edits in one hunk.
+    together
+}
+
 /// Finds which words of some lines differ. If as many lines are new as are gone, each is compared with the one that took its place.
 fn compare(change: &mut [Row]) {
-    let of = |kind| {
-        let is_it = |(index, row): (usize, &Row)| (row.kind == RowKind::Line(kind)).then_some(index);
-        change.iter().enumerate().filter_map(is_it).collect::<Vec<_>>()
-    };
-    let (removed, added) = (of(LineKind::Removed), of(LineKind::Added));
+    let [removed, added] = sides(change);
     if removed.len() != added.len() {
         return;
     }

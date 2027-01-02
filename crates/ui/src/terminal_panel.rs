@@ -151,7 +151,17 @@ impl TerminalPanel {
 
     /// Whether the keys go to a program.
     pub fn takes_keys(&self, window: &Window) -> bool {
-        self.is_shown && self.focus.is_focused(window) && self.tabs[self.active].takes_input()
+        self.focus.is_focused(window) && self.would_take_keys()
+    }
+
+    /// The same once the panel has the keyboard.
+    pub fn would_take_keys(&self) -> bool {
+        self.is_shown && self.tabs[self.active].takes_input()
+    }
+
+    /// How many tabs there are, if the keyboard is somewhere in the panel.
+    pub fn tabs_around(&self, keyboard: &FocusHandle, window: &Window) -> Option<usize> {
+        self.around.contains(keyboard, window).then_some(self.tabs.len())
     }
 
     fn find(&mut self, id: u64) -> Option<&mut Tab> {
@@ -177,7 +187,9 @@ impl Workspace {
 
     /// What a commit has printed takes their place, but only once the keyboard leaves the panel.
     pub(crate) fn are_terminals_seen(&self, window: &Window, cx: &App) -> bool {
-        self.terminals.is_shown && (self.output.is_none() || self.terminals.around.contains_focused(window, cx))
+        self.terminals.is_shown
+            && (self.output.is_none()
+                || self.keyboard(window, cx).is_some_and(|keyboard| self.terminals.around.contains(&keyboard, window)))
     }
 
     fn hide_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -234,6 +246,9 @@ impl Workspace {
 
     /// Starts another shell in place of the one that has ended.
     fn restart_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trusted != Some(true) {
+            return self.ask_for_trust(window, cx);
+        }
         let Some(index) = self.terminals.tabs.iter().position(|tab| tab.id == id) else { return };
         if let Some(tab) = self.start_terminal(self.terminals.tabs[index].name.clone(), cx) {
             self.terminals.tabs[index] = tab;
@@ -326,10 +341,10 @@ impl Workspace {
         }
     }
 
-    /// The backend is gone, and all shells with it.
-    pub(crate) fn terminals_are_gone(&mut self) {
+    /// All shells are gone, for this reason.
+    pub(crate) fn terminals_are_gone(&mut self, end: &End) {
         for tab in &mut self.terminals.tabs {
-            tab.terminal.finish(End::BackendLost);
+            tab.terminal.finish(end.clone());
         }
     }
 }

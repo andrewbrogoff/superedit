@@ -58,7 +58,7 @@ impl Workspace {
         self.activate(self.editors.len(), window, cx);
     }
 
-    /// Whether the view is there and compares the text of this file's document with something: the file, or an earlier version.
+    /// Whether the view is there and compares the text of this file's document with something: the file, an earlier version, or the last commit.
     pub(crate) fn is_compared(&self, path: &str) -> bool {
         self.difference.as_ref().is_some_and(|open| open.path == path && !matches!(open.source, Source::Git(_)))
     }
@@ -146,7 +146,7 @@ impl Workspace {
             Wish::Open(line) => self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx),
             Wish::Undo => editor.update(cx, |editor, cx| editor.undo(&Undo, window, cx)),
             Wish::Redo => editor.update(cx, |editor, cx| editor.redo(&Redo, window, cx)),
-            Wish::Change(_) | Wish::Whole(_) => return Some(editor),
+            Wish::Change(_) | Wish::Lines(..) | Wish::Whole(_) => return Some(editor),
         }
         None
     }
@@ -213,7 +213,7 @@ pub(crate) fn content(path: &str, theirs: Result<&str, &String>, mine: &str, nam
         Ok(theirs) => theirs,
         Err(reason) => {
             let instead = format!("{}: {reason}", names.unreadable);
-            return (Content::words(title, instead, names.whole_buttons[1..].to_vec()), vec![]);
+            return (Content::words(title, instead, names.whole_buttons.iter().skip(1).copied().collect()), vec![]);
         }
     };
     let (hunks, edits) = compare(theirs, mine);
@@ -228,6 +228,7 @@ pub(crate) fn content(path: &str, theirs: Result<&str, &String>, mine: &str, nam
         rows: rows(&hunks, path, Some(&by_lines)),
         instead: too_much(),
         change_button: Some(names.change_button),
+        by_lines: false,
         whole_buttons: names.whole_buttons.to_vec(),
         sides: [names.side, "your"],
         has_file: true,

@@ -341,6 +341,11 @@ impl Workspace {
         }
     }
 
+    /// Whether the keyboard is in the list, and a problem is chosen there.
+    pub(crate) fn is_at_problem(&self, keyboard: &FocusHandle, cx: &App) -> bool {
+        self.problems.focus == *keyboard && self.chosen_problem(cx).is_some()
+    }
+
     /// The list may have become shorter since the last drawing.
     fn chosen_problem(&self, cx: &App) -> Option<Row> {
         let mut rows = self.problem_rows(cx);

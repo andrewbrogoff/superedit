@@ -58,7 +58,7 @@ impl Workspace {
             _ => status.map_or(String::new(), |status| status.branch.clone()),
         };
         let follows = status.and_then(|status| status.follows.as_ref()).map(|followed| followed.name.clone());
-        let answer = self.request(Request::Git(request), cx);
+        let answer = self.request_work(Request::Git(request), cx);
         self.work_begins(job, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             let mut answer = answer.await;
@@ -66,7 +66,8 @@ impl Workspace {
             if let Some(then) = then.filter(|_| has_come) {
                 let next = workspace.update(cx, |workspace, cx| {
                     let is_stopping = workspace.git.remote.as_ref().is_none_or(|work| work.is_stopping);
-                    (!is_stopping).then(|| workspace.request(Request::Git(then), cx))
+                    let goes_on = !is_stopping && workspace.trusted == Some(true);
+                    goes_on.then(|| workspace.request_work(Request::Git(then), cx))
                 });
                 let outcome = Outcome::NotDone { has_begun: false, was_stopped: true };
                 let stopped = Response::Remote { outcome, said: String::new() };
@@ -119,6 +120,7 @@ impl Workspace {
                     let text = format!("{theirs} has commits that are not here. Pull first, and then push again.");
                     self.show_output("Nothing was pushed", &text, cx);
                 }
+                Outcome::AskFirst { .. } if self.trusted != Some(true) => {}
                 Outcome::AskFirst { to, will_follow } => {
                     self.ask_before_push(branch.into(), follows, to, will_follow, window, cx);
                 }

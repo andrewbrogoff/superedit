@@ -244,6 +244,23 @@ pub fn missing_debuggers() {
     end(child, interface);
 }
 
+/// Before a program with types starts, Node is asked whether it can leave them out. Meanwhile the user can change their mind.
+pub fn stopped_before_the_start() {
+    let home = Home::new("stopped-before-the-start", "");
+    let node = "require('fs').writeFileSync(process.argv.includes('--print') ? 'asked' : 'ran', ''); setTimeout(() => {}, 60000);";
+    fs::write(home.0.join("node.cjs"), node).unwrap();
+    fs::write(home.0.join("a.ts"), "").unwrap();
+    home.set_tools(&json!({ "node": ["node", "node.cjs"] }));
+    let (child, mut interface) = start(&mut home.command());
+    interface.open(&home.0, true);
+    let start = interface.request(run(&home.0.join("a.ts"), &[]));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("asked")));
+    assert_eq!(interface.ask(stop()), Ok(Response::Done));
+    assert_eq!(interface.answer(start), failed("the program was stopped"));
+    assert!(!home.0.join("ran").exists());
+    end(child, interface);
+}
+
 /// With this option, each Node that can leave out types is like an older one.
 pub fn node_without_types() {
     let home = Home::new("node-without-types", "");
@@ -284,9 +301,11 @@ pub fn node_without_types() {
             for scope in [TestScope::File(text_of(&file)), TestScope::Named { path: text_of(&file), name: "a".into() }]
             {
                 let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, scope)));
-                let is_refused =
-                    matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("cannot run TypeScript"));
-                assert_eq!(is_refused, is_typed && !can, "{answer:?}");
+                let is_right = match &answer {
+                    Err(Failure::Failed(reason)) => is_typed && !can && reason.contains("cannot run TypeScript"),
+                    answer => matches!(answer, Ok(Response::TestsStarted { .. })) && (can || !is_typed),
+                };
+                assert!(is_right, "{name}, {can}: {answer:?}");
                 assert_eq!(interface.ask(stop()), Ok(Response::Done));
             }
         }

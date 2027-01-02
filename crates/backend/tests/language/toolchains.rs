@@ -213,7 +213,7 @@ fn questions_waiting_for_a_stuck_toolchain_share_the_timeout() {
         let reason = failure_text(editor.interface.answer(id));
         assert!(reason.contains("did not answer in time"), "{reason}");
     }
-    assert!((Duration::from_secs(2)..Duration::from_secs(8)).contains(&start.elapsed()), "{:?}", start.elapsed());
+    assert!((Duration::from_secs(9)..Duration::from_secs(20)).contains(&start.elapsed()), "{:?}", start.elapsed());
     assert_eq!(editor.end(), ["rustup"]);
 }
 

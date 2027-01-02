@@ -87,10 +87,11 @@ fn a_link_that_replaces_a_trusted_folder_is_not_trusted() {
     fs::write(home.join("trusted-folders.json"), serde_json::to_vec(&answers).unwrap()).unwrap();
     fs::create_dir(&folder).unwrap();
     fs::create_dir(&other).unwrap();
-    assert!(ui::is_trusted(&home, &folder));
+    assert_eq!(ui::is_trusted(&home, &folder), Some(true));
     fs::remove_dir(&folder).unwrap();
     std::os::unix::fs::symlink(&other, &folder).unwrap();
-    assert!(!ui::is_trusted(&home, &folder) && ui::is_trusted(&home, &other));
+    assert_eq!(ui::is_trusted(&home, &folder), Some(false));
+    assert_eq!(ui::is_trusted(&home, &other), Some(true));
 }
 
 #[test]

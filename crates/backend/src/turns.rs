@@ -1,5 +1,5 @@
 //! Lets a switch to another branch, or the half of a pull that writes files, take turns with everything of ours that writes files into the open
-//! folder. Here, both are called a switch.
+//! folder. Here, both are called a switch, and so is undoing the changes of a file.
 //!
 //! Git looks only at its start whether a file would be lost. What we wrote after that, it could replace without a word.
 //! So whoever writes waits for an earlier switch, and a switch waits for earlier writes. Another window is another process, and not covered.

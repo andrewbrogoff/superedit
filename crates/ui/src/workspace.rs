@@ -45,7 +45,8 @@ use crate::text_size::set_text_size;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
-use crate::{Link, real_folder, state_file, trust, wrap};
+use crate::trust::{self, Unwritten};
+use crate::{Link, real_folder, state_file, wrap};
 use futures::channel::oneshot;
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Subscription,
@@ -60,7 +61,7 @@ use text::{Buffer, Point};
 const SYNC_DELAY: Duration = Duration::from_millis(50);
 
 /// How often to look whether a journal has failed, and what has changed that the next start should bring back.
-const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+pub(crate) const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// After this time, the user is told that a save takes long.
 pub(crate) const LONG_SAVE: Duration = Duration::from_secs(1);
@@ -74,6 +75,9 @@ pub struct Workspace {
     pub(crate) backend: Backend,
     /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
     pub(crate) focus: FocusHandle,
+    /// Has the keyboard after something has gone in which the user may be typing, until they choose another place. What is typed goes
+    /// nowhere, and all shortcuts work.
+    pub(crate) aside: FocusHandle,
     pub(crate) state_dir: PathBuf,
     pub(crate) state_writer: StateWriter,
     pub(crate) place: Place,
@@ -81,6 +85,9 @@ pub struct Workspace {
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
+    pub(crate) unwritten_trust: Unwritten,
+    /// Writes a "no" that the disk does not have before the window closes.
+    pub(crate) keeping_no: Option<Task<()>>,
     /// Whether the next folder is a project that was just made. Whatever the disk says about trust is then about another folder.
     pub(crate) opens_new: bool,
     pub(crate) tree: Tree,
@@ -140,6 +147,8 @@ pub struct Workspace {
     pub(crate) files: Files,
     /// The box for going to a file or a line, or for choosing tools or a branch.
     pub(crate) picking: Option<Picking>,
+    /// The list of folders on Home, as long as that is shown. A box can be open above it.
+    pub(crate) home: Option<Picking>,
     pub(crate) new_project: Option<NewProject>,
     pub(crate) environments: Environments,
     pub(crate) branches: Branches,
@@ -227,6 +236,7 @@ impl Workspace {
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
         Self::keep_looking(window, cx);
+        Self::watch_trust(window, cx);
         // Not every change is told by the backend, such as one on a disk in the network, or a commit in a submodule.
         cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() && workspace.store.is_some() {
@@ -247,11 +257,14 @@ impl Workspace {
         Self {
             backend: Backend::new(connect),
             focus,
+            aside: cx.focus_handle(),
             state_writer: StateWriter::new(state_dir.clone()),
             state_dir,
             place,
             store: None,
             trusted: None,
+            unwritten_trust: Unwritten::default(),
+            keeping_no: None,
             opens_new: false,
             tree: Tree::new(panel_width, cx),
             indented: None,
@@ -291,6 +304,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            home: None,
             new_project: None,
             environments: Environments::default(),
             branches: Branches::default(),
@@ -391,7 +405,7 @@ impl Workspace {
             let lost = "An answer about an earlier folder at this place could not be taken back";
             self.keep(lost, move |state_dir| state_file::forget_folder(state_dir, trust::FILE, &folder), cx);
         } else {
-            self.trusted = trust::remembered(&self.state_dir, &folder);
+            self.trusted = self.unwritten_trust.or_remembered(&self.state_dir, &folder);
         }
         self.recall_environments(cx);
         self.recall_arguments(cx);
@@ -442,10 +456,7 @@ impl Workspace {
                 1 => true,
                 _ => return,
             };
-            let folder = workspace.tree.root.clone();
-            let lost = "Your answer will be asked for again, because it could not be kept";
-            workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
-            workspace.trusted = Some(trusted);
+            workspace.set_trust(trusted, cx);
             workspace.tell_folder(cx);
             if trusted && wants_terminal {
                 workspace.new_terminal(&NewTerminal, window, cx);
@@ -721,7 +732,15 @@ impl Workspace {
         write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let written = self.state_writer.run(write);
+        self.tell_if_lost(lost, self.state_writer.run(write), cx);
+    }
+
+    pub(crate) fn tell_if_lost(
+        &self,
+        lost: &'static str,
+        written: oneshot::Receiver<io::Result<()>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |workspace, cx| {
             if let Ok(Err(error)) = written.await {
                 let _ = workspace.update(cx, |workspace, cx| workspace.tell(format!("{lost}: {error}"), cx));
@@ -1182,6 +1201,7 @@ impl Workspace {
     /// The sender can still open another window until this one takes its request.
     pub(crate) fn may_take_requests(&self) -> bool {
         !self.quitting
+            && self.keeping_no.is_none()
             && self.quit_question.upgrade().is_none()
             && !matches!(self.terminals.check, Some((Ending::Window, _)))
     }
@@ -1216,7 +1236,11 @@ impl Workspace {
             Some(Job::Push) => ("A push is still running", "the remote may not have your commits"),
             Some(_) => ("A pull is still running", "only some files may be the new ones"),
             None if self.is_cloning() => ("A repository is still being cloned", "what was downloaded is removed"),
-            None => return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx),
+            None => {
+                return self.keeps_no(window, cx)
+                    && self.may_end(Ending::Window, window, cx)
+                    && self.may_lose_texts(window, cx);
+            }
         };
         let what = if self.next.is_some() { "folder" } else { "window" };
         self.stop_closing();
@@ -1229,6 +1253,7 @@ impl Workspace {
         self.ask_user(question, &detail, &[&keep, "Close"], window, cx, move |workspace, answer, window, cx| {
             drop(hold);
             match answer {
+                1 if !workspace.keeps_no(window, cx) => {}
                 1 => workspace.end(Ending::Window, window, cx),
                 _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
             }
@@ -1321,6 +1346,7 @@ impl Workspace {
     pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.keeping_no = None;
         self.terminals.check = None;
     }
 

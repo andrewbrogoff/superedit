@@ -28,6 +28,8 @@ pub struct Agent<'a> {
     state: &'a Path,
     original: Option<Handle>,
     last_call: Instant,
+    /// What the last look at the answers of the user has found.
+    was_trusted: bool,
     backend: Option<Backend>,
 }
 
@@ -72,21 +74,29 @@ impl Drop for Backend {
 
 impl<'a> Agent<'a> {
     pub fn new(folder: &'a Path, state: &'a Path) -> Self {
-        Self { folder, state, original: Handle::from_path(folder).ok(), last_call: Instant::now(), backend: None }
+        Self {
+            folder,
+            state,
+            original: Handle::from_path(folder).ok(),
+            last_call: Instant::now(),
+            was_trusted: false,
+            backend: None,
+        }
     }
 
+    /// Answers that cannot be read at the moment say nothing, so then it stays as it was.
     fn trusted(&self) -> bool {
-        is_trusted(self.state, self.folder)
+        is_trusted(self.state, self.folder).unwrap_or(self.was_trusted)
             && self.original.as_ref().is_some_and(|old| Handle::from_path(self.folder).is_ok_and(|now| &now == old))
     }
 
     pub fn check_trust(&mut self) -> bool {
         self.last_call = Instant::now();
-        if self.trusted() {
-            return true;
+        self.was_trusted = self.trusted();
+        if !self.was_trusted {
+            self.backend = None;
         }
-        self.backend = None;
-        false
+        self.was_trusted
     }
 
     pub fn idle(&mut self) {
@@ -97,6 +107,7 @@ impl<'a> Agent<'a> {
         };
         if self.backend.is_some() && (self.last_call.elapsed() >= limit || !self.trusted()) {
             self.backend = None;
+            self.was_trusted = false;
         }
         if let Some(backend) = &mut self.backend {
             // Drain up to four full queues of 16, then check for calls even if file changes keep coming.

@@ -1,5 +1,6 @@
 //! What the tools can do about a problem: the list, and what the chosen fix does to the texts.
 
+use crate::command_list::run;
 use crate::fake::{FOLDER, Fake, path, stamp};
 use crate::problems::{error, report, rest_on};
 use crate::screen::{Screen, empty_folder};
@@ -360,6 +361,9 @@ fn the_list_of_problems_leads_to_their_fixes() {
     let count = fake.questions().len();
     screen.press("alt-6 shift-tab shift-tab shift-tab").press_button();
     assert_eq!(fake.questions().len(), count + 2);
+    screen.press("alt-6");
+    run(&mut screen, "Fix the problem…");
+    assert_eq!(fake.questions().len(), count + 4);
 
     // Another problem takes the place of the chosen one while the button is held down. Nobody has chosen that.
     let count = fake.questions().len();

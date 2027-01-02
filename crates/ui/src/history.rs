@@ -41,6 +41,15 @@ const PUT_BACK_FILE: &str = "Put back file";
 const GONE: Names =
     Names { unreadable: "This file cannot be shown", same: "This file was empty.", side: "deleted", ..EARLIER };
 
+const LAST_COMMIT: Names = Names {
+    theirs: "last commit",
+    unreadable: "This file cannot be compared with the last commit",
+    same: "Your text is as in the last commit.",
+    change_button: "Undo this change",
+    whole_buttons: &[],
+    side: "committed",
+};
+
 const EARLIER: Names = Names {
     theirs: "earlier",
     unreadable: "This version cannot be compared",
@@ -85,16 +94,27 @@ pub(crate) struct History {
     clock: Task<()>,
 }
 
+/// Where an earlier version comes from.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Kind {
+    Recorded,
+    /// The last version of a file that is gone, so that there is no text to compare it with.
+    Gone,
+    /// The last commit has it, see `undo.rs`.
+    LastCommit,
+}
+
 /// An earlier version of a file, in the view of differences.
 pub(crate) struct Earlier {
     /// The [`Version::at`].
     at: String,
-    /// Whether its file is gone, so that there is no text to compare it with.
-    is_gone: bool,
+    pub kind: Kind,
     /// Its text, or why there is none. `None` until it was read.
-    text: Option<Result<Arc<str>, String>>,
+    pub text: Option<Result<Arc<str>, String>>,
     /// The version of the document that the view compares it with, and for each change the edit that puts it back.
-    shown: Option<(u64, Vec<Edit>)>,
+    pub shown: Option<(u64, Vec<Edit>)>,
+    /// The line of the text that the user wants to see, until the view shows it.
+    pub line: Option<u32>,
     /// Reads it. It ends with the view.
     _reading: Task<()>,
     /// Compares it with the newest text.
@@ -132,9 +152,17 @@ impl History {
 }
 
 impl Earlier {
+    pub fn new(at: String, kind: Kind, reading: Task<()>) -> Self {
+        Self { at, kind, text: None, shown: None, line: None, _reading: reading, comparing: Task::ready(()) }
+    }
+
     /// What the tab calls it.
-    pub fn kind(&self) -> &'static str {
-        if self.is_gone { "deleted" } else { "earlier" }
+    pub fn title(&self) -> &'static str {
+        match self.kind {
+            Kind::Recorded => "earlier",
+            Kind::Gone => "deleted",
+            Kind::LastCommit => "last commit",
+        }
     }
 }
 
@@ -374,12 +402,14 @@ impl Workspace {
     fn open_version(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Ok(versions)) = &self.history.answer else { return };
         let listed = versions.iter().find(|version| self.history.key(version) == key).cloned();
-        let (Some(Version { at, path, .. }), is_gone) = (listed, self.history.of_deleted) else { return };
+        let is_gone = self.history.of_deleted;
+        let (Some(Version { at, path, .. }), kind) = (listed, if is_gone { Kind::Gone } else { Kind::Recorded }) else {
+            return;
+        };
         // A version that could not be read is read again.
         let shows_it = |open: &Difference| {
-            let is_it = |earlier: &Earlier| {
-                earlier.at == at && earlier.is_gone == is_gone && !matches!(earlier.text, Some(Err(_)))
-            };
+            let is_it =
+                |earlier: &Earlier| earlier.at == at && earlier.kind == kind && !matches!(earlier.text, Some(Err(_)));
             open.path == path && matches!(&open.source, Source::History(earlier) if is_it(earlier))
         };
         if !self.difference.as_ref().is_some_and(shows_it) {
@@ -388,8 +418,7 @@ impl Workspace {
                 let answer = ask(&workspace, request, cx).await;
                 let _ = workspace.update(cx, |workspace, cx| workspace.version_was_read(answer, cx));
             });
-            let earlier =
-                Earlier { at, is_gone, text: None, shown: None, _reading: reading, comparing: Task::ready(()) };
+            let earlier = Earlier::new(at, kind, reading);
             let instead = if is_gone { "Reading the deleted file…" } else { "Reading the earlier version…" };
             self.replace_difference(path, Source::History(earlier), instead, window, cx);
             if is_gone {
@@ -413,7 +442,8 @@ impl Workspace {
     /// gone is compared with nothing, so all of its lines are shown as lines that are no longer there.
     pub(crate) fn compare_with_earlier(&mut self, cx: &mut Context<Self>) {
         let Some(Difference { view, path, source: Source::History(earlier) }) = &self.difference else { return };
-        let (Some(theirs), is_gone) = (earlier.text.clone(), earlier.is_gone) else { return };
+        let (Some(theirs), kind) = (earlier.text.clone(), earlier.kind) else { return };
+        let is_gone = kind == Kind::Gone;
         let (version, mine) = if is_gone {
             (0, String::new())
         } else {
@@ -426,7 +456,11 @@ impl Workspace {
         }
         let (view, inside) = (view.clone(), self.path_inside(path));
         let compared = cx.background_spawn(async move {
-            let names = if is_gone { &GONE } else { &EARLIER };
+            let names = match kind {
+                Kind::Recorded => &EARLIER,
+                Kind::Gone => &GONE,
+                Kind::LastCommit => &LAST_COMMIT,
+            };
             let (content, edits) = content(&inside, theirs.as_deref(), &mine, names);
             if !is_gone {
                 return (content, edits);
@@ -440,7 +474,11 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, cx| {
                 if let Some(Difference { source: Source::History(earlier), .. }) = &mut workspace.difference {
                     earlier.shown = Some((version, edits));
-                    view.update(cx, |view, cx| view.show(content, cx));
+                    let line = earlier.line.take();
+                    view.update(cx, |view, cx| {
+                        view.show(content, cx);
+                        line.into_iter().for_each(|line| view.go_to_line(line, cx));
+                    });
                 }
             });
         });
@@ -474,7 +512,10 @@ impl Workspace {
 
     /// Does what the user wants in the view. "Put back" edits the text, for one change or for all, and nothing writes the file.
     pub(crate) fn wished_of_earlier(&mut self, path: String, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(&self.difference, Some(Difference { source: Source::History(Earlier { is_gone: true, .. }), .. })) {
+        if matches!(
+            &self.difference,
+            Some(Difference { source: Source::History(Earlier { kind: Kind::Gone, .. }), .. })
+        ) {
             // Its only button puts it back. There is no text to change, and no file to open.
             if let Wish::Whole(_) = wish {
                 self.put_back_file(path, window, cx);
@@ -648,7 +689,8 @@ impl Workspace {
                         told.into_iter().for_each(|(told, _)| workspace.tell(told, cx));
                         // It shows a text that is deleted now, and could put it back.
                         if matches!(request, HistoryRequest::Clear { .. })
-                            && matches!(&workspace.difference, Some(Difference { source: Source::History(_), .. }))
+                            && let Some(Difference { source: Source::History(earlier), .. }) = &workspace.difference
+                            && earlier.kind != Kind::LastCommit
                         {
                             workspace.close_difference(window, cx);
                         }

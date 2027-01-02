@@ -100,7 +100,7 @@ impl Differences {
     fn set_tab(&mut self, tab: u8, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
-            cx.notify();
+            self.scroll_sideways(0.0, cx); // The lines may be shorter now.
         }
     }
 }

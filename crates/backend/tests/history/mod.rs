@@ -2,7 +2,7 @@
 //!
 //! The backend runs in a process of its own, where Git sees only the settings of the test.
 
-use crate::git::Home;
+use crate::git::{Home, to_undo};
 use crate::support::{Interface, PATIENCE, saved, stamp, text_of};
 use crate::{end, start};
 use protocol::{Event, Failure, HistoryRequest, Request, Response, ToolState, Version};
@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const TESTS: [(&str, fn()); 7] = [
+pub const TESTS: [(&str, fn()); 8] = [
     ("what_is_left_out_gets_no_new_version_and_clearing_leaves_only_the_folder_as_it_is", left_out_and_cleared),
     ("a_deleted_file_comes_back_for_the_user_alone_and_never_over_something_or_through_a_link", put_back),
+    ("the_text_that_an_undo_replaces_is_kept_first_or_the_reason_is_told", kept_before_undo),
     ("a_trusted_folder_is_recorded_when_it_is_opened_saved_or_changed", every_occasion),
     ("changes_without_a_pause_are_recorded_once_a_minute", no_pause),
     ("nothing_is_recorded_without_trust_or_without_a_place", nothing_recorded),
@@ -192,6 +193,57 @@ fn no_pause() {
     end(child, interface);
 }
 
+fn kept_before_undo() {
+    let home = Home::new("history-kept", "");
+    let project = home.repository("project");
+    let file = project.join("file");
+    fs::write(project.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(project.join("ignored.log"), "ignored").unwrap();
+    home.git(&project, &["add", "--force", "ignored.log"]);
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    // Nobody has recorded this yet, and nobody waits for the pause.
+    fs::write(&file, "an hour of work").unwrap();
+    let seen = to_undo(&mut interface, &file);
+    let keep = |file: &Path, stamp| Request::History(HistoryRequest::Keep { path: text_of(file), stamp });
+    assert_eq!(interface.ask(keep(&file, seen.file.unwrap())), Ok(Response::Done));
+    let request = Request::UndoFile { path: text_of(&file), seen: Some(seen) };
+    assert_eq!(interface.ask(request), Ok(Response::Done));
+    assert!(texts(&mut interface, &file).contains(&"an hour of work".into()));
+
+    // What is there by now is another text than the one that would go.
+    assert_eq!(interface.ask(keep(&file, stamp("an hour of work"))), Err(Failure::Stale));
+    let mut refusal = |name: &str, stamp| match interface.ask(keep(&project.join(name), stamp)) {
+        Err(Failure::Unsupported(reason)) => reason,
+        other => panic!("{other:?}"),
+    };
+    let outside = home.0.join("beside");
+    fs::write(&outside, "text").unwrap();
+    assert!(refusal(&text_of(&outside), stamp("text")).contains("not in the open folder"));
+    // The list would name it, but nothing of it could be shown.
+    fs::write(project.join("picture"), "\0").unwrap();
+    assert!(refusal("picture", stamp("\0")).contains("not like text"));
+
+    interface.ask(Request::History(HistoryRequest::LeaveOut { path: text_of(&file), leave: true })).unwrap();
+    fs::write(&file, "a secret").unwrap();
+    let answer = interface.ask(keep(&file, stamp("a secret")));
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("left out")), "{answer:?}");
+
+    // The stamp of a file that a link leads to also names its place.
+    #[cfg(unix)]
+    {
+        let link = home.0.join("link");
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        open(&mut interface, &link, true, &state(&home));
+        fs::write(project.join("other"), "text").unwrap();
+        let other = link.join("other");
+        let seen = crate::support::stamp_at(&other, "text");
+        assert_eq!(interface.ask(keep(&other, seen)), Ok(Response::Done));
+    }
+    end(child, interface);
+}
+
 fn nothing_recorded() {
     let home = Home::new("history-untrusted", "");
     let project = home.repository("project");
@@ -348,6 +400,23 @@ fn trust_taken_back() {
     assert!(matches!(interface.answer(question), Ok(Response::Versions(versions)) if versions.is_empty()));
     assert!(home.0.join("failed").exists());
     end(child, interface);
+
+    // What comes while it still looks for the files, or reads them, is from after the trust.
+    for stuck_at in ["*--others*", "*update-index*--add*"] {
+        let home = Home::new("history-trust-reading", "");
+        let project = home.repository("project");
+        let state = self::state(&home);
+        let (child, mut interface) = backend_with(&home, &STUCK.replace("*project*write-tree*", stuck_at));
+        open(&mut interface, &project, true, &state);
+        wait_until_stuck(&home);
+        let file = text_of(&project.join("file"));
+        let question = interface.request(Request::History(HistoryRequest::Versions { path: file, text: None }));
+        open(&mut interface, &project, false, &state);
+        fs::write(home.0.join("go"), "").unwrap();
+        let answer = interface.answer(question);
+        assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.is_empty()), "{stuck_at} {answer:?}");
+        end(child, interface);
+    }
 }
 
 #[cfg(unix)]

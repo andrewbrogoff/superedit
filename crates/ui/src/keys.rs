@@ -4,9 +4,14 @@
 //! types its character, see `input.rs`.
 //!
 //! An element inside another one comes first. So Tab indents in the editor, and moves to the next button everywhere else.
+//!
+//! An action with a key also needs a name in `command_list.rs`. A test says which one has none.
 
+use crate::command_list::fill_menu_bar;
 use crate::text_size::listen_for_keys;
-use gpui::{Action, App, Global, KeyBinding, Modifiers, ModifiersChangedEvent, OperatingSystem, Window, actions};
+use gpui::{
+    Action, App, FocusHandle, Global, KeyBinding, Modifiers, ModifiersChangedEvent, OperatingSystem, Window, actions,
+};
 use text::Motion;
 
 // Where keys work: an element with this name must have the focus, or something inside it.
@@ -66,7 +71,7 @@ actions!(language, [Complete, GoToDefinition, ShowUses, GoBack, Rename, Reformat
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, OpenAside, RemoveSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash, LeaveOut]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
-actions!(workspace, [NextButton, PreviousButton]);
+actions!(workspace, [NextButton, PreviousButton, AllCommands, Hide, Quit]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit, ChooseBranch, Pull, Push]);
@@ -92,6 +97,14 @@ pub(crate) struct Move {
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = editor, no_json)]
 pub(crate) struct Delete(pub Motion);
+
+/// In a text: compare it with the last commit, to undo single changes. In the list of changed files: undo all changes of a file.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = git, no_json)]
+pub(crate) struct UndoChanges {
+    /// The line to start at. `None` is that of the caret.
+    pub line: Option<u32>,
+}
 
 const MOTIONS: &[(&str, Motion)] = &[
     ("left", Motion::Left),
@@ -122,15 +135,43 @@ const OTHER_MOTIONS: &[(&str, Motion)] = &[
 
 /// The shortcut of an action as people write it, such as `Ctrl+F4`, or `Cmd+W` on a Mac. If it has several, this is the first.
 pub(crate) fn shortcut(action: &dyn Action, cx: &App) -> String {
-    let keys = cx.key_bindings();
-    let keys = keys.borrow();
-    let binding = keys.bindings_for_action(action).next().expect("only actions with a key are asked for");
-    let parts = binding.keystrokes()[0].unparse(cx.platform_info().os);
-    let capital = |part: &str| part[..1].to_uppercase() + &part[1..];
-    parts.split('-').map(capital).collect::<Vec<_>>().join("+")
+    any_shortcut(action, cx).expect("only actions with a key are asked for")
 }
 
-/// Sets all keys. Call this once, when the program starts.
+/// The same for where `place` has the keyboard. `None` if no key does it from there.
+pub(crate) fn shortcut_at(action: &dyn Action, place: &FocusHandle, window: &Window, cx: &App) -> Option<String> {
+    window.bindings_for_action_in(action, place).first().map(|binding| written(binding, cx))
+}
+
+/// `None` if this system has no key for the action.
+pub(crate) fn any_shortcut(action: &dyn Action, cx: &App) -> Option<String> {
+    let keys = cx.key_bindings();
+    let keys = keys.borrow();
+    keys.bindings_for_action(action).next().map(|binding| written(binding, cx))
+}
+
+/// The keys of a binding. Two that are pressed one after the other have a space between them.
+fn written(binding: &KeyBinding, cx: &App) -> String {
+    let alt = if cx.platform_info().is_mac() { "Option" } else { "Alt" };
+    let strokes = binding.keystrokes().iter().map(|stroke| {
+        let held = stroke.modifiers();
+        let held = [(held.platform, "Cmd"), (held.control, "Ctrl"), (held.alt, alt), (held.shift, "Shift")];
+        let key = match stroke.key() {
+            // The tables have the sign that Shift makes of these.
+            "~" => "Shift+`".into(),
+            "{" => "Shift+[".into(),
+            "}" => "Shift+]".into(),
+            "control" => "Ctrl".into(),
+            "alt" => alt.into(),
+            key => key[..1].to_uppercase() + &key[1..],
+        };
+        let held = held.into_iter().filter(|(is_held, _)| *is_held).map(|(_, name)| name.to_owned());
+        held.chain([key]).collect::<Vec<_>>().join("+")
+    });
+    strokes.collect::<Vec<_>>().join(" ")
+}
+
+/// Sets all keys, and the menu bar that shows them on a Mac. Call this once, when the program starts.
 pub fn bind_keys(cx: &mut App) {
     listen_for_keys(cx);
     bind_editor_keys(cx);
@@ -194,7 +235,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
     bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);
-    bind_in(CHANGES, "space", StageSelected, cx);
+    bind_in(CHANGES, "secondary-alt-z", UndoChanges { line: None }, cx);
     bind_in(CHANGES, "secondary-enter", MakeCommit, cx);
     bind_in(COMMIT, "secondary-enter", MakeCommit, cx);
     bind_in(COMMIT, "shift-escape", HidePanel, cx);
@@ -215,7 +256,6 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(DIFFERENCES, "left", ScrollLeft, cx);
     bind_in(DIFFERENCES, "right", ScrollRight, cx);
     bind_in(DIFFERENCES, "enter", OpenSelected, cx);
-    bind_in(DIFFERENCES, "space", TakeChange, cx);
     bind_in(DIFFERENCES, "secondary-z", Undo, cx);
     bind_in(DIFFERENCES, "secondary-shift-z", Redo, cx);
     // F7 steps into a function while a program is paused, see `bind_step_keys`.
@@ -234,6 +274,10 @@ pub fn bind_keys(cx: &mut App) {
     if cx.platform_info().os == OperatingSystem::Windows {
         leave_alt_codes_to_windows(cx);
     }
+    fill_menu_bar(cx);
+    // After that, so that the menu bar does not have them. A menu must not take a plain Space from a text.
+    bind_in(CHANGES, "space", StageSelected, cx);
+    bind_in(DIFFERENCES, "space", TakeChange, cx);
 }
 
 /// Whether the keys pressed since Alt went down are those of an Alt code.
@@ -314,6 +358,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("alt-f7", ShowUses, cx);
     bind("shift-f6", Rename, cx);
     bind("secondary-f8", ToggleBreakpoint, cx);
+    bind("secondary-alt-z", UndoChanges { line: None }, cx);
 
     bind("secondary-d", Duplicate, cx);
     bind("secondary-/", CommentLines, cx);
@@ -342,6 +387,9 @@ fn bind_editor_keys(cx: &mut App) {
 
 fn bind_workspace_keys(cx: &mut App) {
     if cx.platform_info().is_mac() {
+        // Other desktops have keys of their own for these.
+        bind_in(WORKSPACE, "cmd-h", Hide, cx);
+        bind_in(WORKSPACE, "cmd-q", Quit, cx);
         bind_in(WORKSPACE, "cmd-w", CloseTab, cx);
         // A Mac sends the sign that Shift makes of a key, so these are Cmd+Shift+] and Cmd+Shift+[.
         bind_in(WORKSPACE, "cmd-}", NextTab, cx);
@@ -390,6 +438,8 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(context, &format!("{held}-6"), ProblemsPanel, cx);
         bind_in(context, &format!("{held}-7"), TerminalPanel, cx);
         bind_in(context, &format!("{held}-9"), HistoryPanel, cx);
+        // Not Shift+A: on a Mac, the system itself looks up manual pages with that.
+        bind_in(context, "secondary-shift-p", AllCommands, cx);
         bind_in(context, "ctrl-tab", NextTab, cx);
         bind_in(context, "ctrl-shift-tab", PreviousTab, cx);
     }
