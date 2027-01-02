@@ -544,6 +544,22 @@ fn waiting_without_trust() {
     interface.open(&folder, true);
     stage(&mut interface, &folder.join("file"));
     end(child, interface);
+
+    // The window can end the backend before it says that the trust is gone.
+    let (home, folder) = slow_status("git-waiting-at-the-end");
+    let (child, mut interface) = home.backend();
+    ask_slowly(&mut interface, &folder);
+    let paths = vec![text_of(&folder.join("file"))];
+    let staging =
+        interface.request(Request::Git(GitRequest::ApplyFiles { paths, side: Side::Unstaged, solved: false }));
+    let commit = GitRequest::Commit { message: "none".into(), seen: stamp("") };
+    let commit = interface.request(Request::Git(commit));
+    interface.close();
+    // This one is answered as soon as the backend begins to end.
+    assert!(matches!(interface.answer(commit), Ok(Response::CommitStopped { .. })));
+    fs::write(folder.join("go"), "").unwrap();
+    assert_eq!(interface.answer(staging), Err(Failure::Untrusted));
+    end(child, interface);
 }
 
 /// Also while Git is busy with something else, such as a status that a filter of the user holds up. Neither the answer nor what is saved

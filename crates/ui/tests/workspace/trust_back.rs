@@ -544,3 +544,34 @@ fn a_window_asks_about_the_no_before_it_asks_about_the_texts() {
     screen.click("button:Close anyway").click("button:Discard");
     assert!(!screen.is_open(), "it asks once");
 }
+
+#[test]
+fn a_window_that_closes_keeps_the_no_of_every_folder() {
+    let [first, second] = copies(["first", "second"]);
+    let (_fake, mut screen, state) = open(&first, &[&second]);
+    screen.click(OFF).click("button:Trust");
+    wait_for_file(&state.join(TRUSTED), "true");
+    let names = [&first, &second].map(|folder| folder.to_str().unwrap());
+    fs::write(state.join(TRUSTED), serde_json::json!({ names[0]: true, names[1]: true }).to_string()).unwrap();
+    let lock = state.join(format!("{TRUSTED}.lock"));
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    take_back(&mut screen);
+    choose(&mut screen, "enter", &second);
+    screen.workspace = root(&mut screen);
+    assert!(screen.wait(6000).sees("folder:second"));
+    take_back(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    wait_for(&mut screen, |screen| screen.sees(LOST));
+    let problem = fs::File::create(&lock).unwrap_err();
+    let detail = format!(
+        "That you no longer trust it could not be kept: {problem}. The next start, other windows and agents may still trust it.\n\n{}",
+        names.join("\n")
+    );
+    assert!(screen.sees(&format!("detail:{detail}")));
+    screen.click("button:Keep the window open");
+    fs::remove_dir(&lock).unwrap();
+    assert!(!screen.cx.simulate_close());
+    wait_for(&mut screen, |screen| !screen.is_open());
+    assert!(is_no(&state));
+}

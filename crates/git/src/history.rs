@@ -120,12 +120,14 @@ impl History {
     /// inside the folder. What cannot be read at the moment stays as it was, whether it is a file or a whole folder. But if that is a
     /// file which says what Git ignores, nothing is recorded. Nor is it if the files are too many or too large.
     pub fn record(&self) -> Result<(), Failure> {
-        self.record_changes(&[])
+        self.record_changes(&[], &|| true)
     }
 
     /// Records the folder as in [`Self::record`]. Recheck the contents of these absolute paths even if their file details
     /// match. An empty list means the watcher could have missed anything, so all contents must be checked.
-    pub fn record_changes(&self, paths: &[PathBuf]) -> Result<(), Failure> {
+    ///
+    /// Finding out what there is can take long. `is_wanted` says after that whether the user still wants it to be read.
+    pub fn record_changes(&self, paths: &[PathBuf], is_wanted: &dyn Fn() -> bool) -> Result<(), Failure> {
         self.check_place()?;
         let lock = self.lock()?;
         // First, because it must happen even if nothing can be recorded.
@@ -147,6 +149,9 @@ impl History {
         };
         let news: Vec<_> = allowed.iter().filter(is_news).filter(is_readable).collect();
         self.make_room(&news)?;
+        if !is_wanted() {
+            return Ok(());
+        }
         self.update(&["--add", "--remove"], news.into_iter())?;
         self.commit()?;
         // Not earlier. If nothing is recorded any more, the history gets old like one that nobody uses.

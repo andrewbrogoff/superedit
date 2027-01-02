@@ -79,10 +79,11 @@ impl Unwritten {
         self.get(folder).or_else(|| remembered(state_dir, folder).unwrap_or_default())
     }
 
-    /// A folder that the next start would trust, although the user no longer does.
-    fn taken_back(&self) -> Option<String> {
+    /// The folders that the next start would trust, although the user no longer does.
+    fn taken_back(&self) -> Vec<String> {
         let answers = self.0.lock().expect(NEVER_POISONED);
-        answers.iter().find(|(_, answer)| answer.was_trusted && !answer.trusted).map(|(folder, _)| folder.clone())
+        let is_no = |(_, answer): &(&String, &Arc<Answer>)| answer.was_trusted && !answer.trusted;
+        answers.iter().filter(is_no).map(|(folder, _)| folder.clone()).collect()
     }
 
     /// The answer counts from now on, and the result says how it went on the disk.
@@ -172,12 +173,13 @@ impl Workspace {
     /// Whether the disk has every "no" of this window, so that it may close. If not, it is written once more. Then closing goes on, or the
     /// user hears who would still trust the folder. For another folder, the window stays and has the "no".
     pub(crate) fn keeps_no(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(folder) = self.unwritten_trust.taken_back().filter(|_| self.next.is_none()) else { return true };
+        let folders = self.unwritten_trust.taken_back();
+        let Some(folder) = folders.first().filter(|_| self.next.is_none()) else { return true };
         if self.keeping_no.is_some() {
             return false; // Otherwise someone who tries again and again would wait for ever.
         }
         let written =
-            self.unwritten_trust.write(&self.state_writer, &folder, Answer { trusted: false, was_trusted: true });
+            self.unwritten_trust.write(&self.state_writer, folder, Answer { trusted: false, was_trusted: true });
         let late = cx.background_executor().timer(LAST_WRITES);
         self.keeping_no = Some(cx.spawn_in(window, async move |workspace, cx| {
             let problem = match select(written, late).await {
@@ -187,10 +189,17 @@ impl Workspace {
             };
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.keeping_no = None;
-                let Some(problem) = problem else { return workspace.end(Ending::Window, window, cx) };
+                let Some(problem) = problem else {
+                    // The next one, if the user has taken their trust back in several folders.
+                    if workspace.keeps_no(window, cx) {
+                        workspace.end(Ending::Window, window, cx);
+                    }
+                    return;
+                };
                 let detail = format!(
                     "That you no longer trust it could not be kept: {problem}. The next start, other windows and agents may still \
-                    trust it.\n\n{folder}"
+                    trust it.\n\n{}",
+                    folders.join("\n")
                 );
                 let answers = ["Keep the window open", "Close anyway"];
                 let (question, hold) = ("This folder may still be trusted", workspace.hold_requests());

@@ -452,6 +452,8 @@ impl Dispatcher {
 
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
+        // The window ends this backend also when the user takes their trust back, and that news does not always come through before.
+        self.is_untrusted.store(true, Relaxed);
         // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
         self.stop_git();
         self.stop_search.store(true, Relaxed);

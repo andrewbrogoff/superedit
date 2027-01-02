@@ -348,6 +348,20 @@ fn trust_taken_back() {
     assert!(matches!(interface.answer(question), Ok(Response::Versions(versions)) if versions.is_empty()));
     assert!(home.0.join("failed").exists());
     end(child, interface);
+
+    // What comes while it still looks for the files is from after the trust.
+    let home = Home::new("history-trust-listing", "");
+    let project = home.repository("project");
+    let (child, mut interface) = backend_with(&home, &STUCK.replace("*project*write-tree*", "*--others*"));
+    open(&mut interface, &project, true, &self::state(&home));
+    wait_until_stuck(&home);
+    let file = project.join("later");
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file), text: None }));
+    open(&mut interface, &project, false, &self::state(&home));
+    fs::write(&file, "secret").unwrap();
+    fs::write(home.0.join("go"), "").unwrap();
+    assert!(matches!(interface.answer(question), Ok(Response::Versions(versions)) if versions.is_empty()));
+    end(child, interface);
 }
 
 #[cfg(unix)]
