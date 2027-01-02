@@ -91,4 +91,6 @@ exclude_re = [
     'replace - with \+ in settle_types$',
     # Two problems of the same kind at the same place give the same mark.
     'replace < with <= in Editor::marks_of_problems$',
+    # Then more of what a debugged test prints is kept. Only the memory for it grows.
+    'replace (< with <=|match guard first_words.* with true) in pass_on$',
 ]
