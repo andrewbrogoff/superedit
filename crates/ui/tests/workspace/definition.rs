@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, point, px};
+use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
 use protocol::{Failure, LanguageAsk, Location, Response};
 use text::Point;
 
@@ -183,7 +183,7 @@ fn enter_before_the_answer_does_not_go_into_the_text() {
     screen.press("ctrl-alt-left ctrl-b");
     let place = screen.place("text").unwrap();
     let delta = ScrollDelta::Lines(point(0.0, -100.0));
-    screen.cx.simulate_event(ScrollWheelEvent { position: place, delta, ..ScrollWheelEvent::default() });
+    screen.cx.simulate_event(ScrollEvent { position: place, delta, ..ScrollEvent::default() });
     fake.answer(places(&[("a.py", 1, 2)]), &mut screen);
     assert!(screen.sees("front:a.py") && screen.sees("caret:2:3"));
 }
