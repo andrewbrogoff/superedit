@@ -977,7 +977,7 @@ fn undone_file() {
     assert_eq!(undo(&mut interface, &file, seen), Err(Failure::Stale));
     assert_eq!(fs::read_to_string(&file).unwrap(), "never seen\n");
     // Git takes both kinds of line endings for the same here, so its changes look like those of before.
-    fs::write(project.join(".git/info/attributes"), "file text\n").unwrap();
+    fs::write(project.join(".git/info/attributes"), "file text eol=lf\n").unwrap();
     fs::write(&file, "seen\r\n").unwrap();
     assert_eq!(to_undo(&mut interface, &file).changes, seen.changes);
     assert_eq!(undo(&mut interface, &file, seen), Err(Failure::Stale));

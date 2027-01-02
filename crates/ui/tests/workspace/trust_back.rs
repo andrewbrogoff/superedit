@@ -50,6 +50,7 @@ fn swap(fake: &Fake, other: &mut Option<Running>) {
 
 /// Another window or an agent's user has said "no".
 fn say_no(state: &Path) {
+    wait_for_file(&state.join(TRUSTED), "true"); // Otherwise the window's own answer could be written over this one.
     fs::write(state.join(TRUSTED), serde_json::json!({ FOLDER: false }).to_string()).unwrap();
 }
 
