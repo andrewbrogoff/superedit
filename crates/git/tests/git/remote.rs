@@ -164,9 +164,26 @@ fn if_both_sides_have_commits_nothing_changes() {
 fn a_pull_waits_for_the_end_of_a_merge() {
     isolated("", &[], |sandbox| {
         behind(&sandbox, "file");
+        let refuses = |words: &str| {
+            let (outcome, said) = forward(&sandbox);
+            assert!(outcome == NOT_DONE && said.contains(words), "{outcome:?} {said}");
+        };
         sandbox.write(".git/MERGE_HEAD", here(&sandbox));
-        let (outcome, said) = forward(&sandbox);
-        assert!(outcome == NOT_DONE && said.contains("You have not concluded your merge"), "{said}");
+        refuses("You have not concluded your merge");
+        fs::remove_file(sandbox.path(".git/MERGE_HEAD")).unwrap();
+        // Another Git is at work, or a commit without a signature is not wanted.
+        sandbox.write(".git/index.lock", "");
+        refuses("index.lock': File exists");
+        fs::remove_file(sandbox.path(".git/index.lock")).unwrap();
+        sandbox.git(&["config", "merge.verifySignatures", "true"]);
+        refuses("does not have a GPG signature");
+        sandbox.git(&["config", "--unset", "merge.verifySignatures"]);
+
+        // The user has not solved a conflict.
+        let blob = String::from_utf8(sandbox.git(&["rev-parse", "HEAD:file"])).unwrap();
+        sandbox
+            .git_with_input(&["update-index", "--index-info"], format!("100644 {} 2\tfile\n", blob.trim()).as_bytes());
+        refuses("unmerged files");
     });
 }
 
@@ -194,11 +211,25 @@ fn a_pull_that_breaks_off_on_the_way_says_so() {
         sandbox.git(&["config", "filter.broken.clean", "cat"]);
         sandbox.git(&["config", "filter.broken.smudge", "exit 1"]);
         sandbox.git(&["config", "filter.broken.required", "true"]);
-        let (outcome, said) = forward(&sandbox);
-        assert!(
-            outcome == Outcome::NotDone { has_begun: true, was_stopped: false } && said.contains("broken"),
-            "{outcome:?} {said}"
-        );
+        let breaks_off = |words: &str| {
+            let (outcome, said) = forward(&sandbox);
+            assert!(
+                outcome == Outcome::NotDone { has_begun: true, was_stopped: false } && said.contains(words),
+                "{outcome:?} {said}"
+            );
+        };
+        let reset = || drop(sandbox.git(&["-c", "filter.broken.smudge=cat", "reset", "--quiet", "--hard"]));
+        breaks_off("broken");
+        reset();
+        // The word with which Git itself refuses.
+        sandbox.git(&["config", "filter.broken.smudge", "echo Aborting >&2; exit 1"]);
+        breaks_off("Aborting");
+        reset();
+        fs::remove_file(sandbox.path(".git/info/attributes")).unwrap();
+        let hook =
+            "test \"$1\" = prepared && grep --quiet refs/heads/main && echo Aborting transaction && exit 1; exit 0";
+        sandbox.hook("reference-transaction", hook);
+        breaks_off("Aborting transaction");
     });
 }
 
@@ -210,18 +241,27 @@ fn a_pull_that_cannot_write_everything_says_that_it_has_begun() {
     isolated("", &GERMAN, |sandbox| {
         let colleague = behind(&sandbox, "file");
         colleague.commit("closed/new", "theirs\n");
+        colleague.commit("before", "theirs\n");
         colleague.git(&["push", "--quiet"]);
         let allow = |mode| fs::set_permissions(sandbox.path("closed"), fs::Permissions::from_mode(mode)).unwrap();
         fs::create_dir(sandbox.path("closed")).unwrap();
-        allow(0o555);
         let before = here(&sandbox);
-        let (outcome, said) = pull(&sandbox);
-        allow(0o755);
-        assert!(
-            outcome == Outcome::NotDone { has_begun: true, was_stopped: false } && said.contains("closed/new"),
-            "{said}"
-        );
-        assert_eq!((here(&sandbox), fs::read(sandbox.path("file")).unwrap()), (before, b"theirs\n".to_vec()));
+        // A filter prints the last word of Git's refusal, after Git's error or also before it.
+        sandbox.git(&["config", "filter.loud.smudge", "echo Look: >&2; echo Aborting >&2; cat"]);
+        for filtered in ["file", "*"] {
+            sandbox.write(".git/info/attributes", format!("{filtered} filter=loud\n"));
+            allow(0o555);
+            let (outcome, said) = pull(&sandbox);
+            allow(0o755);
+            assert_eq!(outcome, Outcome::NotDone { has_begun: true, was_stopped: false }, "{said}");
+            assert!(said.contains("closed/new") && said.ends_with("Aborting"), "{said}");
+            assert_eq!(
+                (here(&sandbox), fs::read(sandbox.path("file")).unwrap()),
+                (before.clone(), b"theirs\n".to_vec())
+            );
+            sandbox.git(&["reset", "--quiet", "--hard"]);
+            fs::remove_file(sandbox.path("before")).unwrap();
+        }
     });
 }
 

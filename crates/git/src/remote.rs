@@ -25,10 +25,6 @@ const SILENCE: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTi
 const NOT_BEGUN: Response =
     Response::Remote { outcome: Outcome::NotDone { has_begun: false, was_stopped: true }, said: String::new() };
 
-/// What Git says if it refuses a pull before it touches a file. Its exit code does not tell that: it is 1 too if the disk is full halfway.
-const REFUSED: [&str; 5] =
-    ["Aborting", "index.lock': File exists", "_HEAD exists)", "unresolved conflict", "GPG signature"];
-
 /// The words of Git about something that only the user can change, and what they can do about it.
 const ADVICE: [(&str, &str); 4] = [
     (
@@ -156,7 +152,7 @@ impl Repo {
         if has_moved {
             return Ok(Response::Remote { outcome: Outcome::Done, said: without_passwords(&end.said) });
         }
-        Ok(not_done(&end, end.was_stopped || !REFUSED.iter().any(|words| end.said.contains(words))))
+        Ok(not_done(&end, end.was_stopped || !has_refused(&end)))
     }
 
     /// The remote that Git takes if the branch has none.
@@ -239,6 +235,24 @@ fn first_word(command: &str) -> (&str, &str) {
         false
     };
     command.split_at(command.find(is_end).unwrap_or(command.len()))
+}
+
+/// Whether Git has ended a pull before it touched a file. The exit code alone does not tell that: it is 1 too if the disk is full halfway.
+/// Filters and hooks print as well, but only after that. So Git's own words come first, or it is not certain.
+fn has_refused(end: &End) -> bool {
+    let first = end.said.lines().next().unwrap_or_default();
+    match end.status.code() {
+        // The names of the files that would be lost stand between these two lines. Or another Git is at work.
+        Some(1) if first.starts_with("error: ") => {
+            first.ends_with(':') && end.said.ends_with("\nAborting") || first.ends_with("index.lock': File exists.")
+        }
+        Some(128) => {
+            ["fatal: You have not concluded your ", "error: Merging is not possible because ", "fatal: Commit "]
+                .iter()
+                .any(|words| first.starts_with(words))
+        }
+        _ => false,
+    }
 }
 
 /// For a command whose words are looked at here.
