@@ -463,10 +463,16 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Colouring code
 
+`Language::of` in [`highlight`](../crates/ui/src/highlight.rs) tells the language by the ending of the file's name or by a well known name. For
+a name without an ending, `Language::of_first_line` reads which program the first line names. `Language::is_code` tells programs from data and text,
+for which nobody has suggestions.
+
 1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
    The interface never waits for it. A second thread does, only until the tree is there, so that searches and other work keep all of GPUI's threads.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
    After a mistake, one node of the tree can hold the whole document. So `searched` picks the nodes in and around these lines, and only they cost time.
+   Markdown has a second grammar for what is inside a paragraph. `paint_inside_paragraphs` reads with it only the paragraphs in these lines,
+   because over a whole document it can take a minute. It remembers them by their text, so that a key reads only the paragraph it changes.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
    that would take too long, so the text has no colours until it is read again.) Then the changed parts are
    read again as in step 1.

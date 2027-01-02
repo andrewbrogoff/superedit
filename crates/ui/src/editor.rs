@@ -151,6 +151,7 @@ pub(crate) struct Copied {
 impl Editor {
     /// Shows a document. Without a language, its text has no colours.
     pub fn new(document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Self {
+        let language = language.or_else(|| Language::of_first_line(document.path(), &document));
         let mut editor = Self {
             document,
             highlighter: language.map(Highlighter::new),
@@ -266,7 +267,8 @@ impl Editor {
 
     /// Gives a document its new path and the colours that go with it.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
-        self.highlighter = Language::of(&path).map(Highlighter::new);
+        let language = Language::of(&path).or_else(|| Language::of_first_line(Some(&path), &self.document));
+        self.highlighter = language.map(Highlighter::new);
         self.parse(false, cx);
         self.document.set_path(path);
         cx.notify();
@@ -279,7 +281,7 @@ impl Editor {
 
     /// Whether the document is in a programming language that we know.
     pub(crate) fn is_code(&self) -> bool {
-        self.highlighter.is_some()
+        self.highlighter.as_ref().is_some_and(|known| known.language.is_code())
     }
 
     /// Whether everything that can have a colour has it.

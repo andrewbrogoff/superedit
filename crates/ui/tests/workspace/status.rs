@@ -57,19 +57,28 @@ fn it_shows_the_line_ending_that_enter_would_write() {
     }
 }
 
-/// Files without colours, whose name says what their comments look like.
+/// The last three have no colours, but their name still says what their comments look like.
 #[test]
-fn some_files_have_comments_without_having_colours() {
+fn the_name_of_a_file_says_what_its_comments_look_like() {
     let names = ["a.toml", "a.yaml", "a.yml", "a.sh", "a.bash", "a.zsh", "Makefile", "Dockerfile", ".gitignore"];
     for name in names {
         let (_, mut screen) = open(name, "a\n");
         screen.press("ctrl-/");
         assert_eq!(screen.text(), "# a\n", "{name}");
-        // In a Makefile, only a tab begins a command.
+        let level = match name {
+            "Makefile" => "\t", // Only a tab begins a command there.
+            "a.yaml" | "a.yml" => "  ",
+            _ => "    ",
+        };
         screen.press("ctrl-end tab");
-        assert_eq!(screen.text(), if name == "Makefile" { "# a\n\t" } else { "# a\n    " }, "{name}");
+        assert_eq!(screen.text(), format!("# a\n{level}"), "{name}");
     }
-    for name in ["a.txt", "a", "toml.md"] {
+    for (name, comment) in [("a.md", "<!-- a -->\n"), ("a.json", "// a\n")] {
+        let (_, mut screen) = open(name, "a\n");
+        screen.press("ctrl-/");
+        assert_eq!(screen.text(), comment, "{name}");
+    }
+    for name in ["a.txt", "a", "toml.log"] {
         let (_, mut screen) = open(name, "a\n");
         screen.press("ctrl-/");
         assert_eq!(screen.text(), "a\n", "{name}");

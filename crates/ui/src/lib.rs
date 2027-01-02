@@ -77,6 +77,7 @@ mod walk;
 mod working_copy;
 mod workspace;
 mod wrap;
+mod yaml_depth;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
