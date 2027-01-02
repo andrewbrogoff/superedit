@@ -9,7 +9,7 @@ use crate::document::{Document, explain};
 use crate::editor::{Editor, range_of};
 use crate::font::code_font;
 use crate::keys::ShowDocumentation;
-use crate::line::{TAB_COLUMNS, column_width};
+use crate::line::column_width;
 use crate::popup::{Content, Popup, Spot};
 use crate::problems::messages;
 use crate::theme::theme;
@@ -20,7 +20,7 @@ use gpui::{
     AnyElement, App, AsyncWindowContext, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Size, Task, Window, div,
     prelude::*, px, rgb, size,
 };
-use protocol::{Diagnostic, LanguageAsk, Response, language_servers};
+use protocol::{Diagnostic, LanguageAsk, Response, TAB_COLUMNS, language_servers};
 use std::{ops::Range, rc::Rc, time::Duration};
 use unicode_width::UnicodeWidthStr;
 

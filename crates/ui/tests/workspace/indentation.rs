@@ -156,6 +156,7 @@ fn a_tab_is_drawn_as_wide_as_the_project_says_and_the_caret_stays_in_view() {
 fn a_tab_is_as_wide_among_the_changes_as_in_the_file() {
     let mut window = Window::open(Choice::default());
     window.fake.write(RULES, Some("[*]\ntab_width = 1"));
+    window.fake.write("a.rs", Some("\t§"));
     let mut repo = Repo::default();
     *repo.hunks(&path("a.rs"), Side::Unstaged) = vec![hunk(0, 0, "+\t§")];
     repo.files = vec![FileStatus { path: path("a.rs"), staged: None, unstaged: Some(ChangeKind::Modified) }];
@@ -168,6 +169,15 @@ fn a_tab_is_as_wide_among_the_changes_as_in_the_file() {
     window.fake.write(RULES, Some("[*]\ntab_width = 9"));
     window.settle();
     assert!(left_of(&mut window, '§').unwrap() > first + px(8.0 * 5.0));
+    // From the changes to the file, which was not open, and back to the changes.
+    for keys in ["enter", "alt-0 enter"] {
+        window.press(keys);
+        window.settle();
+        let place = left_of(&mut window, '§').unwrap();
+        window.fake.write(RULES, Some(&format!("# {keys}\n[*]\ntab_width = 9")));
+        window.settle();
+        assert_eq!(left_of(&mut window, '§').unwrap(), place, "{keys}");
+    }
 }
 
 #[test]

@@ -11,7 +11,7 @@
 
 use crate::files::open_regular;
 use crate::walk::MOST_RULES;
-use protocol::Indentation;
+use protocol::{Indentation, TAB_COLUMNS};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -83,7 +83,7 @@ pub fn indentation<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> Inden
             Some("space") => Some(false),
             _ => None,
         },
-        level: columns(if size == Some("tab") { tab } else { size }),
+        level: if size == Some("tab") { columns(tab).or(Some(TAB_COLUMNS)) } else { columns(size) },
         tab: columns(tab).or(columns(size)),
     }
 }

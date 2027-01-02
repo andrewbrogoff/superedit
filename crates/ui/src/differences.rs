@@ -18,7 +18,7 @@ use crate::keys::{
     self, Copy, MarkAbove, MarkBelow, NextChange, OpenSelected, PageAbove, PageBelow, PreviousChange, Redo, ScrollLeft,
     ScrollRight, SelectAbove, SelectAll, SelectBelow, TakeChange, Undo,
 };
-use crate::line::{Line, Look, TAB_COLUMNS, column_width};
+use crate::line::{Line, Look, column_width};
 use crate::mouse::{SCROLL_INTERVAL, beyond};
 use crate::text_size::{keep_place, size_wheel, sized};
 use crate::theme::{Theme, theme};
@@ -28,7 +28,7 @@ use gpui::{
     Point, Render, Role, ScrollEvent, ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, canvas, div,
     fill, point, prelude::*, px, rgb, size, uniform_list,
 };
-use protocol::LineKind;
+use protocol::{LineKind, TAB_COLUMNS};
 use std::{ops::Range, rc::Rc};
 
 /// The height of a row with letters of the normal size, which is that of a line of the editor.

@@ -5,7 +5,7 @@
 
 use crate::editor::{Editor, clip, range_of};
 use crate::highlight::Syntax;
-use crate::line::{Line, Look, TAB_COLUMNS, column_width};
+use crate::line::{Line, Look, column_width};
 use crate::long_line::{Measured, Part, Widths};
 use crate::problems::Mark;
 use crate::test_signs::SIGN_COLUMNS;
@@ -17,6 +17,7 @@ use gpui::{
     HitboxBehavior, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill,
     outline, point, prelude::*, px, rgb, size,
 };
+use protocol::TAB_COLUMNS;
 use std::ops::Range;
 use text::Buffer;
 

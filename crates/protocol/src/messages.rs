@@ -594,6 +594,9 @@ pub enum Event {
     },
 }
 
+/// The columns between one tab stop and the next, if the project does not say it.
+pub const TAB_COLUMNS: u8 = 4;
+
 /// How a project wants a file to be indented. `None` where it does not say so.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Indentation {

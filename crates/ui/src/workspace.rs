@@ -81,8 +81,8 @@ pub struct Workspace {
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
     pub(crate) tree: Tree,
-    /// The file in front, once the backend was asked how to indent it. `None` has it asked again.
-    pub(crate) indented: Option<String>,
+    /// The view in front and its file, once the backend was asked how to indent that. `None` has it asked again.
+    pub(crate) indented: Option<(EntityId, String)>,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
     pub(crate) changes: Changes,

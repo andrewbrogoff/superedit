@@ -5,21 +5,20 @@
 
 use crate::differences::Differences;
 use crate::editor::Editor;
-use crate::line::TAB_COLUMNS;
 use crate::workspace::Workspace;
-use gpui::Context;
-use protocol::{Indentation, Request, Response};
+use gpui::{Context, EntityId};
+use protocol::{Indentation, Request, Response, TAB_COLUMNS};
 use std::path::Path;
 
 impl Workspace {
     /// Asks about the file that has come to the front. This runs before each drawing, so nothing else has to think of a new or renamed file.
     pub(crate) fn follow_indentation(&mut self, cx: &mut Context<Self>) {
-        let front = self.difference_in_front().map(|open| open.path.clone()).or_else(|| self.front_path(cx));
+        let front = self.front_view(cx);
         if front == self.indented {
             return;
         }
         self.indented.clone_from(&front);
-        let Some(path) = front else { return };
+        let Some((_, path)) = front else { return };
         let answer = self.request(Request::Indentation { path: path.clone() }, cx);
         cx.spawn(async move |workspace, cx| {
             // Without a backend there is no answer, and the next one is asked again.
@@ -28,6 +27,14 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// A file and the changes in it have the same path, and each of the two has to hear the answer.
+    fn front_view(&self, cx: &Context<Self>) -> Option<(EntityId, String)> {
+        if let Some(open) = self.difference_in_front() {
+            return Some((open.view.entity_id(), open.path.clone()));
+        }
+        Some((self.editor()?.entity_id(), self.front_path(cx)?))
     }
 
     fn indentation_came(&mut self, path: &str, found: Indentation, cx: &mut Context<Self>) {

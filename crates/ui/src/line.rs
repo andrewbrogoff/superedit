@@ -12,9 +12,6 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// The columns between one tab stop and the next, if the project does not say it.
-pub(crate) const TAB_COLUMNS: u8 = 4;
-
 /// How to paint one character.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Look {

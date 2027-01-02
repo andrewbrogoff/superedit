@@ -126,7 +126,7 @@ fn the_values_say_how_to_indent() {
         ("indent_style = space\nindent_size = 2", found(false, 2, 2)),
         ("indent_style = tab\nindent_size = 4\ntab_width = 8", found(true, 4, 8)),
         ("indent_style=tab\nindent_size=tab\ntab_width=3", found(true, 3, 3)),
-        ("indent_size = tab", found(None, None, None)),
+        ("indent_size = tab", found(None, 4, None)),
         ("indent_style = space\ntab_width = 8", found(false, None, 8)),
         // Capitals, blanks and comments, also those that the newest specification does not know.
         ("  Indent_Style\t=  TAB  \r\n# indent_size = 3\n; tab_width = 3", found(true, None, None)),
