@@ -160,9 +160,9 @@ fn a_program_gets_its_arguments_as_they_are() {
         let source = folder().join(name);
         fs::write(&source, text).unwrap();
         let program = if name.ends_with(".c") { build(&source) } else { source.to_str().unwrap().into() };
-        let mut user = launch(adapter, &program, &["--name", "", "two words", "-v", ""], vec![]);
+        let mut user = launch(adapter, &program, &["--name", "", "two words", "--inspect-brk=9"], vec![]);
         user.wait_for_end();
-        assert!(user.output().contains("[--name][][two words][-v][]"), "{name}: {:?}", user.output());
+        assert!(user.output().contains("[--name][][two words][--inspect-brk=9]"), "{name}: {:?}", user.output());
     }
 }
 
