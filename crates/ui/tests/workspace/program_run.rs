@@ -95,6 +95,15 @@ fn what_is_run_is_chosen_as_for_the_debugger() {
     });
     screen.cx.run_until_parked();
     assert_eq!(fake.debugging(), [run_of("tool", &[])]);
+
+    // What the user chose while the dialog was open is not what they chose last.
+    let (fake, mut screen) = open(&["main.py", "notes.txt"], &empty_folder("run"));
+    screen.press(RUN).click("button:Choose a file…").double_click("tree:main.py");
+    screen.click("program:main.py").click("button:main.py");
+    screen.cx.simulate_path_prompt_response(|_| Some(vec![path("tool").into()]));
+    screen.cx.run_until_parked();
+    assert_eq!(fake.debugging(), [run_of("tool", &[])]);
+    assert!(screen.sees("program:tool"));
 }
 
 #[test]
@@ -126,14 +135,20 @@ fn arguments_are_typed_with_the_keyboard_and_every_start_gets_them() {
     leave(screen, &state_dir);
     let (fake, mut screen) = open(&["other.py", "main.py"], &state_dir);
     assert_eq!(starts(RUN, &fake, &mut screen), run_of("main.py", &args));
-    screen.double_click("tree:other.py").click("program:main.py").click("button:other.py");
-    assert!(!screen.sees("3 arguments"));
+    screen.double_click("tree:other.py");
+    type_arguments("main.py", "-v", &mut screen);
+    assert!(screen.sees("1 argument"));
+    screen.click("program:main.py").click("button:other.py");
+    assert!(!screen.sees("1 argument"));
     assert_eq!(starts(RUN, &fake, &mut screen), run_of("other.py", &[]));
     type_arguments("other.py", "-x", &mut screen);
     assert!(screen.sees("1 argument"));
     type_arguments("other.py", " ", &mut screen);
     assert!(!screen.sees("1 argument"));
-    wait_for_file(&state_dir.join(FILE), "main.py\":\"--token \\\"two words\\\" -v\"}}");
+    type_arguments("other.py", "", &mut screen);
+    screen.double_click("tree:main.py").click("program:other.py").click("button:main.py");
+    type_arguments("main.py", "-q", &mut screen);
+    wait_for_file(&state_dir.join(FILE), "main.py\":\"-q\"}}");
 }
 
 #[test]
@@ -141,7 +156,8 @@ fn a_quote_that_is_open_keeps_the_box_open() {
     let (fake, mut screen) = open(&["main.py"], &empty_folder("arguments"));
     type_arguments("main.py", "it's", &mut screen);
     assert!(screen.sees("news:A quote in the arguments is still open. Another ' must close it"));
-    screen.type_text("'").press("enter");
+    assert!(!screen.type_text("'").sees("news:A quote in the arguments is still open. Another ' must close it"));
+    screen.press("enter");
     assert_eq!(starts(RUN, &fake, &mut screen), run_of("main.py", &["its"]));
     type_arguments("main.py", "'", &mut screen);
     screen.press("escape");
@@ -151,9 +167,11 @@ fn a_quote_that_is_open_keeps_the_box_open() {
 #[test]
 fn a_renamed_program_keeps_its_arguments_and_tests_get_none() {
     let state_dir = empty_folder("arguments");
-    let (fake, mut screen) = open(&["main.py", "other.py"], &state_dir);
-    type_arguments("other.py", "other", &mut screen);
-    screen.press("alt-left");
+    // Another program had the new name once.
+    let kept = serde_json::json!({ FOLDER: { path("renamed.py"): "--old" } });
+    fs::write(state_dir.join(FILE), kept.to_string()).unwrap();
+    let (fake, mut screen) = open(&["main.py"], &state_dir);
+    screen.click("program:main.py").click("button:main.py");
     type_arguments("main.py", "-v", &mut screen);
     screen.click("tree:main.py").press("shift-f6").type_text("renamed").press("enter");
     fake.work(&mut screen);
@@ -175,6 +193,9 @@ fn a_file_that_cannot_be_read_is_not_passed_over() {
     screen.press(RUN);
     let why = "A quote in the arguments is still open. Another ' must close it";
     assert!(fake.debugging().is_empty() && screen.sees(&format!("notice:main.py was not started. {why}")));
+    screen.press("alt-shift-f10");
+    fake.work(&mut screen);
+    assert!(matches!(&*fake.debugging(), [DebugRequest::RunTests(..)]), "tests get none");
 
     let state_dir = empty_folder("arguments");
     fs::write(state_dir.join(FILE), "damaged").unwrap();

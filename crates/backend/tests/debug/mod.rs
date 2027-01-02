@@ -277,17 +277,21 @@ pub fn python_environments() {
     };
     // Returns the environment of the program, the one it was told, and the one of the Python that it starts.
     let run = |interface: &mut Interface, folder: &Path| {
-        assert_eq!(interface.ask(launch(&text_of(&folder.join("where.py")))), Ok(Response::Done));
+        let program = folder.join("where.py");
         let mut output = String::new();
-        interface.wait_for(|event| {
-            if let Event::Output { text } = event {
-                output += text;
-            }
-            is_end(event)
-        });
+        // Under the debugger, and without it.
+        for start in [launch(&text_of(&program)), crate::program_run::run(&program, &[])] {
+            assert_eq!(interface.ask(start), Ok(Response::Done));
+            interface.wait_for(|event| {
+                if let Event::Output { text } = event {
+                    output += text;
+                }
+                is_end(event)
+            });
+        }
         output.lines().map(|line| fs::canonicalize(line).unwrap_or_else(|_| line.into())).collect::<Vec<_>>()
     };
-    let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 3];
+    let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 6];
 
     let part = project.join("part");
     let elsewhere = project.with_file_name("elsewhere");
@@ -310,9 +314,12 @@ pub fn python_environments() {
     let broken = project.join(".venv");
     let python = broken.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
     let refuses = |interface: &mut Interface| {
-        let answer = interface.ask(launch(&text_of(&project.join("where.py"))));
-        let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
-        assert!(reason.starts_with(&format!("The Python environment {} is broken", text_of(&broken))), "{reason}");
+        let program = project.join("where.py");
+        for start in [launch(&text_of(&program)), crate::program_run::run(&program, &[])] {
+            let answer = interface.ask(start);
+            let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
+            assert!(reason.starts_with(&format!("The Python environment {} is broken", text_of(&broken))), "{reason}");
+        }
     };
     let settings = fs::read_to_string(broken.join("pyvenv.cfg")).unwrap();
     for wrong in [&*format!("home = {}\n", text_of(&project.join("gone"))), "version = 3.14\n"] {

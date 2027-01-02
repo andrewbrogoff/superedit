@@ -50,7 +50,6 @@ wait();
 ";
 
 /// C keeps what it prints, unless it prints to a terminal. A program that crashes then loses it.
-#[cfg(unix)]
 const C_SOURCE: &str = r#"#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,16 +64,18 @@ int main(int count, char **args) {
 
 fn without_debuggers() {
     let tools = json!({ "lldb-dap": [], "js-debug": [], PYTHON: [] });
-    let (child, mut interface, project) = start_backend("without-debuggers", &tools, None);
+    let (child, mut interface, started_in) = start_backend("without-debuggers", &tools, None);
+    let project = started_in.join("opened");
+    fs::create_dir(&project).unwrap();
+    interface.open(&project, true);
     let go_on = project.join("go-on");
     let args = ["two words", "$HOME", "*", "", "\"'\\"];
     fs::write(project.join("a.py"), PYTHON_SOURCE).unwrap();
     fs::write(project.join("a.js"), NODE_SOURCE).unwrap();
-    let python = r#"['two words', '$HOME', '*', '', '"\'\\'] project '' ä"#;
-    let node = r#"[ 'two words', '$HOME', '*', '', `"'\\` ] project [ '' ]"#;
+    let python = r#"['two words', '$HOME', '*', '', '"\'\\'] opened '' ä"#;
+    let node = r#"[ 'two words', '$HOME', '*', '', `"'\\` ] opened [ '' ]"#;
     let mut cases = vec![("a.py", &args[..], python, "", Some(3)), ("a.js", &args, node, "", Some(3))];
-    #[cfg(unix)]
-    {
+    if cfg!(unix) {
         fs::write(project.join("a.c"), C_SOURCE).unwrap();
         let built = Command::new("clang").args(["-o", "built", "a.c"]).current_dir(&project).status().unwrap();
         assert!(built.success());

@@ -117,6 +117,22 @@ fn it_is_debugged_like_a_program_and_its_result_is_that_of_a_test() {
 }
 
 #[test]
+fn a_debugged_test_has_its_buttons_after_a_program_ran_without_the_debugger() {
+    let (fake, mut screen) = open();
+    screen.press("shift-f10");
+    fake.work(&mut screen);
+    assert!(matches!(&*fake.debugging(), [DebugRequest::Run { .. }]));
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    assert!(screen.sees("lower title:Run"));
+    screen.press(DEBUG);
+    assert_eq!(asked(&fake, &mut screen), "test_one");
+    runs(&fake, &mut screen);
+    assert!(screen.sees("lower title:Debug") && screen.sees("button:Resume"));
+}
+
+#[test]
 fn a_test_that_the_user_stops_has_no_result() {
     let (fake, mut screen) = open();
     screen.press(DEBUG);
