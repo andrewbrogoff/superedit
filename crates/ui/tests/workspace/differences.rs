@@ -550,11 +550,12 @@ fn a_script_of_a_page_has_its_colours_in_a_comparison_too() {
     let change = hunk(4, 4, "-let one = 1;\n+let two = 2;");
     for (tag, count) in [("script", 3), ("p", 1)] {
         let page = format!("<{tag}>\n\n\n\nlet two = 2;\n</{tag}>\n");
-        for (_, code) in painted(&mut open_picture_of("a.html", &page, vec![change.clone()])) {
-            let colours: std::collections::BTreeSet<_> =
-                code.iter().map(|glyph| format!("{:?}", glyph.colour)).collect();
-            assert_eq!(colours.len(), count, "{tag}");
-        }
+        let lines = painted(&mut open_picture_of("a.html", &page, vec![change.clone()]));
+        let colours = lines.iter().map(|(_, code)| {
+            let colours = code.iter().map(|glyph| format!("{:?}", glyph.colour));
+            colours.collect::<std::collections::BTreeSet<_>>().len()
+        });
+        assert_eq!(colours.collect::<Vec<_>>(), [count; 2], "{tag}");
     }
 }
 

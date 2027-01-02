@@ -109,6 +109,11 @@ impl Repo {
         if !mode.starts_with("100") {
             return Err(unsupported("Git keeps it as a link or as a repository of its own"));
         }
+        // Git reads all of it at once, and a filter can still change its size.
+        let size = self.git(&["cat-file", "-s", blob], b"")?;
+        if first_line(&size)?.parse().is_ok_and(|size: usize| size > MAX_BYTES) {
+            return Err(Failure::TooLarge);
+        }
         let content = self.git(&["cat-file", "--filters", &format!("--path={name}"), blob], b"")?;
         if content.len() > MAX_BYTES { Err(Failure::TooLarge) } else { Ok(content) }
     }

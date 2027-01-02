@@ -146,19 +146,26 @@ impl Workspace {
     /// Looks from time to time whether the user has taken their trust back in another window.
     pub(crate) fn watch_trust(window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |workspace, cx| {
+            let mut last = None;
             loop {
                 cx.background_executor().timer(LOOK_INTERVAL).await;
                 let look = workspace.update(cx, |workspace, _| {
                     let folder = workspace.tree.root.clone();
-                    // An answer of this window that the disk does not have yet is newer.
-                    let is_known = workspace.trusted != Some(true) || workspace.unwritten_trust.get(&folder).is_some();
-                    (!is_known).then(|| (workspace.state_dir.clone(), folder))
+                    let is_written = workspace.unwritten_trust.get(&folder).is_none();
+                    (workspace.trusted == Some(true)).then(|| (workspace.state_dir.clone(), folder, is_written))
                 });
                 let Ok(look) = look else { return };
-                let Some((state_dir, folder)) = look else { continue };
+                let Some((state_dir, folder, is_written)) = look else {
+                    last = None;
+                    continue;
+                };
                 // Not on the thread that writes, which can wait for other windows. A file that cannot be read at the moment says nothing.
                 let answer = cx.background_spawn(async move { remembered(&state_dir, &folder) }).await;
-                let is_gone = answer.is_ok_and(|answer| answer != Some(true));
+                let Ok(answer) = answer else { continue };
+                // If the disk does not have the yes of this window, only a "no" that was not there before is newer.
+                let was_no = last.replace(answer).is_none_or(|last| last == Some(false));
+                let is_new_no = answer == Some(false) && !was_no;
+                let is_gone = if is_written { answer != Some(true) } else { is_new_no };
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
                     if is_gone && workspace.trusted == Some(true) && !workspace.has_left() {
                         workspace.trusted = Some(false);
