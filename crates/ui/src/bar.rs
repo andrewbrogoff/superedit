@@ -1,14 +1,15 @@
-//! The bar on top of the window: the name of the open folder, the branch it is on, and at its right end what starts and stops a program.
+//! The bar on top of the window: the button for all commands, the name of the open folder, the branch it is on, and at its right end
+//! what starts and stops a program.
 
 use crate::button::{quiet_sign_button, sign_button};
 use crate::document::name_of;
 use crate::font::with_keycaps;
 use crate::git::Status;
-use crate::icon::{ARROW_DOWN, BRANCH, icon};
-use crate::keys::{ChooseBranch, RecentFolders};
+use crate::icon::{ARROW_DOWN, BRANCH, COMMANDS, icon};
+use crate::keys::{AllCommands, ChooseBranch, RecentFolders};
 use crate::theme::theme;
 use crate::workspace::Workspace;
-use gpui::{Context, Div, FontWeight, Pixels, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, MouseButton, Pixels, div, prelude::*, px, rgb};
 
 const HEIGHT: Pixels = px(32.0);
 
@@ -16,6 +17,16 @@ impl Workspace {
     pub(crate) fn render_bar(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
         let shrink = self.shrink_of_names();
+        let commands = icon(COMMANDS, px(16.0), theme.faint_text);
+        let commands = sign_button("commands", "All commands", Some(&AllCommands), commands, false, cx)
+            .size(px(24.0))
+            .mx(px(-6.0)) // The sign stands above those of the panels.
+            .rounded_md()
+            .on_mouse_down(MouseButton::Left, cx.listener(|workspace, _, _, _| workspace.keep_popup()))
+            .on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.close_picker(window, cx); // Another box can be open.
+                workspace.all_commands(&AllCommands, window, cx);
+            }));
         let folder = name_of(Some(&self.tree.root)).to_owned();
         let name = div().debug_selector(|| format!("folder:{folder}")).min_w_0().truncate();
         let name = name.font_weight(FontWeight::SEMIBOLD).child(with_keycaps(folder));
@@ -54,7 +65,7 @@ impl Workspace {
                         cx.listener(|workspace, _, window, cx| workspace.choose_branch(&ChooseBranch, window, cx)),
                     )
             });
-        let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0));
+        let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0)).child(commands);
         bar.border_b_1().border_color(rgb(theme.border)).child(folder).children(branch).child(self.render_starting(cx))
     }
 }

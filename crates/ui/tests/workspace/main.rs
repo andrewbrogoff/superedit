@@ -11,6 +11,7 @@ mod changed_files;
 mod changes;
 mod clone;
 mod closing;
+mod command_list;
 mod commit;
 mod compare;
 mod completion;

@@ -8,6 +8,9 @@ pub(crate) type Icon = &'static [&'static [(f32, f32)]];
 pub(crate) const FOLDER: Icon =
     // It starts in the middle of a side, because where a line starts and ends there is no proper corner.
     &[&[(2.5, 8.0), (2.5, 3.0), (6.5, 3.0), (8.0, 5.0), (13.5, 5.0), (13.5, 13.0), (2.5, 13.0), (2.5, 8.0)]];
+/// Some lines of a menu.
+pub(crate) const COMMANDS: Icon =
+    &[&[(2.5, 4.0), (13.5, 4.0)], &[(2.5, 8.0), (13.5, 8.0)], &[(2.5, 12.0), (13.5, 12.0)]];
 pub(crate) const PLUS: Icon = &[&[(8.0, 3.5), (8.0, 12.5)], &[(3.5, 8.0), (12.5, 8.0)]];
 pub(crate) const MINUS: Icon = &[&[(3.5, 8.0), (12.5, 8.0)]];
 pub(crate) const PLUS_MINUS: Icon =

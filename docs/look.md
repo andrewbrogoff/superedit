@@ -6,7 +6,7 @@ All three council members approved this plan. [design.md](design.md) says how ev
 
 ## The window
 From top to bottom:
-- **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
+- **Bar**: the button for all commands, the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
   A click on the branch opens the list of branches, in a box as for going to a file: the current one and those used last come first, and the remote ones last.
   Typing filters, the exact name comes first, and Enter switches. "New branch…" asks for a name and makes a branch from the current commit. It is the first line of the whole list,
@@ -251,6 +251,11 @@ What the next start finds again:
 Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its three buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
+- Ctrl+Shift+P (Cmd+Shift+P on a Mac) or the three lines at the left of the bar open the list of all commands, each with its key. Typing leaves those with all typed words in their names, and Enter or a click runs one.
+  A name that is typed in full comes first. A command does what its key does where the keyboard was before: a field for a name or a marked part of the documentation waits for it. So the line has no key if that does something else there, as in a terminal.
+  A command that cannot be done now is faint, comes after the others, and says below the list what it needs: if it was missing, a user would think that it does not exist.
+  The list opens above Home and above a terminal too, but the key does not open it above a question or another box, which would be gone afterwards. The button closes another box first, like any click beside it. Keys that only type, move or choose are not in it.
+- On a Mac, the same commands fill the menu bar. Linux and Windows have none. Nobody has seen that bar yet.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running a program without it is a triangle alone. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone too, but in their panel or beside the text.
@@ -283,6 +288,9 @@ Rules for all of it:
 
 | What | Linux and Windows | macOS | Comes with |
 | --- | --- | --- | --- |
+| All commands | Ctrl+Shift+P | Cmd+Shift+P | all commands |
+| Quit, hide superedit | the key of the desktop, such as Alt+F4 | Cmd+Q, Cmd+H | all commands |
+| Save, undo, cut, copy, paste, select all | Ctrl+S, Ctrl+Z, Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A | Cmd+S, Cmd+Z, Cmd+X, Cmd+C, Cmd+V, Cmd+A | keys |
 | Close the tab | Ctrl+F4, Ctrl+4 | Cmd+W | keys |
 | Next, previous tab | Alt+Right, Alt+Left, or Ctrl+Tab, Ctrl+Shift+Tab | Cmd+Shift+], Cmd+Shift+[, or Ctrl+Tab, Ctrl+Shift+Tab | keys |
 | Files | Alt+1 | Cmd+1 | keys |
@@ -295,7 +303,7 @@ Rules for all of it:
 | Go to the next name in Files that begins so | letters | letters | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
-| Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
+| Caret above, below: press Ctrl (Option) twice, hold it, then Up or Down | Ctrl Ctrl+Up, Ctrl Ctrl+Down | Option Option+Up, Option Option+Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
 | Changes, History, Tests, Debug, Problems, Terminal | Alt+0, Alt+9, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+9, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
 | Search in all files; the Search panel | Ctrl+Shift+F; Alt+3 | Cmd+Shift+F; Cmd+3 | search |
@@ -326,7 +334,7 @@ Rules for all of it:
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Run without the debugger | Shift+F10 | Ctrl+R | panels |
-| Run all tests | Alt+Shift+F10 | Alt+Shift+F10 | tests |
+| Run all tests | Alt+Shift+F10 | Option+Shift+F10 | tests |
 | Run the test at the caret, or in the panel what is chosen there | Ctrl+Shift+F10 | Ctrl+Shift+R | tests |
 | Debug the test at the caret, or in the panel the one that is chosen there | Ctrl+Shift+F9 | Ctrl+Shift+D | tests |
 | Go to the chosen test in its file | Enter | Enter | tests |
@@ -341,16 +349,16 @@ Rules for all of it:
 | Start a line below | Shift+Enter | Shift+Enter | commands |
 | Find, replace | Ctrl+F, Ctrl+R | Cmd+F, Cmd+R | find |
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
-| In the bar that finds: match case, whole words, regular expression | Alt+C, Alt+W, Alt+X | Cmd+Option+C, W, X | find |
+| In the bar that finds: match case, whole words, regular expression | Alt+C, Alt+W, Alt+X | Cmd+Option+C, Cmd+Option+W, Cmd+Option+X | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 | Recent folders, to open one here or in a new window, or to close the open one | Alt+Shift+O | Ctrl+Shift+O | recent folders |
-| Larger, smaller letters | Alt+Shift+., Alt+Shift+, (Shift may be left out) or Ctrl and the wheel | Ctrl+Shift+., Ctrl+Shift+, (Shift may be left out) or Ctrl and the wheel | text size |
+| Larger, smaller letters | Alt+., Alt+, (also with Shift) or Ctrl and the wheel | Ctrl+., Ctrl+, (also with Shift) or Ctrl and the wheel | text size |
 | Letters of the normal size | Alt+Shift+/ or Alt+/ | Ctrl+Shift+/ or Ctrl+/ | text size |
 
-- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
+- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the list of all commands, of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
   of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
   On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
   Keys send what xterm sends, with Shift, Ctrl and Alt too. On a Mac, Option types its usual characters, and Option+Left and Option+Right go by a word.

@@ -189,14 +189,15 @@ impl Workspace {
                 });
             }
         });
-        if let Some(open) = &mut self.picking {
+        if let Some(open) = self.home.as_mut().or(self.picking.as_mut()) {
             open.search = Some(looking); // It ends with the box.
         }
     }
 
     /// Shows the folders that fit the text of the field, if their list is open.
     pub(crate) fn show_folders(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = self.picking.as_mut().filter(|open| lists_folders(open)) else { return };
+        let open = self.home.as_mut().or(self.picking.as_mut());
+        let Some(open) = open.filter(|open| lists_folders(open)) else { return };
         let typed = open.view.read(cx).text(cx).trim().to_lowercase();
         let other = Row {
             label: "Open folder…".into(),
@@ -256,9 +257,14 @@ impl Workspace {
         open.view.update(cx, |view, cx| view.show(rows, news, false, cx));
     }
 
+    /// The list of folders, unless another box is open above it. Then the keys are for that one.
+    fn folder_list(&self) -> Option<&Picking> {
+        self.picking.as_ref().or(self.home.as_ref()).filter(|open| lists_folders(open))
+    }
+
     /// The place and the key of the chosen line, which is the path of a folder.
     fn chosen_folder(&self, cx: &mut Context<Self>) -> Option<(usize, String)> {
-        let open = self.picking.as_ref().filter(|open| lists_folders(open))?;
+        let open = self.folder_list()?;
         let index = open.view.update(cx, |view, _| view.take(false))?;
         Some((index, open.found.get(index)?.clone()))
     }
@@ -266,9 +272,7 @@ impl Workspace {
     /// Opens the chosen folder: in this window, or `aside` in a new one.
     pub(crate) fn take_folder(&mut self, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, path)) = self.chosen_folder(cx) else { return };
-        if !self.is_home() {
-            self.close_picker(window, cx);
-        }
+        self.close_picker(window, cx);
         if path.is_empty() {
             self.choose_folder(aside, window, cx);
         } else if path == NEW {
@@ -292,7 +296,7 @@ impl Workspace {
     /// Takes the chosen folder off the list, but not the open one, which would be back with the next change. In other lists, and with
     /// text in the field, the key is for the text: people press it to empty a field.
     pub(crate) fn forget_folder(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
-        let is_empty = self.picking.as_ref().is_some_and(|open| open.view.read(cx).text(cx).is_empty());
+        let is_empty = self.folder_list().is_some_and(|open| open.view.read(cx).text(cx).is_empty());
         let chosen = if is_empty { self.chosen_folder(cx) } else { None };
         let Some((index, path)) = chosen else { return cx.propagate() };
         if is_command(&path) || path == self.tree.root {
@@ -302,7 +306,7 @@ impl Workspace {
         let lost = "The folder will be in the list again, because that could not be kept";
         self.keep(lost, move |state_dir| place::forget(state_dir, &path), cx);
         self.show_folders(cx);
-        if let Some(open) = &self.picking {
+        if let Some(open) = self.folder_list() {
             open.view.update(cx, |view, cx| view.choose_near(index, cx));
         }
     }

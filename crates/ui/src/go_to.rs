@@ -62,6 +62,8 @@ pub(crate) enum Purpose {
     Home,
     /// Tests that share a line, see `test_signs.rs`.
     Tests,
+    /// All commands, see `command_list.rs`.
+    Commands,
     /// What a program gets when it starts, see `arguments.rs`.
     Arguments,
 }
@@ -71,8 +73,8 @@ pub(crate) struct Picking {
     pub view: Entity<Picker>,
     pub purpose: Purpose,
     /// What had the keyboard before.
-    before: FocusHandle,
-    /// The files or the folders in the list.
+    pub before: FocusHandle,
+    /// The files, the folders or the commands in the list.
     pub found: Vec<String>,
     pub tests: Vec<crate::test_run::TestSelection>,
     /// Finds what fits the text of the field. `None` if that is on the screen.
@@ -185,14 +187,21 @@ impl Workspace {
                 workspace.show_branches(None, window, cx);
                 workspace.show_folders(cx);
                 workspace.show_tests(cx);
+                workspace.show_commands(window, cx);
                 workspace.show_arguments(None, cx);
             }
             Picked::Taken | Picked::Aside => match purpose {
                 Purpose::Branch => workspace.take_branch(window, cx),
                 Purpose::NewBranch => workspace.make_branch(window, cx),
                 Purpose::Tools(language) => workspace.take_offer(language, window, cx),
-                Purpose::Folders | Purpose::Home => workspace.take_folder(matches!(picked, Picked::Aside), window, cx),
+                Purpose::Folders | Purpose::Home => {
+                    if purpose == Purpose::Home {
+                        workspace.close_picker(window, cx); // A click can hit the list on Home while that of the commands is open.
+                    }
+                    workspace.take_folder(matches!(picked, Picked::Aside), window, cx);
+                }
                 Purpose::Tests => workspace.take_test(window, cx),
+                Purpose::Commands => workspace.take_command(window, cx),
                 Purpose::Arguments => workspace.take_arguments(window, cx),
                 Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
             },
@@ -202,19 +211,23 @@ impl Workspace {
         .detach();
         window.focus(&view.read(cx).field.read(cx).focus.clone(), cx);
         let found = Vec::new();
-        self.picking = Some(Picking { view, purpose, before, found, tests: Vec::new(), search: None });
+        let open = Some(Picking { view, purpose, before, found, tests: Vec::new(), search: None });
+        *(if purpose == Purpose::Home { &mut self.home } else { &mut self.picking }) = open;
         cx.notify();
     }
 
     /// Closes the box if the keyboard has gone elsewhere, such as after a click. This is called before each drawing.
     pub(crate) fn close_old_picker(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let is_home = self.is_home();
-        self.picking.take_if(|open| !is_home && !open.view.read(cx).field.read(cx).focus.is_focused(window));
+        self.picking.take_if(|open| !open.view.read(cx).field.read(cx).focus.is_focused(window));
     }
 
     pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.picking.take() {
-            window.focus(&open.before, cx); // If that is gone by now, the document gets the keyboard at the next drawing.
+            if open.before.is_rendered(window) {
+                window.focus(&open.before, cx);
+            } else {
+                self.focus_document(window, cx); // Such as after a save that has closed its tab.
+            }
         }
         cx.notify();
     }

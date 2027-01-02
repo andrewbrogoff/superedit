@@ -23,7 +23,7 @@ use crate::theme::theme;
 use crate::workspace::Goal;
 use futures::channel::oneshot;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext, Modifiers,
     ModifiersChangedEvent, MouseButton, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window, div,
     prelude::*, px, rgb,
 };
@@ -445,6 +445,9 @@ impl Editor {
     }
 
     fn start_adding_carets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !holds_caret_key(window.modifiers(), cx) {
+            return; // The list of commands has sent this, and nobody would let go of the key.
+        }
         self.adding_carets = Some(cx.on_blur(&self.focus, window, |editor, _, cx| editor.stop_adding_carets(cx)));
         cx.notify();
     }
@@ -456,8 +459,7 @@ impl Editor {
     }
 
     fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let is_held = if cx.platform_info().is_mac() { event.alt } else { event.control };
-        if !is_held {
+        if !holds_caret_key(event.modifiers, cx) {
             self.stop_adding_carets(cx);
         }
     }
@@ -686,6 +688,11 @@ impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Whether the key is held with which Up and Down add carets, see `keys.rs`.
+fn holds_caret_key(held: Modifiers, cx: &App) -> bool {
+    if cx.platform_info().is_mac() { held.alt } else { held.control }
 }
 
 impl Render for Editor {

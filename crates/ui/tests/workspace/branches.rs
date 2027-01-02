@@ -316,13 +316,13 @@ fn the_name_of_the_button_does_not_cover_the_list() {
     screen.cx.simulate_mouse_move(place, None, Modifiers::none());
     screen.wait(600);
     let shown = hears(&mut screen, "Button").iter().any(|button| button["label"] == "Branch: main");
-    assert!(shown && screen.sees("tooltip:Branch: main (Ctrl+~)"));
+    assert!(shown && screen.sees("tooltip:Branch: main (Ctrl+Shift+`)"));
     screen.click("branch:main");
     fake.settle(&mut screen);
     // The click took it away, and the next movement would bring it back.
     screen.cx.simulate_mouse_move(place + point(px(1.0), px(0.0)), None, Modifiers::none());
     screen.wait(1000);
-    assert!(screen.sees("picker") && !screen.sees("tooltip:Branch: main (Ctrl+~)"));
+    assert!(screen.sees("picker") && !screen.sees("tooltip:Branch: main (Ctrl+Shift+`)"));
 }
 
 /// The files of the folder count, and a new text that has no place yet does not.

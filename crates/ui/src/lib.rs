@@ -15,6 +15,7 @@ mod button;
 mod changed_lines;
 mod changes;
 mod clone;
+mod command_list;
 mod commands;
 mod commit;
 mod compared;

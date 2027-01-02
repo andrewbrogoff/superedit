@@ -13,7 +13,6 @@ use crate::keys::{
     self, FindText, KeepOneCaret, LeavePanel, MatchCase, NextMatch, OpenSelected, PreviousMatch, RegularExpression,
     ReplaceText, WholeWords,
 };
-use crate::printout::Printout;
 use crate::problems::follow;
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -248,10 +247,20 @@ impl Workspace {
 
     /// The output is searched if the keyboard is there or in its bar, and otherwise the document.
     fn choose_searched(&mut self, window: &Window, cx: &App) {
-        if !self.find.focus.contains_focused(window, cx) {
-            let is_focused = |shown: &Entity<Printout>| shown.read(cx).editor.read(cx).focus.is_focused(window);
-            self.find.in_printout = self.drawn_printout().is_some_and(is_focused);
+        self.find.in_printout =
+            window.focused(cx).is_some_and(|keyboard| self.searches_printout(&keyboard, window, cx));
+    }
+
+    fn searches_printout(&self, keyboard: &FocusHandle, window: &Window, cx: &App) -> bool {
+        if self.find.focus.contains(keyboard, window) {
+            return self.find.in_printout;
         }
+        self.drawn_printout().is_some_and(|shown| shown.read(cx).editor.read(cx).focus == *keyboard)
+    }
+
+    /// Whether there is something to search from where the keyboard is.
+    pub(crate) fn can_search(&self, keyboard: &FocusHandle, window: &Window, cx: &App) -> bool {
+        self.editor().is_some() || self.searches_printout(keyboard, window, cx)
     }
 
     fn searched_editor(&self, cx: &App) -> Option<Entity<Editor>> {

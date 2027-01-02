@@ -31,7 +31,7 @@ pub(crate) struct Changes {
     /// The lines from top to bottom. They follow from what Git said.
     rows: Vec<Row>,
     /// The line that the keyboard works on, as an index into `rows`.
-    chosen: Option<usize>,
+    pub(crate) chosen: Option<usize>,
     scroll: UniformListScrollHandle,
     version: Version,
     /// The one that was drawn when a key or a mouse button went down last.
@@ -74,6 +74,11 @@ impl Row {
 }
 
 impl Changes {
+    /// Whether the chosen line is that of a file, and not of a whole group.
+    pub(crate) fn has_chosen_file(&self) -> bool {
+        self.chosen.and_then(|index| self.rows.get(index)).is_some_and(|row| row.path().is_some())
+    }
+
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             is_shown: false,
