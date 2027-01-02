@@ -380,24 +380,23 @@ fn without_a_folder_the_user_is_asked_for_one() {
     screen.cx.run_until_parked();
     screen.click("button:Open folder");
     // A slash at the end makes no other folder of it.
-    screen.cx.simulate_path_prompt_response(|_| Some(vec![format!("{FOLDER}/").into()]));
-    screen.cx.run_until_parked();
-    fake.work(&mut screen);
-    assert!(screen.sees("tree:a.txt") && !screen.sees("button:Open folder"));
+    let folder = empty_folder("folder");
+    screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.join("")]));
+    screen.wait_until_sees(&format!("folder:{}", folder.file_name().unwrap().display()), true);
+    assert!(!screen.sees("button:Open folder"));
 }
 
-/// The dialog of the system can be slow to appear.
+/// The dialog of the system can be slow to appear. The second answer is a wish for another folder.
 #[test]
-fn of_two_dialogs_for_a_folder_only_the_first_answer_counts() {
+fn of_two_dialogs_for_a_folder_each_answer_counts() {
     let fake = Fake::with_files(FILES);
     let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
     screen.click("button:Open folder").click("button:Open folder");
-    for folder in [FOLDER.into(), path("src")] {
-        screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.into()]));
-        screen.cx.run_until_parked();
+    let [first, second] = ["first", "second"].map(empty_folder);
+    for folder in [&first, &second] {
+        screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+        screen.wait_until_sees(&format!("folder:{}", folder.file_name().unwrap().display()), true);
     }
-    fake.work(&mut screen);
-    assert!(screen.sees("tree:a.txt"));
 }
 
 #[test]

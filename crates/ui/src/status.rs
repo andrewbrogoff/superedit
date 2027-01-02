@@ -6,6 +6,7 @@ use crate::document::name_of;
 use crate::editor::Editor;
 use crate::font::with_keycaps;
 use crate::state_file;
+use crate::text_size::size_news;
 use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
@@ -31,6 +32,8 @@ impl Workspace {
         let starting = self.tools.starting().map(|names| news("work", format!("Loading {names}…")));
         let renaming = self.renaming.as_ref().map(|name| news("work", format!("Renaming {name}…")));
         let trashing = self.slow_trash(cx).map(|name| news("work", format!("Moving {name} to the trash…")));
+        // While its panel is shown, that says it.
+        let history = self.history.changing.clone().filter(|_| !self.history.is_shown).map(|text| news("work", text));
         let is_refused = |editor: &&Editor| editor.refused_breakpoints().contains(&editor.line_of(editor.lead().head));
         let refused = editor.filter(is_refused).map(|_| news("breakpoint", REFUSED.into()));
         let Choice { theme, mode } = choice(cx);
@@ -38,6 +41,7 @@ impl Workspace {
             .children(starting)
             .children(renaming)
             .children(trashing)
+            .children(history)
             .children(
                 self.git
                     .work
@@ -47,6 +51,7 @@ impl Workspace {
                     .map(|text| news("work", text)),
             )
             .children(refused)
+            .children(size_news(cx).map(|size| part("size", size)))
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
             .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))

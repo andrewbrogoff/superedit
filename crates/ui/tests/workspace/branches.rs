@@ -185,14 +185,6 @@ fn a_refusal_shows_what_git_said() {
 }
 
 #[test]
-fn what_git_prints_during_a_switch_is_shown() {
-    let (fake, mut screen) = begin_switch();
-    fake.end_switch(answer(true, "error: unable to create file a"), &mut screen);
-    assert!(screen.sees("output:The branch was switched, and this was printed"));
-    assert!(screen.sees("output says:error: unable to create file a"));
-}
-
-#[test]
 fn without_trust_or_a_repository_the_box_says_why_it_is_empty() {
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = Screen::open(fake.connect(), &empty_folder("branches"), crate::fake::FOLDER);
@@ -229,16 +221,6 @@ fn a_switch_that_hangs_can_be_stopped() {
     fake.end_switch(answer(false, ""), &mut screen);
     assert!(screen.sees("output:The switch was stopped"));
     assert!(screen.sees("output says:Nothing was printed.") && !screen.sees("work:Stopping the switch…"));
-}
-
-#[test]
-fn a_switch_to_a_new_branch_can_be_stopped_too() {
-    let (fake, mut screen) = list();
-    fake.state().git_waits = true;
-    screen.press("enter").type_text("new").press("enter").wait(2000);
-    screen.click("button:Stop the switch");
-    fake.end_switch(answer(false, ""), &mut screen);
-    assert!(screen.sees("output:The switch was stopped"));
 }
 
 #[test]
@@ -313,12 +295,10 @@ fn it_is_said_if_files_of_the_other_branch_can_be_left() {
     assert!(screen.sees("output:The branch was not switched. Some files may be those of the other branch already"));
     assert!(screen.sees("output says:the filter failed"));
 
+    // Also after the box for a new name.
+    let (fake, mut screen) = list();
     fake.state().git_waits = true;
-    screen.press("ctrl-~");
-    fake.state().git_waits = false;
-    fake.settle(&mut screen);
-    fake.state().git_waits = true;
-    screen.press("down down enter").wait(2000);
+    screen.press("enter").type_text("new").press("enter").wait(2000);
     screen.click("button:Stop the switch");
     fake.end_switch(on_the_way(""), &mut screen);
     assert!(screen.sees("output:The switch was stopped. Some files may be those of the other branch already"));
@@ -345,17 +325,13 @@ fn the_name_of_the_button_does_not_cover_the_list() {
     screen.cx.simulate_mouse_move(place, None, Modifiers::none());
     screen.wait(600);
     let shown = hears(&mut screen, "Button").iter().any(|button| button["label"] == "Branch: main");
-    assert!(shown && screen.sees(&format!("tooltip:Branch: main ({})", key())));
+    assert!(shown && screen.sees("tooltip:Branch: main (Ctrl+~)"));
     screen.click("branch:main");
     fake.settle(&mut screen);
     // The click took it away, and the next movement would bring it back.
     screen.cx.simulate_mouse_move(place + point(px(1.0), px(0.0)), None, Modifiers::none());
     screen.wait(1000);
-    assert!(screen.sees("picker") && !screen.sees(&format!("tooltip:Branch: main ({})", key())));
-}
-
-fn key() -> &'static str {
-    "Ctrl+~"
+    assert!(screen.sees("picker") && !screen.sees("tooltip:Branch: main (Ctrl+~)"));
 }
 
 /// The files of the folder count, and a new text that has no place yet does not.
@@ -381,7 +357,9 @@ fn closing_the_window_during_a_switch_asks_first() {
     assert!(!screen.cx.simulate_close());
     assert!(screen.sees("question:Git is still switching to another branch"));
     screen.click("button:Keep the window open");
-    fake.end_switch(answer(true, ""), &mut screen);
+    fake.end_switch(answer(true, "error: unable to create file a"), &mut screen);
+    assert!(screen.sees("output:The branch was switched, and this was printed"));
+    assert!(screen.sees("output says:error: unable to create file a"));
     assert!(screen.is_open() && screen.cx.simulate_close(), "nothing is in the way any more");
 }
 

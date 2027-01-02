@@ -855,6 +855,20 @@ fn closing_the_window_during_a_commit_asks_first() {
     assert_eq!(commits(&fake), [""; 0]);
 }
 
+/// Another folder in the same window stops Git as closing does, and the question names what closes.
+#[test]
+fn another_folder_during_a_commit_asks_first() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter alt-shift-o enter");
+    screen.cx.simulate_path_prompt_response(|_| Some(vec![empty_folder("other")]));
+    screen.cx.run_until_parked();
+    assert!(screen.sees("detail:If the folder closes now, Git and its hooks are stopped, and there may be no commit."));
+    assert!(screen.sees("folder:project") && !screen.sees("button:Keep the window open"));
+    screen.click("button:Keep the folder open");
+    fake.settle(&mut screen);
+    assert!(screen.sees("folder:project") && commits(&fake) == ["message"]);
+}
+
 /// Otherwise the answer to the question would close the window, and nobody would ask about the commit.
 #[test]
 fn no_commit_can_start_under_the_question_about_texts() {

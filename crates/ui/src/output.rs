@@ -6,16 +6,19 @@
 use crate::button::{button, sign_button};
 use crate::font::code_font;
 use crate::keys::{self, HidePanel, LeavePanel, SelectAbove, SelectBelow};
+use crate::text_size::{keep_place, size_wheel, sized};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     App, ClipboardItem, Context, Div, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Window, div, point,
     prelude::*, px, rgb,
 };
+use std::cell::Cell;
 
 /// No more of the text is shown, because all of it is laid out at once. What went wrong is mostly said at the end.
 const MOST_CHARACTERS: usize = 20_000;
 
+/// The height of a line of letters of the normal size.
 const LINE: Pixels = px(20.0);
 
 pub(crate) struct Output {
@@ -23,6 +26,8 @@ pub(crate) struct Output {
     text: String,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The height of a line when it was drawn last.
+    line: Cell<Pixels>,
 }
 
 impl Workspace {
@@ -34,7 +39,8 @@ impl Workspace {
             text = format!("… only the end is shown\n{}", &text[start..]);
         }
         let focus = cx.focus_handle().tab_stop(true);
-        self.output = Some(Output { title, text, focus, scroll: ScrollHandle::new() });
+        self.output =
+            Some(Output { title, text, focus, scroll: ScrollHandle::new(), line: Cell::new(sized(LINE, cx)) });
         cx.notify();
     }
 
@@ -56,16 +62,20 @@ impl Workspace {
         window.focus(self.output.as_ref().map_or(panel, |output| &output.focus), cx);
     }
 
-    fn scroll_output(&mut self, by: Pixels, cx: &mut Context<Self>) {
-        let Some(Output { scroll, .. }) = &self.output else { return };
-        let y = (scroll.offset().y + by).min(px(0.0)).max(-scroll.max_offset().y);
+    fn scroll_output(&mut self, lines: f32, cx: &mut Context<Self>) {
+        let Some(Output { scroll, line, .. }) = &self.output else { return };
+        let y = (scroll.offset().y + line.get() * lines).min(px(0.0)).max(-scroll.max_offset().y);
         scroll.set_offset(point(px(0.0), y));
         cx.notify();
     }
 
     pub(crate) fn render_output(&self, output: &Output, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
-        let Output { title, text, focus, scroll } = output;
+        let Output { title, text, focus, scroll, line } = output;
+        let height = sized(LINE, cx);
+        if line.get() != height {
+            keep_place(scroll, focus, height / line.replace(height), cx);
+        }
         let copied = text.clone();
         let copy = button("copy output", "Copy", cx)
             .on_click(move |_, _, cx| crate::write_to_clipboard(cx, ClipboardItem::new_string(copied.clone())));
@@ -87,8 +97,8 @@ impl Workspace {
             .track_focus(focus)
             .on_action(cx.listener(Self::hide_output))
             .on_action(cx.listener(|workspace, _: &LeavePanel, window, cx| workspace.focus_document(window, cx)))
-            .on_action(cx.listener(|workspace, _: &SelectAbove, _, cx| workspace.scroll_output(LINE, cx)))
-            .on_action(cx.listener(|workspace, _: &SelectBelow, _, cx| workspace.scroll_output(-LINE, cx)))
+            .on_action(cx.listener(|workspace, _: &SelectAbove, _, cx| workspace.scroll_output(1.0, cx)))
+            .on_action(cx.listener(|workspace, _: &SelectBelow, _, cx| workspace.scroll_output(-1.0, cx)))
             .flex_1()
             .min_h_0()
             .mx_2()
@@ -100,8 +110,10 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(scroll)
             .font(code_font())
-            .line_height(LINE)
+            .text_size(sized(px(13.0), cx))
+            .line_height(height)
             .child(div().debug_selector(|| format!("output says:{text}")).child(text.clone()));
+        let lines = div().relative().flex_1().min_h_0().flex().flex_col().child(lines).child(size_wheel(focus.clone()));
         self.render_lower_panel(head, lines, window, cx)
     }
 }

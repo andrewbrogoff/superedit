@@ -230,7 +230,7 @@ impl Workspace {
 fn row(branch: Option<&Branch>) -> Row {
     let Some(Branch { name, is_remote, is_current, elsewhere }) = branch else {
         let about = "From the last commit here. You are asked for its name.";
-        return Row { key: String::new(), label: "New branch…".into(), detail: String::new(), about: about.into() };
+        return Row { label: "New branch…".into(), about: about.into(), ..Default::default() };
     };
     let (detail, about) = match elsewhere {
         Some(folder) => (
@@ -241,5 +241,12 @@ fn row(branch: Option<&Branch>) -> Row {
         None if *is_remote => ("remote".into(), "Makes a local branch that follows this one.".into()),
         None => (String::new(), String::new()),
     };
-    Row { key: format!("{is_remote} {name}"), label: name.clone(), detail, about }
+    Row {
+        key: format!("{is_remote} {name}"),
+        label: name.clone(),
+        detail,
+        about,
+        end_counts: elsewhere.is_some(),
+        is_faint: false,
+    }
 }

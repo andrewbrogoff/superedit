@@ -5,7 +5,7 @@ use crate::document::name_of;
 use crate::font::with_keycaps;
 use crate::git::Status;
 use crate::icon::{BRANCH, icon};
-use crate::keys::ChooseBranch;
+use crate::keys::{ChooseBranch, RecentFolders};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, FontWeight, Pixels, div, prelude::*, px, rgb};
@@ -17,13 +17,16 @@ impl Workspace {
         let theme = theme(cx);
         let shrink = self.shrink_of_names();
         let folder = name_of(Some(&self.tree.root)).to_owned();
-        let folder = div()
-            .debug_selector(|| format!("folder:{folder}"))
+        let name = div().debug_selector(|| format!("folder:{folder}")).min_w_0().truncate();
+        let name = name.font_weight(FontWeight::SEMIBOLD).child(with_keycaps(folder));
+        let folder = sign_button("folder", "Open another folder", Some(&RecentFolders), name, false, cx)
+            .h(px(24.0))
+            .px_2()
+            .mx(px(-8.0)) // The name stands where the bar begins, and the gap to the branch is as wide as the others.
             .min_w_0()
             .flex_shrink(shrink)
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(with_keycaps(folder));
+            .rounded_md()
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.recent_folders(&RecentFolders, window, cx)));
         let branch =
             self.git.status.as_ref().and_then(|status| status.as_ref().ok()).map(|Status { branch, .. }| {
                 let name = div().debug_selector(|| format!("branch:{branch}")).min_w_0().truncate();
