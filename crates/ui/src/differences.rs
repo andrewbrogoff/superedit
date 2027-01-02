@@ -510,7 +510,7 @@ impl Differences {
     }
 
     /// Goes as far as to the end of the longest line.
-    fn scroll_sideways(&mut self, columns: f32, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_sideways(&mut self, columns: f32, cx: &mut Context<Self>) {
         // A tab goes on to the next stop.
         let stop = usize::from(self.tab);
         let after = |column, character| if character == '\t' { (column / stop + 1) * stop } else { column + 1 };
