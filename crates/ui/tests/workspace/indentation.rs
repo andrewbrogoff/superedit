@@ -180,6 +180,48 @@ fn a_tab_is_as_wide_among_the_changes_as_in_the_file() {
     }
 }
 
+/// How far the text goes depends on the width of its tabs.
+#[test]
+fn the_end_of_a_long_change_with_wide_tabs_can_be_reached() {
+    let mut window = Window::open(Choice::default());
+    window.fake.write(RULES, Some("[*]\ntab_width = 16"));
+    let mut repo = Repo::default();
+    *repo.hunks(&path("a.rs"), Side::Unstaged) = vec![hunk(0, 0, &format!("+§{}¶", "\t".repeat(40)))];
+    repo.files = vec![FileStatus { path: path("a.rs"), staged: None, unstaged: Some(ChangeKind::Modified) }];
+    window.fake.state().repo = Some(repo);
+    window.trust();
+    window.settle();
+    window.press("alt-0 down down down enter");
+    window.settle();
+    let position = point(left_of(&mut window, '§').unwrap(), px(200.0));
+    let delta = ScrollDelta::Lines(point(-9000.0, 0.0));
+    window.send(ScrollEvent { position, delta, ..Default::default() });
+    assert!(left_of(&mut window, '¶').is_some_and(|place| place > position.x), "its end is out of view");
+}
+
+/// Of a very long line, only the part in view is drawn. The tabs in it must end where they would in the whole line.
+#[test]
+fn tabs_far_along_a_long_line_have_their_width() {
+    let mut window = Window::open(Choice::default());
+    window.fake.state().repo = None;
+    window.fake.write("a.rs", Some(&format!("{}¤§\t¶", "x".repeat(20_000))));
+    window.trust();
+    window.settle();
+    window.press("ctrl-shift-n a . r s enter");
+    window.settle();
+    window.press("end");
+    for tab in [3, 5, 7] {
+        window.fake.write(RULES, Some(&format!("[*]\ntab_width = {tab}")));
+        window.settle();
+        let [first, second, last] = ['¤', '§', '¶'].map(|letter| left_of(&mut window, letter).unwrap());
+        // The tab begins at column 20,002, and ends at the next that `tab` divides.
+        let wanted = (20_002 / tab + 1) * tab - 20_001;
+        // The screen paints each letter at a whole pixel.
+        let columns = (last - second) / (second - first);
+        assert!((columns - wanted as f32).abs() < 0.5, "{tab}: {columns} and not {wanted}");
+    }
+}
+
 #[test]
 fn whoever_reads_far_from_the_caret_stays_there() {
     let text: String = ('a'..='z').cycle().take(500).map(|letter| format!("\t{letter}\n")).collect();
