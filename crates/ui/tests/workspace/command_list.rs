@@ -319,6 +319,13 @@ fn a_command_still_works_if_the_tab_behind_the_list_has_closed() {
     screen.press_exactly("enter");
     screen.type_text("first");
     assert_eq!(screen.texts(), ["b", "first"]);
+
+    let (fake, mut screen) = open(Linux);
+    screen.press_exactly("ctrl-s ctrl-f4 ctrl-shift-p");
+    screen.type_text("close the tab");
+    fake.work(&mut screen);
+    screen.press_exactly("enter escape");
+    assert_eq!(screen.texts(), ["b"]);
 }
 
 /// Its program gets most keys. So a command that has one of them elsewhere is without a key here.

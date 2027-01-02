@@ -238,7 +238,7 @@ Rules for all of it:
 - Ctrl+Shift+P (Cmd+Shift+P on a Mac) or the three lines at the left of the bar open the list of all commands, each with its key. Typing leaves those with all typed words in their names, and Enter or a click runs one.
   A name that is typed in full comes first. A command does what its key does where the keyboard was before: a field for a name or a marked part of the documentation waits for it. So the line has no key if that does something else there, as in a terminal.
   A command that cannot be done now is faint, comes after the others, and says below the list what it needs: if it was missing, a user would think that it does not exist.
-  The list opens above Home and above a terminal too, but not above a question or another box, which would be gone afterwards. Keys that only type, move or choose are not in it.
+  The list opens above Home and above a terminal too, but the key does not open it above a question or another box, which would be gone afterwards. The button closes another box first, like any click beside it. Keys that only type, move or choose are not in it.
 - On a Mac, the same commands fill the menu bar. Linux and Windows have none. Nobody has seen that bar yet.
 - Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.

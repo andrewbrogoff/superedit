@@ -306,6 +306,8 @@ impl Workspace {
             Folder | Terminals => (self.store.is_some(), "No folder is open."),
             Trust => (self.trusted == Some(true), "This needs a folder that you trust."),
             OpenTab if self.tab_count() == 0 => (false, "No tab is open."),
+            // Otherwise it would close the one that took its place.
+            OpenTab if !before.is_rendered(window) => (false, "The tab that was in front has closed."),
             OpenTab => (
                 self.terminals.tabs_around(before, window).is_none(),
                 "This does not work while the keyboard is in a terminal.",
