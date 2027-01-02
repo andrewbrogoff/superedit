@@ -281,6 +281,9 @@ fn a_pull_asks_for_the_branch_that_this_one_follows() {
         assert_eq!(pull(&sandbox), well(Outcome::Done));
         assert_eq!(follows(&sandbox), apart("origin/main", 0, 0));
         sandbox.git(&["rev-parse", "v1", "origin/other"]);
+        // A `git merge FETCH_HEAD` of the user takes only the one.
+        let listing = fs::read_to_string(sandbox.path(".git/FETCH_HEAD")).unwrap();
+        assert_eq!(listing.lines().filter(|line| !line.contains("not-for-merge")).count(), 1, "{listing}");
 
         // What was fetched before is still here, but it is not what the remote has.
         colleague.commit("file", "more\n");
@@ -288,11 +291,8 @@ fn a_pull_asks_for_the_branch_that_this_one_follows() {
         fetch(&sandbox);
         let before = here(&sandbox);
         sandbox.git(&["--git-dir=../server", "update-ref", "-d", "refs/heads/main"]);
-        let (outcome, said) = pull(&sandbox);
-        assert!(
-            outcome == NOT_DONE && said.starts_with("The branch that this one follows is not on the remote"),
-            "{said}"
-        );
+        let why = sandbox.failure(GitRequest::Fetch { branch: Some("main".into()) });
+        assert!(why.starts_with("The branch that this one follows is not on the remote"), "{why}");
         assert_eq!(here(&sandbox), before);
 
         sandbox.git(&["switch", "--quiet", "--create", "lonely"]);
@@ -310,6 +310,34 @@ fn a_remote_branch_that_is_not_here_is_still_named() {
         assert_eq!(follows(&sandbox), Some(Followed { name: "origin/main".into(), apart: None }));
         sandbox.git(&["switch", "--quiet", "--create", "lonely"]);
         assert_eq!(follows(&sandbox), None);
+    });
+}
+
+/// Git itself would also pull nothing then.
+#[test]
+fn a_pull_takes_only_what_was_fetched_for_this_branch() {
+    isolated("", &[], |sandbox| {
+        let colleague = shared(&sandbox);
+        colleague.commit("file", "theirs\n");
+        colleague.git(&["push", "--quiet", "origin", "main", "main:other"]);
+        let why = || sandbox.failure(GitRequest::Fetch { branch: Some("main".into()) });
+        sandbox.git(&["config", "--add", "remote.origin.fetch", "^refs/heads/main"]);
+        assert!(why().ends_with("or this repository is set up not to fetch it."), "{}", why());
+        sandbox.git(&["config", "--unset", "remote.origin.fetch", "\\^"]);
+
+        // Another Git writes the same while this one fetches.
+        sandbox.hook(
+            "reference-transaction",
+            "test \"$1$AGAIN\" != committed || AGAIN=1 git update-ref refs/remotes/origin/main HEAD",
+        );
+        assert!(why().starts_with("The commit that was fetched is not the one"), "{}", why());
+        fs::remove_file(sandbox.path(".git/hooks/reference-transaction")).unwrap();
+        // Git would merge both.
+        sandbox.git(&["config", "--add", "branch.main.merge", "refs/heads/other"]);
+        assert!(why().starts_with("The commit that was fetched is not the one"), "{}", why());
+        assert_eq!(fs::read(sandbox.path("file")).unwrap(), b"1\n");
+        sandbox.git(&["config", "--unset", "branch.main.merge", "other"]);
+        assert_eq!(pull(&sandbox), well(Outcome::Done));
     });
 }
 

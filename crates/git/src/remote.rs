@@ -10,12 +10,12 @@
 
 use crate::branches::SWITCH;
 use crate::commit::{End, run};
-use crate::records::{LOCAL, Settings};
-use crate::{Repo, apart, failed, git};
+use crate::records::{LOCAL, Settings, for_merging};
+use crate::{Repo, apart, failed, first_line, git};
 use protocol::{Apart, Event, Failure, Followed, Outcome, Response};
-use std::env;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::{env, fs};
 
 /// Ends a connection on which nothing has come for five minutes: less than one byte in a second. Git itself would wait for ever. A server
 /// that is busy says so every few seconds.
@@ -30,7 +30,7 @@ const REFUSED: [&str; 5] =
     ["Aborting", "index.lock': File exists", "_HEAD exists)", "unresolved conflict", "GPG signature"];
 
 /// The words of Git about something that only the user can change, and what they can do about it.
-const ADVICE: [(&str, &str); 5] = [
+const ADVICE: [(&str, &str); 4] = [
     (
         "terminal prompts disabled",
         "The server wants a name and a password, and Git found none. Set up a credential helper, such as Git Credential Manager, \
@@ -50,7 +50,6 @@ const ADVICE: [(&str, &str); 5] = [
         "The server took none of your SSH keys. If your key has a password, give it to your SSH agent first: run `ssh-add` in a \
         terminal.",
     ),
-    ("couldn't find remote ref", "The branch that this one follows is not on the remote, or not any more."),
 ];
 
 impl Repo {
@@ -63,14 +62,13 @@ impl Repo {
     ) -> Result<Response, Failure> {
         let (head, listing) = (self.head()?.0, self.list_settings()?);
         let (current, settings) = (head.trim_end().strip_prefix(LOCAL), Settings::read(&listing));
-        let followed = current.and_then(|current| settings.followed(current));
-        let mut command = self.over_network();
-        command.args(["fetch", "--"]);
+        let remote = current.and_then(|current| settings.remote(current));
+        let remote = remote.filter(|remote| branch.is_some() || *remote != ".").map(String::from);
         if let Some(branch) = branch {
             if current != Some(branch) {
                 return Err(Failure::Stale);
             }
-            let Some((remote, there)) = followed else {
+            let Some((remote, there)) = settings.followed(branch) else {
                 let text = format!("{branch} follows no remote branch, so there is nowhere to pull from.");
                 return Err(failed(format!(
                     "{text} Set one in a terminal: git branch --set-upstream-to=origin/{branch}"
@@ -83,20 +81,41 @@ impl Repo {
                     format!("{branch} follows {there} on {remote}, but this repository is set up not to fetch that.");
                 return Err(failed(format!("{text} Pull in a terminal: git pull --ff-only")));
             }
-            // By name, so that Git says if it is gone. The rest is what a fetch takes anyway.
-            command.args([remote, there]).args(settings.all(&format!("remote.{remote}.fetch")));
-        } else {
-            let remote = current.and_then(|current| settings.remote(current));
-            let remote = remote.filter(|remote| *remote != ".").map(String::from);
-            // Without a name, and without a remote, Git would do nothing and call it a success.
-            command.arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
         }
+        let mut command = self.over_network();
+        // Without a name, and without a remote, Git would do nothing and call it a success.
+        command.args(["fetch", "--"]).arg(remote.map_or_else(|| self.usual_remote(), Ok)?);
         if stop.load(Relaxed) {
             return Ok(NOT_BEGUN);
         }
         let end = run(command, "", stop, tell)?;
-        let done = Response::Remote { outcome: Outcome::Done, said: String::new() };
-        Ok(if end.status.success() { done } else { not_done(&end, false) })
+        if !end.status.success() {
+            return Ok(not_done(&end, false));
+        }
+        if branch.is_some() {
+            self.check_fetched()?;
+        }
+        Ok(Response::Remote { outcome: Outcome::Done, said: String::new() })
+    }
+
+    /// A pull goes on to the commit that the remote has now, and not to an older one that is still here. Git calls a fetch a success also without
+    /// that branch. The commit is only compared, because another Git can write the same file at any time.
+    fn check_fetched(&self) -> Result<(), Failure> {
+        let listing = fs::read(self.git_folder()?.join("FETCH_HEAD")).map_err(failed)?;
+        let listing = String::from_utf8_lossy(&listing);
+        let fetched: Vec<_> = for_merging(&listing).collect();
+        if fetched.is_empty() {
+            return Err(failed(
+                "The branch that this one follows is not on the remote any more, or this repository is set up not to fetch it.",
+            ));
+        }
+        if fetched != [first_line(&self.git(&["rev-parse", "--verify", "@{upstream}"], b"")?)?] {
+            return Err(failed(
+                "The commit that was fetched is not the one that this branch follows now. Another Git may have fetched at the same time, \
+                or the branch follows several. Nothing was pulled.",
+            ));
+        }
+        Ok(())
     }
 
     /// Goes on to the last commit of the branch that this one follows. Git refuses if a file would be lost.
