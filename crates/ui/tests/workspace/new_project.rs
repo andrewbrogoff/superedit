@@ -10,6 +10,7 @@ use crate::place::open_last;
 use crate::running::post;
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
+use crate::title_bar::{FREE, decorate};
 use futures::channel::mpsc::{self, Sender};
 use gpui::{Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
 use protocol::{Failure, Outbox, ProjectKind, Request, Response, ToBackend, ToUi};
@@ -578,6 +579,7 @@ fn in_small_windows_the_buttons_stay_in_sight_and_the_rest_follows_the_keyboard(
     let name = "long name ".repeat(20);
     fill(&mut screen, "Empty", &name);
     let says_plan = format!("new project says:It will be in {}", around.join(name.trim()).display());
+    decorate(&mut screen, FREE); // Then the window has a row for its own buttons above the box.
     for size in [LEAST_SIZE, size(px(420.0), px(600.0)), size(px(640.0), px(400.0))] {
         screen.cx.simulate_resize(size);
         let window = gpui::Bounds { origin: point(px(0.0), px(0.0)), size };
