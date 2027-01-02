@@ -6,7 +6,8 @@ use crate::marks::places;
 use crate::problems::{error, report, waves};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
-use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
+use crate::text_size::turn;
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px, size};
 use protocol::{ChangeKind, FileStatus, LineChange, Side};
 use std::fs;
 use std::path::Path;
@@ -169,6 +170,37 @@ fn a_problem_has_its_wavy_line_in_each_row_and_one_without_a_text_has_one() {
     assert_eq!(waves(&mut screen), [(0, second as i32 - 5, 5), (1, 0, 4)]);
     report(&fake, &mut screen, "ty", "a.md", items((second, second)));
     assert_eq!(waves(&mut screen), [(1, 0, 1)]);
+}
+
+/// A panel takes its room from the text, and larger letters have less of it. Both are other rows for a long line.
+#[test]
+fn the_view_does_not_creep_when_a_panel_opens_and_closes_or_the_letters_grow_and_shrink() {
+    let fake = Fake::with_files(&[("a.md", &"word ".repeat(20_000))]);
+    let mut screen = fake.open(&empty_folder("wrap"));
+    screen.double_click("tree:a.md");
+    fake.settle(&mut screen);
+    scroll(&mut screen, 100.0);
+    let click = |screen: &mut Screen, place: fn(Bounds<Pixels>) -> Point<Pixels>| {
+        let area = screen.cx.debug_bounds("text").unwrap();
+        screen.cx.simulate_click(place(area), Modifiers::none());
+        screen.caret()
+    };
+    let corner = |area: Bounds<Pixels>| area.origin + point(px(60.0), px(11.0));
+    let before = click(&mut screen, corner);
+    let width = |screen: &mut Screen| screen.cx.debug_bounds("text").unwrap().size.width;
+    let beside_panel = width(screen.press("alt-1"));
+    for _ in 0..3 {
+        assert!(width(screen.press("alt-1")) > beside_panel);
+        assert_eq!(width(screen.press("alt-1")), beside_panel);
+    }
+    assert_eq!(click(&mut screen, corner), before);
+    // The mouse is there when it turns the wheel.
+    let before = click(&mut screen, |area| area.center());
+    for _ in 0..3 {
+        turn(&mut screen, "text", 4);
+        turn(&mut screen, "text", -4);
+    }
+    assert_eq!(click(&mut screen, |area| area.center()), before);
 }
 
 /// In which row of the view the caret is.

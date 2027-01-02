@@ -54,6 +54,8 @@ pub(crate) struct Screen {
     /// How far the text is scrolled, as in the [`Editor`].
     top: f64,
     left: f64,
+    /// What [`Editor::follow_look`] kept in its place the last time, and the version of the text then.
+    kept: Option<(usize, u64)>,
     /// `None` if each line has one row.
     pub wrap: Option<Wrap>,
 }
@@ -112,8 +114,14 @@ impl Screen {
 
     /// Returns the upper end of a caret at an offset, or `None` if that is far out of view.
     pub fn place_of(&self, offset: usize) -> Option<Point<Pixels>> {
-        let row = self.rows.iter().find(|row| row.has(offset))?;
-        Some(point(self.left_of(row) + row.line.x(offset - row.start), row.top))
+        self.place_of_start(offset..offset).map(|(place, _)| place)
+    }
+
+    /// Returns the same for the start of a range, and how wide its part in that row is.
+    pub fn place_of_start(&self, range: Range<usize>) -> Option<(Point<Pixels>, Pixels)> {
+        let row = self.rows.iter().find(|row| row.has(range.start))?;
+        let [start, end] = [range.start, range.end.min(row.end)].map(|offset| row.line.x(offset - row.start));
+        Some((point(self.left_of(row) + start, row.top), end - start))
     }
 }
 
@@ -226,6 +234,7 @@ impl Editor {
             rows,
             top: self.top,
             left: self.left,
+            kept: self.screen.kept,
             wrap: self.screen.wrap.take(),
         };
         window.insert_hitbox(numbers, HitboxBehavior::Normal)
@@ -250,9 +259,13 @@ impl Editor {
         }
         let mut place = self.below(self.top, f64::from(fixed / old.1));
         let (line, row, hidden) = self.row_at(place);
-        let start = self.rows_from(line).nth(row).map(|row| row.bytes.start);
+        let row = self.rows_from(line).nth(row).map(|row| row.bytes);
         self.screen.wrap = wrap;
-        if let Some(start) = start {
+        if let Some(row) = row {
+            // The start of this row can be before what was kept the last time. To keep that instead would scroll up a little each time.
+            let version = self.document.version();
+            let kept = self.screen.kept.filter(|(kept, then)| *then == version && row.contains(kept));
+            let (start, _) = *self.screen.kept.insert(kept.unwrap_or((row.start, version)));
             place = self.below(self.row_of(start), hidden);
         }
         self.top = self.below(place, -f64::from(fixed / line_height));

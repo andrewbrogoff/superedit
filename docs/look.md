@@ -415,7 +415,7 @@ Rules for all of it:
   - The line at the top stays there when this changes, or the width of the window.
   - Up, Down, PageUp and PageDown go by rows. Home and End go to the edge of the row first, and pressed again to that of the line. Adding a caret above or below still goes by lines.
   - Only the first row has a line number and the sign of a breakpoint, and the bar of a change goes along all rows. The other rows start at the left, without the indentation of the line.
-  - Known limit: in a line of more than 16 KB without a place to break at, such as one long word, a row 150 rows below the caret can be shorter than the others after an edit.
+  - Known limit: in a line of more than 16 KB, such as one long word or a text that repeats itself, a row about 150 rows below the last caret can be shorter than the others after an edit.
     Another width of the window takes about 20 ms for each megabyte of a wrapped line.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.

@@ -20,6 +20,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use text::{Buffer, Point};
+use unicode_segmentation::GraphemeCursor;
 
 /// The file that keeps what the user chose.
 pub(crate) const FILE: &str = "soft-wrap.json";
@@ -27,11 +28,11 @@ pub(crate) const FILE: &str = "soft-wrap.json";
 /// Of a line with more bytes, only the rows near an edit are measured again. That of a whole megabyte takes about as long as a frame.
 const LONG: usize = 16_384;
 
-/// So many rows below an edit are measured again. In code without spaces, all rows to the end of the line would change. Instead, the next
-/// one is shorter than it must be, and below it are the old ones.
+/// So many rows below the last edit are measured again. In code without spaces, all rows to the end of the line would change. Instead, the
+/// next one is shorter than it must be, and below it are the old ones.
 const MOST_ROWS: usize = 150;
 
-/// The text of so many old rows is measured for that. It is more, so that the new rows never end before they meet an old one.
+/// The text of so many old rows is measured for that. It is more, so that there is a place where the old ones can go on.
 const MEASURED_ROWS: usize = 300;
 
 /// Of two texts, so many bytes at once are compared.
@@ -171,19 +172,20 @@ impl Wrap {
         let unchanged = old.breaks.partition_point(|at| *at <= old.text.len() - behind);
         let below: Vec<_> = old.breaks[unchanged..].iter().map(|at| at + text.len() - old.text.len()).collect();
         let end = below.get(MEASURED_ROWS).copied().unwrap_or(text.len());
-        let mut rest = below.get(MEASURED_ROWS..).unwrap_or_default();
-        for (row, at) in self.measure(&text[start..end]).into_iter().enumerate() {
+        // An edit can make other pairs of all letters that follow it in a row of flags. An old row may not begin inside such a pair.
+        let is_whole = |at| GraphemeCursor::new(at, text.len(), true).is_boundary(text, 0) == Ok(true);
+        for at in self.measure(&text[start..end]) {
             let at = start + at;
             let reached = below.partition_point(|old| *old <= at);
-            let last = below[..reached].last();
-            if last == Some(&at) || row >= MOST_ROWS && breaks.last() <= last {
-                rest = &below[reached - 1..]; // From here on, all rows are as before.
-                break;
+            let last = below[..reached].last().copied();
+            if last == Some(at) || reached >= MOST_ROWS && breaks.last().copied() <= last && last.is_some_and(is_whole)
+            {
+                breaks.extend(&below[reached - 1..]); // From here on, all rows are as before.
+                return breaks;
             }
             breaks.push(at);
         }
-        breaks.extend(rest);
-        breaks
+        if end == text.len() { breaks } else { self.measure(text) }
     }
 }
 
@@ -212,6 +214,11 @@ pub(crate) struct Shown {
     pub bytes: Range<usize>,
 }
 
+/// Returns how many whole rows are above a place. Places such as 7 and two thirds are not exact.
+fn whole_rows(above: f64) -> usize {
+    (above + 1e-6) as usize
+}
+
 impl Editor {
     /// Whether lines that are too long for the window are shown in several rows.
     pub(crate) fn is_wrapped(&self, cx: &App) -> bool {
@@ -238,7 +245,7 @@ impl Editor {
     pub(crate) fn row_at(&self, place: f64) -> (usize, usize, f64) {
         let line = place as usize;
         let above = (place - line as f64) * self.rows_of(line);
-        let row = (above + 1e-6) as usize; // A place such as 7 and two thirds is not exact.
+        let row = whole_rows(above);
         (line, row, above - row as f64)
     }
 
@@ -289,6 +296,7 @@ impl Editor {
         let before = self.screen.wrap.as_ref().and_then(|wrap| wrap.rows_before(line as u32));
         let Some(before) = before else { return };
         let (above, rows) = (self.top.fract() * before as f64, self.rows_of(line));
-        self.top = line as f64 + above.min(rows - 1.0) / rows;
+        let is_gone = whole_rows(above) as f64 >= rows;
+        self.top = line as f64 + if is_gone { rows - 1.0 } else { above } / rows;
     }
 }

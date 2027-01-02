@@ -4,7 +4,9 @@ use crate::painted::{Painted, paint, paint_wrapped, rows};
 use crate::screen::{CARET, COLUMN, LINE, Screen};
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
+use std::collections::{HashMap, HashSet};
 use ui::Language;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A window with room for this many columns of text beside a line number of one digit.
 fn width(columns: usize) -> f32 {
@@ -183,38 +185,101 @@ fn a_very_long_line_is_shown_to_its_end() {
     assert_eq!(screen.marked().find('|'), Some(0));
 }
 
-/// Opens a text, and then edits it where the numbers say. In what follows, the rows must be those of a new window with the same text.
-fn edited(words: &[&str], edits: &[(usize, &'static str)]) -> [Screen; 2] {
-    let mut screen = open_with(&format!("|{}", words.join(" ")), 60, 10.0);
-    for (at, keys) in edits {
-        let buffer = screen.cx.read(|cx| screen.editor.read(cx).buffer().len());
-        let at = at % (buffer + 1);
-        let place = screen.cx.read(|cx| {
-            let text = screen.editor.read(cx).buffer().text();
-            text[..text.floor_char_boundary(at)].encode_utf16().count()
-        });
-        screen.system(move |system| system.replace_text_in_range(Some(place..place), "é"));
-        screen.press(keys);
-    }
-    let text = screen.press("ctrl-home").marked();
-    [screen, open_with(&text, 60, 10.0)]
+/// The text with a caret at each of these places, which are never inside a character.
+fn with_carets(text: &str, places: &[prop::sample::Index]) -> String {
+    let edges: Vec<_> = text.grapheme_indices(true).map(|(start, _)| start).collect();
+    let mut places: Vec<_> = places.iter().map(|place| *place.get(&edges)).collect();
+    places.sort();
+    places.dedup();
+    let mut marked = text.to_owned();
+    places.into_iter().rev().for_each(|place| marked.insert(place, '|'));
+    marked
 }
 
-/// Only the rows near an edit are measured again in a line of this length.
-#[test]
-fn rows_after_an_edit_are_those_of_a_new_window() {
-    let word = prop::sample::select(vec!["a", "some", "words,", "(that)", "are-joined", "漢字", "x = 1;", "\t", "😀"]);
-    let keys =
-        prop::sample::select(vec!["x", "space", "enter", "ctrl-z", "ctrl-backspace", "shift-pagedown x", "ctrl-d"]);
-    let edits = prop::collection::vec((any::<usize>(), keys), 1..6);
-    let words = prop::collection::vec(word, 4000..5000);
-    let config = ProptestConfig { cases: 12, failure_persistence: None, ..ProptestConfig::default() };
-    proptest!(config, |(words in words, edits in edits)| {
-        let [mut edited, mut new] = edited(&words, &edits);
-        while edited.marked().find('|') != Some(edited.text().len()) {
-            prop_assert_eq!(edited.press("pagedown end").marked().find('|'), new.press("pagedown end").marked().find('|'));
+/// Where the rows of the whole text start.
+fn starts(screen: &mut Screen, columns: usize) -> Vec<usize> {
+    resize(screen, columns, 10_000.0);
+    let text = screen.text();
+    let mut starts: Vec<usize> = Vec::new();
+    for row in 0.. {
+        let place = screen.place(row, 0.1);
+        let start = screen.system(move |system| system.character_index_for_point(place)).unwrap();
+        if starts.last() == Some(&start) {
+            break; // This is below the last row.
         }
+        starts.push(start);
+    }
+    // In bytes. The input method counts in the units of UTF-16.
+    let mut passed = 0;
+    let offsets = text.char_indices().map(|(at, character)| {
+        passed += character.len_utf16();
+        (passed - character.len_utf16(), at)
     });
+    let offsets: HashMap<_, _> = offsets.collect();
+    starts.iter().map(|start| offsets.get(start).copied().unwrap_or(text.len())).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Only the rows near an edit are measured again in a line of this length. In a wider window, it can be too few of them until one begins
+    /// where an old one did.
+    #[test]
+    fn rows_after_edits_are_those_of_a_new_window(
+        words in prop::collection::vec(prop::sample::select(
+            vec!["a", "some", "words,", "(that)", "are-joined", "漢字", "x = 1;", "\t", "😀", "🇩🇪🇫🇷", "👩‍👩‍👧", "e\u{301}e"],
+        ), 4000..5000),
+        carets in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        keys in prop::collection::vec(prop::sample::select(
+            vec!["x", "space", "enter", "ctrl-z", "ctrl-backspace", "shift-down x", "ctrl-right", "down"],
+        ), 1..6),
+        columns in prop::sample::select(vec![10, 23]),
+    ) {
+        let mut edited = open_with(&with_carets(&words.join(" "), &carets), columns, 10.0);
+        for key in keys {
+            edited.press(key);
+        }
+        let mut new = open_with(&format!("|{}", edited.text()), columns, 10.0);
+        prop_assert_eq!(starts(&mut edited, columns), starts(&mut new, columns));
+    }
+
+    /// Here, all rows to the end would be others after an edit. Those near it are, also behind the last of several carets. And no character
+    /// is ever cut, although another half of a flag makes other pairs of all that follow it.
+    #[test]
+    fn rows_near_edits_are_right_in_a_text_that_repeats_itself(
+        pieces in prop::collection::vec(prop::sample::select(vec!["x", "word ", "🇩🇪", "👩‍👩‍👧", "e\u{301}"]), 1..3),
+        carets in prop::collection::vec(any::<prop::sample::Index>(), 1..4),
+        typed in prop::sample::select(vec!["y", " ", "🇩"]),
+        columns in prop::sample::select(vec![10, 23, 60]),
+    ) {
+        let text: String = pieces.iter().map(|piece| piece.repeat(20_000 / piece.len())).collect();
+        let mut edited = open_with(&with_carets(&text, &carets), columns, 10.0);
+        edited.type_text(typed);
+        let (text, last) = (edited.text(), edited.marked().rfind('|').unwrap() + 1 - edited.marked().matches('|').count());
+        let (rows, new) = (starts(&mut edited, columns), starts(&mut open_with(&format!("|{text}"), columns, 10.0), columns));
+        let near = new.partition_point(|start| *start <= last) + 100;
+        prop_assert_eq!(&rows[..near.min(rows.len())], &new[..near.min(new.len())]);
+        prop_assert!((new.len()..=new.len() + 1).contains(&rows.len()), "only one row is shorter");
+        let edges: HashSet<_> = text.grapheme_indices(true).map(|(start, _)| start).collect();
+        prop_assert_eq!(rows.iter().find(|start| !edges.contains(start)), None);
+    }
+}
+
+/// Then no old row begins where a flag does, so all of them are measured again.
+#[test]
+fn half_a_flag_before_many_others_makes_other_rows_to_the_end() {
+    let mut edited = open(&format!("|{}", "🇩🇪".repeat(4000)));
+    edited.type_text("🇩");
+    let mut new = open(&format!("|{}", edited.text()));
+    assert_eq!(starts(&mut edited, 10), starts(&mut new, 10));
+}
+
+/// The line is so long that only the rows near the edit are measured again.
+#[test]
+fn a_word_that_gets_shorter_goes_to_the_row_above() {
+    let mut screen = open(&format!("{}abcd abcdefgh| {}", "abcd abcdefgh ".repeat(700), "abcd abcdefgh ".repeat(700)));
+    assert_eq!(screen.press("backspace backspace backspace").carets()[0].1, 5);
+    assert_eq!(screen.press("backspace").carets()[0].1, 9, "both words are in one row now");
 }
 
 /// In a word without an end, each letter would move all rows to the end of the line. Only so many of them move, and then one is shorter.
@@ -267,11 +332,37 @@ fn what_is_at_the_top_stays_there_in_another_width() {
     resize(&mut screen, 31, 4.0);
     assert_eq!(top(&mut screen), 19 * 10, "the line of that row");
     resize(&mut screen, 11, 4.0);
-    assert_eq!(top(&mut screen), 19 * 10);
+    assert_eq!(top(&mut screen), 19 * 10 + 10, "the same row as before");
     // The caret was out of view all the time, and now it is in the last row.
-    assert_eq!(start_of(&mut screen, 3), 19 * 11 + 10);
+    assert_eq!(start_of(&mut screen, 3), 19 * 12);
     resize(&mut screen, 6, 4.0);
     assert_eq!(screen.carets().len(), 1, "a caret in view stays in view");
+}
+
+/// As when somebody drags the edge of the window. Each width puts another letter at the start of the row.
+#[test]
+fn the_view_does_not_creep_when_the_width_goes_back_and_forth() {
+    let mut screen = open_with(&format!("|{}", "word ".repeat(4000)), 60, 10.0);
+    scroll(&mut screen, 201.25);
+    let top = |screen: &mut Screen| {
+        let place = screen.place(0, 0.1) - point(px(0.0), px(LINE / 2.0 - 1.0));
+        screen.system(move |system| system.character_index_for_point(place)).unwrap()
+    };
+    let before = top(&mut screen);
+    for columns in (60..100).chain((60..100).rev()) {
+        resize(&mut screen, columns, 10.0);
+        let start = top(&mut screen);
+        assert!((start..start + columns).contains(&before), "{before} is not in the row from {start}, {columns} wide");
+    }
+    assert_eq!(top(&mut screen), before);
+    // After an edit it is the row that is there now.
+    resize(&mut screen, 100, 10.0);
+    let now = top(&mut screen);
+    let place = screen.place(4, 1.0);
+    screen.click(place, Modifiers::none()).type_text("x");
+    resize(&mut screen, 60, 10.0);
+    let start = top(&mut screen);
+    assert!(now < before && (start..start + 60).contains(&now), "{now} is not in the row from {start}");
 }
 
 #[test]
@@ -302,18 +393,39 @@ fn typing_in_a_line_that_begins_above_the_view_moves_nothing() {
     }
 }
 
+/// Three quarters of a row are above the view.
+#[test]
+fn typing_keeps_a_row_that_is_only_partly_in_view_where_it_is() {
+    let mut screen = open_with(&format!("|{}", "ab\n".repeat(9)), 10, 4.0);
+    scroll(&mut screen, 2.75);
+    let place = screen.place(2, 1.0);
+    screen.click(place, Modifiers::none());
+    let caret = |screen: &mut Screen| {
+        let at = screen.marked().find('|').unwrap();
+        screen.system(move |system| system.bounds_for_range(at..at)).unwrap().top()
+    };
+    let before = caret(&mut screen);
+    for key in ["x", "y", "backspace"] {
+        assert_eq!(caret(screen.press(key)), before, "after {key}");
+    }
+}
+
 /// Only the last row of the line is in view, and then the rows above it go.
 #[test]
 fn the_last_row_stays_at_the_top_when_the_line_gets_fewer() {
-    let mut screen = open_with(&format!("[{}|tail\nend{}", "abcdefghij".repeat(6), "\nx".repeat(7)), 10, 4.0);
-    scroll(&mut screen, 10.0);
-    scroll(&mut screen, -4.0);
-    // The view follows the caret that was added last.
-    let place = screen.place(3, 1.0);
-    screen.click(place, Modifiers::alt() | Modifiers::shift());
-    assert_eq!(screen.carets(), [(0, 0), (3, 1)]);
-    screen.type_text("a");
-    assert_eq!(screen.carets(), [(0, 1), (3, 2)]);
+    // All rows but one, and then only one.
+    for (gone, others, carets) in [(6, 0, &[(0, 1), (3, 2)][..]), (1, 5, &[(3, 2)])] {
+        let [gone, others] = [gone, others].map(|rows| "abcdefghij".repeat(rows));
+        let mut screen = open_with(&format!("[{gone}|{others}tail\nend{}", "\nx".repeat(7)), 10, 4.0);
+        scroll(&mut screen, 10.0);
+        scroll(&mut screen, -4.0);
+        // The view follows the caret that was added last.
+        let place = screen.place(3, 1.0);
+        screen.click(place, Modifiers::alt() | Modifiers::shift());
+        assert_eq!(screen.carets().last(), Some(&(3, 1)));
+        screen.type_text("a");
+        assert_eq!(screen.carets(), carets);
+    }
 }
 
 #[test]
@@ -346,6 +458,11 @@ fn an_input_method_finds_its_text_in_its_row() {
     let bounds = screen.system(|system| system.bounds_for_range(8..11)).unwrap();
     assert_eq!(bounds.origin, screen.place(1, 0.0) - point(px(0.0), px(LINE / 2.0)));
     assert!((f32::from(bounds.size.width) - 3.0 * COLUMN).abs() < 0.01);
+    // The space is the last character of its row, and the other range goes on in the next one.
+    for (range, columns) in [(7..8, 1.0), (4..10, 4.0)] {
+        let bounds = screen.system(|system| system.bounds_for_range(range)).unwrap();
+        assert!((f32::from(bounds.size.width) - columns * COLUMN).abs() < 0.01, "{bounds:?}");
+    }
     let place = screen.place(1, 2.1);
     assert_eq!(screen.system(|system| system.character_index_for_point(place)), Some(10));
     // A composition that is too long for the row goes on below, and all of it is underlined.
