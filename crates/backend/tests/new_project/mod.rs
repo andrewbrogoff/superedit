@@ -272,8 +272,10 @@ fn environment() {
     package(&home.0, "pytest", "", "");
     let mut command = home.command();
     command.current_dir(&planted).env("PYTHONPATH", &planted);
-    // The user's own settings for pip count.
-    let (child, mut interface) = start(command.env("PIP_NO_INDEX", "1").env("PIP_FIND_LINKS", &home.0));
+    // The user's own settings for pip count, but none that leads to another environment.
+    let other = home.0.join("other");
+    command.env("PIP_NO_INDEX", "1").env("PIP_FIND_LINKS", &home.0).env("PIP_PREFIX", &other);
+    let (child, mut interface) = start(&mut command);
     for (name, wanted) in [("Größe 1", NewEnvironment::WithPytest), ("empty", NewEnvironment::Empty)] {
         let folder = home.0.join(name);
         assert_eq!(interface.ask(python_request(&folder, wanted)), WHOLE);
@@ -284,6 +286,7 @@ fn environment() {
         run(&folder, &[&text_of(&folder.join(PROGRAMS).join(PYTHON)), "-m", "pip", "--version"]);
         assert_eq!(used_python(&home, &folder), Ok(".venv".into()));
     }
+    assert!(!other.exists());
     end(child, interface);
 }
 
@@ -322,7 +325,8 @@ fn no_pytest() {
     let links = text_of(&home.0);
     type Settings<'a> = &'a [(&'a str, &'a str)];
     let own_target = [("PIP_NO_INDEX", "1"), ("PIP_FIND_LINKS", &*good), ("PIP_TARGET", &*elsewhere)];
-    let cases: [(&str, Settings<'_>, &str); 6] = [
+    let dry = [("PIP_NO_INDEX", "1"), ("PIP_FIND_LINKS", &*good), ("PIP_DRY_RUN", "1")];
+    let cases: [(&str, Settings<'_>, &str); 7] = [
         ("half", &[("PIP_NO_INDEX", "1"), ("PIP_FIND_LINKS", &links)], "outside the target directory"),
         ("nothing", &[("PIP_NO_INDEX", "1")], "No matching distribution found for pytest. "),
         (
@@ -331,6 +335,7 @@ fn no_pytest() {
             "No matching distribution found for pytest. ",
         ),
         ("elsewhere", &own_target, "because of your own settings for pip. "),
+        ("dry", &dry, "because of your own settings for pip. "),
         // Nobody listens there.
         ("offline", &[("PIP_INDEX_URL", "http://127.0.0.1:9/simple"), ("PIP_RETRIES", "1")], "pip could not reach "),
         ("stopped", &[("PIP_INDEX_URL", &silent)], "It was stopped. "),

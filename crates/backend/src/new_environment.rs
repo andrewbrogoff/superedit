@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Fails if there is no environment afterwards. Otherwise it returns why there is no pytest in it, if it should be.
 pub fn make(
@@ -62,13 +62,15 @@ fn fill(steps: &Steps<'_>, python: &str, place: &Path, with_pytest: bool) -> Res
 
 fn add_pytest(steps: &Steps<'_>, python: &str, place: &Path) -> Result<(), Failure> {
     (steps.tell)(Event::AddingPytest);
-    let before = parts(place);
-    // Packages that are not built yet would run code of their own here. Nobody could answer a question.
-    let install = ["pip", "install", "--only-binary", ":all:", "--no-input", "--disable-pip-version-check", "pytest"];
-    // The user's own settings can send packages elsewhere, such as `target`. They also hold a proxy, so they are not left out.
+    let (before, prefix) = (parts(place), place.to_string_lossy());
+    // Without `--prefix`, the user's own settings could send it into another environment, and replace what is there. They also hold a
+    // proxy, so they are not left out. Packages that are not built yet would run code of their own here. Nobody could answer a question.
+    let install = ["pip", "install", "--prefix", &prefix, "--only-binary", ":all:", "--no-input"];
+    let install = [&install[..], &["--disable-pip-version-check", "pytest"]].concat();
+    // With the setting `dry-run`, pip only says what it would do.
     let is_here = || {
-        let elsewhere = |_| "pip has not put it into the environment, because of your own settings for pip.".into();
-        steps.python(python, &["pip", "show", "--quiet", "pytest"]).map_err(elsewhere)
+        let why = |why| if steps.stop.load(Relaxed) { why } else { OWN_SETTINGS.into() };
+        steps.python(python, &["pip", "show", "--quiet", "pytest"]).map_err(why)
     };
     steps.python(python, &install).and_then(|()| is_here()).map_err(|reason| {
         // pip takes a package for installed even if only a part of it is there.
@@ -78,6 +80,8 @@ fn add_pytest(steps: &Steps<'_>, python: &str, place: &Path) -> Result<(), Failu
         failed(format!("{reason} To try again, run “python -m pip install pytest” in the terminal."))
     })
 }
+
+const OWN_SETTINGS: &str = "pip did not put it into the environment, because of your own settings for pip.";
 
 /// The packages and the programs in an environment.
 fn parts(place: &Path) -> BTreeSet<PathBuf> {
@@ -119,6 +123,8 @@ fn what_helps(python: &str, code: Option<i32>, said: &str) -> Option<String> {
         format!("{python} is too old. {GET_PYTHON}")
     } else if said.contains("No module named venv") || said.contains("No module named ensurepip") {
         "A part of Python is missing. On Debian and Ubuntu it is in the package python3-venv.".into()
+    } else if said.contains("--prefix") {
+        OWN_SETTINGS.into()
     } else if said.contains("connection broken by") && said.contains("No matching distribution") {
         "pip could not reach the server that has the packages. Look at the connection to the internet, and at your settings for a \
          proxy or a certificate."
