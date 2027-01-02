@@ -918,7 +918,7 @@ fn debugged_like_a_program() {
     // Only a Python that says nothing else has no pytest.
     let test = tell_test("'one'", "''");
     let says = |text| format!("sys.stdout.write('{text}')\nsys.stdout.flush()\n");
-    let (first, second) = (says("first"), says("x: No module named pytest"));
+    let (first, second) = (says("first"), says("\\nx: No module named pytest"));
     pretend(&project, &listener, &format!("{REPORT}{test}{first}{WAITS}\n{second}"));
     debug(&mut interface);
     let mut friend = accept(&listener);
@@ -928,7 +928,7 @@ fn debugged_like_a_program() {
     assert_eq!(interface.ask(debug_test(&file, "test_a", &[])), failed("a program is already being debugged"));
     friend.write_all(b"x").unwrap();
     let (output, told, exit) = everything(&mut interface);
-    assert_eq!(output, "x: No module named pytest");
+    assert_eq!(output, "\nx: No module named pytest");
     assert_eq!((results(&told).count(), told.contains(&TestNews::End), exit), (1, false, Some(0)));
     assert_eq!(private_folders(), 0, "the report has been read");
 
