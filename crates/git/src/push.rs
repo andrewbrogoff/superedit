@@ -5,7 +5,7 @@
 
 use crate::commit::run;
 use crate::records::{LOCAL, Settings};
-use crate::remote::{NOT_BEGUN, not_done, without_passwords};
+use crate::remote::{NOT_BEGUN, not_done, without_logins};
 use crate::{Repo, failed};
 use protocol::{Event, Failure, Outcome, PushTo, Response};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -33,7 +33,7 @@ impl Repo {
         let settings = Settings::read(&listing);
         let Target { remote, there, is_new } = self.target(branch, &settings)?;
         let name = there.strip_prefix(LOCAL).unwrap_or(&there).to_owned();
-        let to = PushTo { remote: without_passwords(&remote), branch: name };
+        let to = PushTo { remote: without_logins(&remote), branch: name };
         // The settings can have changed since the question. Nothing ever goes to another place than the one in the question.
         if agreed.map_or(is_new, |agreed| *agreed != to) {
             return Ok(Response::Remote {
@@ -65,7 +65,7 @@ impl Repo {
         };
         // Such as the address for a new pull request. The rest only says what the window says too.
         let said: Vec<_> = end.said.lines().filter(|line| line.starts_with("remote:")).collect();
-        Ok(Response::Remote { outcome, said: without_passwords(&said.join("\n")) })
+        Ok(Response::Remote { outcome, said: without_logins(&said.join("\n")) })
     }
 
     /// Where a push of this branch goes. R is the remote for it, as Git chooses it: `branch.NAME.pushRemote`, or else `remote.pushDefault`, or
@@ -108,7 +108,7 @@ impl Repo {
             (is_mirror, mirror),
         ];
         if let Some((_, setting)) = says_otherwise.iter().find(|(is_set, _)| *is_set) {
-            let setting = without_passwords(setting);
+            let setting = without_logins(setting);
             return refuse(&format!(
                 "Your Git settings have {setting}, so a push can mean something else than this branch."
             ));
