@@ -340,7 +340,7 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 3. No one counts all rows of a document. `top` in the `Editor` is a line and a part of it, such as 7.5. `row_of` finds the place of a caret, and `below` a place
    some rows further on. Whatever scrolls uses these two.
 4. If the width, the letters or the choice change, `follow_look` in [`drawing`](../crates/ui/src/drawing.rs) finds the text at the top among the new rows and scrolls there.
-   It remembers which letter that was until the user scrolls or types. Otherwise the view would creep upwards while somebody drags the edge of the window.
+   It remembers which letter that was while that row stays at the top and nobody types. Otherwise the view would creep upwards while somebody drags the edge of the window.
 
 ## Finding and replacing
 
