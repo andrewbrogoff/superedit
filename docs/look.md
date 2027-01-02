@@ -62,7 +62,7 @@ From top to bottom:
   The status bar says what runs and for how long, and after a second there is a line with "Stop".
   Pull fetches and then goes on to the new commits. It never merges: if both sides have commits, nothing changes, and the window gives the numbers and says that this needs a terminal
   or an agent for now. If a file would be lost, Git refuses and names it. Only while Git writes files does a save wait.
-  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do.
+  Nobody is asked for a password here. SSH agents and credential helpers work, also with windows of their own. Without them, Git ends at once, and the window says what to do. Only an SSH program of their own can still wait, because nobody knows its options.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
   A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind

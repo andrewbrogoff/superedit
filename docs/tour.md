@@ -649,7 +649,7 @@ and the interface hears `GitChanged` and asks again.
 1. The buttons of the panel "Changes", or the keys, call `fetch` or `pull` in [`remote`](../crates/ui/src/remote.rs). `use_network` sends the request and notes the `Work` in `git.remote`, beside
    the commit or switch in `git.work`. So both go on, and each has its own "Stop": here it sends `StopRemote`.
 2. In the backend, `git_request` gives `Fetch` to the worker `network`. All else from Git has answers meanwhile.
-3. [`remote.rs`](../crates/git/src/remote.rs) of the `git` crate runs Git. `Settings` says which branch of which remote this one follows. `over_network` makes sure that Git asks nobody for a password, and `not_done` says what to do if it wanted one.
+3. [`remote.rs`](../crates/git/src/remote.rs) of the `git` crate runs Git. `Settings` says which branch of which remote this one follows. `over_network` makes sure that Git and SSH ask nobody for a password, and `not_done` says what to do if it wanted one.
 4. For a pull, `use_network` sends `FastForward` once the fetch has worked. That goes to the worker for Git and takes a [`Turn`](../crates/backend/src/turns.rs) like a switch, because now files are written.
    `fast_forward` counts the commits of both sides, and has Git go on only if this one has none of its own.
 5. `network_is_done` says what became of it. The line with the numbers comes with each `Status`.
