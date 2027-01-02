@@ -233,7 +233,7 @@ fn a_test_of_pytest() {
         fs::write(folder.join("test_a.py"), text).unwrap();
         let mut story = Story::open(folder, empty_folder("state"), "Trust");
         story.sees("tree:test_a.py").screen.double_click("tree:test_a.py");
-        story.shows(text).sees("button:Run test_right");
+        story.shows(text).sees("button:Run test_right").is_watched();
         click_number(&mut story.screen, 2);
         story.screen.press("down ctrl-shift-f9");
         story.sees("why:Stopped at a breakpoint");
