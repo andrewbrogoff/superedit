@@ -9,7 +9,7 @@
 
 use crate::backend::Asked;
 use crate::document::{explain, name_of};
-use crate::git::UNTRUSTED;
+use crate::git::{Job, UNTRUSTED};
 use crate::go_to::Purpose;
 use crate::keys::ChooseBranch;
 use crate::picker::Row;
@@ -141,7 +141,7 @@ impl Workspace {
 impl Workspace {
     /// The user can stop only the last work of Git, so there is one at a time.
     fn why_not_now(&self) -> Option<String> {
-        self.git.work.as_ref().map(|work| format!("Git is still busy with a {}.", work.name()))
+        self.git.work.as_ref().map(|work| format!("Git is still busy with a {}.", work.job.name()))
     }
 
     fn ask_before_switch(&mut self, branch: Branch, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,7 +177,7 @@ impl Workspace {
         let (SwitchTo::Local(name) | SwitchTo::Remote(name) | SwitchTo::New(name)) = to.clone();
         let (send, receive) = oneshot::channel();
         self.ask(Request::Git(GitRequest::Switch(to)), Asked::Once(send), cx);
-        self.work_begins(Some(name), cx);
+        self.work_begins(Job::Switch(name), cx);
         cx.spawn_in(window, async move |workspace, cx| {
             let answer = receive.await.ok();
             let _ = workspace.update_in(cx, |workspace, window, cx| workspace.switch_is_over(answer, window, cx));
