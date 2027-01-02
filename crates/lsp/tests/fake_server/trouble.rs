@@ -86,6 +86,35 @@ fn a_server_that_breaks_is_given_up_and_every_question_is_answered_once() {
     }
 }
 
+/// Some servers stop their work, others go on and answer all the same, or never do.
+#[test]
+fn a_cancelled_question_is_answered_at_once_and_what_the_server_still_says_is_ignored() {
+    let folder = Folder::with(&[]);
+    let (mut fake, definition) = with_open_questions(&folder, "");
+    let mut told = vec![];
+    for id in [2, 3, 4, 1, 1, 99] {
+        fake.client().cancel(id);
+        if told.len() < 4 {
+            assert_eq!(fake.answer_to(id), Err(Failure::Stale));
+        }
+        told.push(fake.read_until_silence());
+    }
+    // The fourth was still waiting, and the last two are no open questions.
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 0, 1, 0, 0]);
+    assert!(told.iter().flatten().all(|message| message["method"] == "$/cancelRequest"), "{told:?}");
+    assert_eq!(told[0][0]["params"], json!({ "id": definition["id"] }));
+
+    fake.reply(&definition, json!({ "uri": folder.address("a.rs"), "range": range(0, 0, 0) }));
+    fake.reply_error(&json!({ "id": told[1][0]["params"]["id"] }), -32800, "cancelled");
+    // Neither of the two renames goes on when the project is loaded.
+    fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+    fake.ask(5, &folder.path("a.rs"), (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, json!({ "uri": folder.address("a.rs"), "range": range(0, 1, 1) }));
+    let Ok(Response::Locations(found)) = fake.answer_to(5) else { panic!("there is no answer") };
+    assert_eq!(found[0].start.utf16, 1);
+}
+
 #[test]
 fn an_answer_that_comes_twice_ends_the_server() {
     let folder = Folder::with(&[]);

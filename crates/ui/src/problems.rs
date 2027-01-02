@@ -14,6 +14,7 @@ use crate::keys::{
 };
 use crate::popup::{Content, Popup};
 use crate::theme::theme;
+use crate::tools::start_again_button;
 use crate::workspace::{Goal, Workspace};
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment, ListState, Role, Stateful, Window,
@@ -361,7 +362,9 @@ impl Workspace {
             .px_2()
             .pb_1()
             .child(content);
-        let title = div().flex().gap_2().child(title).child(number.child(count.to_string()));
+        let again = self.tools_in_front(cx).iter().map(|tool| start_again_button(tool, None, cx));
+        let title =
+            div().flex().items_center().gap_2().child(title).child(number.child(count.to_string())).children(again);
         self.render_lower_panel(title, lines, window, cx)
     }
 

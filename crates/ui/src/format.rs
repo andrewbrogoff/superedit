@@ -35,11 +35,13 @@ impl Workspace {
         let spaces = unit != "\t";
         // The width of a tab counts only where the lines have both.
         let ask = LanguageAsk::Format { tab: if spaces { unit.len() as u32 } else { 4 }, spaces };
-        let Some(answer) = self.ask_language(ask, cx) else { return };
+        let work = Some(format!("reformatting {}", name_of(Some(path))));
+        let Some(at) = self.place_to_ask(spot.selection.head, cx) else { return };
+        let answer = self.ask_patiently(at, ask, work, None, cx);
         self.popup = None; // A list that is open already would be in the way of the answer.
         cx.notify();
         let task = cx.spawn_in(window, async move |workspace, cx| {
-            let answer = answer.await;
+            let Some(answer) = answer.await else { return };
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.formatted_text_came(spot, tool, answer, window, cx);
             });

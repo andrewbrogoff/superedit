@@ -37,6 +37,11 @@ pub enum ToBackend {
         /// What to do.
         body: Request,
     },
+    /// The user does not wait any more for the answer to a [`Request::Language`]. It still comes, mostly as [`Failure::Stale`].
+    Cancel {
+        /// The number of the request.
+        id: u64,
+    },
 }
 
 /// A command that needs no answer of its own. One that makes no sense, such as a size of zero, ends its terminal.
@@ -209,13 +214,18 @@ pub enum Request {
         /// The stamp the file must still have, so that another program's work is not overwritten. `None` if it must not exist yet.
         expected: Option<Stamp>,
     },
-    /// Ask a language server about a place in a document. It is the first of the [`language_servers`](crate::language_servers), and for
-    /// `Format` the [`formatter`](crate::formatter).
+    /// Ask a language server about a place in a document, the [`asked_server`](crate::asked_server).
     Language {
         /// The place asked about.
         at: Place,
         /// The question.
         ask: LanguageAsk,
+    },
+    /// Stop a language server and start it again, also one that has ended too often. Answered with `Done` at once. What becomes of it is
+    /// told by [`Event::Tool`].
+    RestartTool {
+        /// The server's name, one of the [`language_servers`](crate::language_servers).
+        name: String,
     },
     /// Do something with Git.
     Git(GitRequest),

@@ -138,16 +138,12 @@ impl Workspace {
         ask: LanguageAsk,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Result<Response, Failure>> + use<>> {
-        self.ask_language_at(self.editor()?.read(cx).lead().head, ask, cx)
+        let at = self.place_to_ask(self.editor()?.read(cx).lead().head, cx)?;
+        Some(self.request(Request::Language { at, ask }, cx))
     }
 
-    /// Asks about a place in the document in front, or returns `None` if no server can be asked.
-    pub(crate) fn ask_language_at(
-        &mut self,
-        at: usize,
-        ask: LanguageAsk,
-        cx: &mut Context<Self>,
-    ) -> Option<impl Future<Output = Result<Response, Failure>> + use<>> {
+    /// Makes sure that the servers know the document in front, and returns a place in it. `None` if no server can be asked.
+    pub(crate) fn place_to_ask(&mut self, at: usize, cx: &mut Context<Self>) -> Option<Place> {
         if !self.can_ask(cx) {
             return None;
         }
@@ -155,7 +151,7 @@ impl Workspace {
         let point = editor.document.point(at).expect("it is a place in the document");
         let at = Place { path: editor.document.path()?.into(), version: editor.document.version(), point };
         self.sync_now(cx);
-        Some(self.request(Request::Language { at, ask }, cx))
+        Some(at)
     }
 }
 

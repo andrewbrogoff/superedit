@@ -98,6 +98,10 @@ impl Server {
     }
 
     fn handle(&mut self, mut news: News) {
+        // Before anything that looks whether there are questions. Otherwise a start could be left to one that is not asked any more.
+        for (id, ..) in news.questions.extract_if(.., |(id, ..)| news.cancelled.contains(id)) {
+            self.tell(ToUi::Response { id, result: Err(Failure::Stale) });
+        }
         let was_opened = news.folder.is_some();
         if let Some(chosen) = news.chosen {
             self.chosen = Arc::new(Mutex::new(chosen));
@@ -110,7 +114,13 @@ impl Server {
             self.files = None;
             self.failures = 0;
         }
-        if news.chose {
+        if news.restart {
+            // One that hangs needs two seconds to stop, and the user must see at once that something happens. But if the last document was
+            // closed in the same moment, no other server starts.
+            if self.documents.keys().any(|path| !news.closed.contains(path)) {
+                self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state: ToolState::Starting }));
+            }
+            self.missing = None; // So whatever keeps the next one from starting is told, also if it is the same again.
             self.stop();
             self.failures = 0;
         }
@@ -179,9 +189,12 @@ impl Server {
         };
         // What the user just chose is tried at once, so that they hear at once if it cannot be used.
         let may_start =
-            || was_opened || news.chose || self.running.is_none() && !self.inbox.wants_another_start() && ready();
+            || was_opened || news.restart || self.running.is_none() && !self.inbox.wants_another_start() && ready();
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
+        }
+        if let Some(Running { client, .. }) = &self.running {
+            news.cancelled.iter().for_each(|id| client.cancel(*id));
         }
         let mut failed = false;
         for (id, at, ask) in news.questions {

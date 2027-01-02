@@ -135,11 +135,16 @@ impl Workspace {
         }
         let path = self.editor()?.read(cx).document.path().unwrap_or_default();
         let tool = language_servers(path).first().copied().unwrap_or("the backend");
-        let Some(answer) = self.ask_language_at(at, LanguageAsk::Hover, cx) else {
+        let (work, wanted) = match mouse {
+            Some(_) => (None, None),
+            None => (Some("looking for the documentation".into()), Some(spot)),
+        };
+        let Some(place) = self.place_to_ask(at, cx) else {
             let reason = self.why_not_asked(cx);
             self.show_known(spot, at, mouse, Some(Err(reason)), window, cx);
             return None;
         };
+        let answer = self.ask_patiently(place, LanguageAsk::Hover, work, wanted, cx);
         Some(cx.spawn_in(window, async move |workspace, cx| {
             let show = |said, cx: &mut AsyncWindowContext| {
                 workspace.update_in(cx, |workspace, window, cx| {
@@ -162,9 +167,21 @@ impl Workspace {
                 }
             };
             let said = match answer {
-                Ok(Response::Documentation(text)) if !text.is_empty() => Ok(text),
-                Ok(_) => Err("Nothing is known about this.".into()),
-                Err(failure) => Err(explain(failure)),
+                None => {
+                    // The user has cancelled it, so the window must not say any more that it is on its way.
+                    let is_open = |popup: &Popup| {
+                        matches!(&popup.content, Content::Known(Known { documentation: Some(Err(_)), .. }))
+                    };
+                    let _ = workspace.update_in(cx, |workspace, window, cx| {
+                        if workspace.popup.as_ref().is_some_and(is_open) {
+                            workspace.show_known(spot, at, mouse, None, window, cx);
+                        }
+                    });
+                    return;
+                }
+                Some(Ok(Response::Documentation(text))) if !text.is_empty() => Ok(text),
+                Some(Ok(_)) => Err("Nothing is known about this.".into()),
+                Some(Err(failure)) => Err(explain(failure)),
             };
             let _ = show(said, cx);
             if mouse.is_some() {

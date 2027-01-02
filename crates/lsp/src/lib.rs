@@ -130,6 +130,11 @@ impl Client {
         self.pass_on(Input::Request { id, at, ask });
     }
 
+    /// Answers this question with `Stale` if it is still open, and tells the server that nobody waits for its answer.
+    pub fn cancel(&self, id: u64) {
+        self.pass_on(Input::Cancel(id));
+    }
+
     /// Stops the server and waits until it is gone. That takes two seconds if the server does not cooperate,
     /// and for ever if nobody reads the channel meanwhile.
     pub fn stop(self) {}

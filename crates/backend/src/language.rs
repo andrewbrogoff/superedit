@@ -8,7 +8,7 @@ mod known_files;
 mod server;
 
 use crate::environment::{Chosen, server_of};
-use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, formatter, language_servers};
+use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, asked_server, language_servers};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ impl Language {
         self.tell_all(|news| {
             news.folder = Some((path.to_owned(), trusted, agent));
             news.chosen = Some(chosen.clone());
-            news.chose = false;
+            news.restart = false;
         });
     }
 
@@ -84,8 +84,15 @@ impl Language {
             let chosen = chosen.lock().expect(NEVER_POISONED).clone();
             self.inboxes[server].put(|news| {
                 news.chosen = Some(chosen);
-                news.chose = true;
+                news.restart = true;
             });
+        }
+    }
+
+    /// Stops this server and starts it again, also if it has ended too often.
+    pub fn restart(&self, server: &str) {
+        if let Some(inbox) = self.inboxes.get(server) {
+            inbox.put(|news| news.restart = true);
         }
     }
 
@@ -111,12 +118,16 @@ impl Language {
     /// Asks about a place in a document. The answer goes to the interface, unless there is no server for this kind of file.
     pub fn ask(&self, id: u64, at: Place, ask: LanguageAsk) -> Result<(), Failure> {
         let no_server = || Failure::Unsupported(format!("superedit has no language server for {}", at.path));
-        let server = match ask {
-            LanguageAsk::Format { .. } => formatter(&at.path),
-            _ => language_servers(&at.path).first().copied(),
-        };
-        self.inboxes[server.ok_or_else(no_server)?].put(|news| news.questions.push((id, at, ask)));
+        let server = asked_server(&at.path, &ask).ok_or_else(no_server)?;
+        self.inboxes[server].put(|news| news.questions.push((id, at, ask)));
         Ok(())
+    }
+
+    /// Nobody waits for the answer to this question any more. Only its server knows it, and the others ignore this.
+    pub fn cancel(&self, id: u64) {
+        self.tell_all(|news| {
+            news.cancelled.insert(id);
+        });
     }
 
     /// Our own save changed this file. The watcher tells it too, but later, and not if the file is outside the open folder.
@@ -163,8 +174,8 @@ struct News {
     folder: Option<(PathBuf, bool, bool)>,
     /// The choices when that folder opened or its language was chosen again.
     chosen: Option<BTreeMap<String, String>>,
-    /// Whether the user chose other tools for the language.
-    chose: bool,
+    /// Whether the user wants another server, or chose other tools for the language.
+    restart: bool,
     /// Documents that were closed. If one is in `texts` too, it was opened again after that.
     closed: BTreeSet<String>,
     texts: BTreeMap<String, Snapshot>,
@@ -173,13 +184,15 @@ struct News {
     changed: BTreeSet<PathBuf>,
     changes_were_lost: bool,
     questions: Vec<(u64, Place, LanguageAsk)>,
+    /// Questions that nobody waits for any more, by their numbers. They can be among the `questions`, or have been asked before.
+    cancelled: BTreeSet<u64>,
     /// Whether the thread must end.
     is_over: bool,
 }
 
 impl News {
     fn environment_changed(&self) -> bool {
-        self.folder.is_some() || self.chose
+        self.folder.is_some() || self.restart
     }
 }
 
@@ -196,7 +209,7 @@ impl Inbox {
         self.arrived.notify_one();
     }
 
-    /// Whether the thread must end, or another folder was opened, the trust taken away or other tools chosen, and the thread has not
+    /// Whether the thread must end, or another folder was opened, the trust taken away or another server wanted, and the thread has not
     /// taken that news yet. A start that is under way is no longer wanted then.
     fn wants_another_start(&self) -> bool {
         let news = self.news.lock().expect(NEVER_POISONED);

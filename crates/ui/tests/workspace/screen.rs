@@ -204,6 +204,13 @@ impl Screen {
         nodes.filter(|[role, _]| role == "Tab").map(|[_, label]| label).collect()
     }
 
+    /// What a screen reader says for each button.
+    pub fn button_names(&mut self) -> Vec<String> {
+        self.fields(); // It has the window drawn for a screen reader.
+        let nodes = self.told(["role", "label"]).into_iter();
+        nodes.filter(|[role, _]| role == "Button").map(|[_, label]| label).collect()
+    }
+
     /// The names of the buttons that look pressed, such as those of the open panels.
     pub fn pressed(&mut self) -> Vec<String> {
         self.fields(); // It has the window drawn for a screen reader.

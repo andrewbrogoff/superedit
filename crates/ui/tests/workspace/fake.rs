@@ -263,6 +263,7 @@ impl Fake {
                     body,
                     Request::Environment { .. }
                         | Request::ChooseEnvironment { .. }
+                        | Request::RestartTool { .. }
                         | Request::StartTerminal { .. }
                         | Request::Search { .. }
                 ) {
