@@ -1,5 +1,5 @@
 //! Making a commit or a repository. Like a switch to another branch, both run the user's hooks, and a hook can hang or print without end.
-//! [`run`] is also for other programs that the user may stop, such as the one that downloads a package.
+//! [`run`] is also for other programs that the user may stop, such as the one that downloads a package, and for a clone.
 //!
 //! So another thread can stop it, and only the end of what is printed is kept. Ending only Git would leave the hook running. Therefore
 //! Git and its hooks are a [`Group`], and all of it is ended.
@@ -17,6 +17,9 @@ use std::thread;
 
 /// How much is kept of what Git and the hooks print. What went wrong is mostly said at the end.
 const MOST_KEPT: usize = 1 << 20;
+
+/// How much of its end is heard while Git runs. That is a few lines.
+const HEARD: usize = 400;
 
 /// Makes a repository of a folder. What Git has made before a failure stays, and making one again completes it.
 pub fn init(folder: &Path, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<(), Failure> {
@@ -101,7 +104,20 @@ pub struct End {
 }
 
 /// Runs Git until it and its hooks print nothing more, or until it is stopped. It can be any other program too.
-pub fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event)) -> io::Result<End> {
+pub fn run(command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(Event)) -> io::Result<End> {
+    run_heard(command, input, stop, tell, None)
+}
+
+/// With `hear`, which gets the end of what is printed again and again, it is for work that leaves nothing behind unless it succeeds.
+/// Then nobody waits for what Git has left running, such as the connection that SSH keeps for the next time. And if it is stopped or fails,
+/// all of it is killed at once: there is nothing to tidy up, and the backend may have to end soon.
+pub(crate) fn run_heard(
+    mut command: Command,
+    input: &str,
+    stop: &AtomicBool,
+    tell: &dyn Fn(Event),
+    mut hear: Option<&mut dyn FnMut(&str)>,
+) -> io::Result<End> {
     command.stdin(Stdio::piped());
     let (mut group, output) = Group::start(command)?;
     let number = group.id();
@@ -115,14 +131,28 @@ pub fn run(mut command: Command, input: &str, stop: &AtomicBool, tell: &dyn Fn(E
     let kept = Arc::clone(&said);
     let reader = thread::spawn(move || keep_end(output, &kept));
 
-    while !reader.is_finished() && !stop.load(Relaxed) {
+    let counts_alone = hear.is_some();
+    let is_over = |group: &mut Group| {
+        reader.is_finished() || counts_alone && group.first_has_ended().is_ok_and(|status| status.is_some())
+    };
+    while !is_over(&mut group) && !stop.load(Relaxed) {
         thread::sleep(LOOK_AGAIN);
+        if let Some(hear) = &mut hear {
+            let said = said.lock().expect(NEVER_POISONED);
+            let end: Vec<_> = said.range(said.len().saturating_sub(HEARD)..).copied().collect();
+            drop(said);
+            hear(&String::from_utf8_lossy(&end));
+        }
     }
-    let was_stopped = !reader.is_finished();
-    if was_stopped {
+    let was_stopped = !is_over(&mut group);
+    if was_stopped && !counts_alone {
         group.end();
-        wait_until(LAST_WORDS, || reader.is_finished());
+    } else if !reader.is_finished()
+        && !group.first_has_ended().is_ok_and(|status| status.is_some_and(|it| it.success()))
+    {
+        group.kill();
     }
+    wait_until(LAST_WORDS, || reader.is_finished());
     // Only for Git itself. What a hook has left in the background on purpose may go on, as in a terminal.
     let status = group.wait_for_first();
     tell(Event::GroupEnded { group: number });

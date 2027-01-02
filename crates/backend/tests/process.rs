@@ -3,6 +3,7 @@
 //! Cargo runs this file as a plain program. Its first argument can make it the backend or a debugger. Otherwise it is the test, also
 //! with a filter such as `debugger` that Cargo passes on.
 
+mod clone;
 mod debug;
 #[path = "../../dap/tests/support/fake_adapter.rs"]
 mod fake_debugger;
@@ -72,6 +73,9 @@ fn run_tests() {
     tests.extend(new_project::TESTS);
     #[cfg(unix)]
     tests.extend(new_project::ONLY_ON_UNIX);
+    tests.extend(clone::TESTS);
+    #[cfg(unix)]
+    tests.extend(clone::ONLY_ON_UNIX);
     #[cfg(unix)]
     tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     #[cfg(unix)]

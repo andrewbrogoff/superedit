@@ -36,6 +36,8 @@ exclude_re = [
     # Only a disk that does not tell capitals apart, as on macOS, gets past the last of these conditions.
     'in Place::change_case$',
     'Place::listed',
+    # Only disks such as one over SSH cannot promise to replace nothing.
+    'delete match arm .*OPNOTSUPP in rename_folder$',
     # The system trash is only built on Windows and macOS. Linux tests on_the_same_disk::move_to_trash.
     'backend/src/trash\.rs:\d+:5: replace move_to_trash -> io::Result<\(\)> with Ok\(\(\)\)$',
     'backend/src/trash\.rs:\d+:9: delete match arm trash::Error::Os.* in move_to_trash$',

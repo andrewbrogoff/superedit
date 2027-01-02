@@ -1,4 +1,4 @@
-//! Fetching: all that Git does over the network.
+//! Fetching, and what it shares with `clone.rs`: all that Git does over the network.
 //!
 //! Git gets its passwords and keys from what the user has set up: an SSH agent or a credential helper. If those do not have them, Git and SSH
 //! would ask, and nobody would see the question. So they end at once, and the user reads what to do.
@@ -21,7 +21,7 @@ const SILENCE: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTi
 const NOT_BEGUN: Response = Response::Remote { outcome: Outcome::NotDone { was_stopped: true }, said: String::new() };
 
 /// The words of Git about something that only the user can change, and what they can do about it.
-const ADVICE: [(&str, &str); 4] = [
+const ADVICE: [(&str, &str); 6] = [
     (
         "terminal prompts disabled",
         "The server wants a name and a password, and Git found none. Set up a credential helper, such as Git Credential Manager, \
@@ -40,6 +40,17 @@ const ADVICE: [(&str, &str); 4] = [
         "Permission denied (",
         "The server took none of your SSH keys. If your key has a password, give it to your SSH agent first: run `ssh-add` in a \
         terminal.",
+    ),
+    (
+        "name too long",
+        "The path of a file in it is too long for this system. On Windows, take a folder with a shorter path, or allow long ones first: \
+        run `git config --global core.longpaths true` in a terminal.",
+    ),
+    // Git goes on to say how to repair the clone. But no half of one is kept.
+    (
+        "Clone succeeded, but checkout failed",
+        "All was downloaded, but Git could not write all files. So the folder is removed again. If a program such as Git LFS says why, \
+        help that one first.",
     ),
 ];
 
@@ -91,7 +102,7 @@ impl Repo {
     }
 
     /// Git for a command that needs the network, and that asks nobody for anything.
-    fn over_network(&self) -> Command {
+    pub(crate) fn over_network(&self) -> Command {
         let mut command = git(&self.root);
         // Some of its words are looked for here.
         command.env("LANGUAGE", "en").args(SILENCE).env("GIT_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
@@ -146,9 +157,13 @@ fn first_word(command: &str) -> (&str, &str) {
 
 fn not_done(end: &End) -> Response {
     let said = without_passwords(&end.said);
-    let advice = ADVICE.iter().find(|(words, _)| said.contains(words) && !end.was_stopped);
-    let said = advice.map_or(said.clone(), |(_, advice)| format!("{advice}\n\n{said}"));
+    let said = if end.was_stopped { said } else { with_advice(said) };
     Response::Remote { outcome: Outcome::NotDone { was_stopped: end.was_stopped }, said }
+}
+
+pub(crate) fn with_advice(said: String) -> String {
+    let advice = ADVICE.iter().find(|(words, _)| said.contains(words));
+    advice.map_or(said.clone(), |(_, advice)| format!("{advice}\n\n{said}"))
 }
 
 /// Takes the name and the password out of each address, such as `https://name:password@host/`. Git does this in most of its messages, but hooks

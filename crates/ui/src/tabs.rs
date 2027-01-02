@@ -62,7 +62,9 @@ impl Workspace {
     pub(crate) fn focus_document(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !window.has_active_prompt() {
             let focus = match self.editor() {
-                _ if let Some(new) = &self.new_project => new.name.read(cx).focus.clone(),
+                _ if let Some(field) = self.new_project.as_ref().and_then(|new| new.fields().next()) => {
+                    field.read(cx).focus.clone()
+                }
                 Some(editor) => editor.focus_handle(cx),
                 None if let Some(difference) = self.difference_in_front() => difference.view.focus_handle(cx),
                 None if let Some(field) = self.home_field(cx) => field,

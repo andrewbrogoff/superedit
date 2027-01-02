@@ -665,14 +665,19 @@ pub(crate) fn keep_one_line(field: &Entity<Editor>, cx: &mut App) -> bool {
         return false;
     }
     let without = |text: &str| text.replace(['\n', '\r'], "");
+    let place = without(&text[..field.read(cx).lead().head]).len();
+    fill(field, without(&text), place, cx);
+    true
+}
+
+/// Gives a field another text, which must be short, and puts the caret there.
+pub(crate) fn fill(field: &Entity<Editor>, text: String, place: usize, cx: &mut App) {
     field.update(cx, |field, cx| {
-        let place = without(&text[..field.lead().head]).len();
-        let edit = Edit { range: 0..text.len(), insert: without(&text) };
+        let edit = Edit { range: 0..field.document.len(), insert: text };
         let change = field.document.edit(|buffer| buffer.edit(vec![edit], Group::Join).ok());
-        field.follow(change.expect("the text gets shorter"), cx);
+        field.follow(change.expect("the text is short"), cx);
         field.select(vec![caret(place)]);
     });
-    true
 }
 
 pub(crate) fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {

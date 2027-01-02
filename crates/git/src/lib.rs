@@ -6,12 +6,13 @@
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
 //! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit or, with [`init`],
-//! a repository. Both can be stopped. `branches.rs` lists the branches and switches to one. `remote.rs` is the only part that uses the
-//! network.
+//! a repository. Both can be stopped. `branches.rs` lists the branches and switches to one. Only `remote.rs` and
+//! `clone.rs` use the network.
 //! [`Group`] holds a program together with all that it starts, so that all of it can be ended. The backend runs the user's tests in one too.
 //! [`History`] keeps earlier versions of the files in a repository of our own.
 
 mod branches;
+mod clone;
 mod commit;
 mod group;
 mod history;
@@ -19,6 +20,7 @@ pub mod patch;
 mod records;
 mod remote;
 
+pub use clone::{clone, progress};
 pub use commit::{End, init, run};
 pub use group::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 pub use history::History;

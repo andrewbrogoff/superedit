@@ -200,7 +200,9 @@ pub enum Request {
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     CreateProject { path: String, kind: ProjectKind, parent: bool, repository: bool, environment: NewEnvironment }, // parent: make the folder around it too. environment: No, Empty or WithPytest
-    StopGit,                                                     // goes past the worker for Git, which is busy with a commit, a switch or a new project
+    // finished: a clone that only has to get its name, from an earlier Cloned
+    Clone { address: String, path: String, parent: bool, finished: Option<String> },
+    StopGit,                                                     // goes past the worker for Git, which is busy with a commit, a switch, a new project or a clone
     StopRemote,                                                  // the same for Fetch
     Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
     ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
@@ -238,6 +240,7 @@ pub enum Response {
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, follows: Option<Followed>, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
     Remote { outcome: Outcome, said: String },                   // to Fetch
+    Cloned { folder: String, elsewhere: Option<Failure>, remarks: String }, // elsewhere: why the whole clone is still in a folder with another name
     CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     Branches(Vec<Branch>),                                       // in the order of the list
     Switched { switched: bool, has_begun: bool, said: String }, // has_begun: some files can be those of the other branch, also if not switched. said: what Git and the hooks printed, also after a switch that worked
@@ -257,6 +260,7 @@ pub struct Apart { pub ahead: u32, pub behind: u32 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     MakingEnvironment, AddingPytest,                             // what CreateProject does now
+    Cloning { step: String, percent: u8 },                       // step: in the words of Git or of the server
     ChangesMissed,                                               // look at every open file and folder again
     Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
     Found { id: u64, files: Vec<FileMatches> },                  // a part of the answer to Search, in the order of the paths
@@ -466,6 +470,9 @@ impl Repo {
 - **Nobody is asked for a password.** `GIT_TERMINAL_PROMPT=0`, no askpass program, and `BatchMode` for SSH, put first in the user's own `core.sshCommand` or `GIT_SSH_COMMAND`. Another program than `ssh` or `plink`
   is left as it is, because nobody knows its options. An unknown host key ends it too. Credential helpers still run, and the one for Windows opens a window of its own. For the usual reasons, a sentence
   before Git's own says what to do. Names and passwords in addresses are taken out of everything that is shown.
+- **A clone needs no trust, because nothing of the repository runs.** Git starts filters and hooks only if the user's own settings name them, as Git LFS does for its filter. Submodules are left out.
+  Git starts at the root of the disk, so no repository around the new folder has a say. Only addresses of two forms are taken, because Git would run a program for some others, such as `ext::`.
+  It works in a private folder that is renamed at the end, so nobody meets a half of it, and a clone that is whole is never deleted.
 - **Only silence on HTTP has a limit:** less than one byte a second for five minutes. Git would wait for ever. SSH has its own settings for that, and the user has "Stop" for all.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk

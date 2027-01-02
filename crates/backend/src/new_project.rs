@@ -124,12 +124,7 @@ pub fn create(
     stop: &AtomicBool,
     tell: &dyn Fn(Event),
 ) -> Result<Response, Failure> {
-    let folder = exact(path)?;
-    let name = folder.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    protocol::project_name(name).map_err(|error| failed(path, error))?;
-    if let Some(around) = folder.parent().filter(|_| parent) {
-        make_folder(around).or_else(|error| if around.is_dir() { Ok(()) } else { Err(error) })?;
-    }
+    let (folder, name) = place(path, parent)?;
     make_folder(folder)?;
     let manifest = cargo_manifest(name);
     let (files, more): (&[(&str, &str)], _) = match kind {
@@ -154,7 +149,18 @@ pub fn create(
     Ok(Response::ProjectCreated { without_repository: made.err(), without_environment, without_pytest })
 }
 
-fn make_folder(folder: &Path) -> Result<(), Failure> {
+/// The path and the name of a new folder, whose name must be one that is allowed. With `parent`, the folder around it is made if it is missing.
+pub fn place(path: &str, parent: bool) -> Result<(&Path, &str), Failure> {
+    let folder = exact(path)?;
+    let name = folder.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    protocol::project_name(name).map_err(|error| failed(path, error))?;
+    if let Some(around) = folder.parent().filter(|_| parent) {
+        make_folder(around).or_else(|error| if around.is_dir() { Ok(()) } else { Err(error) })?;
+    }
+    Ok((folder, name))
+}
+
+pub fn make_folder(folder: &Path) -> Result<(), Failure> {
     fs::create_dir(folder).map_err(|error| failed(&folder.to_string_lossy(), error))
 }
 

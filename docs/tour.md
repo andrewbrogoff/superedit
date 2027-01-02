@@ -75,7 +75,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Opening another folder
 
 1. A click on the folder's name in the [`bar`](../crates/ui/src/bar.rs), or its key, calls `recent_folders` in [`folders`](../crates/ui/src/folders.rs).
-   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…", "New project…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
+   It opens the box of [`picker`](../crates/ui/src/picker.rs) with "Open folder…", "New project…", "Clone…" and "Close project" at once. `recent` in `place` reads `folders.json` on another thread.
    Then `look_at` starts a thread for each folder, where [`working_copy`](../crates/ui/src/working_copy.rs) reads the start of `.git`, `HEAD` and `commondir`, if they are files.
    Each answer goes into its line as it comes, so a folder that never answers only stays without a branch. While it has not answered, a list that is opened again
    waits for the same thread. `show_folders` puts the working copies of a repository together.
@@ -122,6 +122,16 @@ They talk through two pipes, one for each direction. The interface does everythi
    The window hears `MakingEnvironment` and `AddingPytest`, and `choose_environment` keeps the new one in `environments.json` before the project opens, because a `VIRTUAL_ENV` from the start of superedit would win otherwise.
 6. `project_was_made` goes the way of another folder, with `Next::Project`. `open_made` gives the main file to `open_at`, which opens it once the question about trust has an answer, as for a file from the command line.
    `opens_new` has that question asked, whatever the disk says: another window can have answered its own about the earlier folder meanwhile.
+
+## Cloning a repository
+
+1. `ask_for_clone` in [`clone`](../crates/ui/src/clone.rs) opens the box of a new project with a `Source`, the address. `follow_address` takes the name from it. `clone_address` in
+   [`protocol`](../crates/protocol/src/clone.rs) says which addresses are taken, and the backend asks it again, because Git would run a program for some others.
+2. "Clone" goes the way of "Create" up to the backend of its own, which gets one `Clone`. `download` in the backend's [`clone`](../crates/backend/src/clone.rs) makes a private folder beside the place.
+3. `clone` in [`git`](../crates/git/src/clone.rs) runs Git there as for a fetch, without questions and with its advice. `run_heard` in [`commit`](../crates/git/src/commit.rs) gives the end of what Git prints to `progress`, which makes an
+   event `Cloning` of it. `StopGit` and a window that closes kill Git at once, and `download` removes the private folder if it is still the same one.
+4. `rename_folder` in [`names`](../crates/backend/src/names.rs) gives the clone its name in one step that replaces nothing. If that fails, the answer says where the clone is, the box keeps that in `finished`, and the next `Clone` only moves it.
+5. `project_was_made` opens it like a new project, and the question about trust comes.
 
 ## Opening a file
 

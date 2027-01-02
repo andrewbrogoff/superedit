@@ -240,7 +240,19 @@ pub enum Request {
         /// Whether it gets a Python environment in `.venv`. With pytest, something is downloaded.
         environment: NewEnvironment,
     },
-    /// Stop the last [`GitRequest::Commit`], [`GitRequest::Switch`] or `CreateProject`, which can wait for a hook that hangs or for the
+    /// Copy a repository from a server into a new folder, which nothing has to trust yet. Answered with `Cloned`. If that fails or is
+    /// stopped, nothing of it stays. Never repeat this after a disconnect.
+    Clone {
+        /// One that [`clone_address`](crate::clone_address) takes.
+        address: String,
+        /// The path of the new folder.
+        path: String,
+        /// Whether to make the folder around it too, if that is missing.
+        parent: bool,
+        /// The folder of an earlier `Cloned` that only has to be moved to this path. Then nothing is copied.
+        finished: Option<String>,
+    },
+    /// Stop the last [`GitRequest::Commit`], [`GitRequest::Switch`], `CreateProject` or `Clone`, which can wait for a hook that hangs or for the
     /// network. Answered with `Done`, also if that is over already. It gets its own answer after a few seconds at most. A program that a hook has set free,
     /// such as with `setsid`, goes on.
     StopGit,
@@ -411,6 +423,15 @@ pub enum Response {
         /// Why there is no pytest in the environment that it has, if that should be there.
         without_pytest: Option<Failure>,
     },
+    /// The whole repository is there.
+    Cloned {
+        /// Where it is.
+        folder: String,
+        /// Why it is not at the path that was asked for. It is beside that then, or still where it was.
+        elsewhere: Option<Failure>,
+        /// What Git has warned about, and what is not in the folder yet. In sentences, or empty.
+        remarks: String,
+    },
     /// The branches, in the order in which to show them: the one that is checked out, those that were used last, then those with the newest
     /// commits. All local ones come before the remote ones.
     Branches(Vec<Branch>),
@@ -516,6 +537,13 @@ pub enum Event {
     MakingEnvironment,
     /// Of a new project, all but pytest is done, and that is being downloaded.
     AddingPytest,
+    /// What Git does now for a [`Request::Clone`].
+    Cloning {
+        /// In its own words, such as `Receiving objects`.
+        step: String,
+        /// How much of that is done.
+        percent: u8,
+    },
     /// The system reported more changes than anybody could take in, so any file or folder may be another one now. News is complete again
     /// from here on.
     ChangesMissed,

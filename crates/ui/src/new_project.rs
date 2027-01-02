@@ -8,10 +8,13 @@
 //! about the old one and the folders in it is forgotten on the disk before anything is made, and the new one opens with the question about
 //! trust, whatever the disk says by then.
 //!
+//! The box for a clone is the same one, see [`clone`](crate::clone).
+//!
 //! The box is a part of the window and no [`Question`](crate::notice), because it has a field. Like a question it keeps the keyboard and
 //! the mouse to itself: the whole window has other keys while it is open, see [`NEW_PROJECT`](crate::keys::NEW_PROJECT).
 
 use crate::button::button;
+use crate::clone::{Source, clone, left_over};
 use crate::document::explain;
 use crate::editor::{Edited, Editor};
 use crate::find::{keep_one_line, render_field};
@@ -27,7 +30,9 @@ use gpui::{
     AsyncWindowContext, Context, Div, Entity, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Task, Toggled,
     WeakEntity, Window, div, prelude::*, px, rgb, rgba, transparent_black,
 };
-use protocol::{Event, NewEnvironment, Outbox, ProjectKind, Request, Response, ToBackend, ToUi, project_name};
+use protocol::{
+    Event, NewEnvironment, Outbox, ProjectKind, Request, Response, ToBackend, ToUi, clone_address, project_name,
+};
 use std::io::{self, ErrorKind};
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
@@ -41,11 +46,10 @@ const KINDS: [(ProjectKind, &str); 4] = [
     (ProjectKind::Rust, "Rust"),
 ];
 
-/// What a screen reader hears of each part of the form meanwhile.
-const FROZEN: &str = "Unavailable while the project is being made";
-
 /// The box while it is open.
 pub(crate) struct NewProject {
+    /// For a clone. Then the kind and the ticks mean nothing.
+    pub source: Option<Source>,
     kind: ProjectKind,
     pub name: Entity<Editor>,
     /// The path of the folder in which the new one will be.
@@ -56,7 +60,7 @@ pub(crate) struct NewProject {
     /// Whether that gets pytest. It is kept while there is to be no environment, and then means nothing.
     pytest: bool,
     problem: Option<Problem>,
-    making: Option<Making>,
+    pub making: Option<Making>,
     /// What had the keyboard.
     before: FocusHandle,
     focus: FocusHandle,
@@ -67,12 +71,12 @@ pub(crate) struct NewProject {
 }
 
 /// Why there is no new project, or only a part of one.
-struct Problem {
-    text: String,
+pub(crate) struct Problem {
+    pub text: String,
     /// A folder that is there, and that the user may want to open.
-    folder: Option<String>,
+    pub folder: Option<String>,
     /// Whether that folder was made just now.
-    is_new: bool,
+    pub is_new: bool,
 }
 
 impl From<String> for Problem {
@@ -82,12 +86,14 @@ impl From<String> for Problem {
 }
 
 /// A project that is being made.
-struct Making {
+pub(crate) struct Making {
     path: String,
     /// When it began, or when Stop was pressed.
     since: Instant,
     /// What is done now, if that takes longer than the files and Git.
-    step: Option<&'static str>,
+    step: Option<String>,
+    /// How much of that is done, if Git says it.
+    percent: Option<u8>,
     /// `None` until something can have been made.
     outbox: Option<Arc<Outbox>>,
     is_stopping: bool,
@@ -104,15 +110,17 @@ impl Drop for Making {
 
 /// A project that is there.
 pub(crate) struct Made {
-    folder: String,
-    main_file: Option<&'static str>,
+    /// "The new project" or "The clone".
+    pub what: &'static str,
+    pub folder: String,
+    pub main_file: Option<&'static str>,
     /// A sentence about each thing that it should have and has not.
-    missing: Vec<String>,
+    pub missing: Vec<String>,
 }
 
 impl Made {
     fn says(&self) -> String {
-        let place = format!("The new project is in {}.", self.folder);
+        let place = format!("{} is in {}.", self.what, self.folder);
         [&[place], &self.missing[..]].concat().join(" ")
     }
 }
@@ -123,6 +131,9 @@ fn projects() -> String {
     let home = env::home_dir().unwrap_or_else(|| MAIN_SEPARATOR_STR.into());
     home.join("Projects").to_string_lossy().into_owned()
 }
+
+/// What [`find_place`] finds.
+pub(crate) type Place = Task<Result<(String, bool), Problem>>;
 
 /// The real path of the new folder, and whether the one around it must be made too. It asks the disk, which can take long.
 fn find_place(around: &str, name: &str) -> Result<(String, bool), Problem> {
@@ -153,30 +164,41 @@ fn forget(state_dir: &Path, folder: &str) -> io::Result<()> {
     state_file::forget_folder(state_dir, environments::FILE, folder)
 }
 
+const NEW_PROJECT: &str = "The new project";
+
 /// Opening and closing the box.
 impl Workspace {
     pub(crate) fn ask_for_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A folder that was chosen before this does not open behind the box.
-        (self.looking_at, self.opening) = (Task::ready(()), None);
-        let name = cx.new(|cx| {
-            let mut name = Editor::field("Name", "", cx);
-            name.focus = name.focus.tab_stop(true);
-            name
+        self.open_box(None, window, cx);
+    }
+
+    pub(crate) fn form_field(label: &'static str, cx: &mut Context<Self>) -> Entity<Editor> {
+        let field = cx.new(|cx| {
+            let mut field = Editor::field(label, "", cx);
+            field.focus = field.focus.tab_stop(true);
+            field
         });
-        cx.subscribe(&name, |workspace, name, _: &Edited, cx| {
+        cx.subscribe(&field, |workspace, field, _: &Edited, cx| {
             workspace.user_acted(cx); // Input methods write without a key.
-            keep_one_line(&name, cx);
+            keep_one_line(&field, cx);
+            workspace.follow_address(cx);
             workspace.change_project(|new| new.problem = None, cx);
         })
         .detach();
+        field
+    }
+
+    pub(crate) fn open_box(&mut self, source: Option<Source>, window: &mut Window, cx: &mut Context<Self>) {
+        // A folder that was chosen before this does not open behind the box.
+        (self.looking_at, self.opening) = (Task::ready(()), None);
         let newest = Some(&self.tree.root).filter(|root| !root.is_empty());
         let newest = newest.or_else(|| Some(&self.recent.as_ref()?.first()?.path));
         let around = newest.and_then(|folder| Some(Path::new(folder).parent()?.to_string_lossy().into_owned()));
         let before = window.focused(cx).unwrap_or(self.focus.clone());
-        window.focus(&name.read(cx).focus.clone(), cx);
         self.new_project = Some(NewProject {
+            source,
             kind: ProjectKind::Empty,
-            name,
+            name: Self::form_field("Name", cx),
             around: around.unwrap_or_else(projects),
             repository: true,
             environment: true,
@@ -189,6 +211,7 @@ impl Workspace {
             with_keyboard: None,
             scroll: ScrollHandle::new(),
         });
+        self.focus_document(window, cx);
         cx.notify();
     }
 
@@ -236,12 +259,33 @@ impl Workspace {
 }
 
 impl NewProject {
-    /// The path of the new folder, or what is wrong with the name.
+    /// From top to bottom.
+    pub fn fields(&self) -> impl Iterator<Item = &Entity<Editor>> {
+        self.source.iter().map(|source| &source.address).chain([&self.name])
+    }
+
+    /// What is wrong with the address, if there is one.
+    fn check_address(&self, cx: &Context<Workspace>) -> Result<(), String> {
+        let Some(source) = &self.source else { return Ok(()) };
+        clone_address(&source.wanted(cx).0).map(drop).map_err(Into::into)
+    }
+
+    /// What a screen reader hears of each part of the form meanwhile.
+    fn frozen(&self) -> &'static str {
+        match self.source {
+            Some(_) => "Unavailable while the repository is being cloned",
+            None => "Unavailable while the project is being made",
+        }
+    }
+
+    /// The path of the new folder, or what is wrong with the address or the name.
     fn planned(&self, cx: &Context<Workspace>) -> Result<String, String> {
+        self.check_address(cx)?;
         let name = self.name.read(cx).document.text();
         let name = name.trim();
         if name.is_empty() {
-            return Err("Give the project a name.".into());
+            let what = if self.source.is_some() { "folder" } else { "project" };
+            return Err(format!("Give the {what} a name."));
         }
         project_name(name).map_err(|error| format!("This name cannot be used: {error}."))?;
         Ok(Path::new(&self.around).join(name).to_string_lossy().into_owned())
@@ -253,7 +297,8 @@ impl Workspace {
     fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = self.new_project.as_mut().filter(|new| new.making.is_none()) else { return };
         let Ok(path) = new.planned(cx) else {
-            return window.focus(&new.name.read(cx).focus.clone(), cx); // The box says what is wrong with it.
+            let wrong = if new.check_address(cx).is_err() { new.fields().next() } else { None };
+            return window.focus(&wrong.unwrap_or(&new.name).read(cx).focus.clone(), cx); // The box says what is wrong with it.
         };
         let (around, name) = (new.around.clone(), new.name.read(cx).document.text().trim().to_owned());
         let environment = match (new.kind, new.environment, new.pytest) {
@@ -262,21 +307,29 @@ impl Workspace {
             _ => NewEnvironment::No,
         };
         let (kind, repository) = (new.kind, new.repository);
+        let source = new.source.as_ref().map(|source| source.wanted(cx));
         let place = cx.background_spawn(async move { find_place(&around, &name) });
         let work = cx.spawn_in(window, async move |workspace, cx| {
-            let result = make(&workspace, place, kind, repository, environment, cx).await;
+            let result = match source {
+                Some((address, finished)) => clone(&workspace, place, address, finished, cx).await,
+                None => make(&workspace, place, kind, repository, environment, cx).await,
+            };
             let _ = workspace.update_in(cx, |workspace, window, cx| match result {
                 Ok(made) => workspace.project_was_made(made, window, cx),
                 Err(problem) => workspace.project_failed(problem, cx),
             });
         });
         let since = cx.background_executor().now();
-        new.name.update(cx, |name, _| {
-            name.document.set_read_only(Some(FROZEN.into()));
-            name.composing.clear(); // Or the next key after a failure takes the place of a word that an input method left.
+        let frozen = new.frozen();
+        new.fields().for_each(|field| {
+            field.update(cx, |field, _| {
+                field.document.set_read_only(Some(frozen.into()));
+                field.composing.clear(); // Or the next key after a failure takes the place of a word that an input method left.
+            });
         });
         new.problem = None;
-        new.making = Some(Making { path, since, step: None, outbox: None, is_stopping: false, _work: work });
+        new.making =
+            Some(Making { path, since, step: None, percent: None, outbox: None, is_stopping: false, _work: work });
         new.scroll.scroll_to_bottom(); // In a low window, for what it says now.
         Self::draw_when_stoppable(cx);
     }
@@ -310,7 +363,7 @@ impl Workspace {
 
     fn project_failed(&mut self, problem: Problem, cx: &mut Context<Self>) {
         let Some(new) = &mut self.new_project else { return };
-        new.name.update(cx, |name, _| name.document.set_read_only(None));
+        new.fields().for_each(|field| field.update(cx, |field, _| field.document.set_read_only(None)));
         (new.making, new.problem) = (None, Some(problem));
         new.scroll.scroll_to_bottom(); // In a low window.
         cx.notify();
@@ -319,6 +372,7 @@ impl Workspace {
     /// The first time, it stops the program that runs, and the answer says what there is. If even that does not come, such as from a disk
     /// that is gone, the second time gives up. A double click is no second time.
     fn stop_making(&mut self, cx: &mut Context<Self>) {
+        let is_cloning = self.is_cloning();
         let Some(making) = self.new_project.as_mut().and_then(|new| new.making.as_mut()) else { return };
         if !making.can_stop(cx) {
             return;
@@ -329,6 +383,7 @@ impl Workspace {
                 (making.is_stopping, making.since) = (true, cx.background_executor().now());
                 return Self::draw_when_stoppable(cx);
             }
+            Some(_) if is_cloning => left_over(&making.path),
             Some(_) => format!("Nobody knows how much of the project was made. Look at {} first.", making.path),
             None => "Nothing was made.".into(),
         };
@@ -337,13 +392,14 @@ impl Workspace {
 
     fn project_was_made(&mut self, made: Made, window: &mut Window, cx: &mut Context<Self>) {
         self.close_new_project(window, cx);
-        if self.store.is_none() {
+        // The window may be closing. That question is about what was open, and its answer must neither open another folder nor trust it.
+        let is_asking = window.has_active_prompt();
+        if self.store.is_none() && !is_asking {
             return self.open_made(made, window, cx);
         }
         // The user sees this only if they stay here after all.
         self.tell(made.says(), cx);
-        // The window may be closing. That question is about the open folder, and its answer must not open another one.
-        if !window.has_active_prompt() {
+        if !is_asking {
             self.end_for(Next::Project(made), window, cx);
         }
     }
@@ -362,14 +418,13 @@ impl Workspace {
     }
 }
 
-async fn make(
+/// Forgets what was kept about the path, and then asks a backend for the new folder. Returns the path and the connection.
+pub(crate) async fn ask_for(
     workspace: &WeakEntity<Workspace>,
-    place: Task<Result<(String, bool), Problem>>,
-    kind: ProjectKind,
-    repository: bool,
-    environment: NewEnvironment,
+    place: Place,
+    body: impl FnOnce(String, bool) -> Request,
     cx: &mut AsyncWindowContext,
-) -> Result<Made, Problem> {
+) -> Result<(String, Link), Problem> {
     let (path, parent) = place.await?;
     let gone = |_| Problem::from("The window was closed.".to_owned());
     let folder = path.clone();
@@ -377,8 +432,21 @@ async fn make(
     forgotten.map_err(gone)?.await.unwrap_or_else(|_| Err(ErrorKind::BrokenPipe.into())).map_err(|error| {
         format!("Nothing was made, because the answers about an earlier folder {path} could not be taken back: {error}")
     })?;
-    let body = Request::CreateProject { path: path.clone(), kind, parent, repository, environment };
-    let mut link = workspace.update(cx, |workspace, _| workspace.ask_to_create(body)).map_err(gone)??;
+    let body = body(path.clone(), parent);
+    let link = workspace.update(cx, |workspace, _| workspace.ask_to_create(body)).map_err(gone)??;
+    Ok((path, link))
+}
+
+async fn make(
+    workspace: &WeakEntity<Workspace>,
+    place: Place,
+    kind: ProjectKind,
+    repository: bool,
+    environment: NewEnvironment,
+    cx: &mut AsyncWindowContext,
+) -> Result<Made, Problem> {
+    let body = |path, parent| Request::CreateProject { path, kind, parent, repository, environment };
+    let (path, mut link) = ask_for(workspace, place, body, cx).await?;
     let reason = loop {
         match link.receive.next().await {
             Some(ToUi::Response {
@@ -395,10 +463,14 @@ async fn make(
                 }
                 // The last one, because what Git says is no whole sentence.
                 missing.extend(without_repository.map(|why| format!("It has no Git repository: {}", explain(why))));
-                return Ok(Made { folder: path, main_file: kind.main_file(), missing });
+                return Ok(Made { what: NEW_PROJECT, folder: path, main_file: kind.main_file(), missing });
             }
-            Some(ToUi::Event(Event::MakingEnvironment)) => says_step(workspace, "Creating the environment…", cx),
-            Some(ToUi::Event(Event::AddingPytest)) => says_step(workspace, "Downloading pytest…", cx),
+            Some(ToUi::Event(Event::MakingEnvironment)) => {
+                says_step(workspace, "Creating the environment…".into(), None, cx);
+            }
+            Some(ToUi::Event(Event::AddingPytest)) => {
+                says_step(workspace, "Downloading pytest…".into(), None, cx);
+            }
             Some(ToUi::Response { id: 1, result: Err(failure) }) => break explain(failure),
             Some(_) => {} // Which programs run, and the answer to Stop.
             None => break "the backend ended meanwhile".into(),
@@ -413,10 +485,15 @@ async fn make(
     Err(Problem { text, folder: Some(path), is_new: true })
 }
 
-fn says_step(workspace: &WeakEntity<Workspace>, step: &'static str, cx: &mut AsyncWindowContext) {
+pub(crate) fn says_step(
+    workspace: &WeakEntity<Workspace>,
+    step: String,
+    percent: Option<u8>,
+    cx: &mut AsyncWindowContext,
+) {
     let _ = workspace.update(cx, |workspace, cx| {
         if let Some(making) = workspace.new_project.as_mut().and_then(|new| new.making.as_mut()) {
-            making.step = Some(step);
+            (making.step, making.percent) = (Some(step), percent);
         }
         cx.notify();
     });
@@ -458,8 +535,9 @@ impl Workspace {
         let new = self.new_project.as_ref()?;
         let theme = theme(cx);
         let is_frozen = new.making.is_some();
-        let form = |part: Stateful<Div>| part.when(is_frozen, |part| part.aria_description(FROZEN));
-        let called = |label: &'static str| div().w(px(40.0)).flex_none().child(label);
+        let form = |part: Stateful<Div>| part.when(is_frozen, |part| part.aria_description(new.frozen()));
+        let is_clone = new.source.is_some();
+        let called = |label: &'static str| div().w(px(if is_clone { 56.0 } else { 40.0 })).flex_none().child(label);
 
         let kinds = KINDS.map(|(kind, name)| {
             let choose = form(button(name, name, cx)).aria_toggled(toggled(kind == new.kind));
@@ -496,30 +574,42 @@ impl Workspace {
         let pytest = tick(why, new.environment && new.pytest, cx).text_color(rgb(colour));
         let for_python = [div().child(environment), div().pl(px(24.0)).child(form(pytest).on_click(flip_pytest))];
         let for_python = for_python.into_iter().filter(|_| new.kind == ProjectKind::Python);
-        let lines = [
-            div().child(called("Kind")).child(kinds),
-            div().child(called("Name")).child(name),
-            div().child(called("In")).child(around).child(form(choose)),
-            div().child(says.child(plan.clone())),
-            div().child(form(tick("Create a Git repository", new.repository, cx)).on_click(flip)),
-        ];
-        let lines = lines.into_iter().chain(for_python).zip(&new.lines).map(|(line, focus)| {
+        let repository = div().child(form(tick("Create a Git repository", new.repository, cx)).on_click(flip));
+        let name = div().child(called("Name")).child(name);
+        let around = div().child(called("In")).child(around).child(form(choose));
+        let says = div().child(says.child(plan.clone()));
+        let lines: Vec<_> = match &new.source {
+            Some(source) => {
+                let address = render_field(&source.address, window, cx).max_w_full();
+                vec![div().child(called("Address")).child(address), around, name, says]
+            }
+            None => {
+                let kinds = div().child(called("Kind")).child(kinds);
+                [kinds, name, around, says, repository].into_iter().chain(for_python).collect()
+            }
+        };
+        let lines = lines.into_iter().zip(&new.lines).map(|(line, focus)| {
             // A click beside a button leaves the keyboard where it is.
             let line = line.track_focus(focus).on_any_mouse_down(|_, window, _| window.prevent_default());
             line.flex_none().flex().items_center().gap_2().when(is_frozen, |line| line.opacity(0.5))
         });
         let news = match (&new.making, &new.problem) {
             (Some(making), _) if making.is_stopping => {
-                Some(if new.repository && making.step.is_none() { "Stopping Git…" } else { "Stopping…" }.into())
+                let is_git = is_clone || new.repository && making.step.is_none();
+                Some(if is_git { "Stopping Git…" } else { "Stopping…" }.into())
             }
-            (Some(making), _) => Some(making.step.map_or_else(|| format!("Making {}…", making.path), Into::into)),
+            (Some(Making { step: Some(step), .. }), _) => Some(step.clone()),
+            (Some(making), _) => Some(format!("{} {}…", if is_clone { "Cloning into" } else { "Making" }, making.path)),
             (None, problem) => problem.as_ref().map(|problem| problem.text.clone()),
         };
-        let news = news.map(|text| {
+        // A screen reader says each step once, and not each percentage.
+        let percent = new.making.as_ref().filter(|making| !making.is_stopping).and_then(|making| making.percent);
+        let news = news.map(|said| {
+            let text = percent.map_or(said.clone(), |percent| format!("{said}: {percent}%"));
             let is_bad = new.problem.is_some();
             let (colour, role) = if is_bad { (theme.error, Role::Alert) } else { (theme.faint_text, Role::Status) };
             let line = div().id("news").debug_selector(|| format!("new project news:{text}")).flex_none();
-            line.role(role).aria_label(text.clone()).text_color(rgb(colour)).child(text)
+            line.role(role).aria_label(said).text_color(rgb(colour)).child(text)
         });
         // They can have a very long path, and the buttons below them must stay in the window.
         let words = div().id("words").flex().flex_col().gap_2().overflow_y_scroll().track_scroll(&new.scroll);
@@ -529,7 +619,8 @@ impl Workspace {
             let open = button("open made", "Open it", cx).aria_label(format!("Open {folder}"));
             open.on_click(cx.listener(move |workspace, _, window, cx| {
                 if is_new {
-                    let made = Made { folder: folder.clone(), main_file: None, missing: Vec::new() };
+                    let what = if is_clone { "The clone" } else { NEW_PROJECT };
+                    let made = Made { what, folder: folder.clone(), main_file: None, missing: Vec::new() };
                     return workspace.project_was_made(made, window, cx);
                 }
                 workspace.close_new_project(window, cx);
@@ -547,12 +638,13 @@ impl Workspace {
             }),
         };
         // It stays while it does nothing, so that the keyboard stays on it.
-        let create = button("create", "Create", cx)
-            .aria_description(if is_frozen { FROZEN.into() } else { plan })
+        let create = button("create", if is_clone { "Clone" } else { "Create" }, cx)
+            .aria_description(if is_frozen { new.frozen().into() } else { plan })
             .when(planned.is_err() || is_frozen, |create| create.text_color(rgb(theme.faint_text)))
             .on_click(cx.listener(|workspace, _, window, cx| workspace.create_project(window, cx)));
         let buttons = div().flex_none().flex().flex_wrap().justify_end().gap_2().pt_2();
 
+        let title = if is_clone { "Clone a repository" } else { "New project" };
         let row = title_bar::height(window);
         let frame = div().p_4().flex().flex_col().gap_2().w(px(500.0)).max_w_full().max_h_full();
         let frame = frame.rounded_lg().border_1().border_color(rgb(theme.border)).bg(rgb(theme.panel));
@@ -560,14 +652,14 @@ impl Workspace {
             .id("project box")
             .debug_selector(|| "new project".into())
             .role(Role::Dialog)
-            .aria_label("New project")
+            .aria_label(title)
             .track_focus(&new.focus)
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .on_action(cx.listener(|workspace, _: &NextButton, window, cx| workspace.go_round(true, window, cx)))
             .on_action(cx.listener(|workspace, _: &PreviousButton, window, cx| workspace.go_round(false, window, cx)))
             .on_action(cx.listener(|workspace, _: &OpenSelected, window, cx| workspace.create_project(window, cx)))
             .on_action(cx.listener(|workspace, _: &LeavePanel, window, cx| workspace.leave_new_project(window, cx)))
-            .child(div().flex_none().text_size(px(15.0)).child("New project"))
+            .child(div().flex_none().text_size(px(15.0)).child(title))
             .child(words.children(lines).children(news))
             .child(buttons.children(open).children(leave).child(create));
         let behind = div().absolute().top(row).h(window.viewport_size().height - row).w_full().occlude();
