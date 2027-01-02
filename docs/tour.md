@@ -298,7 +298,7 @@ together with the deleted sign, and `Buffer::backspace` does it.
 Tab and the commands on lines take the same way too, only with other edits. The next section follows one of them.
 
 How deep Tab and Enter go is what `indent_unit` in [`commands`](../crates/ui/src/commands.rs) returns, and the project has the first word. `follow_indentation` in
-[`indentation`](../crates/ui/src/indentation.rs) runs before each drawing. If another file has come to the front, it asks the backend, where the
+[`indentation`](../crates/ui/src/indentation.rs) runs before each drawing. If another file, or another view of the same one, has come to the front, it asks the backend, where the
 [file of the same name](../crates/backend/src/indentation.rs) reads each `.editorconfig` from the folder of the file upwards. The answer goes to the `Editor`, and how wide a tab is
 also to the view of changes. When an `.editorconfig` changes, or everything is read again, `forget_indentation` has the file in front asked about once more.
 

@@ -152,10 +152,10 @@ fn a_tab_is_drawn_as_wide_as_the_project_says_and_the_caret_stays_in_view() {
     assert!(left_of(&mut window, '¶').is_some(), "the caret behind it is out of view");
 }
 
-#[test]
-fn a_tab_is_as_wide_among_the_changes_as_in_the_file() {
+/// A file with one change, and what the project says about tabs.
+fn with_a_change(rules: &str) -> Window {
     let mut window = Window::open(Choice::default());
-    window.fake.write(RULES, Some("[*]\ntab_width = 1"));
+    window.fake.write(RULES, Some(rules));
     window.fake.write("a.rs", Some("\t§"));
     let mut repo = Repo::default();
     *repo.hunks(&path("a.rs"), Side::Unstaged) = vec![hunk(0, 0, "+\t§")];
@@ -163,6 +163,12 @@ fn a_tab_is_as_wide_among_the_changes_as_in_the_file() {
     window.fake.state().repo = Some(repo);
     window.trust();
     window.settle();
+    window
+}
+
+#[test]
+fn a_tab_is_as_wide_among_the_changes_as_in_the_file() {
+    let mut window = with_a_change("[*]\ntab_width = 1");
     window.press("alt-0 down down down enter");
     window.settle();
     let first = left_of(&mut window, '§').expect("the change is shown");
@@ -178,6 +184,20 @@ fn a_tab_is_as_wide_among_the_changes_as_in_the_file() {
         window.settle();
         assert_eq!(left_of(&mut window, '§').unwrap(), place, "{keys}");
     }
+}
+
+/// The two have the same path, but the changes have to hear the width too.
+#[test]
+fn the_changes_of_an_open_file_have_its_tabs_at_once() {
+    let mut window = with_a_change("[*]\ntab_width = 9");
+    window.press("ctrl-shift-n a . r s enter");
+    window.settle();
+    window.press("alt-0 down down down enter");
+    window.settle();
+    let place = left_of(&mut window, '§').unwrap();
+    window.fake.write(RULES, Some("# The same again.\n[*]\ntab_width = 9"));
+    window.settle();
+    assert_eq!(left_of(&mut window, '§').unwrap(), place);
 }
 
 /// How far the text goes depends on the width of its tabs.
@@ -210,7 +230,8 @@ fn tabs_far_along_a_long_line_have_their_width() {
     window.press("ctrl-shift-n a . r s enter");
     window.settle();
     window.press("end");
-    for tab in [3, 5, 7] {
+    // The part that is drawn begins where the tabs of the first three would begin too.
+    for tab in [3, 5, 7, 11] {
         window.fake.write(RULES, Some(&format!("[*]\ntab_width = {tab}")));
         window.settle();
         let [first, second, last] = ['¤', '§', '¶'].map(|letter| left_of(&mut window, letter).unwrap());
